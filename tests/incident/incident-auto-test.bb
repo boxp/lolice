@@ -408,6 +408,35 @@
       (is (true? (:last_file_ok (status s))))
       (is (fs/exists? (path-of v "INC-6"))))))
 
+(deftest watch-failure-then-recovery-does-not-stay-failing
+  ;; 仕様 7.3: 起票に失敗したまま空きが戻ったら last_file_ok を空にし、last_unfiled_at を書く
+  (let [v (vault 5) s (str (fs/create-temp-dir)) tickets (fs/path v "Incidents/Tickets") away (fs/path v "Incidents/Tickets.away")]
+    (fs/move tickets away) (spit (str tickets) "not a dir")
+    (doseq [m (range 5)] (watch-once v s (t m) (* 7 gib)))
+    (is (false? (:last_file_ok (status s))))
+    (is (nil? (:last_unfiled_at (status s))) "続いている間は書かない")
+    (watch-once v s (t 6) (* 20 gib))
+    (let [st (status s)]
+      (is (false? (:blocked st)))
+      (is (nil? (:last_file_ok st)) "失敗のまま残さない")
+      (is (= (t 6) (:last_unfiled_at st)))
+      (is (not (str/blank? (:last_error st))) "理由は残す"))
+    (watch-once v s (t 7) (* 20 gib))
+    (is (= (t 6) (:last_unfiled_at (status s))) "戻った時刻は動かさない")
+    (is (nil? (:last_file_ok (status s))))
+    (fs/delete tickets) (fs/move away tickets)
+    (testing "次の機能停止で起票が成功すれば true。前の未起票の時刻は履歴として残る"
+      (doseq [m (range 10 15)] (watch-once v s (t m) (* 7 gib)))
+      (is (true? (:last_file_ok (status s))))
+      (is (fs/exists? (path-of v "INC-6")))
+      (is (= (t 6) (:last_unfiled_at (status s))))))
+  (testing "起票が成功していれば、戻っても last_unfiled_at は書かない"
+    (let [v (vault 5) s (str (fs/create-temp-dir))]
+      (doseq [m (range 5)] (watch-once v s (t m) (* 7 gib)))
+      (watch-once v s (t 6) (* 20 gib))
+      (is (true? (:last_file_ok (status s))))
+      (is (nil? (:last_unfiled_at (status s)))))))
+
 (deftest watch-synthetic
   (let [v (vault 5) s (str (fs/create-temp-dir))]
     (doseq [m (range 5)] (watch-once v s (t m) (* 7 gib) "--synthetic"))

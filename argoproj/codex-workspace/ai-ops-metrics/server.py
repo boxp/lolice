@@ -435,7 +435,8 @@ def classify_incident(iid, f):
         stage, since = "responding", ft["acknowledged"]
     else:
         stage, since = "needs_ack", t.get("detected")
-    r.update(stage=stage, stage_since=since, action_due=due if stage == "actions_pending" else None)
+    # The due date is exported at every stage but closed: actions can be added before the postmortem.
+    r.update(stage=stage, stage_since=since, action_due=due if stage != "closed" else None)
     r["state"] = "invalid" if r["problems"] & {"bad_time", "bad_value", "time_order"} else "counted"
     return r
 
@@ -472,6 +473,9 @@ def watch_metrics(now):
         metric("lolice_incident_watch_last_file_ok", "1 when the last automatic filing succeeded, 0 when it failed.",
                flag(st_.get("last_file_ok")))
         metric("lolice_incident_watch_last_file_timestamp_seconds", "Last automatic filing attempt.", ts(st_.get("last_file_at")))
+        metric("lolice_incident_watch_last_unfiled_timestamp_seconds",
+               "Last time the new-work guard condition ended while the automatic filing had not succeeded.",
+               ts(st_.get("last_unfiled_at")))
     if INCIDENT_DRILL_FILE:
         # 訓練（spec 10 章）: Owner 側の人・票が置くファイルで、期限つき（最長 2 時間）。読めない・期限切れは 0。
         active = 0

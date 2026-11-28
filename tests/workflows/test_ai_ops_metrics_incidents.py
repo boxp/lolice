@@ -446,10 +446,28 @@ class IncidentFollowupTest(IncidentMetricsTest):
         self.assertEqual((self.stage(out, 'INC-14'), self.since(out, 'INC-14')),
                          ('ready_to_close', T('2026-11-28T11:00:00Z')))
         self.assertEqual((self.stage(out, 'INC-16'), self.since(out, 'INC-16')), ('closed', T('2026-11-28T12:00:00Z')))
-        # 期限の日の終わり（UTC）。actions_pending のときだけ出す
+        # 期限の日の終わり（UTC）
         self.assertEqual(self.value(out, 'lolice_incident_action_next_due_timestamp_seconds', incident='INC-12'),
                          T('2026-12-02T00:00:00Z'))
         self.assertIsNone(self.value(out, 'lolice_incident_action_next_due_timestamp_seconds', incident='INC-14'))
+
+    def test_action_due_is_exported_before_postmortem(self):
+        # 仕様 8.2: 再発防止策はポストモーテムの前にも足せる。closed 以外のどの段階でも期限を出す
+        due = dict(actions_open='1', actions_next_due='2026-12-01')
+        self.write('INC-6', **self.OPEN, **due)
+        self.write('INC-8', **dict(self.OPEN, dedupe_key='k8'), acknowledged='2026-11-28T10:07:00Z', **due)
+        self.write('INC-10', **dict(self.DONE, dedupe_key='k10'), **due)
+        self.write('INC-14', **dict(self.DONE, dedupe_key='k14'), postmortem='waived',
+                   postmortem_at='2026-11-28T11:00:00Z', closed='2026-11-28T12:00:00Z', actions_next_due='2026-12-01')
+        self.write('INC-7', **self.OPEN, duplicate_of='INC-6', **due)
+        out = self.out()
+        T = server.parse_incident_time
+        for inc, stage in (('INC-6', 'needs_ack'), ('INC-8', 'responding'), ('INC-10', 'needs_postmortem')):
+            self.assertEqual(self.stage(out, inc), stage)
+            self.assertEqual(self.value(out, 'lolice_incident_action_next_due_timestamp_seconds', incident=inc),
+                             T('2026-12-02T00:00:00Z'), inc)
+        self.assertIsNone(self.value(out, 'lolice_incident_action_next_due_timestamp_seconds', incident='INC-14'), 'closed')
+        self.assertIsNone(self.value(out, 'lolice_incident_action_next_due_timestamp_seconds', incident='INC-7'), '重複')
 
     def test_open_keys_are_unresolved_counted_records_only(self):
         self.write('INC-6', **self.OPEN)
@@ -508,6 +526,17 @@ class IncidentFollowupTest(IncidentMetricsTest):
         self.assertEqual(m['lolice_incident_watch_blocked'], 1)
         self.assertEqual(m['lolice_incident_watch_last_file_ok'], 0)
         self.assertEqual(m['lolice_incident_watch_last_file_timestamp_seconds'], NOW - 120)
+
+    def test_watch_unfiled_after_recovery(self):
+        # 仕様 7.3: 起票できないまま機能停止が終わった。成否は出さず、その時刻を出す
+        m = self.watch('{"consecutive":0,"blocked":false,"measurement_ok":true,"heartbeat":"2026-11-28T23:59:00Z",'
+                       '"last_file_at":"2026-11-28T23:50:00Z","last_file_ok":null,'
+                       '"last_unfiled_at":"2026-11-28T23:55:00Z","last_error":"x"}')
+        self.assertNotIn('lolice_incident_watch_last_file_ok', m)
+        self.assertEqual(m['lolice_incident_watch_last_unfiled_timestamp_seconds'], NOW - 300)
+        m = self.watch('{"consecutive":0,"blocked":false,"measurement_ok":true,"heartbeat":"2026-11-28T23:59:00Z",'
+                       '"last_unfiled_at":"きのう"}')
+        self.assertNotIn('lolice_incident_watch_last_unfiled_timestamp_seconds', m)
 
     def test_watch_status_missing_or_broken(self):
         for text in (None, '{not json', '[1]'):

@@ -80,16 +80,19 @@
       {:ok? false :error (let [e (str/trim (str (:err r) " " out))] (subs e 0 (min 300 (count e))))})))
 
 (defn step
-  "状態 1 つ分（仕様 7.4）。測れないときは連続回数を変えない。"
+  "状態 1 つ分（仕様 7.4）。測れないときは連続回数を変えない。
+  起票に失敗したまま空きが戻ったら（仕様 7.3）last_file_ok を空にし、その時刻を last_unfiled_at に書く。"
   [state m at]
   (let [known? (or (some? (:free-bytes m)) (some? (:free-inode-percent m)))
         consecutive (cond (not known?) (:consecutive state 0) (low? m) (inc (:consecutive state 0)) :else 0)
         blocked? (>= consecutive sustain)
         since-file (when-let [t (:last_file_at state)] (- (.getEpochSecond at) (.getEpochSecond (java.time.Instant/parse t))))
         file? (and blocked? known?
-                   (or (not (:blocked state)) (false? (:last_file_ok state)) (nil? since-file) (>= since-file refile-seconds)))]
-    [(assoc state :consecutive consecutive :blocked blocked? :measurement_ok known?
-            :free_bytes (:free-bytes m) :free_inode_percent (:free-inode-percent m) :heartbeat (str at))
+                   (or (not (:blocked state)) (false? (:last_file_ok state)) (nil? since-file) (>= since-file refile-seconds)))
+        unfiled? (and (not blocked?) (false? (:last_file_ok state)))]
+    [(cond-> (assoc state :consecutive consecutive :blocked blocked? :measurement_ok known?
+                    :free_bytes (:free-bytes m) :free_inode_percent (:free-inode-percent m) :heartbeat (str at))
+       unfiled? (assoc :last_file_ok nil :last_unfiled_at (str at)))
      file?]))
 
 (defn once! [opts]

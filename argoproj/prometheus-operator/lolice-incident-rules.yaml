@@ -96,6 +96,7 @@ spec:
         - alert: LoliceIncidentAutoFileFailing
           expr: |
             (max(lolice_incident_watch_last_file_ok{job="codex-workspace-ai-ops-metrics"}) == 0)
+            or (time() - max(lolice_incident_watch_last_unfiled_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}) < 3600)
             or (max(lolice_incident_watch_status_present{job="codex-workspace-ai-ops-metrics"}) == 0)
             or (time() - max(lolice_incident_watch_heartbeat_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}) > 600)
           for: 10m
@@ -106,7 +107,7 @@ spec:
           annotations:
             summary: 障害記録の自動起票（runner 側）が失敗している、または止まっている
             description: |
-              incident-watch サイドカーの最後の起票が失敗した、状態ファイルが無い、または 10 分より古い。
+              incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、または 10 分より古い。
               機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。
               確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error と、サイドカーのログ。
             runbook_next_actions: 許可 = 状態ファイルとログの調査、手での起票（incident.bb open）、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
