@@ -20,7 +20,7 @@ spec:
         # so Argo CD rolls the Pod and the new route definitions take effect.
         boxp.io/task-board-webhook-route-revision: "2026-11-23-BOXP-667-all-tickets"
         # BOXP-462: bump when alertmanager_webhook_route.json / alertmanager_relay.* change.
-        boxp.io/alertmanager-webhook-route-revision: "2026-11-25-BOXP-204-reauth-link"
+        boxp.io/alertmanager-webhook-route-revision: "2026-11-28-BOXP-785-auto-incident"
         # BOXP-501: bump when kohako_home_reminder_route.json / kohako_home_reminder.* change.
         boxp.io/kohako-home-reminder-route-revision: "2026-11-12-v1"
         # BOXP-700: NATURE_REMO_TOKEN is an env var from Secret hermes-agent-nature-remo,
@@ -640,6 +640,10 @@ spec:
               cp /bootstrap-scripts/kohako-x-daily/SKILL.md /opt/data/skills/social-media/kohako-x-read/SKILL.md
               chmod 0644 /opt/data/skills/social-media/kohako-x-read/SKILL.md
               chown -R 1000:10000 /opt/data/skills/social-media/kohako-x-read
+              # BOXP-785: 障害記録 CLI（alertmanager_relay.clj が auto_incident のアラートで呼ぶ。Git 管理なので毎回上書き）。
+              cp /bootstrap-scripts/incident/incident.bb /opt/data/scripts/incident.bb
+              chmod 0644 /opt/data/scripts/incident.bb
+              chown 1000:10000 /opt/data/scripts/incident.bb
               cp /bootstrap/quiet_gate.sh /opt/data/scripts/quiet_gate.sh
               chmod 0755 /opt/data/scripts/quiet_gate.sh
               chown 1000:10000 /opt/data/scripts/quiet_gate.sh
@@ -712,6 +716,9 @@ spec:
               readOnly: true
             - name: kohako-x-daily
               mountPath: /bootstrap-scripts/kohako-x-daily
+              readOnly: true
+            - name: incident-cli
+              mountPath: /bootstrap-scripts/incident
               readOnly: true
             - name: boxp-ai-ops-observer-plugin
               mountPath: /bootstrap-plugins/boxp-ai-ops-observer
@@ -1015,6 +1022,9 @@ spec:
         - name: kohako-x-daily
           configMap:
             name: hermes-agent-kohako-x-daily
+        - name: incident-cli
+          configMap:
+            name: hermes-agent-incident
         - name: boxp-ai-ops-observer-plugin
           configMap:
             name: hermes-agent-boxp-ai-ops-observer-plugin

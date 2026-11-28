@@ -44,7 +44,7 @@
   (let [v (vault) r (run v "2026-11-28T10:05:00Z" "open" "--service" "svc-a" "--title" "架空の障害"
                      "--started-at" "2026-11-28T10:00:00Z" "--evidence" "Alertmanager FooDown")]
     (is (zero? (:exit r)) (:err r))
-    (is (= "INC-2" (str/trim (:out r))) "既存の最大番号の次")
+    (is (= "INC-2" (str/trim (:out r))) "既存の最大番号より大きい次の偶数（workspace 側。BOXP-785 仕様 7.2）")
     (let [f (fm v "INC-2")]
       (is (= "incident/v1" (f "schema")))
       (is (= "2026-11-28T10:05:00Z" (f "detected")) "検知の既定は今")
@@ -63,13 +63,13 @@
     (let [r (run v "2026-11-28T10:06:00Z" "open" "--service" "svc-a" "--title" "二件目" "--evidence" "alert")]
       (is (not (zero? (:exit r))))
       (is (str/includes? (:err r) "INC-2"))
-      (is (not (fs/exists? (fs/path v "Incidents/Tickets/INC-3.md")))))
+      (is (not (fs/exists? (fs/path v "Incidents/Tickets/INC-4.md")))))
     (testing "別の key なら作れる、--force でも作れる"
       (is (zero? (:exit (run v "2026-11-28T10:06:00Z" "open" "--service" "svc-b" "--title" "別" "--evidence" "alert"))))
       (is (zero? (:exit (run v "2026-11-28T10:07:00Z" "open" "--service" "svc-a" "--title" "強制" "--evidence" "alert" "--force")))))
     (testing "確認つきで解消した後は同じ key で作れる"
       (run v "2026-11-28T11:00:00Z" "confirm" "INC-2" "--evidence" "外形監視 OK")
-      (run v "2026-11-28T11:00:00Z" "duplicate" "INC-4" "--of" "INC-2" "--reason" "同じ障害")
+      (run v "2026-11-28T11:00:00Z" "duplicate" "INC-6" "--of" "INC-2" "--reason" "同じ障害")
       (is (zero? (:exit (run v "2026-11-28T12:00:00Z" "open" "--service" "svc-a" "--title" "再発" "--evidence" "alert")))))))
 
 (deftest evidence-is-required
@@ -130,19 +130,19 @@
   (let [v (vault)]
     (run v "2026-11-28T10:05:00Z" "open" "--service" "svc-a" "--title" "t" "--evidence" "alert")
     (run v "2026-11-28T10:06:00Z" "open" "--service" "svc-a" "--title" "t2" "--evidence" "alert" "--force")
-    (is (not (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "INC-3" "--of" "INC-9" "--reason" "r")))) "先が無い")
-    (is (not (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "INC-3" "--of" "INC-3" "--reason" "r")))) "自分自身")
-    (is (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "INC-3" "--of" "INC-2" "--reason" "同じ通知"))))
-    (let [f (fm v "INC-3")] (is (= "INC-2" (f "duplicate_of"))) (is (= "resolved" (f "status"))))
-    (is (= "Resolved" (lane-of v "INC-3")))))
+    (is (not (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "INC-4" "--of" "INC-9" "--reason" "r")))) "先が無い")
+    (is (not (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "INC-4" "--of" "INC-4" "--reason" "r")))) "自分自身")
+    (is (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "INC-4" "--of" "INC-2" "--reason" "同じ通知"))))
+    (let [f (fm v "INC-4")] (is (= "INC-2" (f "duplicate_of"))) (is (= "resolved" (f "status"))))
+    (is (= "Resolved" (lane-of v "INC-4")))))
 
 (deftest synthetic-goes-to-its-own-dir-without-board
   (let [v (vault) r (run v "2026-11-28T10:05:00Z" "open" "--service" "svc-a" "--title" "合成" "--evidence" "合成" "--synthetic")]
     (is (zero? (:exit r)) (:err r))
-    (is (= "SYN-1" (str/trim (:out r))))
-    (is (= "true" ((fm v "SYN-1") "synthetic")))
-    (is (not (str/includes? (board v) "SYN-1")))
-    (is (zero? (:exit (run v "2026-11-28T10:30:00Z" "confirm" "SYN-1" "--evidence" "合成の確認"))))))
+    (is (= "SYN-2" (str/trim (:out r))))
+    (is (= "true" ((fm v "SYN-2") "synthetic")))
+    (is (not (str/includes? (board v) "SYN-2")))
+    (is (zero? (:exit (run v "2026-11-28T10:30:00Z" "confirm" "SYN-2" "--evidence" "合成の確認"))))))
 
 (deftest legacy-records-are-not-written
   (let [v (vault)]
@@ -163,11 +163,11 @@
     (run v "2026-11-28T10:01:00Z" "open" "--service" "svc-a" "--title" "合成" "--evidence" "合成" "--synthetic")
     (run v "2026-11-28T10:02:00Z" "open" "--service" "svc-a" "--title" "本番" "--evidence" "alert")
     (run v "2026-11-28T10:03:00Z" "open" "--service" "svc-a" "--title" "合成2" "--evidence" "合成" "--synthetic" "--force")
-    ;; SYN-1, INC-2, SYN-2
-    (is (not (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "INC-2" "--of" "SYN-1" "--reason" "r")))) "本番→合成")
-    (is (not (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "SYN-2" "--of" "INC-2" "--reason" "r")))) "合成→本番")
-    (is (not (zero? (:exit (run v "2026-11-28T10:07:00Z" "correct" "INC-2" "duplicate_of" "SYN-1" "--reason" "r")))) "correct でも")
-    (is (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "SYN-2" "--of" "SYN-1" "--reason" "同じ"))))))
+    ;; SYN-2, INC-2, SYN-4
+    (is (not (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "INC-2" "--of" "SYN-2" "--reason" "r")))) "本番→合成")
+    (is (not (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "SYN-4" "--of" "INC-2" "--reason" "r")))) "合成→本番")
+    (is (not (zero? (:exit (run v "2026-11-28T10:07:00Z" "correct" "INC-2" "duplicate_of" "SYN-2" "--reason" "r")))) "correct でも")
+    (is (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "SYN-4" "--of" "SYN-2" "--reason" "同じ"))))))
 
 (deftest yaml-empty-values-are-blank
   (let [v (vault)]
@@ -180,57 +180,57 @@
                   (str/replace "duplicate_of: \n" "duplicate_of: ~\n"))))
     (is (not (zero? (:exit (run v "2026-11-28T10:02:00Z" "open" "--service" "svc-a" "--title" "t" "--evidence" "alert")))))
     (run v "2026-11-28T10:03:00Z" "open" "--service" "svc-a" "--title" "t" "--evidence" "alert" "--force")
-    (is (zero? (:exit (run v "2026-11-28T10:04:00Z" "duplicate" "INC-3" "--of" "INC-2" "--reason" "同じ"))) "~ は重複ではない")))
+    (is (zero? (:exit (run v "2026-11-28T10:04:00Z" "duplicate" "INC-4" "--of" "INC-2" "--reason" "同じ"))) "~ は重複ではない")))
 
 
 (deftest duplicate-refuses-chains-and-cycles
   (let [v (vault)]
     (doseq [t ["10:01" "10:02" "10:03"]]
       (run v (str "2026-11-28T" t ":00Z") "open" "--service" "svc-a" "--title" "t" "--evidence" "alert" "--force"))
-    ;; INC-2, INC-3, INC-4
-    (is (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "INC-3" "--of" "INC-2" "--reason" "同じ"))))
-    (is (not (zero? (:exit (run v "2026-11-28T10:08:00Z" "duplicate" "INC-2" "--of" "INC-3" "--reason" "r")))) "循環")
-    (is (not (zero? (:exit (run v "2026-11-28T10:08:00Z" "duplicate" "INC-4" "--of" "INC-3" "--reason" "r")))) "重複先が重複")
-    (is (not (zero? (:exit (run v "2026-11-28T10:08:00Z" "duplicate" "INC-2" "--of" "INC-4" "--reason" "r")))) "重複先にされている記録")
-    (is (not (zero? (:exit (run v "2026-11-28T10:08:00Z" "correct" "INC-2" "duplicate_of" "INC-3" "--reason" "r")))) "correct でも循環")
-    (is (not (zero? (:exit (run v "2026-11-28T10:08:00Z" "correct" "INC-4" "duplicate_of" "INC-9" "--reason" "r")))) "correct でも先が無い")
+    ;; INC-2, INC-4, INC-6（workspace 側は偶数）
+    (is (zero? (:exit (run v "2026-11-28T10:07:00Z" "duplicate" "INC-4" "--of" "INC-2" "--reason" "同じ"))))
+    (is (not (zero? (:exit (run v "2026-11-28T10:08:00Z" "duplicate" "INC-2" "--of" "INC-4" "--reason" "r")))) "循環")
+    (is (not (zero? (:exit (run v "2026-11-28T10:08:00Z" "duplicate" "INC-6" "--of" "INC-4" "--reason" "r")))) "重複先が重複")
+    (is (not (zero? (:exit (run v "2026-11-28T10:08:00Z" "duplicate" "INC-2" "--of" "INC-6" "--reason" "r")))) "重複先にされている記録")
+    (is (not (zero? (:exit (run v "2026-11-28T10:08:00Z" "correct" "INC-2" "duplicate_of" "INC-4" "--reason" "r")))) "correct でも循環")
+    (is (not (zero? (:exit (run v "2026-11-28T10:08:00Z" "correct" "INC-6" "duplicate_of" "INC-9" "--reason" "r")))) "correct でも先が無い")
     (is (str/blank? ((fm v "INC-2") "duplicate_of")))
-    (is (str/blank? ((fm v "INC-4") "duplicate_of")))
+    (is (str/blank? ((fm v "INC-6") "duplicate_of")))
     (testing "重複を外す訂正（空）はできる"
-      (is (zero? (:exit (run v "2026-11-28T10:09:00Z" "correct" "INC-3" "duplicate_of" "" "--reason" "別の障害"))))
-      (is (zero? (:exit (run v "2026-11-28T10:10:00Z" "correct" "INC-4" "duplicate_of" "INC-2" "--reason" "同じ")))))))
+      (is (zero? (:exit (run v "2026-11-28T10:09:00Z" "correct" "INC-4" "duplicate_of" "" "--reason" "別の障害"))))
+      (is (zero? (:exit (run v "2026-11-28T10:10:00Z" "correct" "INC-6" "duplicate_of" "INC-2" "--reason" "同じ")))))))
 
 (deftest undoing-duplicate-restores-status-and-card
   ;; 仕様 3 章「重複と status・カードは常に揃える」の例から
   (let [v (vault)]
     (run v "2026-11-28T10:05:00Z" "open" "--service" "svc-a" "--title" "t" "--evidence" "alert")
     (run v "2026-11-28T10:06:00Z" "open" "--service" "svc-a" "--title" "t2" "--evidence" "alert" "--force")
-    (run v "2026-11-28T10:07:00Z" "duplicate" "INC-3" "--of" "INC-2" "--reason" "同じ通知")
-    (is (= "Resolved" (lane-of v "INC-3")))
+    (run v "2026-11-28T10:07:00Z" "duplicate" "INC-4" "--of" "INC-2" "--reason" "同じ通知")
+    (is (= "Resolved" (lane-of v "INC-4")))
     (testing "確認も復旧操作も無い記録の解除 → reported・Reported"
-      (let [r (run v "2026-11-28T10:08:00Z" "correct" "INC-3" "duplicate_of" "" "--reason" "別の障害")]
+      (let [r (run v "2026-11-28T10:08:00Z" "correct" "INC-4" "duplicate_of" "" "--reason" "別の障害")]
         (is (zero? (:exit r)) (:err r)))
-      (let [f (fm v "INC-3")] (is (str/blank? (f "duplicate_of"))) (is (= "reported" (f "status"))))
-      (is (= "Reported" (lane-of v "INC-3")))
-      (is (str/includes? (body v "INC-3") "重複を解除")))
+      (let [f (fm v "INC-4")] (is (str/blank? (f "duplicate_of"))) (is (= "reported" (f "status"))))
+      (is (= "Reported" (lane-of v "INC-4")))
+      (is (str/includes? (body v "INC-4") "重複を解除")))
     (testing "correct で重複にする（空→値）→ resolved・Resolved"
-      (is (zero? (:exit (run v "2026-11-28T10:09:00Z" "correct" "INC-3" "duplicate_of" "INC-2" "--reason" "やはり同じ"))))
-      (is (= "resolved" ((fm v "INC-3") "status")))
-      (is (= "Resolved" (lane-of v "INC-3"))))
+      (is (zero? (:exit (run v "2026-11-28T10:09:00Z" "correct" "INC-4" "duplicate_of" "INC-2" "--reason" "やはり同じ"))))
+      (is (= "resolved" ((fm v "INC-4") "status")))
+      (is (= "Resolved" (lane-of v "INC-4"))))
     (testing "復旧操作だけある記録の解除 → mitigating"
       ;; 重複中の recover は拒否される（仕様 3 章）ので、外してから復旧操作を書き、もう一度重複にする
-      (run v "2026-11-28T10:09:30Z" "correct" "INC-3" "duplicate_of" "" "--reason" "別")
-      (run v "2026-11-28T10:10:00Z" "recover" "INC-3" "--action" "restart" "--evidence" "再起動")
-      (run v "2026-11-28T10:11:00Z" "correct" "INC-3" "duplicate_of" "INC-2" "--reason" "同じ")
-      (run v "2026-11-28T10:12:00Z" "correct" "INC-3" "duplicate_of" "" "--reason" "別")
-      (is (= "mitigating" ((fm v "INC-3") "status")))
-      (is (= "Mitigating" (lane-of v "INC-3"))))
+      (run v "2026-11-28T10:09:30Z" "correct" "INC-4" "duplicate_of" "" "--reason" "別")
+      (run v "2026-11-28T10:10:00Z" "recover" "INC-4" "--action" "restart" "--evidence" "再起動")
+      (run v "2026-11-28T10:11:00Z" "correct" "INC-4" "duplicate_of" "INC-2" "--reason" "同じ")
+      (run v "2026-11-28T10:12:00Z" "correct" "INC-4" "duplicate_of" "" "--reason" "別")
+      (is (= "mitigating" ((fm v "INC-4") "status")))
+      (is (= "Mitigating" (lane-of v "INC-4"))))
     (testing "confirm 済みの記録の解除 → monitoring"
-      (run v "2026-11-28T10:13:00Z" "confirm" "INC-3" "--evidence" "外形監視 200")
-      (run v "2026-11-28T10:14:00Z" "duplicate" "INC-3" "--of" "INC-2" "--reason" "同じ")
-      (run v "2026-11-28T10:15:00Z" "correct" "INC-3" "duplicate_of" "" "--reason" "別")
-      (is (= "monitoring" ((fm v "INC-3") "status")))
-      (is (= "Monitoring" (lane-of v "INC-3"))))
+      (run v "2026-11-28T10:13:00Z" "confirm" "INC-4" "--evidence" "外形監視 200")
+      (run v "2026-11-28T10:14:00Z" "duplicate" "INC-4" "--of" "INC-2" "--reason" "同じ")
+      (run v "2026-11-28T10:15:00Z" "correct" "INC-4" "duplicate_of" "" "--reason" "別")
+      (is (= "monitoring" ((fm v "INC-4") "status")))
+      (is (= "Monitoring" (lane-of v "INC-4"))))
     (testing "空の duplicate_of を空に直しても status は変えない"
       (run v "2026-11-28T10:16:00Z" "recover" "INC-2" "--action" "restart" "--evidence" "再起動")
       (run v "2026-11-28T10:17:00Z" "correct" "INC-2" "duplicate_of" "" "--reason" "念のため")
@@ -248,20 +248,20 @@
   (let [v (vault)]
     (run v "2026-11-28T10:05:00Z" "open" "--service" "svc-a" "--title" "t" "--evidence" "alert")
     (run v "2026-11-28T10:06:00Z" "open" "--service" "svc-a" "--title" "t2" "--evidence" "alert" "--force")
-    (run v "2026-11-28T10:07:00Z" "duplicate" "INC-3" "--of" "INC-2" "--reason" "同じ通知")
-    (let [before (body v "INC-3")]
-      (doseq [args [["recover" "INC-3" "--action" "restart" "--evidence" "再起動"]
-                    ["confirm" "INC-3" "--evidence" "外形監視 200"]]]
+    (run v "2026-11-28T10:07:00Z" "duplicate" "INC-4" "--of" "INC-2" "--reason" "同じ通知")
+    (let [before (body v "INC-4")]
+      (doseq [args [["recover" "INC-4" "--action" "restart" "--evidence" "再起動"]
+                    ["confirm" "INC-4" "--evidence" "外形監視 200"]]]
         (let [r (apply run v "2026-11-28T10:08:00Z" args)]
           (is (not (zero? (:exit r))) (str (first args) " は拒否"))
           (is (str/includes? (:err r) "duplicate_of"))))
-      (is (= before (body v "INC-3")) "記録は書き換えない"))
-    (is (= "resolved" ((fm v "INC-3") "status")))
-    (is (= "Resolved" (lane-of v "INC-3")))
+      (is (= before (body v "INC-4")) "記録は書き換えない"))
+    (is (= "resolved" ((fm v "INC-4") "status")))
+    (is (= "Resolved" (lane-of v "INC-4")))
     (testing "外してからなら書ける"
-      (run v "2026-11-28T10:09:00Z" "correct" "INC-3" "duplicate_of" "" "--reason" "別")
-      (is (zero? (:exit (run v "2026-11-28T10:10:00Z" "recover" "INC-3" "--action" "restart" "--evidence" "再起動"))))
-      (is (= "Mitigating" (lane-of v "INC-3"))))))
+      (run v "2026-11-28T10:09:00Z" "correct" "INC-4" "duplicate_of" "" "--reason" "別")
+      (is (zero? (:exit (run v "2026-11-28T10:10:00Z" "recover" "INC-4" "--action" "restart" "--evidence" "再起動"))))
+      (is (= "Mitigating" (lane-of v "INC-4"))))))
 
 (defn hand-edit! [v id field value]
   (let [f (str (fs/path v "Incidents/Tickets" (str id ".md")))]
@@ -278,7 +278,7 @@
       (is (str/includes? (:err r) "INC-2")))
     (testing "重複から外したとき monitoring にしない"
       (run v "2026-11-28T10:07:00Z" "open" "--service" "svc-a" "--title" "t3" "--evidence" "alert" "--force")
-      (run v "2026-11-28T10:08:00Z" "duplicate" "INC-2" "--of" "INC-3" "--reason" "同じ")
+      (run v "2026-11-28T10:08:00Z" "duplicate" "INC-2" "--of" "INC-4" "--reason" "同じ")
       (hand-edit! v "INC-2" "impact_resolved" "明日")
       (run v "2026-11-28T10:09:00Z" "correct" "INC-2" "duplicate_of" "" "--reason" "別")
       (is (= "reported" ((fm v "INC-2") "status"))))))
