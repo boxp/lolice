@@ -27,12 +27,15 @@ class BootstrapTest(unittest.TestCase):
         for name in ('task_board_webhook_route.json', 'kohako_home_reminder_route.json', 'alertmanager_webhook_route.json'):
             (self.root / 'bootstrap' / name).write_text(self.data[name])
 
-    def run_block(self, marker, prefix):
+    def run_block(self, marker, prefix, env=None):
         start = self.script.index(prefix) + len(prefix)
         end = self.script.index('\n' + marker + '\n', start)
         code = self.script[start:end].replace('/opt/data/', str(self.root / 'data') + '/').replace('/bootstrap/', str(self.root / 'bootstrap') + '/')
+        code = code.replace('/bootstrap-plugins/', str(self.root / 'bootstrap-plugins') + '/')
         code = code.replace('os.chown(tmp, 1000, 10000)', 'os.chown(tmp, os.getuid(), os.getgid())')
-        return subprocess.run(['python3', '-c', code], text=True, capture_output=True, check=True).stdout
+        run_env = {k: v for k, v in os.environ.items() if k != 'KOHAKO_HIKAE_ENABLED'}
+        run_env.update(env or {})
+        return subprocess.run(['python3', '-c', code], text=True, capture_output=True, check=True, env=run_env).stdout
 
     def test_channel_route_only(self):
         """BOXP-556: task-board-channel is the only Task Board route; the former Telegram route is removed."""
@@ -223,6 +226,137 @@ class BootstrapTest(unittest.TestCase):
         self.assertIn('[bootstrap] default model gpt-6.2-sol -> gpt-6.1-sol', out)
         self.assertEqual(path.read_text(), text.replace('gpt-6.2-sol', 'gpt-6.1-sol'))
         self.assertEqual(marker.read_text().strip(), 'BOXP-706-u1-rollback')
+
+
+    # --- BOXP-786: kohako-hikae switch. Expected values come from the spec examples
+    # (vault Projects/kohako-hikae/spec.md, "本番への導入", rules D1-D6), not from the script.
+    HIKAE_FILES = ('plugin.yaml', '__init__.py', 'core.py')
+
+    def hikae_boot(self, value):
+        """One Pod start: the switch block, then the shared enable block, as the init container runs them."""
+        env = {} if value is None else {'KOHAKO_HIKAE_ENABLED': value}
+        out = self.run_block('PYHIKAE', "python3 - <<'PYHIKAE'\n", env)
+        return out + self.run_block('PYCONFIG', "python3 - <<'PYCONFIG'\n", env)
+
+    def hikae_setup(self, enabled_block):
+        src = self.root / 'bootstrap-plugins/kohako-hikae'
+        src.mkdir(parents=True)
+        for name in self.HIKAE_FILES:
+            (src / name).write_bytes((ROOT / 'argoproj/hermes-agent/plugins/kohako-hikae' / name).read_bytes())
+        (self.root / 'data/plugins').mkdir()
+        keep = self.root / 'data/plugin-data/kohako-hikae'
+        keep.mkdir(parents=True)
+        (keep / 'hikae.db').write_bytes(b'kept')
+        (keep / 'hikae.db.guard').write_bytes(b'guard')
+        others = ['kohako-g2-context', 'boxp-ai-ops-observer', 'kohako-vault-image', 'kohako-g2-realtime', 'boxp-langfuse-observer', 'boxp-notify']
+        path = self.root / 'data/config.yaml'
+        path.write_text('model:\n  default: x\n# note\nplugins:\n' + enabled_block + 'platform_toolsets:\n  webhook:\n    - terminal\n')
+        path.chmod(0o664)
+        return path, others, keep
+
+    def assert_hikae_kept(self, keep):
+        self.assertEqual((keep / 'hikae.db').read_bytes(), b'kept')
+        self.assertEqual((keep / 'hikae.db.guard').read_bytes(), b'guard')
+
+    def block_of(self, names):
+        return '  enabled:\n' + ''.join(f'    - {n}\n' for n in names)
+
+    def test_hikae_enable(self):
+        """D2, D6 and examples 1-2: only the exact value true installs the three files and adds the name."""
+        path, others, keep = self.hikae_setup('')
+        path.write_text(path.read_text().replace('plugins:\n', 'plugins:\n' + self.block_of(others)))
+        out = self.hikae_boot('true')
+        self.assertIn('[bootstrap] enabled kohako-hikae', out)
+        self.assertEqual(yaml.safe_load(path.read_text())['plugins']['enabled'], ['kohako-hikae'] + others)
+        dest = self.root / 'data/plugins/kohako-hikae'
+        for name in self.HIKAE_FILES:
+            self.assertEqual((dest / name).read_bytes(), (ROOT / 'argoproj/hermes-agent/plugins/kohako-hikae' / name).read_bytes())
+        self.assertEqual(sorted(p.name for p in dest.iterdir()), sorted(self.HIKAE_FILES))
+        self.assert_hikae_kept(keep)
+        # A second start: config unchanged, a locally changed file is overwritten again.
+        before = path.read_text()
+        (dest / 'core.py').write_text('changed')
+        out = self.hikae_boot('true')
+        self.assertIn('[bootstrap] kohako-hikae already enabled', out)
+        self.assertEqual(path.read_text(), before)
+        self.assertEqual((dest / 'core.py').read_bytes(), (ROOT / 'argoproj/hermes-agent/plugins/kohako-hikae/core.py').read_bytes())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o664)
+
+    def test_hikae_disable(self):
+        """D1, D3, D4, D6 and examples 3-5, 7: anything but true removes the directory and only that list line."""
+        for value, line in (('false', '    - kohako-hikae\n'), (None, '    - kohako-hikae  # memo\n'), ('True', '    - kohako-hikae\n'),
+                            ('1', '    - kohako-hikae\n'), ('', '    - kohako-hikae\n')):
+            with self.subTest(value=value):
+                self.tmp.cleanup()
+                self.setUp()
+                path, others, keep = self.hikae_setup('')
+                block = '  enabled:\n    - boxp-notify\n' + line + '    # keep this comment\n    - kohako-g2-context\n' \
+                    + ''.join(f'    - {n}\n' for n in others if n not in ('boxp-notify', 'kohako-g2-context')) \
+                    + '  entries:\n    kohako-hikae:\n      settings:\n        inject_max_bytes: 2048\n'
+                path.write_text(path.read_text().replace('plugins:\n', 'plugins:\n' + block))
+                dest = self.root / 'data/plugins/kohako-hikae'
+                dest.mkdir()
+                (dest / '__init__.py').write_text('old')
+                (dest / '__pycache__').mkdir()
+                text = path.read_text()
+                out = self.hikae_boot(value)
+                self.assertIn('[bootstrap] kohako-hikae disabled', out)
+                self.assertNotIn('enabled kohako-hikae', out)
+                self.assertFalse(dest.exists())
+                self.assertEqual(path.read_text(), text.replace(line, ''))
+                self.assertEqual(path.stat().st_mode & 0o777, 0o664)
+                self.assert_hikae_kept(keep)
+                # A second start changes nothing (D6); example 5: the name is already absent.
+                before = path.read_text()
+                self.hikae_boot(value)
+                self.assertEqual(path.read_text(), before)
+                self.assertFalse(dest.exists())
+                self.assert_hikae_kept(keep)
+
+    def test_hikae_disable_unsupported_shape(self):
+        """D5 and example 6: an unexpected list shape is left alone with a warning; the directory is still removed."""
+        for body in ('  enabled: [kohako-hikae, boxp-notify, kohako-g2-context, boxp-ai-ops-observer, kohako-vault-image, kohako-g2-realtime, boxp-langfuse-observer]\n',
+                     '  enabled:\n    - kohako-hikae\n    - kohako-hikae\n    - boxp-notify\n    - kohako-g2-context\n    - boxp-ai-ops-observer\n    - kohako-vault-image\n    - kohako-g2-realtime\n    - boxp-langfuse-observer\n',
+                     '  enabled:\n      - kohako-hikae\n      - boxp-notify\n      - kohako-g2-context\n      - boxp-ai-ops-observer\n      - kohako-vault-image\n      - kohako-g2-realtime\n      - boxp-langfuse-observer\n'):
+            with self.subTest(body=body[:30]):
+                self.tmp.cleanup()
+                self.setUp()
+                path, others, keep = self.hikae_setup(body)
+                dest = self.root / 'data/plugins/kohako-hikae'
+                dest.mkdir()
+                (dest / 'core.py').write_text('old')
+                text = path.read_text()
+                out = self.hikae_boot('false')
+                self.assertIn('[bootstrap] WARNING', out)
+                self.assertEqual(path.read_text(), text)
+                self.assertFalse(dest.exists())
+                self.assert_hikae_kept(keep)
+
+    def test_hikae_round_trip(self):
+        """D6: enable -> disable -> enable returns the same list, and the kept store is never touched."""
+        path, others, keep = self.hikae_setup('')
+        path.write_text(path.read_text().replace('plugins:\n', 'plugins:\n' + self.block_of(others)))
+        original = path.read_text()
+        self.hikae_boot('true')
+        enabled = path.read_text()
+        self.hikae_boot('false')
+        self.assertEqual(path.read_text(), original)
+        self.hikae_boot('true')
+        self.assertEqual(path.read_text(), enabled)
+        self.assertTrue((self.root / 'data/plugins/kohako-hikae/core.py').exists())
+        self.assert_hikae_kept(keep)
+
+    def test_hikae_manifest_wiring(self):
+        """The switch value, the three mounted files and the generated ConfigMap agree."""
+        deployment = yaml.safe_load((ROOT / 'argoproj/hermes-agent/deployment.yaml').read_text())
+        spec = deployment['spec']['template']['spec']
+        init = spec['initContainers'][0]
+        self.assertEqual([e['value'] for e in init['env'] if e['name'] == 'KOHAKO_HIKAE_ENABLED'], ['true'])
+        self.assertEqual([m['mountPath'] for m in init['volumeMounts'] if m['name'] == 'kohako-hikae-plugin'], ['/bootstrap-plugins/kohako-hikae'])
+        self.assertEqual([v['configMap']['name'] for v in spec['volumes'] if v['name'] == 'kohako-hikae-plugin'], ['hermes-agent-kohako-hikae-plugin'])
+        kustomization = yaml.safe_load((ROOT / 'argoproj/hermes-agent/kustomization.yaml').read_text())
+        generated = [g['files'] for g in kustomization['configMapGenerator'] if g['name'] == 'hermes-agent-kohako-hikae-plugin']
+        self.assertEqual(generated, [[f'plugins/kohako-hikae/{n}' for n in self.HIKAE_FILES]])
 
 
 if __name__ == '__main__':
