@@ -391,7 +391,27 @@
       (watch-once v s (t 3) "unknown" "--free-inode-percent" "unknown")
       (is (= 3 (:consecutive (status s))))
       (is (false? (:measurement_ok (status s))))
-      (is (not (fs/exists? (path-of v "INC-6")))))))
+      (is (not (fs/exists? (path-of v "INC-6"))))))
+  (let [v (vault 5) s (str (fs/create-temp-dir))]
+    (testing "片方しか測れず、測れた方がガード以上 → 止まっていないとは判定しない（仕様 7.4）"
+      (doseq [m (range 3)] (watch-once v s (t m) (* 50 gib) "--free-inode-percent" "2"))
+      (watch-once v s (t 3) (* 50 gib) "--free-inode-percent" "unknown")
+      (is (= 3 (:consecutive (status s))) "0 に戻さない")
+      (is (false? (:measurement_ok (status s))))
+      (watch-once v s (t 4) "unknown" "--free-inode-percent" "50")
+      (is (= 3 (:consecutive (status s))))
+      (is (false? (:measurement_ok (status s))))
+      (is (not (fs/exists? (path-of v "INC-6")))))
+    (testing "片方しか測れず、測れた方がガード未満 → 機能停止として数える"
+      (watch-once v s (t 5) "unknown" "--free-inode-percent" "2")
+      (watch-once v s (t 6) (* 7 gib) "--free-inode-percent" "unknown")
+      (is (= 5 (:consecutive (status s))))
+      (is (true? (:measurement_ok (status s))))
+      (is (fs/exists? (path-of v "INC-6"))))
+    (testing "両方測れてどちらもガード以上 → 0 に戻す"
+      (watch-once v s (t 7) (* 50 gib) "--free-inode-percent" "50")
+      (is (= 0 (:consecutive (status s))))
+      (is (true? (:measurement_ok (status s)))))))
 
 (deftest watch-filing-failure-is-visible-and-retried
   (let [v (vault 5) s (str (fs/create-temp-dir)) tickets (fs/path v "Incidents/Tickets") away (fs/path v "Incidents/Tickets.away")]

@@ -469,7 +469,7 @@ def watch_metrics(now):
                cons if isinstance(cons, int) and not isinstance(cons, bool) and 0 <= cons < 10**9 else None)
         metric("lolice_incident_watch_blocked", "1 while the new-work guard condition has held long enough to file.",
                flag(st_.get("blocked")))
-        metric("lolice_incident_watch_measurement_ok", "1 when the last measurement succeeded.", flag(st_.get("measurement_ok")))
+        metric("lolice_incident_watch_measurement_ok", "1 when the last check could decide blocked or not (both values measured, or one below its guard).", flag(st_.get("measurement_ok")))
         metric("lolice_incident_watch_last_file_ok", "1 when the last automatic filing succeeded, 0 when it failed.",
                flag(st_.get("last_file_ok")))
         metric("lolice_incident_watch_last_file_timestamp_seconds", "Last automatic filing attempt.", ts(st_.get("last_file_at")))
