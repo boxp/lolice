@@ -27,3 +27,8 @@ configMapGenerator:
   - name: codex-workspace-ai-ops-metrics
     files:
       - ai-ops-metrics/server.py
+  # BOXP-785: 障害記録 CLI と runner 側の自動起票サイドカー。正本は scripts/incident/（CI が写しとの一致を確かめる）。
+  - name: codex-workspace-incident
+    files:
+      - incident/incident.bb
+      - incident/incident_watch.bb

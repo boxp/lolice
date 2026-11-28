@@ -12,6 +12,16 @@
 ;;   bb incident.bb confirm ID [--at T] --evidence E
 ;;   bb incident.bb correct ID FIELD VALUE --reason R
 ;;   bb incident.bb duplicate ID --of INC-M --reason R
+;; BOXP-785（仕様 7・8 章）:
+;;   bb incident.bb auto-open --source runner|hermes --detector D --key K --service S --title T --evidence E
+;;                            [--detected-at T] [--writer workspace|hermes] [--synthetic]
+;;       → `created ID` / `merged ID` / `known ID`（同じ key の未解消の記録は 1 件にまとめる）
+;;   bb incident.bb ack ID --owner O --note N
+;;   bb incident.bb postmortem ID --note "[[ノート]]" | --waive --reason R
+;;   bb incident.bb action add ID --text T --owner O --due YYYY-MM-DD [--ticket BOXP-N]
+;;   bb incident.bb action done|verify ID AI-n --evidence E
+;;   bb incident.bb action drop ID AI-n --reason R
+;;   bb incident.bb close ID
 ;; 共通: --vault DIR（既定 $CODEX_TASK_BOARD_VAULT、無ければ ~/Documents/obsidian-headless/BOXP）
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -23,7 +33,7 @@
 (defn parse-args [args]
   (loop [[a & more :as xs] args pos [] opts {}]
     (cond (empty? xs) [pos opts]
-          (#{"--synthetic" "--force"} a) (recur more pos (assoc opts (keyword (subs a 2)) true))
+          (#{"--synthetic" "--force" "--waive"} a) (recur more pos (assoc opts (keyword (subs a 2)) true))
           (str/starts-with? a "--") (if (seq more)
                                       (recur (rest more) pos (assoc opts (keyword (subs a 2)) (first more)))
                                       (die "値がない:" a))
@@ -122,7 +132,7 @@
       (let [after (+ i (count h))
             nxt (or (str/index-of body "\n## " after) (count body))
             section (str/trimr (subs body after nxt))]
-        (str (subs body 0 after) section "\n" line "\n" (subs body nxt)))
+        (str (subs body 0 after) (if (str/blank? section) "\n" section) "\n" line "\n" (subs body nxt)))
       (str (str/trimr body) "\n\n" h "\n\n" line "\n"))))
 
 (defn write-incident! [{:keys [file lines body]} kvs & {:keys [timeline notes]}]
@@ -148,6 +158,19 @@
         (when (and card i)
           (let [at (+ i (count h))]
             (spit b (str (subs text 0 at) "\n" card "\n" (subs text at)))))))))
+
+(defn ensure-card!
+  "Board にカードが無ければ、記録の欄から作って今の status のレーンに置く（別の vault で起票され、Board の同期が遅れた・欠けた場合）。"
+  [vault id]
+  (let [b (str (:board (paths vault)))]
+    (when (and (str/starts-with? id "INC-") (fs/exists? b)
+               (not (str/includes? (slurp b) (str "[[Incidents/Tickets/" id "|"))))
+      (let [{:keys [fm body]} (read-incident vault id)
+            title (or (some->> (re-find (re-pattern (str "(?m)^# " id ": (.*)$")) body) second one-line) id)
+            status (fm "status")]
+        (move-card! vault id status
+                    (str "- [ ] [[Incidents/Tickets/" id "|" id ": " title "]] #incident status::" status " severity::"
+                         (fm "severity") " service::" (fm "service")))))))
 
 ;; ---- argocd ----
 
@@ -187,6 +210,19 @@
     (keep #(some->> (re-matches (re-pattern (str prefix "-(\\d+)\\.md")) (fs/file-name %)) second parse-long) (fs/list-dir dir))
     []))
 
+(def writers #{"workspace" "hermes"})
+
+(defn writer-of [opts]
+  (let [w (or (:writer opts) (System/getenv "INCIDENT_WRITER") "workspace")]
+    (if (writers w) w (die "書く側が違う（workspace / hermes）:" w))))
+
+(defn next-id
+  "次の番号（仕様 7.2）: 二つの vault が同じ番号を作らないよう、workspace は次の偶数、hermes は次の奇数。"
+  [dir prefix writer]
+  (let [n (inc (reduce max 0 (ids-in dir prefix)))
+        want-even? (= writer "workspace")]
+    (if (= want-even? (even? n)) n (inc n))))
+
 (defn open! [vault opts]
   (let [service (need opts :service "service") title (one-line (need opts :title "題"))
         evidence (need opts :evidence "検知の根拠") key (or (:key opts) service)
@@ -206,14 +242,19 @@
                          (not (resolved? m)))]
         (die "同じ dedupe_key の未解消の記録がある:" (str/replace (fs/file-name f) #"\.md$" "")
              "（同じ障害ならそちらに追記する。別の障害なら --force）")))
-    (let [n (inc (reduce max 0 (ids-in dir prefix))) id (str prefix "-" n)
+    (let [n (next-id dir prefix (writer-of opts)) id (str prefix "-" n)
           fields [["id" id] ["type" "incident"] ["schema" "incident/v1"] ["status" "reported"] ["severity" severity]
                   ["service" service] ["dedupe_key" key] ["commander" "boxp"] ["assignee" "boxp"] ["reporter" "boxp"]
                   ["started" (or started "")] ["detected" detected] ["detected_evidence" (q evidence)]
                   ["cause" "unknown"] ["cause_app" ""] ["cause_revision" ""] ["cause_deployed_at" ""] ["cause_evidence" ""]
                   ["recovery" ""] ["recovery_at" ""] ["recovery_evidence" ""]
                   ["impact_resolved" ""] ["impact_resolved_evidence" ""] ["duplicate_of" ""]
-                  ["synthetic" (if syn? "true" "false")] ["resolved" ""] ["repo" "boxp/lolice"]]
+                  ["synthetic" (if syn? "true" "false")] ["resolved" ""] ["repo" "boxp/lolice"]
+                  ;; BOXP-785: 検知元と起票後の流れ（仕様 7・8 章）
+                  ["detected_by" (or (:source opts) "")] ["auto" (if (:auto opts) "true" "false")]
+                  ["detector" (or (some-> (:detector opts) one-line) "")]
+                  ["acknowledged" ""] ["postmortem" ""] ["postmortem_at" ""]
+                  ["actions_open" "0"] ["actions_unverified" "0"] ["actions_next_due" ""] ["closed" ""]]
           body (str "\n# " id ": " title "\n\n## Summary\n\n" title "\n\n## Impact\n\n- Affected service: " service
                     "\n- User-visible symptom:\n\n## Timeline\n\n- " detected ": 検知（" (one-line evidence) "）\n"
                     (when started (str "- " started ": 影響開始\n"))
@@ -221,13 +262,16 @@
                     "\n## Root Cause\n\nTBD\n\n## Follow-up Tasks\n\n## Links\n\n- Board: [[Incidents/Incident Board]]\n"
                     "- Runbook: [[Incidents/Runbooks/incident-response-dora]]\n\n## Notes\n\n")]
       (fs/create-dirs dir)
+      ;; 無いときだけ作る（既にある番号には上書きしない。仕様 9 章の排他の二重の守り）
+      (when (fs/exists? (fs/path dir (str id ".md"))) (die "同じ番号の記録が既にある（上書きしない）:" id))
       (spit (str (fs/path dir (str id ".md")))
             (str "---\n" (str/join "\n" (for [[k v] fields] (str k ": " v))) "\ntags:\n  - incident\n---\n" body))
       (when-not syn?
         (move-card! vault id "reported"
                     (str "- [ ] [[Incidents/Tickets/" id "|" id ": " title "]] #incident status::reported severity::"
                          severity " service::" service)))
-      (println id))))
+      (when-not (:quiet opts) (println id))
+      id)))
 
 (defn cause! [vault id opts]
   (let [inc (read-incident vault id) kind (need opts :kind "原因の種類")
@@ -339,15 +383,261 @@
       (set-status inc id vault "resolved" [["duplicate_of" of]]
                   :timeline (str (now-str) ": " of " の重複として閉じる（" (one-line reason) "）")))))
 
+;; ---- BOXP-785: 自動起票（仕様 7.2） ----
+
+(def sources #{"runner" "hermes"})
+
+(defn open-records
+  "母集団（本番／合成事例）の中で、同じ dedupe_key の未解消の v1 記録（重複として閉じたものは除く）。"
+  [vault syn? key]
+  (let [{:keys [tickets synthetic]} (paths vault)
+        dir (if syn? synthetic tickets) prefix (if syn? "SYN" "INC")]
+    (when (and (fs/exists? dir) (not (fs/directory? dir))) (die "記録の置き場がディレクトリではない:" (str dir)))
+    (->> (if (fs/exists? dir) (fs/list-dir dir) [])
+         (keep (fn [f]
+                 (when-let [[_ n] (re-matches (re-pattern (str prefix "-(\\d+)\\.md")) (fs/file-name f))]
+                   (let [m (fm-of-file f)]
+                     (when (and m (= "incident/v1" (m "schema")) (= key (m "dedupe_key"))
+                                (str/blank? (m "duplicate_of")) (not (resolved? m)))
+                       {:id (str prefix "-" n) :n (parse-long n) :fm m})))))
+         (sort-by (juxt #(or (some-> (parse-time ((:fm %) "detected")) .getEpochSecond) Long/MAX_VALUE) :n))
+         vec)))
+
+(defn by-set [s] (into (sorted-set) (remove str/blank? (map str/trim (str/split (str s) #",")))))
+
+(defn pointers-to
+  "同じ母集団の incident/v1 の記録のうち、duplicate_of で指している先 → 指している記録の ID（番号順）。
+  付け替えの対象（仕様 7.2）。legacy・母集団違いが指しているものはもともと不正な重複なので含めない。"
+  [vault syn?]
+  (let [{:keys [tickets synthetic]} (paths vault)
+        dir (if syn? synthetic tickets) prefix (if syn? "SYN" "INC")]
+    (reduce (fn [acc [of id]] (update acc of (fnil conj []) id))
+            {}
+            (sort-by (fn [[_ id]] (parse-long (subs id 4)))
+                     (for [f (if (fs/directory? dir) (fs/list-dir dir) [])
+                           :let [[_ n] (re-matches (re-pattern (str prefix "-(\\d+)\\.md")) (fs/file-name f))
+                                 m (when n (fm-of-file f))
+                                 of (some-> m (get "duplicate_of") str str/trim)]
+                           :when (and n (= "incident/v1" (m "schema")) (not (str/blank? of)))]
+                       [of (str prefix "-" n)])))))
+
+(def action-line-rx #"- \[([ x])\] (AI-\d+) (.*) owner::(\S+) due::(\d{4}-\d{2}-\d{2}) state::(open|done|verified|dropped)(.*)")
+
+(defn carry-over
+  "まとめるときの引き継ぎ（仕様 7.2）: 閉じる記録の担当・初動、復旧操作、原因、再発防止策を、残す記録へ写す内容を決める。
+  今の時刻は使わない。返すのは {:body :kvs :status}（status は変えるときだけ）。"
+  [canon-inc dups]
+  (let [cm (:fm canon-inc)
+        has (fn [k] (fn [d] (not (str/blank? ((:fm d) k)))))
+        earliest (fn [k] (first (sort-by #(str ((:fm %) k)) (filter (has k) dups))))
+        ack (when (str/blank? (cm "acknowledged")) (earliest "acknowledged"))
+        rec (when (str/blank? (cm "recovery_at")) (earliest "recovery_at"))
+        cause (when (#{"" "unknown"} (str (cm "cause")))
+                (first (remove #(#{"" "unknown"} (str ((:fm %) "cause"))) dups)))
+        add-line (fn [body line] (if (str/includes? body line) body (append-under body "Timeline" line)))
+        body (cond-> (:body canon-inc)
+               ack (add-line (str "- " ((:fm ack) "acknowledged") ": " (:id ack) " から担当・初動を引き継いだ（担当 " ((:fm ack) "assignee") "）"))
+               cause (add-line (str "- " ((:fm cause) "detected") ": " (:id cause) " から原因を引き継いだ（" ((:fm cause) "cause") "）"))
+               rec (add-line (str "- " ((:fm rec) "recovery_at") ": " (:id rec) " から復旧操作を引き継いだ（" ((:fm rec) "recovery") "）。利用者影響の解消は未確認")))
+        body (reduce
+              (fn [body d]
+                (let [mine (keep #(re-matches action-line-rx %) (str/split-lines (:body d)))
+                      fresh (remove (fn [[_ _ aid]]
+                                      (let [mark (str " from::" (:id d) "/" aid)]
+                                        (some #(str/ends-with? % mark) (str/split-lines body))))
+                                    mine)]
+                  (if (empty? fresh)
+                    body
+                    (let [base (reduce max 0 (keep #(some-> (re-matches action-line-rx %) (nth 2) (subs 3) parse-long)
+                                                   (str/split-lines body)))
+                          body (reduce (fn [body [i [_ box aid text owner due state more]]]
+                                         (append-under body "Follow-up Tasks"
+                                                       (str "- [" box "] AI-" (+ base i 1) " " text " owner::" owner " due::" due
+                                                            " state::" state (str/trimr more) " from::" (:id d) "/" aid)))
+                                       body (map-indexed vector fresh))]
+                      (add-line body (str "- " ((:fm d) "detected") ": " (:id d) " から再発防止策 " (count fresh) " 件を引き継いだ"))))))
+              body dups)
+        copy (fn [d ks] (for [k ks :let [v (str ((:fm d) k))]] [k (if (str/ends-with? k "_evidence") (if (str/blank? v) "" (q v)) v)]))]
+    {:body body
+     :kvs (concat (when ack (copy ack ["acknowledged" "assignee"]))
+                  (when rec (copy rec ["recovery" "recovery_at" "recovery_evidence"]))
+                  (when cause (copy cause ["cause" "cause_app" "cause_revision" "cause_deployed_at" "cause_evidence"])))
+     :status (cond rec "mitigating"
+                   (and ack (= "reported" (cm "status"))) "triage")}))
+
+(declare action-summary)
+
+(defn reconcile!
+  "同期前に二つの vault が別々に起票した記録を 1 件にまとめる。detected が最も早い記録（同じなら番号が小さい方）を残す。
+  閉じる記録に書かれた対応は残す記録へ引き継ぐ。書く内容は記録の中の値だけから決め、今の時刻を使わない（両方の vault が同じ内容を書く）。
+  閉じる記録を重複先にしている記録は、残す記録へ付け替えてから閉じる（指されているからといって残すと未解消が 2 件残り続ける）。
+  書く順は 残す記録 → 付け替え → 閉じる記録（途中で止まっても、引き継ぎ前に閉じた記録や連鎖を作らない。やり直しても二重に写さない）。"
+  [vault syn? key]
+  (let [[canon & others] (open-records vault syn? key)]
+    (when (seq others)
+      (let [pointers (pointers-to vault syn?)
+            dups (vec (for [d others] (merge d (read-incident vault (:id d)))))
+            cid (:id canon)]
+        (when (seq dups)
+          (let [inc (read-incident vault cid)
+                union (str/join "," (reduce into (by-set ((:fm canon) "detected_by")) (map #(by-set ((:fm %) "detected_by")) dups)))
+                body (reduce (fn [body d]
+                               (let [line (str "- " ((:fm d) "detected") ": " (:id d) "（" (str/join "," (by-set ((:fm d) "detected_by"))) "）の検知を合流")]
+                                 (if (str/includes? body line) body (append-under body "Timeline" line))))
+                             (:body inc) dups)
+                {:keys [body kvs status]} (carry-over (assoc inc :body body) dups)]
+            (write-incident! (assoc inc :body body)
+                             (concat [["detected_by" union]] kvs (action-summary body) (when status [["status" status]])))
+            (when status (ensure-card! vault cid) (move-card! vault cid status nil))))
+        (doseq [d dups, pid (pointers (:id d)) :when (not= pid cid)]
+          (let [p (read-incident vault pid)
+                line (str "- " ((:fm d) "detected") ": 重複先を " (:id d) " から " cid " に付け替えた（" (:id d) " を " cid " にまとめたため）")]
+            (write-incident! (assoc p :body (append-under (:body p) "Timeline" line)) [["duplicate_of" cid]])))
+        (doseq [d dups]
+          (let [line (str "- " ((:fm d) "detected") ": " cid " と同じ障害としてまとめた（同じ dedupe_key の起票が同期前に重なった）")]
+            (write-incident! (assoc d :body (append-under (:body d) "Timeline" line))
+                             [["duplicate_of" cid] ["status" "resolved"]])
+            (move-card! vault (:id d) "resolved" nil)))))))
+
+(defn auto-open! [vault opts]
+  (let [source (need opts :source "入口") detector (need opts :detector "検知器") key (need opts :key "dedupe_key")
+        evidence (need opts :evidence "検知の根拠") syn? (boolean (:synthetic opts))]
+    (need opts :service "service") (need opts :title "題") (writer-of opts)
+    (when-not (sources source) (die "入口が違う（runner / hermes）:" source))
+    (reconcile! vault syn? key)
+    (if-let [c (first (open-records vault syn? key))]
+      (let [have (by-set ((:fm c) "detected_by"))]
+        (ensure-card! vault (:id c))
+        (if (have source)
+          (println "known" (:id c))
+          (do (write-incident! (read-incident vault (:id c)) [["detected_by" (str/join "," (conj have source))]]
+                               :timeline (str (now-str) ": " source " も検知（" (one-line detector) ": " (one-line evidence) "）"))
+              (println "merged" (:id c)))))
+      (println "created" (open! vault (assoc opts :force true :quiet true :auto true
+                                            :evidence (str (one-line detector) ": " evidence)))))))
+
+;; ---- BOXP-785: 起票後の流れ（仕様 8 章） ----
+
+(defn ack! [vault id opts]
+  (let [inc (read-incident vault id) owner (one-line (need opts :owner "担当")) note (need opts :note "初動の方針")
+        at (now-str) status ((:fm inc) "status")
+        kvs [["acknowledged" at] ["assignee" owner]]
+        timeline (str at ": 初動 担当 " owner "（" (one-line note) "）")]
+    (if (= status "reported")
+      (set-status inc id vault "triage" kvs :timeline timeline)
+      (write-incident! inc kvs :timeline timeline))))
+
+(defn postmortem! [vault id opts]
+  (let [inc (doto (read-incident vault id) (refuse-if-duplicate! id)) at (now-str)]
+    (when-not (resolved? (:fm inc)) (die "利用者影響の解消の確認（confirm）が先:" id))
+    (if (:waive opts)
+      (let [reason (need opts :reason "見送りの理由")]
+        (set-status inc id vault "follow-up" [["postmortem" "waived"] ["postmortem_at" at]]
+                    :timeline (str at ": ポストモーテムは見送り（" (one-line reason) "）")))
+      (let [note (one-line (need opts :note "ポストモーテムのノート"))]
+        (set-status inc id vault "follow-up" [["postmortem" (q note)] ["postmortem_at" at]]
+                    :timeline (str at ": ポストモーテム " note))))))
+
+(def action-line #"- \[([ x])\] (AI-\d+) (.*) owner::(\S+) due::(\d{4}-\d{2}-\d{2}) state::(open|done|verified|dropped)(.*)")
+
+(defn actions [body]
+  (keep (fn [l] (when-let [[_ _ aid text owner due state] (re-matches action-line l)]
+                  {:id aid :text text :owner owner :due due :state state}))
+        (str/split-lines body)))
+
+(defn action-summary [body]
+  (let [as (actions body) pending (filter #(#{"open" "done"} (:state %)) as)]
+    [["actions_open" (str (count (filter #(= "open" (:state %)) as)))]
+     ["actions_unverified" (str (count (filter #(= "done" (:state %)) as)))]
+     ["actions_next_due" (or (first (sort (map :due pending))) "")]]))
+
+(defn write-actions! [inc body timeline]
+  (write-incident! (assoc inc :body body) (action-summary body) :timeline timeline))
+
+(defn action! [vault [sub id aid] opts]
+  (let [inc (doto (read-incident vault (or id (die "ID が要る"))) (refuse-if-duplicate! id)) body (:body inc) at (now-str)]
+    (case sub
+      "add" (let [text (str/replace (one-line (need opts :text "再発防止策の内容")) "::" ":")
+                  owner (need opts :owner "担当") due (need opts :due "期限")
+                  n (+ 1 (reduce max 0 (map #(parse-long (subs (:id %) 3)) (actions body)))) new-id (str "AI-" n)]
+              (when-not (re-matches #"\S+" owner) (die "担当に空白は使えない:" owner))
+              (when-not (and (re-matches #"\d{4}-\d{2}-\d{2}" due) (try (java.time.LocalDate/parse due) (catch Exception _ nil)))
+                (die "期限は YYYY-MM-DD:" due))
+              (when-let [t (:ticket opts)] (when-not (re-matches #"[A-Z]+-\d+" t) (die "票の形が違う:" t)))
+              (let [body (append-under body "Follow-up Tasks"
+                                       (str "- [ ] " new-id " " text " owner::" owner " due::" due " state::open"
+                                            (when-let [t (:ticket opts)] (str " ticket::[[Tickets/" t "|" t "]]"))))
+                    timeline (str at ": 再発防止策 " new-id " を追加（担当 " owner "、期限 " due "）")]
+                (if (str/blank? ((:fm inc) "closed"))
+                  (write-actions! inc body timeline)
+                  ;; 完了した記録に足したら開き直す（仕様 8.1）: closed のままだと未実施の策が催促されない
+                  (set-status (assoc inc :body body) id vault "follow-up"
+                              (into [["closed" ""] ["resolved" ""]] (action-summary body))
+                              :timeline (str timeline "。対応完了を取り消した（完了後に再発防止策が足されたため Follow-up に戻す）"))))
+              (println new-id))
+      ("done" "verify" "drop")
+      (let [a (or (first (filter #(= aid (:id %)) (actions body))) (die "再発防止策が無い:" aid))
+            [from to why word] (case sub
+                                 "done" [#{"open"} "done" (need opts :evidence "実施の根拠") "実施"]
+                                 "verify" [#{"done"} "verified" (need opts :evidence "実施検証の根拠") "実施検証"]
+                                 "drop" [#{"open" "done"} "dropped" (need opts :reason "やめる理由") "取りやめ"])]
+        (when-not (from (:state a))
+          (die aid "は" (:state a) "なので" sub "できない" (when (= sub "verify") "（先に action done）")))
+        (let [lines (map (fn [l] (if-let [[_ _ lid] (re-matches action-line l)]
+                                   (if (= lid aid)
+                                     (-> l (str/replace-first #"state::\w+" (str "state::" to))
+                                         (str/replace-first #"^- \[[ x]\]" (if (#{"verified" "dropped"} to) "- [x]" "- [ ]")))
+                                     l)
+                                   l))
+                         (str/split body #"\n" -1))]
+          (write-actions! inc (str/join "\n" lines) (str at ": 再発防止策 " aid " " word "（" (one-line why) "）"))))
+      (die "使い方: action (add|done|verify|drop) ID ..."))))
+
+(defn close! [vault id _opts]
+  (let [inc (doto (read-incident vault id) (refuse-if-duplicate! id)) m (:fm inc) at (now-str)
+        pending (filter #(#{"open" "done"} (:state %)) (actions (:body inc)))
+        missing (remove nil? [(when-not (resolved? m) "利用者影響の解消の確認（confirm）")
+                              (when (str/blank? (m "postmortem")) "ポストモーテム（postmortem、見送りは --waive --reason）")
+                              (when (seq pending)
+                                (str "再発防止策の実施検証（" (str/join "," (map #(str (:id %) "=" (:state %)) pending)) "）"))])]
+    (when (seq missing) (die id "はまだ閉じられない。足りないもの:" (str/join " / " missing)))
+    (set-status inc id vault "resolved" [["closed" at] ["resolved" at]]
+                :timeline (str at ": 対応完了（解消確認・ポストモーテム・再発防止策の実施検証が済んだ）"))))
+
+(defn lock-vault!
+  "同じ vault の中の排他（仕様 9 章）: Incidents/.incident.lock の OS ファイルロックを取る。プロセスが終われば外れる。
+  待っても取れなければ何も書かずに失敗する。"
+  [vault]
+  (let [dir (fs/path vault "Incidents")
+        limit (or (some-> (System/getenv "INCIDENT_LOCK_TIMEOUT_SECONDS") parse-long) 30)
+        ch (try (fs/create-dirs dir)
+                (java.nio.channels.FileChannel/open
+                 (fs/path dir ".incident.lock")
+                 (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))
+                (catch Exception e (die "ロックのファイルを開けない:" (str dir) (str e))))
+        deadline (+ (System/currentTimeMillis) (* 1000 limit))]
+    (loop []
+      (or (.tryLock ch)
+          (if (< (System/currentTimeMillis) deadline)
+            (do (Thread/sleep 50) (recur))
+            (die "vault のロックを" limit "秒待っても取れなかった（何も書いていない）:" (str dir)))))))
+
 (let [[cmd & args] *command-line-args*
       [pos opts] (parse-args args)
       vault (or (:vault opts) (System/getenv "CODEX_TASK_BOARD_VAULT")
                 (str (fs/path (System/getProperty "user.home") "Documents/obsidian-headless/BOXP")))]
+  (when (#{"open" "auto-open" "ack" "postmortem" "action" "close" "cause" "recover" "confirm" "correct" "duplicate"} cmd)
+    (lock-vault! vault))
   (case cmd
     "open" (open! vault opts)
+    "auto-open" (auto-open! vault opts)
+    "ack" (ack! vault (first pos) opts)
+    "postmortem" (postmortem! vault (first pos) opts)
+    "action" (action! vault pos opts)
+    "close" (close! vault (first pos) opts)
     "cause" (cause! vault (first pos) opts)
     "recover" (recover! vault (first pos) opts)
     "confirm" (confirm! vault (first pos) opts)
     "correct" (correct! vault (first pos) (rest pos) opts)
     "duplicate" (duplicate! vault (first pos) opts)
-    (die "使い方: bb incident.bb (open|cause|recover|confirm|correct|duplicate) ...")))
+    (die "使い方: bb incident.bb (open|auto-open|ack|cause|recover|confirm|postmortem|action|close|correct|duplicate) ...")))

@@ -65,6 +65,10 @@ configMapGenerator:
     files:
       - scripts/kohako-x-daily/kohako_x_daily.py
       - scripts/kohako-x-daily/SKILL.md
+  # BOXP-785: 障害記録 CLI（Alertmanager 受信 script が自動起票に使う）。正本は scripts/incident/incident.bb。
+  - name: hermes-agent-incident
+    files:
+      - scripts/incident/incident.bb
   - name: hermes-agent-ai-ops-metrics
     files:
       - ai-ops-metrics/server.py

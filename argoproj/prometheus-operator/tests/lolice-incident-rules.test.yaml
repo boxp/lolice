@@ -1,0 +1,417 @@
+rule_files:
+  - __RULE_FILE__
+evaluation_interval: 1m
+# BOXP-785: 期待値は vault の仕様 Projects/lolice-incident-recovery/spec.md 7.1・7.3・8.2 の表と例から書いたもの。
+tests:
+  # 7.1: 空き 12GiB（soft 段階）は警告で、機能停止のアラートは出ない。7GiB が 10 分続くと出る。3 分で戻れば出ない。
+  - name: 容量 - 警告では鳴らず、新規着手ガード未満が続くと鳴る
+    interval: 1m
+    input_series:
+      # 0-29 分 12GiB、30-32 分 7GiB、33-59 分 9GiB、60 分以降 7GiB
+      - series: 'kubelet_volume_stats_available_bytes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",node="golyat-1",job="kubelet"}'
+        values: '12884901888x29 7516192768x2 9663676416x26 7516192768x60'
+      - series: 'kubelet_volume_stats_inodes_free{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",node="golyat-1",job="kubelet"}'
+        values: '80x120'
+      - series: 'kubelet_volume_stats_inodes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",node="golyat-1",job="kubelet"}'
+        values: '100x120'
+      # 別の PVC が埋まっても runner の機能停止ではない
+      - series: 'kubelet_volume_stats_available_bytes{namespace="monitoring",persistentvolumeclaim="storage-loki-0",node="golyat-2",job="kubelet"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts: []
+      - eval_time: 71m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              auto_incident: "true"
+              incident_key: codex-task-board-runner/new-work-blocked
+              incident_service: codex-task-board-runner
+              definition_version: incident/v1
+              namespace: codex-workspace
+              persistentvolumeclaim: codex-workspace-home
+            exp_annotations:
+              summary: Task Board runner が新規依頼を開始しない（codex-workspace の空き容量がガード未満）
+              description: "PVC codex-workspace-home の空きが新規着手ガード（8GiB、または空き inode 3%）を 10 分下回っている。\nrunner は通常の新規依頼を開始しない（続行中の票と容量回復の票は動く）。障害記録を自動で起票する。\n空きが戻っても記録は自動では閉じない。利用者影響の解消は人が確かめて confirm する。\n"
+              runbook_next_actions: 許可 = 起票・合流の記録、担当と初動の記録（ack）、空きの内訳の調査と Owner への報告。禁止 = 承認のない削除・PVC 拡張・Pod 再起動、アラートの抑制、確認なしの confirm。
+  - name: 容量 - 空き inode 3% 未満も同じ扱い
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '53687091200x30'
+      - series: 'kubelet_volume_stats_inodes_free{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '2x30'
+      - series: 'kubelet_volume_stats_inodes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '100x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              auto_incident: "true"
+              incident_key: codex-task-board-runner/new-work-blocked
+              incident_service: codex-task-board-runner
+              definition_version: incident/v1
+              namespace: codex-workspace
+              persistentvolumeclaim: codex-workspace-home
+            exp_annotations:
+              summary: Task Board runner が新規依頼を開始しない（codex-workspace の空き容量がガード未満）
+              description: "PVC codex-workspace-home の空きが新規着手ガード（8GiB、または空き inode 3%）を 10 分下回っている。\nrunner は通常の新規依頼を開始しない（続行中の票と容量回復の票は動く）。障害記録を自動で起票する。\n空きが戻っても記録は自動では閉じない。利用者影響の解消は人が確かめて confirm する。\n"
+              runbook_next_actions: 許可 = 起票・合流の記録、担当と初動の記録（ack）、空きの内訳の調査と Owner への報告。禁止 = 承認のない削除・PVC 拡張・Pod 再起動、アラートの抑制、確認なしの confirm。
+  # 7.1: runner 停止。Pod の入れ替え（数分）では鳴らない。Pod が無くなっても（系列が消えても）鳴る。
+  - name: runner 停止 - 入れ替えでは鳴らず、15 分続くと鳴る（Pod が無い場合も）
+    interval: 1m
+    input_series:
+      # 0-9 分 ready、10-14 分 not ready（入れ替え）、15-39 分 ready、40 分以降は系列なし（Pod が無い）
+      - series: 'kube_pod_container_status_ready{namespace="codex-workspace",container="task-board-runner",pod="a",job="kube-state-metrics"}'
+        values: '1x9 0x4 1x24'
+      - series: 'up{job="kube-state-metrics"}'
+        values: '1x120'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: CodexTaskBoardRunnerDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: CodexTaskBoardRunnerDown
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: CodexTaskBoardRunnerDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              auto_incident: "true"
+              incident_key: codex-task-board-runner/down
+              incident_service: codex-task-board-runner
+              definition_version: incident/v1
+            exp_annotations:
+              summary: Task Board runner のコンテナが動いていない
+              description: "codex-workspace の task-board-runner コンテナが 15 分 ready でない（または Pod が無い）。\nTask Board の票は開始も続行もされない。runner 側は記録できないため、Hermes 側だけで障害記録を起票する。\n"
+              runbook_next_actions: 許可 = 起票・合流の記録、担当と初動の記録（ack）、Pod の状態とイベントの調査、Owner への報告。禁止 = 承認のない Pod 再起動・削除・マニフェスト変更、アラートの抑制、確認なしの confirm。
+  - name: runner 停止 - 監視側（kube-state-metrics）が取れないときは停止と見なさない
+    interval: 1m
+    input_series:
+      - series: 'up{job="kube-state-metrics"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: CodexTaskBoardRunnerDown
+        exp_alerts: []
+  # 7.3: 機能停止のアラートが出ているのに記録が無い → 30 分で突合のアラート。記録があれば出ない。
+  - name: 突合 - 記録が無いと鳴り、未解消の記録があれば鳴らない
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '7516192768x200'
+      - series: 'kubelet_volume_stats_inodes_free{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '80x200'
+      - series: 'kubelet_volume_stats_inodes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '100x200'
+      - series: 'lolice_incident_dir_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x200'
+      - series: 'lolice_incident_metrics_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x200'
+      # 60 分から、同じ key の未解消の記録が見える。別の key・合成事例の記録は数えない
+      - series: 'lolice_incident_open_key_info{job="codex-workspace-ai-ops-metrics",key="codex-task-board-runner/new-work-blocked",synthetic="false"}'
+        values: '_x59 1x140'
+      - series: 'lolice_incident_open_key_info{job="codex-workspace-ai-ops-metrics",key="codex-task-board-runner/new-work-blocked",synthetic="true"}'
+        values: '1x200'
+      - series: 'lolice_incident_open_key_info{job="codex-workspace-ai-ops-metrics",key="other/key",synthetic="false"}'
+        values: '1x200'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: LoliceIncidentMissingForOutage
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: LoliceIncidentMissingForOutage
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+              incident_key: codex-task-board-runner/new-work-blocked
+            exp_annotations:
+              summary: 機能停止のアラートが出ているのに障害記録が無い（codex-task-board-runner/new-work-blocked）
+              description: "auto_incident のアラートが 30 分発生中だが、同じ key の未解消の障害記録を確認できない。\n両方の入口の起票が失敗した、Obsidian Sync が止まっている、または記録の収集が止まっている。\nIncident Board を見て、無ければ手で起票する（incident.bb open --key codex-task-board-runner/new-work-blocked）。\n"
+              runbook_next_actions: 許可 = Incident Board の確認、手での起票、同期・収集の状態の調査、Owner への報告。禁止 = 承認のない本番操作、アラートの抑制。
+      - eval_time: 70m
+        alertname: LoliceIncidentMissingForOutage
+        exp_alerts: []
+  - name: 突合 - 収集が止まっていると記録があるとは言えないので鳴る。訓練のアラートは対象外
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '7516192768x200'
+      - series: 'lolice_incident_dir_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x200'
+      # 収集時刻が進まない（古い系列が残っているだけ）
+      - series: 'lolice_incident_metrics_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0x200'
+      - series: 'lolice_incident_open_key_info{job="codex-workspace-ai-ops-metrics",key="codex-task-board-runner/new-work-blocked",synthetic="false"}'
+        values: '1x200'
+      - series: 'lolice_incident_drill_active{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x200'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: LoliceIncidentMissingForOutage
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+              incident_key: codex-task-board-runner/new-work-blocked
+            exp_annotations:
+              summary: 機能停止のアラートが出ているのに障害記録が無い（codex-task-board-runner/new-work-blocked）
+              description: "auto_incident のアラートが 30 分発生中だが、同じ key の未解消の障害記録を確認できない。\n両方の入口の起票が失敗した、Obsidian Sync が止まっている、または記録の収集が止まっている。\nIncident Board を見て、無ければ手で起票する（incident.bb open --key codex-task-board-runner/new-work-blocked）。\n"
+              runbook_next_actions: 許可 = Incident Board の確認、手での起票、同期・収集の状態の調査、Owner への報告。禁止 = 承認のない本番操作、アラートの抑制。
+  # 訓練: 指標が 1 の間だけ、合成事例の label つきで鳴る。容量の系列が無くても本番のアラートは鳴らない。
+  - name: 訓練 - 合成事例の label で鳴り、本番の突合には入らない
+    interval: 1m
+    input_series:
+      - series: 'lolice_incident_drill_active{job="codex-workspace-ai-ops-metrics"}'
+        values: '0x4 1x60 0x60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LoliceIncidentDrill
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoliceIncidentDrill
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              notify_hermes: "true"
+              auto_incident: "true"
+              incident_synthetic: "true"
+              incident_key: codex-task-board-runner/new-work-blocked
+              incident_service: codex-task-board-runner
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 【訓練】障害記録の自動起票の確認（本番の障害ではない）
+              description: "自動起票の訓練。Hermes 側の入口が合成事例（Incidents/Synthetic）に起票・合流できることを確かめる。\n本番の障害ではないので対応は不要。訓練ファイルの期限（最長 2 時間）が過ぎると自動で解除される。\n"
+              runbook_next_actions: 許可 = 合成事例（SYN）の記録の確認。禁止 = 本番への操作、本番の障害記録（INC）への書き込み。
+      - eval_time: 60m
+        alertname: LoliceIncidentMissingForOutage
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: LoliceIncidentDrill
+        exp_alerts: []
+  # 7.3: runner 側の入口の失敗・停止
+  - name: 起票の失敗 - 最後の起票が失敗、状態が古い、状態が無い
+    interval: 1m
+    input_series:
+      # 0-29 分 成功、30 分以降 失敗
+      - series: 'lolice_incident_watch_last_file_ok{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x29 0x90'
+      - series: 'lolice_incident_watch_status_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x120'
+      - series: 'lolice_incident_watch_heartbeat_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x120'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts: []
+      - eval_time: 41m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 障害記録の自動起票（runner 側）が失敗している、または止まっている
+              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error と measurement_ok、サイドカーのログ。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、手での起票（incident.bb open）、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
+  # 7.3: 起票に失敗したまま空きが戻る。成否は消え、戻った時刻から 1 時間だけ出て自分で止まる
+  - name: 起票の失敗 - 失敗のまま機能停止が終わると 1 時間で止まる
+    interval: 1m
+    input_series:
+      # 30 分に失敗、36 分に空きが戻る（last_file_ok は消え、last_unfiled = 2160 秒）
+      - series: 'lolice_incident_watch_last_file_ok{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x29 0x5 _x200'
+      - series: 'lolice_incident_watch_last_unfiled_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '_x35 2160x200'
+      - series: 'lolice_incident_watch_status_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x240'
+      - series: 'lolice_incident_watch_heartbeat_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x240'
+    alert_rule_test:
+      - eval_time: 38m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts: []
+      - eval_time: 41m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 障害記録の自動起票（runner 側）が失敗している、または止まっている
+              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error と measurement_ok、サイドカーのログ。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、手での起票（incident.bb open）、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
+      - eval_time: 95m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 障害記録の自動起票（runner 側）が失敗している、または止まっている
+              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error と measurement_ok、サイドカーのログ。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、手での起票（incident.bb open）、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
+      - eval_time: 97m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts: []
+      - eval_time: 200m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts: []
+  - name: 起票の失敗 - サイドカーが止まって状態が古い
+    interval: 1m
+    input_series:
+      - series: 'lolice_incident_watch_status_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x120'
+      - series: 'lolice_incident_watch_heartbeat_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x10 600x110'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 障害記録の自動起票（runner 側）が失敗している、または止まっている
+              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error と measurement_ok、サイドカーのログ。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、手での起票（incident.bb open）、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
+  # 7.3: サイドカーは動いて時刻を更新しているが、機能停止を判定できない（空きも空き inode も測れない、または片方だけ測れてガード以上）。
+  - name: 起票の失敗 - 空きを測れない状態が続くと鳴り、1 回だけなら鳴らない
+    interval: 1m
+    input_series:
+      - series: 'lolice_incident_watch_status_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x120'
+      - series: 'lolice_incident_watch_heartbeat_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x120'
+      - series: 'lolice_incident_watch_last_file_ok{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x120'
+      # 5 分目に 1 回だけ測れない → 20 分目から測れないまま → 60 分目に戻る
+      - series: 'lolice_incident_watch_measurement_ok{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x4 0 1x13 0x39 1x60'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts: []
+      - eval_time: 28m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts: []
+      - eval_time: 32m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 障害記録の自動起票（runner 側）が失敗している、または止まっている
+              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error と measurement_ok、サイドカーのログ。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、手での起票（incident.bb open）、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
+      - eval_time: 62m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts: []
+  # 8.2: 催促。本番の記録だけ。合成事例（SYN）では鳴らない。
+  - name: 催促 - 初動なし 1 時間、ポストモーテムなし 3 日、再発防止策の期限超過
+    interval: 1m
+    input_series:
+      # INC-6: 検知 t=0、初動なし。INC-8: 90 分で ack 済み（responding）。SYN-2: 合成事例
+      - series: 'lolice_incident_followup_info{job="codex-workspace-ai-ops-metrics",incident="INC-6",stage="needs_ack",synthetic="false"}'
+        values: '1x4500'
+      - series: 'lolice_incident_followup_since_seconds{job="codex-workspace-ai-ops-metrics",incident="INC-6",synthetic="false"}'
+        values: '0x4500'
+      - series: 'lolice_incident_followup_info{job="codex-workspace-ai-ops-metrics",incident="INC-8",stage="responding",synthetic="false"}'
+        values: '1x4500'
+      - series: 'lolice_incident_followup_since_seconds{job="codex-workspace-ai-ops-metrics",incident="INC-8",synthetic="false"}'
+        values: '0x4500'
+      - series: 'lolice_incident_followup_info{job="codex-workspace-ai-ops-metrics",incident="SYN-2",stage="needs_ack",synthetic="true"}'
+        values: '1x4500'
+      - series: 'lolice_incident_followup_since_seconds{job="codex-workspace-ai-ops-metrics",incident="SYN-2",synthetic="true"}'
+        values: '0x4500'
+      # INC-10: 解消確認 t=0、ポストモーテムなし
+      - series: 'lolice_incident_followup_info{job="codex-workspace-ai-ops-metrics",incident="INC-10",stage="needs_postmortem",synthetic="false"}'
+        values: '1x4500'
+      - series: 'lolice_incident_followup_since_seconds{job="codex-workspace-ai-ops-metrics",incident="INC-10",synthetic="false"}'
+        values: '0x4500'
+      # INC-12: 再発防止策の期限は t=1 日
+      - series: 'lolice_incident_action_next_due_timestamp_seconds{job="codex-workspace-ai-ops-metrics",incident="INC-12",synthetic="false"}'
+        values: '86400x4500'
+      - series: 'lolice_incident_action_next_due_timestamp_seconds{job="codex-workspace-ai-ops-metrics",incident="SYN-4",synthetic="true"}'
+        values: '0x4500'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: LoliceIncidentUnacknowledged
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: LoliceIncidentUnacknowledged
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+              incident: INC-6
+            exp_annotations:
+              summary: INC-6 は起票から 1 時間、担当と初動が記録されていない
+              description: "INC-6 は検知から 1h 20m 0s、初動（ack）が無い。\n担当と方針を記録する: incident.bb ack INC-6 --owner <担当> --note <初動の方針>\n同じ障害の重複や誤検知なら duplicate / 確認つきの confirm で整理する。\n"
+              runbook_next_actions: 許可 = ack の記録、状況の調査、Owner への報告。禁止 = 承認のない復旧操作、確認なしの confirm・close。
+      - eval_time: 71h
+        alertname: LoliceIncidentPostmortemMissing
+        exp_alerts: []
+      - eval_time: 73h
+        alertname: LoliceIncidentPostmortemMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+              incident: INC-10
+            exp_annotations:
+              summary: INC-10 は解消の確認から 3 日、ポストモーテムが無い
+              description: "INC-10 は利用者影響の解消を確認してから 3d 1h 0m 0s、ポストモーテムが記録されていない。\n書く: incident.bb postmortem INC-10 --note \"[[ノート]]\"。見送る: --waive --reason <理由>（人の判断として残す）。\n"
+              runbook_next_actions: 許可 = ポストモーテムの下書き、Owner への確認。禁止 = Owner の判断なしの見送り（--waive）。
+      - eval_time: 23h
+        alertname: LoliceIncidentActionOverdue
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: LoliceIncidentActionOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+              incident: INC-12
+            exp_annotations:
+              summary: INC-12 の再発防止策が期限を過ぎている
+              description: "INC-12 の再発防止策に、期限を 1h 0m 0s 過ぎて実施検証まで済んでいないものがある。\n実施: incident.bb action done、効果の確認: action verify、やめる: action drop --reason。期限の見直しは担当と Owner で決める。\n"
+              runbook_next_actions: 許可 = 進み具合の確認と記録、Owner への報告。禁止 = 根拠のない done・verify、Owner の判断なしの drop。

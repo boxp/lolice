@@ -171,6 +171,13 @@ jobs:
           bb tests/lolice-dora/dora-test.bb
           bb tests/lolice-dora/collector-git-test.bb
           bb tests/incident/incident-cli-test.bb
+          # BOXP-785: 自動起票・起票後の流れ・runner 側サイドカー・Hermes 側の受信 script（一時 vault だけを使う）。
+          bb tests/incident/incident-auto-test.bb
+          bb tests/hermes-agent/alertmanager-relay-incident-test.bb
+          # 配備用の写し（kustomize は app の外のファイルを読めない）が正本と同じであること。
+          diff -u scripts/incident/incident.bb argoproj/codex-workspace/incident/incident.bb
+          diff -u scripts/incident/incident_watch.bb argoproj/codex-workspace/incident/incident_watch.bb
+          diff -u scripts/incident/incident.bb argoproj/hermes-agent/scripts/incident/incident.bb
           bb argoproj/prometheus-operator/lolice-dora/dashboard.bb | diff -u argoproj/prometheus-operator/dashboards/lolice-dora.json -
 
       # BOXP-623: 監視入口ダッシュボードの生成再現性と、Grafana Alerting リンク等の不変条件。

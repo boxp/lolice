@@ -409,5 +409,160 @@ class IncidentMetricsTest(unittest.TestCase):
         self.assertEqual(self.value(out, "lolice_incident_incomplete", reason="over_limit", synthetic="false"), 0)
 
 
+# BOXP-785: 起票後に止まっている段階・未解消の key・runner 側サイドカーの状態（仕様 7.3・8.2 の表から書いた期待値）。
+class IncidentFollowupTest(IncidentMetricsTest):
+    T = server.parse_incident_time
+    OPEN = dict(V1, detected='2026-11-28T10:05:00Z', dedupe_key='codex-task-board-runner/new-work-blocked')
+    DONE = dict(OPEN, impact_resolved='2026-11-28T10:30:00Z', impact_resolved_evidence='"確認"')
+
+    def stage(self, out, inc):
+        for line in out.splitlines():
+            if line.startswith('lolice_incident_followup_info{') and f'incident="{inc}"' in line:
+                return dict(re.findall(r'(\w+)="([^"]*)"', line))['stage']
+        return None
+
+    def since(self, out, inc):
+        return self.value(out, 'lolice_incident_followup_since_seconds', incident=inc)
+
+    def test_stage_table(self):
+        self.write('INC-6', **self.OPEN)
+        self.write('INC-8', **dict(self.OPEN, dedupe_key='k8'), acknowledged='2026-11-28T10:07:00Z')
+        self.write('INC-10', **dict(self.DONE, dedupe_key='k10'))
+        self.write('INC-12', **dict(self.DONE, dedupe_key='k12'), postmortem='"[[Projects/x/pm]]"',
+                   postmortem_at='2026-11-28T11:00:00Z', actions_open='1', actions_unverified='1',
+                   actions_next_due='2026-12-01')
+        self.write('INC-14', **dict(self.DONE, dedupe_key='k14'), postmortem='waived',
+                   postmortem_at='2026-11-28T11:00:00Z', actions_open='0', actions_unverified='0')
+        self.write('INC-16', **dict(self.DONE, dedupe_key='k16'), postmortem='waived',
+                   postmortem_at='2026-11-28T11:00:00Z', closed='2026-11-28T12:00:00Z')
+        out = self.out()
+        T = server.parse_incident_time
+        self.assertEqual((self.stage(out, 'INC-6'), self.since(out, 'INC-6')), ('needs_ack', T('2026-11-28T10:05:00Z')))
+        self.assertEqual((self.stage(out, 'INC-8'), self.since(out, 'INC-8')), ('responding', T('2026-11-28T10:07:00Z')))
+        self.assertEqual((self.stage(out, 'INC-10'), self.since(out, 'INC-10')),
+                         ('needs_postmortem', T('2026-11-28T10:30:00Z')))
+        self.assertEqual((self.stage(out, 'INC-12'), self.since(out, 'INC-12')),
+                         ('actions_pending', T('2026-11-28T11:00:00Z')))
+        self.assertEqual((self.stage(out, 'INC-14'), self.since(out, 'INC-14')),
+                         ('ready_to_close', T('2026-11-28T11:00:00Z')))
+        self.assertEqual((self.stage(out, 'INC-16'), self.since(out, 'INC-16')), ('closed', T('2026-11-28T12:00:00Z')))
+        # 期限の日の終わり（UTC）
+        self.assertEqual(self.value(out, 'lolice_incident_action_next_due_timestamp_seconds', incident='INC-12'),
+                         T('2026-12-02T00:00:00Z'))
+        self.assertIsNone(self.value(out, 'lolice_incident_action_next_due_timestamp_seconds', incident='INC-14'))
+
+    def test_action_due_is_exported_before_postmortem(self):
+        # 仕様 8.2: 再発防止策はポストモーテムの前にも足せる。closed 以外のどの段階でも期限を出す
+        due = dict(actions_open='1', actions_next_due='2026-12-01')
+        self.write('INC-6', **self.OPEN, **due)
+        self.write('INC-8', **dict(self.OPEN, dedupe_key='k8'), acknowledged='2026-11-28T10:07:00Z', **due)
+        self.write('INC-10', **dict(self.DONE, dedupe_key='k10'), **due)
+        self.write('INC-14', **dict(self.DONE, dedupe_key='k14'), postmortem='waived',
+                   postmortem_at='2026-11-28T11:00:00Z', closed='2026-11-28T12:00:00Z', actions_next_due='2026-12-01')
+        self.write('INC-7', **self.OPEN, duplicate_of='INC-6', **due)
+        out = self.out()
+        T = server.parse_incident_time
+        for inc, stage in (('INC-6', 'needs_ack'), ('INC-8', 'responding'), ('INC-10', 'needs_postmortem')):
+            self.assertEqual(self.stage(out, inc), stage)
+            self.assertEqual(self.value(out, 'lolice_incident_action_next_due_timestamp_seconds', incident=inc),
+                             T('2026-12-02T00:00:00Z'), inc)
+        self.assertIsNone(self.value(out, 'lolice_incident_action_next_due_timestamp_seconds', incident='INC-14'), 'closed')
+        self.assertIsNone(self.value(out, 'lolice_incident_action_next_due_timestamp_seconds', incident='INC-7'), '重複')
+
+    def test_open_keys_are_unresolved_counted_records_only(self):
+        self.write('INC-6', **self.OPEN)
+        self.write('INC-7', **self.OPEN, duplicate_of='INC-6')            # 重複は数えない
+        self.write('INC-8', **dict(self.DONE, dedupe_key='resolved/key'))  # 解消済み
+        self.write('INC-10', **dict(self.OPEN, dedupe_key='bad key"x'))    # key の形でない
+        self.write('SYN-2', **dict(self.OPEN, dedupe_key='syn/key'), synthetic='true')
+        self.write('INC-1', type='incident', status='resolved')           # legacy
+        out = self.out()
+        v = lambda **kv: self.value(out, 'lolice_incident_open_key_info', **kv)
+        self.assertEqual(v(key='codex-task-board-runner/new-work-blocked', synthetic='false'), 1)
+        self.assertEqual(out.count('lolice_incident_open_key_info{key="codex-task-board-runner/new-work-blocked"'), 1)
+        self.assertIsNone(v(key='resolved/key'))
+        self.assertEqual(v(key='invalid', synthetic='false'), 1)
+        self.assertEqual(v(key='syn/key', synthetic='true'), 1)
+        self.assertIsNone(self.stage(out, 'INC-7'), '重複として閉じた記録は段階を出さない')
+        self.assertIsNone(self.stage(out, 'INC-1'), 'legacy は段階を出さない')
+
+    def test_unreadable_followup_fields_are_invalid_not_guessed(self):
+        self.write('INC-6', **self.OPEN, acknowledged='きのう')
+        self.write('INC-8', **dict(self.DONE, dedupe_key='k8'), postmortem='waived', postmortem_at='2026-11-28T11:00:00Z',
+                   actions_open='たくさん')
+        self.write('INC-10', **dict(self.DONE, dedupe_key='k10'), postmortem='waived',
+                   postmortem_at='2026-11-28T11:00:00Z', actions_open='1', actions_next_due='来週')
+        out = self.out()
+        for inc in ('INC-6', 'INC-8', 'INC-10'):
+            self.assertEqual(self.info(out, inc)['state'], 'invalid', inc)
+            self.assertIsNone(self.stage(out, inc), inc)
+
+    def watch(self, status=None, drill=None, now=NOW):
+        d = self.root / 'watch'
+        d.mkdir(exist_ok=True)
+        sf, df = d / 'status.json', d / 'drill.json'
+        for f, text in ((sf, status), (df, drill)):
+            if text is None:
+                f.unlink(missing_ok=True)
+            else:
+                f.write_text(text)
+        old = server.INCIDENT_WATCH_STATUS_FILE, server.INCIDENT_DRILL_FILE
+        server.INCIDENT_WATCH_STATUS_FILE, server.INCIDENT_DRILL_FILE = str(sf), str(df)
+        try:
+            out = server.watch_metrics(now).decode()
+        finally:
+            server.INCIDENT_WATCH_STATUS_FILE, server.INCIDENT_DRILL_FILE = old
+        for line in out.splitlines():
+            if not line.startswith('#'):
+                self.assertRegex(line, SAMPLE)
+        return {l.split(' ')[0]: float(l.split(' ')[1]) for l in out.splitlines() if not l.startswith('#')}
+
+    def test_watch_status(self):
+        m = self.watch('{"consecutive":5,"blocked":true,"measurement_ok":true,"heartbeat":"2026-11-28T23:59:00Z",'
+                       '"last_file_at":"2026-11-28T23:58:00Z","last_file_ok":false,"last_error":"secret-body \\"x\\""}')
+        self.assertEqual(m['lolice_incident_watch_status_present'], 1)
+        self.assertEqual(m['lolice_incident_watch_heartbeat_timestamp_seconds'], NOW - 60)
+        self.assertEqual(m['lolice_incident_watch_consecutive_low'], 5)
+        self.assertEqual(m['lolice_incident_watch_blocked'], 1)
+        self.assertEqual(m['lolice_incident_watch_last_file_ok'], 0)
+        self.assertEqual(m['lolice_incident_watch_last_file_timestamp_seconds'], NOW - 120)
+
+    def test_watch_unfiled_after_recovery(self):
+        # 仕様 7.3: 起票できないまま機能停止が終わった。成否は出さず、その時刻を出す
+        m = self.watch('{"consecutive":0,"blocked":false,"measurement_ok":true,"heartbeat":"2026-11-28T23:59:00Z",'
+                       '"last_file_at":"2026-11-28T23:50:00Z","last_file_ok":null,'
+                       '"last_unfiled_at":"2026-11-28T23:55:00Z","last_error":"x"}')
+        self.assertNotIn('lolice_incident_watch_last_file_ok', m)
+        self.assertEqual(m['lolice_incident_watch_last_unfiled_timestamp_seconds'], NOW - 300)
+        m = self.watch('{"consecutive":0,"blocked":false,"measurement_ok":true,"heartbeat":"2026-11-28T23:59:00Z",'
+                       '"last_unfiled_at":"きのう"}')
+        self.assertNotIn('lolice_incident_watch_last_unfiled_timestamp_seconds', m)
+
+    def test_watch_measurement_failed(self):
+        # 仕様 7.3・7.4: 機能停止を判定できない（どちらも測れない、または片方だけ測れてガード以上）。時刻は進むが measurement_ok は 0（アラートがこれを見る）
+        m = self.watch('{"consecutive":2,"blocked":false,"measurement_ok":false,"heartbeat":"2026-11-28T23:59:00Z"}')
+        self.assertEqual(m['lolice_incident_watch_measurement_ok'], 0)
+        self.assertEqual(m['lolice_incident_watch_heartbeat_timestamp_seconds'], NOW - 60)
+        m = self.watch('{"consecutive":0,"blocked":false,"measurement_ok":true,"heartbeat":"2026-11-28T23:59:00Z"}')
+        self.assertEqual(m['lolice_incident_watch_measurement_ok'], 1)
+
+    def test_watch_status_missing_or_broken(self):
+        for text in (None, '{not json', '[1]'):
+            m = self.watch(text)
+            self.assertEqual(m['lolice_incident_watch_status_present'], 0, text)
+            self.assertNotIn('lolice_incident_watch_last_file_ok', m)
+        m = self.watch('{"consecutive":0,"blocked":false,"measurement_ok":true,"heartbeat":"2026-11-28T23:59:00Z"}')
+        self.assertNotIn('lolice_incident_watch_last_file_ok', m, '起票を試みていない間は成否を出さない')
+
+    def test_drill_is_time_limited(self):
+        iso = lambda t: server.datetime.fromtimestamp(t, server.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        cases = [(None, 0), ('{not json', 0), ('[]', 0), ('{"until":"あした"}', 0),
+                 ('{"until":"%s"}' % iso(NOW + 600), 1),
+                 ('{"until":"%s"}' % iso(NOW - 1), 0),          # 期限切れ
+                 ('{"until":"%s"}' % iso(NOW + 7201), 0)]       # 2 時間より先は受け付けない
+        for text, want in cases:
+            self.assertEqual(self.watch(drill=text)['lolice_incident_drill_active'], want, text)
+
+
 if __name__ == '__main__':
     unittest.main()
