@@ -416,28 +416,78 @@
                :when (not (str/blank? of))]
            of))))
 
+(def action-line-rx #"- \[([ x])\] (AI-\d+) (.*) owner::(\S+) due::(\d{4}-\d{2}-\d{2}) state::(open|done|verified|dropped)(.*)")
+
+(defn carry-over
+  "まとめるときの引き継ぎ（仕様 7.2）: 閉じる記録の担当・初動、復旧操作、原因、再発防止策を、残す記録へ写す内容を決める。
+  今の時刻は使わない。返すのは {:body :kvs :status}（status は変えるときだけ）。"
+  [canon-inc dups]
+  (let [cm (:fm canon-inc)
+        has (fn [k] (fn [d] (not (str/blank? ((:fm d) k)))))
+        earliest (fn [k] (first (sort-by #(str ((:fm %) k)) (filter (has k) dups))))
+        ack (when (str/blank? (cm "acknowledged")) (earliest "acknowledged"))
+        rec (when (str/blank? (cm "recovery_at")) (earliest "recovery_at"))
+        cause (when (#{"" "unknown"} (str (cm "cause")))
+                (first (remove #(#{"" "unknown"} (str ((:fm %) "cause"))) dups)))
+        add-line (fn [body line] (if (str/includes? body line) body (append-under body "Timeline" line)))
+        body (cond-> (:body canon-inc)
+               ack (add-line (str "- " ((:fm ack) "acknowledged") ": " (:id ack) " から担当・初動を引き継いだ（担当 " ((:fm ack) "assignee") "）"))
+               cause (add-line (str "- " ((:fm cause) "detected") ": " (:id cause) " から原因を引き継いだ（" ((:fm cause) "cause") "）"))
+               rec (add-line (str "- " ((:fm rec) "recovery_at") ": " (:id rec) " から復旧操作を引き継いだ（" ((:fm rec) "recovery") "）。利用者影響の解消は未確認")))
+        body (reduce
+              (fn [body d]
+                (let [mine (keep #(re-matches action-line-rx %) (str/split-lines (:body d)))
+                      fresh (remove (fn [[_ _ aid]]
+                                      (let [mark (str " from::" (:id d) "/" aid)]
+                                        (some #(str/ends-with? % mark) (str/split-lines body))))
+                                    mine)]
+                  (if (empty? fresh)
+                    body
+                    (let [base (reduce max 0 (keep #(some-> (re-matches action-line-rx %) (nth 2) (subs 3) parse-long)
+                                                   (str/split-lines body)))
+                          body (reduce (fn [body [i [_ box aid text owner due state more]]]
+                                         (append-under body "Follow-up Tasks"
+                                                       (str "- [" box "] AI-" (+ base i 1) " " text " owner::" owner " due::" due
+                                                            " state::" state (str/trimr more) " from::" (:id d) "/" aid)))
+                                       body (map-indexed vector fresh))]
+                      (add-line body (str "- " ((:fm d) "detected") ": " (:id d) " から再発防止策 " (count fresh) " 件を引き継いだ"))))))
+              body dups)
+        copy (fn [d ks] (for [k ks :let [v (str ((:fm d) k))]] [k (if (str/ends-with? k "_evidence") (if (str/blank? v) "" (q v)) v)]))]
+    {:body body
+     :kvs (concat (when ack (copy ack ["acknowledged" "assignee"]))
+                  (when rec (copy rec ["recovery" "recovery_at" "recovery_evidence"]))
+                  (when cause (copy cause ["cause" "cause_app" "cause_revision" "cause_deployed_at" "cause_evidence"])))
+     :status (cond rec "mitigating"
+                   (and ack (= "reported" (cm "status"))) "triage")}))
+
+(declare action-summary)
+
 (defn reconcile!
   "同期前に二つの vault が別々に起票した記録を 1 件にまとめる。detected が最も早い記録（同じなら番号が小さい方）を残す。
-  書く内容は記録の中の値だけから決め、今の時刻を使わない（両方の vault が同じ内容を書く）。"
+  閉じる記録に書かれた対応は残す記録へ引き継ぐ。書く内容は記録の中の値だけから決め、今の時刻を使わない（両方の vault が同じ内容を書く）。
+  先に残す記録を書き、その後で閉じる（途中で止まっても、引き継ぎ前に閉じた記録を作らない。やり直しても二重に写さない）。"
   [vault syn? key]
   (let [[canon & others] (open-records vault syn? key)]
     (when (seq others)
       (let [pointed (pointed-ids vault)
-            dups (remove #(pointed (:id %)) others)
+            dups (vec (for [d (remove #(pointed (:id %)) others)] (merge d (read-incident vault (:id d)))))
             cid (:id canon)]
-        (doseq [d dups]
-          (let [inc (read-incident vault (:id d)) line (str "- " ((:fm d) "detected") ": " cid " と同じ障害としてまとめた（同じ dedupe_key の起票が同期前に重なった）")]
-            (write-incident! (assoc inc :body (append-under (:body inc) "Timeline" line))
-                             [["duplicate_of" cid] ["status" "resolved"]])
-            (move-card! vault (:id d) "resolved" nil)))
         (when (seq dups)
           (let [inc (read-incident vault cid)
                 union (str/join "," (reduce into (by-set ((:fm canon) "detected_by")) (map #(by-set ((:fm %) "detected_by")) dups)))
                 body (reduce (fn [body d]
                                (let [line (str "- " ((:fm d) "detected") ": " (:id d) "（" (str/join "," (by-set ((:fm d) "detected_by"))) "）の検知を合流")]
                                  (if (str/includes? body line) body (append-under body "Timeline" line))))
-                             (:body inc) dups)]
-            (write-incident! (assoc inc :body body) [["detected_by" union]])))))))
+                             (:body inc) dups)
+                {:keys [body kvs status]} (carry-over (assoc inc :body body) dups)]
+            (write-incident! (assoc inc :body body)
+                             (concat [["detected_by" union]] kvs (action-summary body) (when status [["status" status]])))
+            (when status (ensure-card! vault cid) (move-card! vault cid status nil))))
+        (doseq [d dups]
+          (let [line (str "- " ((:fm d) "detected") ": " cid " と同じ障害としてまとめた（同じ dedupe_key の起票が同期前に重なった）")]
+            (write-incident! (assoc d :body (append-under (:body d) "Timeline" line))
+                             [["duplicate_of" cid] ["status" "resolved"]])
+            (move-card! vault (:id d) "resolved" nil)))))))
 
 (defn auto-open! [vault opts]
   (let [source (need opts :source "入口") detector (need opts :detector "検知器") key (need opts :key "dedupe_key")

@@ -194,6 +194,73 @@
       (is (= 1 (count (counted-open w))) (str "workspace 側 " ops " → " (counted-open w)))
       (is (= (counted-open w) (counted-open h)) (str "両方で同じ " ops)))))
 
+;; ---- 7.2 まとめるときの引き継ぎ（BOXP-785 レビュー指摘: 閉じる記録の対応を追跡から落とさない） ----
+
+(deftest reconcile-carries-over-ack-and-actions
+  ;; 仕様 7.2 の例: INC-6（runner 10:00）と INC-7（Hermes 10:00:20）。同期前に INC-7 へ ack と action add。
+  (let [w (vault 5) h (vault 5)]
+    (auto w "2026-11-28T10:00:00Z" "runner")
+    (auto h "2026-11-28T10:00:20Z" "hermes")
+    (is (zero? (:exit (run h "2026-11-28T10:03:00Z" "ack" "INC-7" "--owner" "boxp-h" "--note" "空きを調べる"))))
+    (is (= "AI-1" (out (run h "2026-11-28T10:04:00Z" "action" "add" "INC-7" "--text" "回収の自動化" "--owner" "boxp" "--due" "2026-12-05" "--ticket" "BOXP-900"))))
+    (is (= "AI-2" (out (run h "2026-11-28T10:05:00Z" "action" "add" "INC-7" "--text" "予測アラート" "--owner" "claude-fable" "--due" "2026-12-01"))))
+    (is (zero? (:exit (run h "2026-11-28T10:06:00Z" "action" "done" "INC-7" "AI-2" "--evidence" "PR"))))
+    (sync! w h)
+    (is (= "known INC-6" (out (auto h "2026-11-28T10:10:00Z" "hermes"))))
+    (let [f6 (fm h "INC-6") f7 (fm h "INC-7") t6 (text h "INC-6")]
+      (is (= "INC-6" (f7 "duplicate_of")))
+      (is (= "2026-11-28T10:03:00Z" (f6 "acknowledged")))
+      (is (= "boxp-h" (f6 "assignee")))
+      (is (= "triage" (f6 "status")))
+      (is (= "Triage" (lane-of h "INC-6")))
+      (is (= ["1" "1" "2026-12-01"] [(f6 "actions_open") (f6 "actions_unverified") (f6 "actions_next_due")]))
+      (is (str/includes? t6 "- [ ] AI-1 回収の自動化 owner::boxp due::2026-12-05 state::open ticket::[[Tickets/BOXP-900|BOXP-900]] from::INC-7/AI-1"))
+      (is (str/includes? t6 "- [ ] AI-2 予測アラート owner::claude-fable due::2026-12-01 state::done from::INC-7/AI-2"))
+      (is (str/includes? t6 "INC-7 から担当・初動を引き継いだ"))
+      (is (str/includes? t6 "INC-7 から再発防止策")))
+    (testing "引き継いだ策は残す記録で進められ、未検証のうちは close できない"
+      (is (not (zero? (:exit (run h "2026-11-28T10:11:00Z" "action" "done" "INC-7" "AI-1" "--evidence" "e")))) "閉じた記録には書けない")
+      (is (zero? (:exit (run h "2026-11-28T10:12:00Z" "action" "verify" "INC-6" "AI-2" "--evidence" "動いた"))))
+      (is (= ["1" "0"] (let [f (fm h "INC-6")] [(f "actions_open") (f "actions_unverified")]))))
+    (testing "もう一度検知しても二重に写さない"
+      (is (= "known INC-6" (out (auto h "2026-11-28T10:20:00Z" "hermes"))))
+      (is (= 1 (count (re-seq #"from::INC-7/AI-1" (text h "INC-6"))))))))
+
+(deftest reconcile-carry-over-is-same-in-both-vaults
+  (let [w (vault 5) h (vault 5)]
+    (auto w "2026-11-28T10:00:00Z" "runner")
+    (auto h "2026-11-28T10:00:20Z" "hermes")
+    (run h "2026-11-28T10:03:00Z" "ack" "INC-7" "--owner" "boxp" "--note" "n")
+    (run h "2026-11-28T10:04:00Z" "action" "add" "INC-7" "--text" "x" "--owner" "boxp" "--due" "2026-12-05")
+    (sync! w h)
+    (is (= "known INC-6" (out (auto h "2026-11-28T10:10:00Z" "hermes"))))
+    (is (= "known INC-6" (out (auto w "2026-11-28T10:25:00Z" "runner"))))
+    (is (= (text h "INC-6") (text w "INC-6")) "時刻を使わないので両方が同じ内容を書く")
+    (is (= (text h "INC-7") (text w "INC-7")))))
+
+(deftest reconcile-keeps-canon-own-and-renumbers
+  ;; 残す記録に既に担当と AI-1 がある → 担当は残す側のまま、閉じる側の策は AI-2 になる。復旧操作と原因は空なら写す。
+  (let [w (vault 5) h (vault 5)]
+    (auto w "2026-11-28T10:00:00Z" "runner")
+    (auto h "2026-11-28T10:00:20Z" "hermes")
+    (run w "2026-11-28T10:01:00Z" "ack" "INC-6" "--owner" "boxp-w" "--note" "n")
+    (run w "2026-11-28T10:02:00Z" "action" "add" "INC-6" "--text" "w の策" "--owner" "boxp" "--due" "2026-12-09")
+    (run h "2026-11-28T10:03:00Z" "ack" "INC-7" "--owner" "boxp-h" "--note" "n")
+    (run h "2026-11-28T10:04:00Z" "action" "add" "INC-7" "--text" "h の策" "--owner" "boxp" "--due" "2026-12-05")
+    (run h "2026-11-28T10:05:00Z" "cause" "INC-7" "--kind" "non_deployment" "--evidence" "キャッシュの増加")
+    (run h "2026-11-28T10:06:00Z" "recover" "INC-7" "--action" "manual_op" "--evidence" "承認済みの票で回収")
+    (sync! w h)
+    (is (= "known INC-6" (out (auto w "2026-11-28T10:10:00Z" "runner"))))
+    (let [f (fm w "INC-6") t (text w "INC-6")]
+      (is (= ["2026-11-28T10:01:00Z" "boxp-w"] [(f "acknowledged") (f "assignee")]))
+      (is (str/includes? t "AI-1 w の策"))
+      (is (str/includes? t "- [ ] AI-2 h の策 owner::boxp due::2026-12-05 state::open from::INC-7/AI-1"))
+      (is (= ["2" "2026-12-05"] [(f "actions_open") (f "actions_next_due")]))
+      (is (= ["manual_op" "2026-11-28T10:06:00Z" "承認済みの票で回収"] [(f "recovery") (f "recovery_at") (f "recovery_evidence")]))
+      (is (= ["non_deployment" "キャッシュの増加"] [(f "cause") (f "cause_evidence")]))
+      (is (= "mitigating" (f "status")))
+      (is (= "Mitigating" (lane-of w "INC-6"))))))
+
 ;; ---- 8 起票後の流れ ----
 
 (deftest lifecycle-through-close
