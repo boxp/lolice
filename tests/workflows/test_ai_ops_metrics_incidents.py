@@ -539,7 +539,7 @@ class IncidentFollowupTest(IncidentMetricsTest):
         self.assertNotIn('lolice_incident_watch_last_unfiled_timestamp_seconds', m)
 
     def test_watch_measurement_failed(self):
-        # 仕様 7.3・7.4: 空きも空き inode も測れない。時刻は進むが measurement_ok は 0（アラートがこれを見る）
+        # 仕様 7.3・7.4: 機能停止を判定できない（どちらも測れない、または片方だけ測れてガード以上）。時刻は進むが measurement_ok は 0（アラートがこれを見る）
         m = self.watch('{"consecutive":2,"blocked":false,"measurement_ok":false,"heartbeat":"2026-11-28T23:59:00Z"}')
         self.assertEqual(m['lolice_incident_watch_measurement_ok'], 0)
         self.assertEqual(m['lolice_incident_watch_heartbeat_timestamp_seconds'], NOW - 60)
