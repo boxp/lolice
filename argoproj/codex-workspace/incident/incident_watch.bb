@@ -80,10 +80,12 @@
       {:ok? false :error (let [e (str/trim (str (:err r) " " out))] (subs e 0 (min 300 (count e))))})))
 
 (defn step
-  "状態 1 つ分（仕様 7.4）。測れないときは連続回数を変えない。
+  "状態 1 つ分（仕様 7.4）。判定できないときは連続回数を変えず measurement_ok を false にする。
   起票に失敗したまま空きが戻ったら（仕様 7.3）last_file_ok を空にし、その時刻を last_unfiled_at に書く。"
   [state m at]
-  (let [known? (or (some? (:free-bytes m)) (some? (:free-inode-percent m)))
+  (let [;; 判定できる = ガード未満が 1 つでも測れた（止まっている）か、両方測れた（止まっていない）。
+        ;; 片方しか測れずその値がガード以上のときは、測れない方が不足しているかもしれないので判定しない。
+        known? (or (low? m) (and (some? (:free-bytes m)) (some? (:free-inode-percent m))))
         consecutive (cond (not known?) (:consecutive state 0) (low? m) (inc (:consecutive state 0)) :else 0)
         blocked? (>= consecutive sustain)
         since-file (when-let [t (:last_file_at state)] (- (.getEpochSecond at) (.getEpochSecond (java.time.Instant/parse t))))
