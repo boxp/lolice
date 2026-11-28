@@ -262,6 +262,8 @@
                     "\n## Root Cause\n\nTBD\n\n## Follow-up Tasks\n\n## Links\n\n- Board: [[Incidents/Incident Board]]\n"
                     "- Runbook: [[Incidents/Runbooks/incident-response-dora]]\n\n## Notes\n\n")]
       (fs/create-dirs dir)
+      ;; 無いときだけ作る（既にある番号には上書きしない。仕様 9 章の排他の二重の守り）
+      (when (fs/exists? (fs/path dir (str id ".md"))) (die "同じ番号の記録が既にある（上書きしない）:" id))
       (spit (str (fs/path dir (str id ".md")))
             (str "---\n" (str/join "\n" (for [[k v] fields] (str k ": " v))) "\ntags:\n  - incident\n---\n" body))
       (when-not syn?
@@ -502,10 +504,16 @@
               (when-not (and (re-matches #"\d{4}-\d{2}-\d{2}" due) (try (java.time.LocalDate/parse due) (catch Exception _ nil)))
                 (die "期限は YYYY-MM-DD:" due))
               (when-let [t (:ticket opts)] (when-not (re-matches #"[A-Z]+-\d+" t) (die "票の形が違う:" t)))
-              (write-actions! inc (append-under body "Follow-up Tasks"
-                                                (str "- [ ] " new-id " " text " owner::" owner " due::" due " state::open"
-                                                     (when-let [t (:ticket opts)] (str " ticket::[[Tickets/" t "|" t "]]"))))
-                              (str at ": 再発防止策 " new-id " を追加（担当 " owner "、期限 " due "）"))
+              (let [body (append-under body "Follow-up Tasks"
+                                       (str "- [ ] " new-id " " text " owner::" owner " due::" due " state::open"
+                                            (when-let [t (:ticket opts)] (str " ticket::[[Tickets/" t "|" t "]]"))))
+                    timeline (str at ": 再発防止策 " new-id " を追加（担当 " owner "、期限 " due "）")]
+                (if (str/blank? ((:fm inc) "closed"))
+                  (write-actions! inc body timeline)
+                  ;; 完了した記録に足したら開き直す（仕様 8.1）: closed のままだと未実施の策が催促されない
+                  (set-status (assoc inc :body body) id vault "follow-up"
+                              (into [["closed" ""] ["resolved" ""]] (action-summary body))
+                              :timeline (str timeline "。対応完了を取り消した（完了後に再発防止策が足されたため Follow-up に戻す）"))))
               (println new-id))
       ("done" "verify" "drop")
       (let [a (or (first (filter #(= aid (:id %)) (actions body))) (die "再発防止策が無い:" aid))
@@ -536,10 +544,30 @@
     (set-status inc id vault "resolved" [["closed" at] ["resolved" at]]
                 :timeline (str at ": 対応完了（解消確認・ポストモーテム・再発防止策の実施検証が済んだ）"))))
 
+(defn lock-vault!
+  "同じ vault の中の排他（仕様 9 章）: Incidents/.incident.lock の OS ファイルロックを取る。プロセスが終われば外れる。
+  待っても取れなければ何も書かずに失敗する。"
+  [vault]
+  (let [dir (fs/path vault "Incidents")
+        limit (or (some-> (System/getenv "INCIDENT_LOCK_TIMEOUT_SECONDS") parse-long) 30)
+        ch (try (fs/create-dirs dir)
+                (java.nio.channels.FileChannel/open
+                 (fs/path dir ".incident.lock")
+                 (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))
+                (catch Exception e (die "ロックのファイルを開けない:" (str dir) (str e))))
+        deadline (+ (System/currentTimeMillis) (* 1000 limit))]
+    (loop []
+      (or (.tryLock ch)
+          (if (< (System/currentTimeMillis) deadline)
+            (do (Thread/sleep 50) (recur))
+            (die "vault のロックを" limit "秒待っても取れなかった（何も書いていない）:" (str dir)))))))
+
 (let [[cmd & args] *command-line-args*
       [pos opts] (parse-args args)
       vault (or (:vault opts) (System/getenv "CODEX_TASK_BOARD_VAULT")
                 (str (fs/path (System/getProperty "user.home") "Documents/obsidian-headless/BOXP")))]
+  (when (#{"open" "auto-open" "ack" "postmortem" "action" "close" "cause" "recover" "confirm" "correct" "duplicate"} cmd)
+    (lock-vault! vault))
   (case cmd
     "open" (open! vault opts)
     "auto-open" (auto-open! vault opts)

@@ -347,5 +347,59 @@
     (is (fs/exists? (path-of v "SYN-2")))
     (is (not (fs/exists? (path-of v "INC-6"))))))
 
+;; ---- 8.1 完了後の再発防止策は記録を開き直す ----
+
+(deftest action-add-after-close-reopens
+  (let [v (vault 5)]
+    (auto v "2026-11-28T10:00:00Z" "runner")
+    (run v "2026-11-28T10:30:00Z" "confirm" "INC-6" "--evidence" "確認")
+    (run v "2026-11-28T11:00:00Z" "postmortem" "INC-6" "--waive" "--reason" "軽微")
+    (is (zero? (:exit (run v "2026-11-28T11:10:00Z" "close" "INC-6"))))
+    (is (= "Resolved" (lane-of v "INC-6")))
+    (is (= "AI-1" (out (run v "2026-11-29T09:00:00Z" "action" "add" "INC-6" "--text" "後から分かった策" "--owner" "boxp" "--due" "2026-12-05"))))
+    (let [f (fm v "INC-6")]
+      (is (= "follow-up" (f "status")))
+      (is (= "" (f "closed")))
+      (is (= "" (f "resolved")))
+      (is (= "1" (f "actions_open")))
+      (is (= "2026-12-05" (f "actions_next_due"))))
+    (is (= "Follow-up" (lane-of v "INC-6")))
+    (is (str/includes? (text v "INC-6") "対応完了を取り消した"))
+    (let [r (run v "2026-11-29T09:01:00Z" "close" "INC-6")]
+      (is (not (zero? (:exit r))))
+      (is (str/includes? (:err r) "AI-1")))
+    (run v "2026-11-30T09:00:00Z" "action" "done" "INC-6" "AI-1" "--evidence" "e")
+    (run v "2026-11-30T09:01:00Z" "action" "verify" "INC-6" "AI-1" "--evidence" "e")
+    (is (zero? (:exit (run v "2026-11-30T09:02:00Z" "close" "INC-6"))))
+    (is (= "2026-11-30T09:02:00Z" ((fm v "INC-6") "closed")))))
+
+;; ---- 9 同じ vault の中の排他 ----
+
+(deftest concurrent-auto-open-keeps-every-record
+  (dotimes [_ 3]
+    (let [v (vault 5) n 24
+          procs (doall (for [i (range n)]
+                         (p/process {:out :string :err :string :extra-env {"INCIDENT_NOW" "2026-11-28T10:00:00Z"}}
+                                    "bb" cli "auto-open" "--source" "runner" "--detector" "d" "--key" (str "svc-" i "/down")
+                                    "--service" (str "svc-" i) "--title" (str "停止 " i) "--evidence" "e" "--vault" v)))
+          rs (mapv deref procs)
+          ids (map #(second (re-matches #"created (INC-\d+)" (str/trim (:out %)))) rs)]
+      (is (every? #(zero? (:exit %)) rs) (str (map :err rs)))
+      (is (= n (count (set ids))) "番号は全部違う")
+      (is (every? some? ids))
+      (is (= (set (map #(str "svc-" % "/down") (range n))) (set (map #((fm v %) "dedupe_key") (remove nil? ids)))) "どの key の記録も残る")
+      (is (= n (count (re-seq #"\[\[Incidents/Tickets/INC-" (board v)))) "カードも全部ある"))))
+
+(deftest lock-timeout-writes-nothing
+  (let [v (vault 5) lock (fs/path v "Incidents/.incident.lock")
+        ch (java.nio.channels.FileChannel/open lock (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))
+        _ (.lock ch)
+        r (p/shell {:out :string :err :string :continue true :extra-env {"INCIDENT_NOW" "2026-11-28T10:00:00Z" "INCIDENT_LOCK_TIMEOUT_SECONDS" "1"}}
+                   "bb" cli "auto-open" "--source" "runner" "--detector" "d" "--key" key "--service" "s" "--title" "t" "--evidence" "e" "--vault" v)]
+    (.close ch)
+    (is (not (zero? (:exit r))))
+    (is (str/includes? (:err r) "ロック"))
+    (is (not (fs/exists? (path-of v "INC-6"))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
