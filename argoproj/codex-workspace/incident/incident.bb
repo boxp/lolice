@@ -405,16 +405,21 @@
 
 (defn by-set [s] (into (sorted-set) (remove str/blank? (map str/trim (str/split (str s) #",")))))
 
-(defn pointed-ids
-  "どれかの記録が duplicate_of で指している ID。"
-  [vault]
-  (let [{:keys [tickets synthetic]} (paths vault)]
-    (set (for [dir [tickets synthetic] :when (fs/directory? dir)
-               f (fs/list-dir dir)
-               :when (re-matches #"(INC|SYN)-\d+\.md" (fs/file-name f))
-               :let [of (some-> (fm-of-file f) (get "duplicate_of") str str/trim)]
-               :when (not (str/blank? of))]
-           of))))
+(defn pointers-to
+  "同じ母集団の incident/v1 の記録のうち、duplicate_of で指している先 → 指している記録の ID（番号順）。
+  付け替えの対象（仕様 7.2）。legacy・母集団違いが指しているものはもともと不正な重複なので含めない。"
+  [vault syn?]
+  (let [{:keys [tickets synthetic]} (paths vault)
+        dir (if syn? synthetic tickets) prefix (if syn? "SYN" "INC")]
+    (reduce (fn [acc [of id]] (update acc of (fnil conj []) id))
+            {}
+            (sort-by (fn [[_ id]] (parse-long (subs id 4)))
+                     (for [f (if (fs/directory? dir) (fs/list-dir dir) [])
+                           :let [[_ n] (re-matches (re-pattern (str prefix "-(\\d+)\\.md")) (fs/file-name f))
+                                 m (when n (fm-of-file f))
+                                 of (some-> m (get "duplicate_of") str str/trim)]
+                           :when (and n (= "incident/v1" (m "schema")) (not (str/blank? of)))]
+                       [of (str prefix "-" n)])))))
 
 (def action-line-rx #"- \[([ x])\] (AI-\d+) (.*) owner::(\S+) due::(\d{4}-\d{2}-\d{2}) state::(open|done|verified|dropped)(.*)")
 
@@ -465,12 +470,13 @@
 (defn reconcile!
   "同期前に二つの vault が別々に起票した記録を 1 件にまとめる。detected が最も早い記録（同じなら番号が小さい方）を残す。
   閉じる記録に書かれた対応は残す記録へ引き継ぐ。書く内容は記録の中の値だけから決め、今の時刻を使わない（両方の vault が同じ内容を書く）。
-  先に残す記録を書き、その後で閉じる（途中で止まっても、引き継ぎ前に閉じた記録を作らない。やり直しても二重に写さない）。"
+  閉じる記録を重複先にしている記録は、残す記録へ付け替えてから閉じる（指されているからといって残すと未解消が 2 件残り続ける）。
+  書く順は 残す記録 → 付け替え → 閉じる記録（途中で止まっても、引き継ぎ前に閉じた記録や連鎖を作らない。やり直しても二重に写さない）。"
   [vault syn? key]
   (let [[canon & others] (open-records vault syn? key)]
     (when (seq others)
-      (let [pointed (pointed-ids vault)
-            dups (vec (for [d (remove #(pointed (:id %)) others)] (merge d (read-incident vault (:id d)))))
+      (let [pointers (pointers-to vault syn?)
+            dups (vec (for [d others] (merge d (read-incident vault (:id d)))))
             cid (:id canon)]
         (when (seq dups)
           (let [inc (read-incident vault cid)
@@ -483,6 +489,10 @@
             (write-incident! (assoc inc :body body)
                              (concat [["detected_by" union]] kvs (action-summary body) (when status [["status" status]])))
             (when status (ensure-card! vault cid) (move-card! vault cid status nil))))
+        (doseq [d dups, pid (pointers (:id d)) :when (not= pid cid)]
+          (let [p (read-incident vault pid)
+                line (str "- " ((:fm d) "detected") ": 重複先を " (:id d) " から " cid " に付け替えた（" (:id d) " を " cid " にまとめたため）")]
+            (write-incident! (assoc p :body (append-under (:body p) "Timeline" line)) [["duplicate_of" cid]])))
         (doseq [d dups]
           (let [line (str "- " ((:fm d) "detected") ": " cid " と同じ障害としてまとめた（同じ dedupe_key の起票が同期前に重なった）")]
             (write-incident! (assoc d :body (append-under (:body d) "Timeline" line))

@@ -261,6 +261,30 @@
       (is (= "mitigating" (f "status")))
       (is (= "Mitigating" (lane-of w "INC-6"))))))
 
+(deftest reconcile-repoints-records-pointing-at-the-closed-one
+  ;; 仕様 7.2 の例（BOXP-785 レビュー指摘）: INC-8 を手で INC-6（10:05）の重複にしてある。同期で INC-7（10:01、同じ key）が届く。
+  ;; INC-6 が指されているからといって残すと、未解消が 2 件残り続ける → INC-8 を INC-7 へ付け替えてから INC-6 を閉じる。
+  (let [w (vault 5) h (vault 5)]
+    (is (= "created INC-6" (out (auto w "2026-11-28T10:05:00Z" "runner"))))
+    (is (= "INC-8" (out (run w "2026-11-28T10:06:00Z" "open" "--service" "svc2" "--title" "t" "--evidence" "e"))))
+    (is (zero? (:exit (run w "2026-11-28T10:07:00Z" "duplicate" "INC-8" "--of" "INC-6" "--reason" "同じ障害"))))
+    (is (= "created INC-7" (out (auto h "2026-11-28T10:01:00Z" "hermes"))))
+    (sync! w h)
+    (is (= ["INC-6" "INC-7"] (counted-open w)))
+    (is (= "known INC-7" (out (auto w "2026-11-28T10:10:00Z" "runner"))))
+    (is (= ["INC-7"] (counted-open w)) "未解消は 1 件")
+    (is (= "INC-7" ((fm w "INC-6") "duplicate_of")))
+    (is (= "resolved" ((fm w "INC-6") "status")))
+    (is (= "INC-7" ((fm w "INC-8") "duplicate_of")) "重複は 1 段のまま")
+    (is (= "resolved" ((fm w "INC-8") "status")))
+    (is (str/includes? (text w "INC-8") "2026-11-28T10:05:00Z: 重複先を INC-6 から INC-7 に付け替えた"))
+    (is (= "hermes,runner" ((fm w "INC-7") "detected_by")))
+    (testing "もう一方の vault も同じ内容を書く・やり直しても増えない"
+      (is (= "known INC-7" (out (auto h "2026-11-28T10:20:00Z" "hermes"))))
+      (doseq [id ["INC-6" "INC-7" "INC-8"]] (is (= (text w id) (text h id)) id))
+      (is (= "known INC-7" (out (auto w "2026-11-28T10:30:00Z" "runner"))))
+      (is (= 1 (count (re-seq #"付け替えた" (text w "INC-8"))))))))
+
 ;; ---- 8 起票後の流れ ----
 
 (deftest lifecycle-through-close
