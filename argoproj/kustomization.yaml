@@ -46,3 +46,4 @@ resources:
 - actions-runner-controller/controller/application.yaml
 - actions-runner-controller/runner-scale-set-arch/application.yaml
 - actions-runner-controller/runner-scale-set-is01-linux/application.yaml
+- actions-runner-controller/runner-scale-set-hitohako-gbc/application.yaml

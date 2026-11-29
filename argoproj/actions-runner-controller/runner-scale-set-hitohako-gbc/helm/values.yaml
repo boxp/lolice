@@ -1,0 +1,35 @@
+# ARC Runner Scale Set for boxp/hitohako-gbc (BOXP-827).
+# GitHub App credentials are synchronized from SSM by ExternalSecret.
+# The workflow routes only trusted runs here (boxp's push / workflow_dispatch and
+# same-repo PRs opened by boxp); Dependabot and fork PRs stay on GitHub-hosted runners.
+githubConfigUrl: "https://github.com/boxp/hitohako-gbc"
+githubConfigSecret: "arc-github-app-secret"
+controllerServiceAccount:
+  namespace: arc-systems
+  name: arc-controller-gha-rs-controller
+minRunners: 0
+# The test job waits for the action job, so 2 covers one PR run plus one main push.
+maxRunners: 2
+template:
+  spec:
+    # The runner image is amd64 only; the arm64 control-plane nodes cannot run it.
+    nodeSelector:
+      kubernetes.io/arch: amd64
+    # Default (non-kubernetes) container mode: the runner never calls the k8s API.
+    automountServiceAccountToken: false
+    containers:
+    - name: runner
+      image: ghcr.io/boxp/arch/arc-runner:sha-3382c6a
+      command:
+      - /home/runner/run.sh
+      resources:
+        # The emulator auto-play, Lean and headless Chrome are CPU bound; the
+        # toolchains (GBDK, SameBoy, Lean, node_modules, Chrome) need disk space.
+        requests:
+          cpu: 1000m
+          memory: 2Gi
+          ephemeral-storage: 10Gi
+        limits:
+          cpu: 4000m
+          memory: 6Gi
+          ephemeral-storage: 30Gi
