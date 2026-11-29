@@ -196,6 +196,13 @@ jobs:
       - name: Workflow unit tests (tests/workflows)
         run: python3 -B -m unittest discover -s tests/workflows -v
 
+      # BOXP-803: Grafana の読み取りキーをエージェントのいるコンテナの環境に置かない境界。
+      # 配備する Envoy / mcp-grafana の digest を、合成キーと模擬 Grafana（network なし）で動かす。実キーは使わない。
+      - name: codex-workspace Grafana key boundary tests
+        run: |
+          python3 -m pip install PyYAML
+          python3 -B -m unittest discover -s tests/codex-workspace -p "test_*.py" -v
+
       - name: Rego policy unit tests (conftest verify)
         run: |
           set -euo pipefail
