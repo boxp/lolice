@@ -662,13 +662,17 @@
 
 (defn task-tickets
   "Task Board の票を全部読む。{:id :n :text :assignee :state}。state（仕様 11.1）: レーン Done → :done、Blocked → :blocked、
-  それ以外 → :live。カードが無ければ票の status、それも無ければ :live（重複起票しない側に倒す）。:card? = Board にカードがある。"
+  それ以外 → :live。カードが無ければ票の status、それも無ければ :live（重複起票しない側に倒す）。:card? = Board にカードがある。
+  票を 1 枚でも読めなければ例外（仕様 11.2 の 10）。"
   [vault]
   (let [dir (fs/path vault "Tickets") lanes (task-lanes vault)]
     (->> (if (fs/directory? dir) (fs/list-dir dir) [])
          (keep (fn [f]
                  (when-let [[_ id n] (re-matches #"([A-Z]+-(\d+))\.md" (fs/file-name f))]
-                   (when-let [text (try (slurp (str f)) (catch Exception _ nil))]
+                   ;; 読めない票を黙って飛ばさない（仕様 11.2 の 10）: 保持票かどうか分からないので、その回は例外
+                   ;; （記録は error になり、起票も記録の書き換えもしない）。
+                   (let [text (try (slurp (str f))
+                                   (catch Exception _ (throw (ex-info (str "Task Board の票を読めない: " id) {}))))]
                      (let [m (or (some-> (re-matches #"(?s)﻿?---\n(.*?)\n---\n?.*" text) second str/split-lines fm-map) {})
                            where (or (lanes id) (str (m "status")))]
                        {:id id :n (parse-long n) :text text :assignee (str (m "assignee")) :card? (contains? lanes id)
