@@ -1,0 +1,18 @@
+name: kohako-hikae
+version: "0.1.0"
+description: "控えと戻り道: Hermes 標準の圧縮はそのままに、落としてはいけない値の控えを圧縮の直後に 1 回だけ添え、原文を読み返す道具 recall を足す。モデルを呼ばず、原文の写しを持たない。"
+author: boxp
+provides_tools:
+  - recall
+provides_hooks:
+  - pre_llm_call
+  - post_llm_call
+  - post_compaction
+config_schema:
+  inject_max_bytes: {type: int, default: 2048, description: "圧縮の直後に添える控えの上限（byte）"}
+  scan_tail: {type: int, default: 200, description: "1 回に調べる発言の件数（末尾から）"}
+  id_patterns: {type: list, default: [], description: "ID として控える正規表現。空なら既定の 2 つ"}
+  explicit_words: {type: list, default: [], description: "本人の発言をそのまま控える語。空なら既定"}
+  decision_words: {type: list, default: [], description: "決定として控える語。空なら既定"}
+  secret_words: {type: list, default: [], description: "秘密として値を控えない語。既定の語に足す（既定の語は外せない）"}
+  inject_kinds: {type: list, default: [], description: "控えを添える圧縮の種類。空なら既定"}

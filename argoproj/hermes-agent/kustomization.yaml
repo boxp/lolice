@@ -50,6 +50,12 @@ configMapGenerator:
     files:
       - plugins/boxp-notify/plugin.yaml
       - plugins/boxp-notify/__init__.py
+  # BOXP-786: copy of boxp/kohako-hikae c8818d6 (three files, byte-identical).
+  - name: hermes-agent-kohako-hikae-plugin
+    files:
+      - plugins/kohako-hikae/plugin.yaml
+      - plugins/kohako-hikae/__init__.py
+      - plugins/kohako-hikae/core.py
   # BOXP-700: Nature Remo CLI, its skill and the read-only send allowlist.
   - name: hermes-agent-nature-remo
     files:

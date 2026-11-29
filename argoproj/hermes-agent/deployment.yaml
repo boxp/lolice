@@ -455,6 +455,82 @@ spec:
               chown 1000:10000 "$plugin_dir" "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
               chmod 2775 "$plugin_dir"
               chmod 0644 "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
+              # BOXP-786: kohako-hikae (notes kept across compaction + recall). KOHAKO_HIKAE_ENABLED is the only
+              # switch: exactly "true" installs the three files; any other value removes the plugin directory
+              # and its plugins.enabled line. The plugin's own store (/opt/data/plugin-data/kohako-hikae) is never
+              # touched here, so the secret marks survive a stop. Spec: vault Projects/kohako-hikae/spec.md D1-D6.
+              python3 - <<'PYHIKAE'
+              import os, re, shutil
+              try:
+                  import yaml
+                  safe_load = yaml.safe_load
+              except ImportError:
+                  from ruamel.yaml import YAML
+                  safe_load = YAML(typ="safe", pure=True).load
+              NAME = "kohako-hikae"
+              src = "/bootstrap-plugins/kohako-hikae"
+              plugins_root = "/opt/data/plugins"
+              dest = "/opt/data/plugins/kohako-hikae"
+              path = "/opt/data/config.yaml"
+              if os.environ.get("KOHAKO_HIKAE_ENABLED") == "true":
+                  os.makedirs(dest, exist_ok=True)
+                  owner = os.stat(plugins_root)
+                  for entry in os.listdir(dest):
+                      # Only the three managed files may be loaded: drop anything else (stale modules, bytecode).
+                      if entry not in ("plugin.yaml", "__init__.py", "core.py"):
+                          target = os.path.join(dest, entry)
+                          shutil.rmtree(target) if os.path.isdir(target) and not os.path.islink(target) else os.remove(target)
+                  for name in ("plugin.yaml", "__init__.py", "core.py"):
+                      tmp = os.path.join(dest, name + ".tmp")
+                      shutil.copyfile(os.path.join(src, name), tmp)
+                      os.chown(tmp, owner.st_uid, owner.st_gid)
+                      os.chmod(tmp, 0o644)
+                      os.replace(tmp, os.path.join(dest, name))
+                  os.chown(dest, owner.st_uid, owner.st_gid)
+                  os.chmod(dest, 0o2775)
+                  print(f"[bootstrap] {NAME} files installed")
+              else:
+                  # Remove the directory first: even if the list edit below is refused, nothing can be loaded.
+                  if os.path.islink(dest):
+                      os.remove(dest)
+                  elif os.path.exists(dest):
+                      shutil.rmtree(dest)
+                  with open(path) as fh:
+                      text = fh.read()
+                  cfg = safe_load(text) or {}
+                  plugins = cfg.get("plugins") if isinstance(cfg, dict) else None
+                  enabled = plugins.get("enabled") if isinstance(plugins, dict) else None
+                  if not (isinstance(enabled, list) and NAME in enabled):
+                      print(f"[bootstrap] {NAME} disabled (not in plugins.enabled)")
+                  else:
+                      lines = text.splitlines(keepends=True)
+                      headers = [i for i, line in enumerate(lines) if re.fullmatch(r"plugins:\s*(?:#.*)?\n?", line)]
+                      new = None
+                      if len(headers) == 1:
+                          start = headers[0] + 1
+                          end = next((i for i in range(start, len(lines)) if re.match(r"[^\s#]", lines[i])), len(lines))
+                          matches = [i for i in range(start, end) if re.fullmatch(r"    - kohako-hikae[ \t]*(?:#.*)?\n?", lines[i])]
+                          if len(matches) == 1 and enabled.count(NAME) == 1:
+                              new = "".join(lines[:matches[0]] + lines[matches[0] + 1:])
+                      try:
+                          if new is None:
+                              raise ValueError("unsupported shape")
+                          result = safe_load(new)
+                          assert result["plugins"]["enabled"] == [n for n in enabled if n != NAME]
+                          assert {k: v for k, v in result.items() if k != "plugins"} == {k: v for k, v in cfg.items() if k != "plugins"}
+                          assert {k: v for k, v in result["plugins"].items() if k != "enabled"} == {k: v for k, v in plugins.items() if k != "enabled"}
+                      except Exception:
+                          print(f"[bootstrap] WARNING plugins.enabled has an unsupported shape; {NAME} stays listed but its directory is removed")
+                      else:
+                          tmp = path + ".tmp"
+                          with open(tmp, "w") as fh:
+                              fh.write(new)
+                          st = os.stat(path)
+                          os.chown(tmp, st.st_uid, st.st_gid)
+                          os.chmod(tmp, st.st_mode & 0o7777)
+                          os.replace(tmp, path)
+                          print(f"[bootstrap] {NAME} disabled (removed from plugins.enabled)")
+              PYHIKAE
               # BOXP-332: enable the plugins without rewriting hand-edited YAML.
               python3 - <<'PYCONFIG'
               import os, re
@@ -471,7 +547,10 @@ spec:
                                  ("kohako-vault-image", "BOXP-556: authenticated vault images."),
                                  ("kohako-g2-realtime", "BOXP-387: Kohako G2 realtime client-secret mint (openai-codex sign-in)."),
                                  ("boxp-langfuse-observer", "BOXP-428: in-scope delegation turns to the in-cluster Langfuse."),
-                                 ("boxp-notify", "BOXP-553: notification channel.")]:
+                                 ("boxp-notify", "BOXP-553: notification channel.")] + (
+                                 # BOXP-786: added only while the switch is exactly "true" (PYHIKAE removes it otherwise).
+                                 [("kohako-hikae", "BOXP-786: notes kept across compaction and recall.")]
+                                 if os.environ.get("KOHAKO_HIKAE_ENABLED") == "true" else []):
                   with open(path) as fh:
                       text = fh.read()
                   cfg = safe_load(text) or {}
@@ -679,6 +758,10 @@ spec:
                 /opt/data/Documents/obsidian-headless \
                 /opt/data/Documents/obsidian-headless/BOXP
           env:
+            # BOXP-786: kohako-hikae switch. "true" = installed and enabled; any other value = removed
+            # (stop: set "false" and merge; the Pod restart applies it). Spec D1-D6.
+            - name: KOHAKO_HIKAE_ENABLED
+              value: "true"
             # BOXP-462: token for the `alertmanager` webhook route only.
             - name: ALERTMANAGER_WEBHOOK_SECRET
               valueFrom:
@@ -734,6 +817,9 @@ spec:
               readOnly: true
             - name: boxp-notify-plugin
               mountPath: /bootstrap-plugins/boxp-notify
+              readOnly: true
+            - name: kohako-hikae-plugin
+              mountPath: /bootstrap-plugins/kohako-hikae
               readOnly: true
       containers:
         - name: hermes-agent
@@ -1040,6 +1126,9 @@ spec:
         - name: boxp-notify-plugin
           configMap:
             name: hermes-agent-boxp-notify-plugin
+        - name: kohako-hikae-plugin
+          configMap:
+            name: hermes-agent-kohako-hikae-plugin
         # BOXP-428: optional so that a missing ingest key leaves the plugin idle, not the Pod down.
         - name: langfuse-ingest-key
           secret:
