@@ -1,0 +1,17 @@
+# BOXP-815: Google Drive broker for Hermes and the Task Board runner.
+# 仕様: Obsidian Projects/google-drive-broker/spec.md（現行仕様）。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: drive-broker
+
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+
+configMapGenerator:
+  - name: drive-broker-script
+    files:
+      - scripts/broker.clj

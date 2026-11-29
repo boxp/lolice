@@ -173,6 +173,15 @@ jobs:
       - name: Nature Remo wakeup routine tests
         run: bb tests/hermes-agent/nature-remo-wakeup-test.bb
 
+      # BOXP-815: Google Drive の仲介（模擬 TokenReview・Secret・Google API 相手、実 Google は呼ばない）と CLI。
+      - name: drive-broker tests
+        run: |
+          bb tests/drive-broker/broker-test.bb
+          # 配備用の写しが正本（argoproj/drive-broker/client/）と同じであること。
+          diff -u argoproj/drive-broker/client/drive.sh argoproj/hermes-agent/scripts/drive/drive.sh
+          diff -u argoproj/drive-broker/client/drive.sh argoproj/codex-workspace/drive/drive.sh
+          diff -u argoproj/drive-broker/client/SKILL.md argoproj/hermes-agent/scripts/drive/SKILL.md
+
       # BOXP-762: lolice DORA 指標の判定（仕様の例から書いた期待値）と、ダッシュボード JSON の生成再現性。
       # BOXP-769: 障害記録 CLI（一時 vault だけを使う）。
       - name: lolice DORA collector tests

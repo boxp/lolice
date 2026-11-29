@@ -216,6 +216,15 @@ spec:
             - name: kohako-bff-verifier
               mountPath: /var/run/secrets/kohako-bff-verifier
               readOnly: true
+            # BOXP-815: Google Drive の仲介（drive-broker）の CLI と、audience drive-broker に限った投影 token。
+            # Google のトークンは渡さない（broker だけが持つ）。値は表示/転記しない。
+            - name: drive-broker-token
+              mountPath: /var/run/secrets/drive-broker
+              readOnly: true
+            - name: drive-cli
+              mountPath: /opt/drive-broker/drive.sh
+              subPath: drive.sh
+              readOnly: true
             - name: home
               mountPath: /home/boxp
             - name: pi-config
@@ -503,6 +512,15 @@ spec:
             # BFF 側の verifier 権限(検証用会話・承認は拒否のみ・TTS/STT)はそのまま。値は表示/転記しない。
             - name: kohako-bff-verifier
               mountPath: /var/run/secrets/kohako-bff-verifier
+              readOnly: true
+            # BOXP-815: Google Drive の仲介（drive-broker）の CLI と、audience drive-broker に限った投影 token。
+            # Google のトークンは渡さない（broker だけが持つ）。値は表示/転記しない。
+            - name: drive-broker-token
+              mountPath: /var/run/secrets/drive-broker
+              readOnly: true
+            - name: drive-cli
+              mountPath: /opt/drive-broker/drive.sh
+              subPath: drive.sh
               readOnly: true
             # BOXP-367: llama.cpp provider config for the localllm-coder route
             # (pi). The runner copies only this file into a run-local HOME.
@@ -1039,6 +1057,17 @@ spec:
                   audience: kohako-bff-verifier
                   expirationSeconds: 3600
                   path: token
+        - name: drive-broker-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: drive-broker
+                  expirationSeconds: 3600
+                  path: token
+        - name: drive-cli
+          configMap:
+            name: codex-workspace-drive
+            defaultMode: 0755
         - name: kohako-bff-notifier
           projected:
             sources:

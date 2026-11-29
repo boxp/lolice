@@ -726,6 +726,11 @@ spec:
               chmod 0644 /opt/data/skills/social-media/kohako-x-read/SKILL.md
               chown -R 1000:10000 /opt/data/skills/social-media/kohako-x-read
               # BOXP-785: 障害記録 CLI（alertmanager_relay.clj が auto_incident のアラートで呼ぶ。Git 管理なので毎回上書き）。
+              # BOXP-815: Google Drive（drive-broker 経由）のスキル。CLI は本体 container の /opt/drive-broker に直接載せる。
+              mkdir -p /opt/data/skills/productivity/google-drive
+              cp /bootstrap-scripts/drive/SKILL.md /opt/data/skills/productivity/google-drive/SKILL.md
+              chmod 0644 /opt/data/skills/productivity/google-drive/SKILL.md
+              chown -R 1000:10000 /opt/data/skills/productivity/google-drive
               cp /bootstrap-scripts/incident/incident.bb /opt/data/scripts/incident.bb
               chmod 0644 /opt/data/scripts/incident.bb
               chown 1000:10000 /opt/data/scripts/incident.bb
@@ -808,6 +813,9 @@ spec:
               readOnly: true
             - name: incident-cli
               mountPath: /bootstrap-scripts/incident
+              readOnly: true
+            - name: drive
+              mountPath: /bootstrap-scripts/drive
               readOnly: true
             - name: boxp-ai-ops-observer-plugin
               mountPath: /bootstrap-plugins/boxp-ai-ops-observer
@@ -937,6 +945,14 @@ spec:
             - name: config
               mountPath: /etc/gai.conf
               subPath: gai.conf
+              readOnly: true
+            # BOXP-815: drive-broker の CLI と、audience drive-broker に限った投影 token（Google のトークンではない）。
+            - name: drive
+              mountPath: /opt/drive-broker/drive.sh
+              subPath: drive.sh
+              readOnly: true
+            - name: drive-broker-token
+              mountPath: /var/run/secrets/drive-broker
               readOnly: true
             # BOXP-700: 送信許可リスト。読み取り専用で、変更は lolice の PR だけ。
             - name: nature-remo
@@ -1122,6 +1138,17 @@ spec:
         - name: incident-cli
           configMap:
             name: hermes-agent-incident
+        - name: drive
+          configMap:
+            name: hermes-agent-drive
+            defaultMode: 0755
+        - name: drive-broker-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: drive-broker
+                  expirationSeconds: 3600
+                  path: token
         - name: boxp-ai-ops-observer-plugin
           configMap:
             name: hermes-agent-boxp-ai-ops-observer-plugin

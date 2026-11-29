@@ -60,6 +60,15 @@ spec:
         namespaceSelector: kubernetes.io/metadata.name == 'monitoring'
         ports:
           - 3000
+    # BOXP-815: Google Drive の仲介（drive-broker の API port だけ。管理画面 8081 は不可）。
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: app == 'drive-broker'
+        namespaceSelector: kubernetes.io/metadata.name == 'drive-broker'
+        ports:
+          - 8080
     # BOXP-721: agent 専用 DNS resolver（観測専用）。Service 53 -> Pod 1053。
     - action: Allow
       protocol: UDP

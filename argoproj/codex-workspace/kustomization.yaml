@@ -25,6 +25,10 @@ resources:
   - servicemonitor-ai-ops-metrics.yaml
 
 configMapGenerator:
+  # BOXP-815: drive-broker の CLI。正本は argoproj/drive-broker/client/drive.sh（CI が写しとの一致を確かめる）。
+  - name: codex-workspace-drive
+    files:
+      - drive/drive.sh
   - name: codex-workspace-ai-ops-metrics
     files:
       - ai-ops-metrics/server.py
