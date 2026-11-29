@@ -1,0 +1,56 @@
+# BOXP-803: the only holder of the Grafana read key among the containers that
+# talk to Grafana for agents. It replaces Authorization on every request, so the
+# containers where agents run carry no key in their environment. No admin
+# interface and no access log: neither may show request headers.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: codex-workspace-grafana-auth-proxy
+data:
+  envoy.yaml: |
+    static_resources:
+      listeners:
+        - name: grafana_auth_proxy
+          address:
+            socket_address:
+              address: 127.0.0.1
+              port_value: 13000
+          filter_chains:
+            - filters:
+                - name: envoy.filters.network.http_connection_manager
+                  typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    stat_prefix: grafana_auth_proxy
+                    route_config:
+                      name: grafana
+                      virtual_hosts:
+                        - name: grafana
+                          domains: ["*"]
+                          request_headers_to_add:
+                            - header:
+                                key: authorization
+                                value: "Bearer %ENVIRONMENT(GRAFANA_SERVICE_ACCOUNT_TOKEN)%"
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                          routes:
+                            - match:
+                                prefix: /
+                              route:
+                                cluster: grafana
+                                timeout: 120s
+                    http_filters:
+                      - name: envoy.filters.http.router
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+      clusters:
+        - name: grafana
+          connect_timeout: 5s
+          type: STRICT_DNS
+          load_assignment:
+            cluster_name: grafana
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address:
+                          address: grafana.monitoring.svc.cluster.local
+                          port_value: 3000

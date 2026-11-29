@@ -154,13 +154,12 @@ spec:
                 secretKeyRef:
                   name: codex-workspace-even-terminal
                   key: token
+            # BOXP-803: agents run here, so the Grafana key is not in this environment.
+            # grafana-auth-proxy replaces Authorization; the value below is not a secret.
             - name: GRAFANA_URL
-              value: http://grafana.monitoring.svc.cluster.local:3000
+              value: http://127.0.0.1:13000
             - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: codex-workspace-grafana
-                  key: service-account-token
+              value: injected-by-grafana-auth-proxy
             - name: PI_CODING_AGENT_DIR
               value: /home/boxp/.pi/agent
             - name: DOCKER_HOST
@@ -336,13 +335,12 @@ spec:
               value: /home/boxp/Documents/obsidian-headless/BOXP/Infrastructure/Codex Cron
             - name: CODEX_CRON_POLL_SECONDS
               value: "30"
+            # BOXP-803: agents run here, so the Grafana key is not in this environment.
+            # grafana-auth-proxy replaces Authorization; the value below is not a secret.
             - name: GRAFANA_URL
-              value: http://grafana.monitoring.svc.cluster.local:3000
+              value: http://127.0.0.1:13000
             - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: codex-workspace-grafana
-                  key: service-account-token
+              value: injected-by-grafana-auth-proxy
             - name: KUBECONFIG
               value: /var/run/secrets/codex-workspace/kubeconfig/config
           securityContext:
@@ -457,13 +455,12 @@ spec:
               value: "1"
             - name: KUBECONFIG
               value: /var/run/secrets/codex-workspace/kubeconfig/config
+            # BOXP-803: agents run here, so the Grafana key is not in this environment.
+            # grafana-auth-proxy replaces Authorization; the value below is not a secret.
             - name: GRAFANA_URL
-              value: http://grafana.monitoring.svc.cluster.local:3000
+              value: http://127.0.0.1:13000
             - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: codex-workspace-grafana
-                  key: service-account-token
+              value: injected-by-grafana-auth-proxy
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
@@ -570,6 +567,70 @@ spec:
           volumeMounts:
             - name: home
               mountPath: /home/boxp
+        # BOXP-803: the Grafana read key lives here, not in the containers where agents
+        # run (workspace, codex-cron-scheduler, task-board-runner). Those call
+        # http://127.0.0.1:13000 and this proxy replaces Authorization with the key.
+        # Loopback only, no admin interface, no access log. What can be read is
+        # unchanged: the key's Viewer role and the existing NetworkPolicy.
+        - name: grafana-auth-proxy
+          image: docker.io/envoyproxy/envoy@sha256:4d496918618a7ebd6c71ae8285e31ebff092f3a0a5ad642d50decf4a54eb2456
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/envoy"]
+          args: ["-c", "/etc/envoy/envoy.yaml", "--concurrency", "1", "--log-level", "warn"]
+          env:
+            - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: codex-workspace-grafana
+                  key: service-account-token
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: grafana-auth-proxy-config
+              mountPath: /etc/envoy/envoy.yaml
+              subPath: envoy.yaml
+              readOnly: true
+        # BOXP-803: Grafana MCP for the agents in this Pod, same version and flags as the
+        # Hermes sidecar (read-only). It holds no key: it reaches Grafana through
+        # grafana-auth-proxy. Clients connect to http://127.0.0.1:13001/mcp.
+        - name: grafana-mcp
+          image: docker.io/grafana/mcp-grafana:2.4.0@sha256:63d4501d3166c2b9242d8a2b5b7df8892c59c6c477be3a2a61bcf8a252671f31
+          imagePullPolicy: IfNotPresent
+          command: ["/app/mcp-grafana"]
+          args: ["-t", "streamable-http", "--address", "127.0.0.1:13001", "--usage-stats=disabled", "--disable-write", "--enabled-tools", "search,datasource,prometheus,loki,dashboard,folder,alerting,annotations"]
+          env:
+            - name: GRAFANA_URL
+              value: http://127.0.0.1:13000
+            - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
+              value: injected-by-grafana-auth-proxy
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 10000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
         # BOXP-428: isolate exporter inputs and reload the optional ingest key on every tick.
         - name: task-board-langfuse-exporter
           image: ghcr.io/boxp/arch/codex-workspace:latest
@@ -943,6 +1004,9 @@ spec:
               mountPath: /app
               readOnly: true
       volumes:
+        - name: grafana-auth-proxy-config
+          configMap:
+            name: codex-workspace-grafana-auth-proxy
         - name: kohako-bff-verifier
           projected:
             sources:
