@@ -47,6 +47,9 @@
              (when-not (boolean? (:enabled cfg)) ":enabled は true/false")
              (when-not (parse-hhmm (:wake-time cfg)) ":wake-time は HH:MM")
              (when-not (and (int? (:lead-minutes cfg)) (< 0 (:lead-minutes cfg) 180)) ":lead-minutes は 1〜179 の整数")
+             (when-let [w (parse-hhmm (:wake-time cfg))]
+               (when (and (int? (:lead-minutes cfg)) (< (+ (* 60 (.getHour w)) (.getMinute w)) (:lead-minutes cfg)))
+                 "開始時刻が前の日になる（日付をまたぐ予約は扱わない）"))
              (when-not (and (sequential? (:days cfg)) (seq (:days cfg)) (every? (set day-keys) (:days cfg)))
                (str ":days は " (str/join "/" day-keys) " から"))
              (case (:by season)
@@ -189,6 +192,11 @@
             extra (when room {:room room})]
         (when (:skip decision) (skip (:skip decision) extra))
         (let [execute? (and (:enabled cfg) (not (:dry-run opts)))]
+          ;; 送る前に全手順を確認用で照合する（id・値の誤りで途中まで送って止まらないように）。
+          (when execute?
+            (let [pre (:steps (run-steps! cfg season false))]
+              (when-not (every? #(zero? (:exit %)) pre)
+                (finish 1 (merge {:result "config-error" :reason "許可リストの照合で拒否（何も送らない）" :season (name season) :steps pre} extra)))))
           (when (and execute? (not (create-marker! date))) (skip "今日は実行済み" extra))
           (let [{:keys [ok steps]} (run-steps! cfg season execute?)
                 result (cond (not execute?) "dry-run" ok "done" :else "stopped")

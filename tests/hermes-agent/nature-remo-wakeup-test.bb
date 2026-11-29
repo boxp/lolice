@@ -248,7 +248,10 @@
                      ["知らない曜日" (assoc base-config :days ["mon" "xyz"])]
                      ["時刻の形が違う" (assoc base-config :wake-time "9時")]
                      ["season の方式が違う" (assoc base-config :season {:by "weather"})]
-                     ["Fan 設定がない" (dissoc base-config :fan)]]]
+                     ["Fan 設定がない" (dissoc base-config :fan)]
+                     ["日付をまたぐ開始時刻（01:00 の 90 分前）" (assoc base-config :wake-time "01:00" :lead-minutes 90)]
+                     ["Fan 暖房用on の id が許可リストにない" (assoc-in base-config [:fan :heat-on] "nope")]
+                     ["エアコンの温度が許可範囲外" (assoc-in base-config [:aircon :heat :temp] "35")]]]
   (reset-all!)
   (let [r (run ["run" "--now" dec1] :config cfg)]
     (check (and (= 1 (:exit r)) (empty? (posts)) (= "config-error" (:result (last-run))) (not (marker? "2026-12-01")))
