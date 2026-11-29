@@ -28,6 +28,9 @@ spec:
       kind: Application
       jqPathExpressions:
         - '.metadata.annotations["argocd.argoproj.io/tracking-id"]'
+        # BOXP-795: 2024 年の reloader 自身の同期で付いた label が argocd-controller 所有で残り、
+        # ServerSideApply の差分で削除扱いになり OutOfSync のままだった。追跡には使っていないので無視する。
+        - '.metadata.labels["app.kubernetes.io/instance"]'
   syncPolicy:
     syncOptions:
       - CreateNamespace=true
