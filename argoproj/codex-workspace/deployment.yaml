@@ -21,6 +21,16 @@ spec:
     spec:
       nodeSelector:
        kubernetes.io/arch: amd64
+      # BOXP-816: prefer golyat-4 (16 cores). On a 4-core node the runner's bursts used up
+      # the CPU and raised node saturation warnings (BOXP-810). This is a preference only:
+      # when golyat-4 cannot take the Pod, the scheduler places it on any other amd64 node.
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - {key: kubernetes.io/hostname, operator: In, values: [golyat-4]}
       serviceAccountName: codex-workspace
       # BOXP-634: the Pod CIDR (192.178.0.0/16) overlaps Google public IPs. When
       # oauth2.googleapis.com resolves to 192.178.x the connection stays inside the
