@@ -25,6 +25,21 @@ loki:
     retention_period: 2160h  # 90 days
     # 1 回の検索で 90 日分を指定できるよう、保持期間 + 1h にそろえる。
     max_query_length: 2161h
+  # BOXP-799: Loki ruler でログからアラートを出し、既存の Alertmanager（alertmanager-main）へ送る。
+  # ルールは resources/rules-configmap.yaml の ConfigMap を /etc/loki/rules/fake に読み取り専用で置く
+  # （auth_enabled: false の tenant は "fake"）。sidecar の rules watcher は使わない（下の sidecar.rules）。
+  rulerConfig:
+    wal:
+      dir: /var/loki/ruler-wal
+    rule_path: /var/loki/ruler-scratch
+    alertmanager_url: http://alertmanager-main.monitoring.svc.cluster.local:9093
+    enable_alertmanager_v2: true
+    evaluation_interval: 1m
+  structuredConfig:
+    ruler:
+      storage:
+        local:
+          directory: /etc/loki/rules
 singleBinary:
   replicas: 1
   resources:
@@ -40,6 +55,15 @@ singleBinary:
     size: 60Gi
   nodeSelector:
     kubernetes.io/arch: amd64
+  # BOXP-799: Loki ruler のルール（resources/rules-configmap.yaml）
+  extraVolumes:
+    - name: loki-rules
+      configMap:
+        name: loki-rules
+  extraVolumeMounts:
+    - name: loki-rules
+      mountPath: /etc/loki/rules/fake
+      readOnly: true
 read:
   replicas: 0
 write:

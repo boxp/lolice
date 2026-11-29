@@ -1,0 +1,35 @@
+# BOXP-799: Loki ruler のルール。helm/values.yaml の singleBinary.extraVolumes で /etc/loki/rules/fake に置く。
+# 仕様: Obsidian BOXP vault Projects/kohako-home/toolset-check-spec.md
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-rules
+  namespace: monitoring
+data:
+  kohako-toolsets.yaml: |
+    groups:
+      - name: kohako-hermes-toolsets
+        interval: 1m
+        rules:
+          # 家（surface=home, kohako-studio）と G2（surface=g2, even-g2-lab）の BFF は、Hermes の
+          # /v1/toolsets が KOHAKO_HERMES_TOOLSETS と違う・読めない時も会話を止めず、構造化警告
+          # {"event":"hermes_toolsets_warning","surface":...} を 10 分に 1 回まで出す。
+          # Hermes に届かない（接続障害）時はこの警告を出さないので、ここでは拾わない。
+          # surface ごとに 1 本のアラートにまとめ、通知には surface 以外（会話本文・ツール一覧）を載せない。
+          - alert: KohakoHermesToolsetsWarning
+            expr: |
+              sum by (surface) (
+                count_over_time(
+                  {namespace=~"kohako-studio|even-g2-lab"} |= "hermes_toolsets_warning"
+                    | json event="event", surface="surface"
+                    | __error__ = ""
+                    | event = "hermes_toolsets_warning"
+                  [15m]
+                )
+              ) > 0
+            labels:
+              severity: warning
+              component: kohako-toolsets
+            annotations:
+              summary: "コハコの BFF（{{ $labels.surface }}）が Hermes の toolset の違いを検知しました（会話は止めていません）"
+              description: "surface={{ $labels.surface }} の BFF が Hermes の /v1/toolsets と KOHAKO_HERMES_TOOLSETS の違い（または読めない応答）を警告しました。会話は送信を続けています。中身は Loki で {namespace=~\"kohako-studio|even-g2-lab\"} |= \"hermes_toolsets_warning\" を確認し、意図した変更なら lolice の両 BFF の KOHAKO_HERMES_TOOLSETS を揃えてください（BOXP-799）。"

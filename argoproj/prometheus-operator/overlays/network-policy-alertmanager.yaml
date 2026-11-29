@@ -41,6 +41,15 @@ spec:
       ports:
         - port: 9093
           protocol: TCP
+    # BOXP-799: Loki ruler（loki-0, SingleBinary）からのアラート送信
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: loki
+              app.kubernetes.io/component: single-binary
+      ports:
+        - port: 9093
+          protocol: TCP
     # Alertmanager 同士のクラスタリング
     - from:
         - podSelector:
