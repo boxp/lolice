@@ -12,7 +12,7 @@ BOXP-785 は「起票・合流・催促の通知」までを自動にした。�
 
 | 対象 | 変更 |
 |---|---|
-| `scripts/incident/incident.bb` | `handoff` を追加。未完了の incident/v1 記録ごとに、印 `incident-response-of:: INC-N` のある票を探す → 無ければ記録と相互リンクの未完了の票を拾う → 無ければ Ready に起票。記録に `response_ticket` と初動を書く。対応票が完了しても記録が未完了なら後続票（1 記録 3 枚まで、超えたら stalled）。main を関数にし、テストから読めるようにした |
+| `scripts/incident/incident.bb` | `handoff` を追加。未完了の incident/v1 記録ごとに、印 `incident-response-of:: INC-N` のある票を探す → 無ければ記録と相互リンクの未完了の票を拾う → 無ければ Ready に起票（担当は明示が無ければ既定の claude-opus。後続票も同じ。既存の票の担当は変えない）。記録に `response_ticket` と初動を書く。対応票が完了しても記録が未完了なら後続票（1 記録 3 枚まで、超えたら stalled）。main を関数にし、テストから読めるようにした |
 | `scripts/incident/incident_watch.bb` | `INCIDENT_HANDOFF_ENABLED=true` のとき、測定のたびに `handoff` を起動する（終わるのを待たず、重ねず、180 秒で止める。起票が要る回は 20 秒待って止めてから起票） |
 | `argoproj/codex-workspace/deployment.yaml` | incident-watch に巡回の env、ai-ops-metrics に状態ファイルの場所 |
 | `argoproj/codex-workspace/ai-ops-metrics/server.py` | `lolice_incident_handoff_*`（数だけ） |

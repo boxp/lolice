@@ -881,7 +881,7 @@ spec:
             - name: INCIDENT_HANDOFF_ENABLED
               value: "true"
             - name: INCIDENT_HANDOFF_ASSIGNEE
-              value: claude-fable
+              value: claude-opus
             - name: INCIDENT_HANDOFF_MAX_TICKETS
               value: "3"
             - name: INCIDENT_TASK_BOARD_CLI

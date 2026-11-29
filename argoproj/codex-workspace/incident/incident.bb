@@ -801,7 +801,7 @@
   [vault opts]
   (let [syn? (boolean (:synthetic opts))
         opts (assoc opts :synthetic syn?
-                    :assignee (or (:assignee opts) (env-or "INCIDENT_HANDOFF_ASSIGNEE" "claude-fable"))
+                    :assignee (or (:assignee opts) (env-or "INCIDENT_HANDOFF_ASSIGNEE" "claude-opus"))
                     :lane (or (:lane opts) "Ready"))
         ;; 訓練（仕様 11.5）は記録を 1 件に絞る（閉じていない古い合成事例に票を作らない）
         targets (cond->> (handoff-targets vault syn?) (:only opts) (filter #(= (:only opts) (:id %))))

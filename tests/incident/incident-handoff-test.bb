@@ -171,13 +171,13 @@
     (testing "相互リンクの票が無い → Ready に起票"
       (is (= 1 (count @created)))
       (let [{:keys [title lane assignee priority summary repo]} (first @created)]
-        (is (= "Ready" lane)) (is (= "claude-fable" assignee)) (is (= "high" priority)) (is (= "boxp/lolice" repo))
+        (is (= "Ready" lane)) (is (= "claude-opus" assignee) "既定の担当は claude-opus（仕様 11.2 の 3）") (is (= "high" priority)) (is (= "boxp/lolice" repo))
         (is (= (str id " 対応: 家の返答が止まった") title))
         (is (= (str "incident-response-of:: " id) (first (str/split-lines summary))) "印は本文の 1 行目")
         (is (str/includes? summary "needs_ack"))
         (is (str/includes? summary "新しい承認が要る操作は実行しない")))
       (is (= "active" (:state (first (:incidents r)))))
-      (is (= "claude-fable" (fmv v id "assignee"))))
+      (is (= "claude-opus" (fmv v id "assignee")) "記録の担当（コマンダー）も既定は claude-opus"))
     (testing "もう 1 回巡回しても増えない"
       (pass! v) (is (empty? @created)))
     (testing "対応票が Done、記録は confirm 済み・ポストモーテム未記録 → 続きの票（段階 needs_postmortem）"
@@ -188,6 +188,7 @@
       (is (= 1 (count @created)))
       (is (= (str id " 対応（続き 2）: 家の返答が止まった") (:title (first @created))))
       (is (str/includes? (:summary (first @created)) "needs_postmortem"))
+      (is (= "claude-opus" (:assignee (first @created))) "後続票の担当も既定は claude-opus")
       (is (= "BOXP-2" (fmv v id "response_ticket")))
       (is (str/blank? (fmv v id "closed")) "票の完了で記録を閉じない"))
     (testing "3 枚とも Done → 起票せず stalled"
@@ -201,6 +202,29 @@
     (testing "close 済みは対象外"
       (set-fm! v id "closed" "2026-11-29T04:00:00Z")
       (is (empty? (:incidents (pass! v)))))))
+
+(deftest default-assignee-keeps-explicit-and-existing
+  (testing "明示指定（--assignee / INCIDENT_HANDOFF_ASSIGNEE）は初回も後続もそのまま使う"
+    (let [v (vault) id (open-inc! v "検知")]
+      (pass! v :opts {:assignee "claude-fable"})
+      (is (= "claude-fable" (:assignee (first @created))))
+      (is (= "claude-fable" (fmv v id "assignee")))
+      (move-ticket! v "BOXP-1" "Done")
+      (pass! v :opts {:assignee "claude-fable"})
+      (is (= ["claude-fable"] (map :assignee @created)))))
+  (testing "既存の対応票（進行中・担当 claude-fable）は拾うだけで、担当を claude-opus に書き換えない。記録の担当も票の担当のまま"
+    (let [v (vault)
+          id (open-inc! v "[[Tickets/BOXP-7|BOXP-7]] で調査中")
+          _ (put-ticket! v "BOXP-7" "In Progress" (str "調査 [[Incidents/Tickets/" id "|" id "]]") :assignee "claude-fable")
+          before (re-find #"(?m)^assignee:.*$" (slurp (tpath v "BOXP-7")))]
+      (pass! v)
+      (is (empty? @created))
+      (is (= "assignee: claude-fable" before (re-find #"(?m)^assignee:.*$" (slurp (tpath v "BOXP-7")))))
+      (is (= "claude-fable" (fmv v id "assignee")))
+      (testing "その票が完了して後続票を起票するときは既定の claude-opus"
+        (move-ticket! v "BOXP-7" "Done")
+        (pass! v)
+        (is (= ["claude-opus"] (map :assignee @created)))))))
 
 (deftest out-of-scope-records
   (let [v (vault)]
