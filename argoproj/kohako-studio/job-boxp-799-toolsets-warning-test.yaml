@@ -33,7 +33,8 @@ spec:
           command:
             - node
             - -e
-            - console.warn(JSON.stringify({event:'hermes_toolsets_warning',surface:'home',reason:'test',ticket:'BOXP-799'}))
+            # Alloy は Running の Pod だけを収集するので、出力後 3 分は動かしたままにして取りこぼしを防ぐ。
+            - console.warn(JSON.stringify({event:'hermes_toolsets_warning',surface:'home',reason:'test',ticket:'BOXP-799'})); setTimeout(() => {}, 180000)
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
