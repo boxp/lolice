@@ -17,8 +17,8 @@ BOXP-785 は「起票・合流・催促の通知」までを自動にした。�
 | `argoproj/codex-workspace/deployment.yaml` | incident-watch に巡回の env、ai-ops-metrics に状態ファイルの場所 |
 | `argoproj/codex-workspace/ai-ops-metrics/server.py` | `lolice_incident_handoff_*`（数だけ） |
 | `argoproj/prometheus-operator/lolice-incident-rules.yaml` | `LoliceIncidentHandoffFailing`（巡回の失敗・停止・stalled が 10 分） |
-| `tests/incident/lean/Handoff.lean` | 巡回のモデルと 8 つの定理、照合用の 1 手の表の出力 |
-| `tests/incident/incident-handoff-test.bb` | 表の全件（到達できる 170 状態 × 通常・票の直後に停止）と仕様 11.3 の例 |
+| `tests/incident/lean/Handoff.lean` | 巡回のモデルと 11 の定理、照合用の 1 手の表の出力 |
+| `tests/incident/incident-handoff-test.bb` | 表の全件（到達できる 204 状態 × 通常・票の直後に停止・起票の途中で停止）と仕様 11.3 の例 |
 
 巡回がしないこと: `cause`・`recover`・`confirm`・`postmortem`・`action`・`close`、票のレーン移動・担当変更、本番への操作、LLM の起動。
 新しい承認が要る操作は、対応票の担当が blocked で人に戻す（既存の Task Board の仕組み）。
@@ -27,7 +27,7 @@ BOXP-785 は「起票・合流・催促の通知」までを自動にした。�
 
 - 仕様: vault の 11 章（規則・状態図・例の表）。
 - モデル: `lean tests/incident/lean/Handoff.lean`（Lean 4.35.0。`native_decide` による到達できる状態の全数確認）。
-- 実装との照合: モデルが出した 340 手を一時 vault に組み立てて実装に流す。一致を確かめたのはこの 1 手の全件だけ。
+- 実装との照合: モデルが出した 612 手を一時 vault に組み立てて実装に流す。一致を確かめたのはこの 1 手の全件だけ。
 - モデルに入れていないもの: 完了した票を人が開き直す、人が印を書く・消す、相互リンクの票が後から現れる、
   二つの vault の同期、本当に同時に動く process（ロックで直列にしている前提）、Task Board CLI の失敗（直接テスト 1 件）。
 - 収集側の指標とアラートの式は、仕様 11.4 から書いた直接テスト（Lean は適用しない: 入力→出力の関数）。

@@ -6,7 +6,8 @@ BOXP-800: 障害記録を対応票へ引き継ぐ巡回のモデル（仕様: Ob
   lean --run tests/incident/lean/Handoff.lean      # 照合用の 1 手の表（tests/incident/handoff-steps.txt）を出す
 
 モデルに入れていないもの: 完了した票を人が開き直す、人が印を書く・消す、相互リンクの票が後から現れる、
-二つの vault の同期、本当に同時に動く process、Task Board CLI の失敗。
+二つの vault の同期、本当に同時に動く process、Task Board CLI の失敗（起票の途中で止められる場合だけは入れた）、
+カードの無い票の status を人が手で書き換える、票のファイルが書きかけで壊れる。
 -/
 
 inductive Lane | live | blocked | done
@@ -24,6 +25,7 @@ structure St where
   made : List Lane       -- 巡回が起票した票（全部印つき、番号順）
   link : Option Nat      -- response_ticket（0 = pre、k+1 = made の k 番目）
   acked : Bool           -- 初動の記録がある
+  nocard : Bool          -- made の最後の票に Task Board のカードが無い（起票の途中で止められた）
   deriving DecidableEq, Repr
 
 def maxTickets : Nat := 3
@@ -39,11 +41,11 @@ def holder (s : St) : Option Nat :=
 
 def openMarked (s : St) : Nat := ((marked s).filter fun (_, l) => l != Lane.done).length
 
-/-- 巡回のうち票に書く部分（仕様 11.2 の 2・3）。保持票があれば何もしない。 -/
+/-- 巡回のうち票に書く部分（仕様 11.2 の 2・3・9）。保持票があれば票は作らず、カードが欠けていれば戻すだけ。 -/
 def ticketPart (s : St) : St :=
   if s.closed then s else
   match holder s with
-  | some _ => s
+  | some _ => { s with nocard := false }
   | none =>
     if (marked s).length ≥ maxTickets then s else
     match s.pre with
@@ -61,14 +63,20 @@ def recordPart (s : St) : St :=
 def pass (s : St) : St := recordPart (ticketPart s)
 /-- 票を書いた直後に止まった巡回（仕様 11.2 の 5）。 -/
 def passCrash (s : St) : St := ticketPart s
+/-- 起票の途中（票のファイルを書いた後、カードを書く前）で止められた巡回（仕様 11.2 の 9）。起票しない回は passCrash と同じ。 -/
+def passCardCrash (s : St) : St :=
+  let t := ticketPart s
+  if t.made.length > s.made.length then { t with nocard := true } else t
 
 inductive Ev
-  | pass | crash
+  | pass | crash | cardCrash
   | done (i : Nat) | block (i : Nat) | resume (i : Nat)   -- 票 i（0 = pre）の状態が変わる
   | close | reopen                                         -- 担当が close／完了後の action add
   deriving DecidableEq, Repr
 
+/-- カードの無い票はレーンを動かせない（レーンは Board のカードで決まる。runner も拾わない）。 -/
 def setLane (s : St) (i : Nat) (f : Lane → Lane) : St :=
+  if s.nocard && i == s.made.length then s else
   match i with
   | 0 => { s with pre := s.pre.map fun p => { p with lane := f p.lane } }
   | k + 1 => { s with made := s.made.zipIdx.map fun (l, j) => if j == k then f l else l }
@@ -76,6 +84,7 @@ def setLane (s : St) (i : Nat) (f : Lane → Lane) : St :=
 def step (s : St) : Ev → St
   | .pass => pass s
   | .crash => passCrash s
+  | .cardCrash => passCardCrash s
   | .done i => setLane s i fun l => match l with | .done => .done | _ => .done
   | .block i => setLane s i fun l => match l with | .live => .blocked | x => x
   | .resume i => setLane s i fun l => match l with | .blocked => .live | x => x
@@ -83,11 +92,11 @@ def step (s : St) : Ev → St
   | .reopen => { s with closed := false }
 
 def allEvents : List Ev :=
-  [.pass, .crash, .close, .reopen] ++ (List.range 4).flatMap fun i => [.done i, .block i, .resume i]
+  [.pass, .crash, .cardCrash, .close, .reopen] ++ (List.range 4).flatMap fun i => [.done i, .block i, .resume i]
 
 def inits : List St :=
   [none, some ⟨.live, false⟩, some ⟨.blocked, false⟩, some ⟨.done, false⟩].map
-    fun p => { closed := false, pre := p, made := [], link := none, acked := false }
+    fun p => { closed := false, pre := p, made := [], link := none, acked := false, nocard := false }
 
 /-- 到達できる状態を幅優先で集める。 -/
 def grow (seen : List St) : List St :=
@@ -132,15 +141,26 @@ theorem pass_respects_closed :
 /-- (g) 票を書いた直後に止まっても、次の巡回は止まらなかった巡回と同じ結果になる。 -/
 theorem crash_then_pass : reachable.all (fun s => pass (passCrash s) == pass s) = true := by native_decide
 
+/-- (h) カードの無い票は、あれば完了でない印つきの票（保持票）で、起票した最後の票。 -/
+theorem nocard_is_holder :
+    reachable.all (fun s => !s.nocard || (holder s == some s.made.length && s.made.length > 0)) = true := by native_decide
+
+/-- (i) 記録が未完了なら、巡回の後にカードの無い票は残らない（runner が拾える）。 -/
+theorem pass_restores_card : reachable.all (fun s => s.closed || !(pass s).nocard) = true := by native_decide
+
+/-- (j) 起票の途中で止められても、次の巡回は止められなかった巡回と同じ結果になる（票は増えない）。 -/
+theorem card_crash_then_pass : reachable.all (fun s => pass (passCardCrash s) == pass s) = true := by native_decide
+
 -- ---- 照合用の表 ----
 
 def laneStr : Lane → String | .live => "L" | .blocked => "B" | .done => "D"
 
 def enc (s : St) : String :=
   s!"c={if s.closed then 1 else 0};pre={match s.pre with | none => "-" | some p => laneStr p.lane ++ (if p.marked then "1" else "0")};" ++
-  s!"made={String.join (s.made.map laneStr)};link={match s.link with | none => "-" | some n => toString n};ack={if s.acked then 1 else 0}"
+  s!"made={String.join (s.made.map laneStr)};link={match s.link with | none => "-" | some n => toString n};ack={if s.acked then 1 else 0};nocard={if s.nocard then 1 else 0}"
 
 def main : IO Unit := do
   for s in reachable do
     IO.println s!"{enc s}|pass|{enc (pass s)}"
     IO.println s!"{enc s}|crash|{enc (passCrash s)}"
+    IO.println s!"{enc s}|cardcrash|{enc (passCardCrash s)}"

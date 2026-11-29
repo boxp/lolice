@@ -80,11 +80,28 @@
 (defn fake-note! [v id note]
   (spit (tpath v id) (str (str/trimr (slurp (tpath v id))) "\n- 2026-11-29 [incident-handoff]: " (str/trim note) "\n")))
 
+(defn drop-card! [v id]
+  (let [b (str (fs/path v "Boards/Task Board.md"))]
+    (spit b (str/join "\n" (concat (remove #(str/includes? % (str "[[Tickets/" id "|")) (str/split-lines (slurp b))) [""])))))
+(defn file-status [v id] (second (re-find #"(?m)^status: ?(.*)$" (slurp (tpath v id)))))
+(def restored (atom []))
+(defn fake-card!
+  "本物の update（引数なし）と同じ: カードが無ければ票の status のレーンに戻す。"
+  [v id]
+  (swap! restored conj id)
+  (when-not (lane-of v id)
+    (let [b (str (fs/path v "Boards/Task Board.md")) lane ({"ready" "Ready" "blocked" "Blocked" "done" "Done" "in-progress" "In Progress"} (file-status v id))]
+      (spit b (str/replace-first (slurp b) (str "## " lane "\n") (str "## " lane "\n\n- [ ] [[Tickets/" id "|" id ": 票]] #ticket\n"))))))
+
 (defn pass!
-  "巡回 1 回（in-process）。crash? なら票を書いた直後に止まる（記録に書く関数が例外）。"
-  [v & {:keys [crash? opts]}]
-  (reset! created [])
-  (with-redefs [ticket-create! fake-create! ticket-note! fake-note!]
+  "巡回 1 回（in-process）。crash? なら票を書いた直後に止まる（記録に書く関数が例外）。
+  card-crash? なら起票の途中（票のファイルの後、カードの前）で止まる。"
+  [v & {:keys [crash? card-crash? opts]}]
+  (reset! created []) (reset! restored [])
+  (with-redefs [ticket-create! (if card-crash?
+                                 (fn [v m] (let [id (fake-create! v m)] (drop-card! v id) (throw (ex-info "起票の途中で停止" {}))))
+                                 fake-create!)
+                ticket-note! fake-note! ticket-card! fake-card!]
     (if crash?
       (with-redefs [handoff-record! (fn [& _] (throw (ex-info "票の直後に停止" {})))]
         (handoff-pass! v (merge {:state-dir (str (fs/path v "state"))} opts)))
@@ -100,7 +117,7 @@
 (defn build!
   "モデルの状態を一時 vault に組み立てる。BOXP-1 = 既存の票（pre。無いときは無関係の票）、BOXP-2.. = 巡回が起票した票。"
   [enc]
-  (let [{:strs [c pre made link ack]} (decode enc) v (vault)
+  (let [{:strs [c pre made link ack nocard]} (decode enc) v (vault)
         pre? (not= pre "-")
         id (open-inc! v (if pre? "検知。[[Tickets/BOXP-1|BOXP-1]] で調査中" "検知。相互リンクなし"))]
     (if pre?
@@ -109,6 +126,7 @@
       (put-ticket! v "BOXP-1" "Ready" "無関係の票"))
     (doseq [[i ch] (map-indexed vector made)]
       (put-ticket! v (str "BOXP-" (+ 2 i)) (lane-name ch) (str "incident-response-of:: " id "\n\n対応")))
+    (when (= nocard "1") (drop-card! v (str "BOXP-" (inc (count made)))))
     (when (not= link "-") (set-fm! v id "response_ticket" (str "BOXP-" (inc (parse-long link)))))
     (when (= ack "1") (set-fm! v id "acknowledged" "2026-11-29T01:00:00Z"))
     (when (= c "1") (set-fm! v id "closed" "2026-11-29T02:00:00Z"))
@@ -123,21 +141,48 @@
     (doseq [n made-ids] (assert (marked? v (str "BOXP-" n) id) "起票した票に印が無い"))
     (str "c=" (if (str/blank? (fmv v id "closed")) 0 1)
          ";pre=" (if pre? (str (lane-char (lane-of v "BOXP-1")) (if (marked? v "BOXP-1" id) 1 0)) "-")
-         ";made=" (apply str (map #(lane-char (lane-of v (str "BOXP-" %))) made-ids))
+         ;; カードの無い票のレーンは票の status（モデルでは起票したときの L のまま）
+         ";made=" (apply str (map #(lane-char (or (lane-of v (str "BOXP-" %)) ({"ready" "Ready"} (file-status v (str "BOXP-" %))))) made-ids))
          ";link=" (if (str/blank? link) "-" (dec (parse-long (subs link 5))))
-         ";ack=" (if (str/blank? (fmv v id "acknowledged")) 0 1))))
+         ";ack=" (if (str/blank? (fmv v id "acknowledged")) 0 1)
+         ";nocard=" (let [missing (remove #(lane-of v (str "BOXP-" %)) made-ids)]
+                      (assert (or (empty? missing) (= missing [(last made-ids)])) "最後の票以外のカードが無い")
+                      (if (seq missing) 1 0)))))
 
 (deftest model-conformance
   (let [lines (remove str/blank? (str/split-lines (slurp steps)))]
-    (is (>= (count lines) 300) "照合の表が短すぎる（Lean から作り直す）")
+    (is (>= (count lines) 600) "照合の表が短すぎる（Lean から作り直す）")
     (doseq [line lines :let [[before ev after] (str/split line #"\|")]]
       (let [[v id] (build! before) pre? (not= "-" ((decode before) "pre"))]
         (is (= before (observe v id pre?)) (str "組み立てが状態と合わない: " before))
-        (pass! v :crash? (= ev "crash"))
+        ;; cardcrash: 起票する回は起票の途中で止まり、起票しない回は crash と同じ（モデルの passCardCrash）
+        (pass! v :crash? (#{"crash" "cardcrash"} ev) :card-crash? (= ev "cardcrash"))
         (is (= after (observe v id pre?)) (str before " --" ev "-->"))
         (fs/delete-tree v)))))
 
 ;; ---- (2) 仕様 11.3 の例 ----
+
+(deftest restore-missing-card
+  (testing "仕様 11.2 の 9: 起票の途中で止められ、票だけあってカードが無い → 次の巡回がカードを戻す。票は増えない"
+    (let [v (vault) id (open-inc! v "検知")
+          r1 (pass! v :card-crash? true)]
+      (is (= "error" (:state (first (:incidents r1)))))
+      (is (marked? v "BOXP-1" id)) (is (nil? (lane-of v "BOXP-1")) "前提: 票だけあってカードが無い")
+      (let [r (pass! v)]
+        (is (empty? @created) "票は増えない")
+        (is (= ["BOXP-1"] @restored))
+        (is (= "Ready" (lane-of v "BOXP-1")) "カードが票の status のレーンに戻る（runner が拾える）")
+        (is (= "BOXP-1" (fmv v id "response_ticket")))
+        (is (= {:state "active" :action "card_restored"} (select-keys (first (:incidents r)) [:state :action]))))
+      (testing "そろっていれば Task Board には何も書かない"
+        (let [before (tb v)] (pass! v) (is (empty? @restored)) (is (= before (tb v)))))
+      (testing "戻せなければその記録は error（警告の対象）。active とは報告しない"
+        (drop-card! v "BOXP-1")
+        (reset! created [])
+        (let [r (with-redefs [ticket-create! fake-create! ticket-note! fake-note!
+                              ticket-card! (fn [& _] (throw (ex-info "Task Board CLI が失敗" {})))]
+                  (handoff-pass! v {:state-dir (str (fs/path v "state"))}))]
+          (is (false? (:ok r))) (is (= "error" (:state (first (:incidents r))))) (is (empty? @created)))))))
 
 (deftest adopt-existing-blocked-ticket
   (testing "INC-6 の形: 相互リンクの Blocked の票を拾う。票は増えず、レーンも担当も変えない"
@@ -299,6 +344,17 @@
   (apply p/shell {:out :string :err :string :continue true
                   :extra-env (merge {"INCIDENT_TASK_BOARD_CLI" fake-tb "INCIDENT_NOW" "2026-11-29T05:00:00Z"} env)}
          "bb" cli (concat args ["--vault" v "--state-dir" (str (fs/path v "state"))])))
+
+(deftest restore-missing-card-through-cli
+  (testing "CLI 経由: Task Board CLI が票を書いた直後に止められる → 次の巡回が update でカードを戻す"
+    (let [v (vault) id (open-inc! v "検知")
+          r1 (run-cli v {"FAKE_TASK_BOARD_STOP_AFTER_TICKET" "1"} "handoff")]
+      (is (not (zero? (:exit r1))))
+      (is (fs/exists? (tpath v "BOXP-1"))) (is (nil? (lane-of v "BOXP-1")))
+      (is (zero? (:exit (run-cli v {} "handoff"))))
+      (is (= "Ready" (lane-of v "BOXP-1")))
+      (is (not (fs/exists? (tpath v "BOXP-2"))) "票は増えない")
+      (is (= "BOXP-1" (fmv v id "response_ticket"))))))
 
 (deftest subprocess-end-to-end
   (let [v (vault) id (open-inc! v "検知")

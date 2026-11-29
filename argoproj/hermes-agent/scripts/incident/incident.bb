@@ -637,7 +637,8 @@
             (die "vault のロックを" limit "秒待っても取れなかった（何も書いていない）:" (str dir)))))))
 
 ;; ---- BOXP-800: 対応票への引継ぎ（仕様 11 章。モデル: tests/incident/lean/Handoff.lean） ----
-;; 巡回がするのは「票を探す・拾う・起票する」と「記録に response_ticket と初動を書く」だけ。
+;; 巡回がするのは「票を探す・拾う・起票する（起票が途中で止まってカードが欠けた票はカードを戻す）」と
+;; 「記録に response_ticket と初動を書く」だけ。
 ;; cause・recover・confirm・postmortem・action・close、票のレーン移動・担当変更はしない。
 
 (defn env-or [k default] (let [v (some-> (System/getenv k) str/trim)] (if (str/blank? v) default v)))
@@ -661,7 +662,7 @@
 
 (defn task-tickets
   "Task Board の票を全部読む。{:id :n :text :assignee :state}。state（仕様 11.1）: レーン Done → :done、Blocked → :blocked、
-  それ以外 → :live。カードが無ければ票の status、それも無ければ :live（重複起票しない側に倒す）。"
+  それ以外 → :live。カードが無ければ票の status、それも無ければ :live（重複起票しない側に倒す）。:card? = Board にカードがある。"
   [vault]
   (let [dir (fs/path vault "Tickets") lanes (task-lanes vault)]
     (->> (if (fs/directory? dir) (fs/list-dir dir) [])
@@ -670,7 +671,7 @@
                    (when-let [text (try (slurp (str f)) (catch Exception _ nil))]
                      (let [m (or (some-> (re-matches #"(?s)﻿?---\n(.*?)\n---\n?.*" text) second str/split-lines fm-map) {})
                            where (or (lanes id) (str (m "status")))]
-                       {:id id :n (parse-long n) :text text :assignee (str (m "assignee"))
+                       {:id id :n (parse-long n) :text text :assignee (str (m "assignee")) :card? (contains? lanes id)
                         :state (case (str/lower-case where) "done" :done "blocked" :blocked :live)})))))
          (sort-by :n)
          vec)))
@@ -724,6 +725,12 @@
 (defn ticket-note! [vault id note]
   (task-board! "append-note" id "--vault" (str vault) "--source" "incident-handoff" "--note" note "--json"))
 
+(defn ticket-card!
+  "カードの無い票のカードを Task Board に戻す（仕様 11.2 の 9）。引数なしの update は、カードが無ければ票の status のレーンに
+  カードを書き、あればレーンを変えない。レーン・担当・本文は指定しない。"
+  [vault id]
+  (task-board! "update" id "--vault" (str vault) "--json"))
+
 (defn handoff-record!
   "記録に書く部分（仕様 11.2 の 4）: response_ticket が違えば書き換え、初動が無ければ記録する。"
   [vault id ticket owner]
@@ -756,7 +763,10 @@
         linked (set (map second (re-seq #"\[\[Tickets/([A-Z]+-\d+)[|\]]" text)))
         [stage next-step] (followup-stage fm)
         [holder action]
-        (cond holder [holder "none"]
+        (cond ;; 保持票にカードが無い（起票の途中で止められた。仕様 11.2 の 9）: runner はカードの無い票を拾わないので、
+              ;; 票を増やさずカードだけ戻す。戻せなければ例外（この記録は error になり、active とは報告しない）。
+              (and holder (false? (:card? holder))) (do (ticket-card! vault (:id holder)) [holder "card_restored"])
+              holder [holder "none"]
               (>= (count marked) (handoff-max)) [nil "stalled"]
               :else
               (if-let [t (first (filter #(and (linked (:id %)) (not= :done (:state %)) (re-find back-link (:text %))) tickets))]
@@ -774,7 +784,7 @@
                                              (when (> k 1) (str "、" k " 枚目")) "）。記録を今の段階から対応完了（close）まで進める。\n\n"
                                              "- 今の段階: " stage "\n- 次にすること: " next-step "\n" (handoff-instructions id))
                                :acceptance (str "- [ ] " id " が close 済み（利用者影響の解消の根拠・ポストモーテム・再発防止策の実施検証）。未確認事項は記録に明示する")})]
-                  [{:id new-id :assignee assignee :state (if (= lane "Blocked") :blocked :live)} "created"])))]
+                  [{:id new-id :assignee assignee :card? true :state (if (= lane "Blocked") :blocked :live)} "created"])))]
     (when holder (handoff-record! vault id (:id holder) (:assignee holder)))
     {:incident id :ticket (or (:id holder) (str (fm "response_ticket")))
      :state (cond (nil? holder) "stalled" (= :blocked (:state holder)) "waiting_human" :else "active")
