@@ -28,3 +28,9 @@ Owner に提案する手順: (1) 権限のある人が orphan CR の finalizer �
 - 同期を繰り返していない（operationState と history が増え続けない）
 
 仕様先行・Lean は適用しない: 設定（Argo CD の Application と renovate の設定）だけの変更で、状態機械として書ける規則がないため。
+
+## 追補（#1479 マージ後の実機確認、2026-11-29）
+
+- descheduler: 00:33:38 に自動同期 1 回、CronJob `*/30 * * * *`、Synced/Healthy。
+- prometheus-operator-crd: 00:34:14 に v0.19.0 で自動同期 1 回、CRD 10 件 0.94.1、Synced/Healthy。
+- reloader: tracking-id を無視しても `Application/reloader` が OutOfSync のまま。実機の Application には 2024 年の reloader 自身の同期で付いた `app.kubernetes.io/instance: reloader` label が `argocd-controller` 所有で残っている。ServerSideApply を使う reloader では、Git にないこの label が削除扱いの差分になると見て、ignoreDifferences に足す（ServerSideApply を使わない prometheus-operator-crd、label の無い prometheus-operator は Synced）。label は Argo CD の追跡（annotation 方式）には使っていない。
