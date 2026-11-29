@@ -8,6 +8,10 @@ spec:
     namespace: reloader
     server: https://kubernetes.default.svc
   project: default
+  # BOXP-795: 以前は 3 つ目の source に path: argoproj/reloader があったが、2024 年に kustomization.yaml を
+  # 消して helm 化して以降、そこから出るのはこの Application 自身だけだった。この Application は argocd-apps が
+  # 管理しているため reloader 側では常に OutOfSync になっていた（tracking-id・label を無視しても消えなかった）。
+  # 自己参照の source を外し、chart と values 参照用の ref だけにする。
   sources:
     - repoURL: https://github.com/boxp/lolice
       targetRevision: main
@@ -18,19 +22,6 @@ spec:
       helm:
         valueFiles:
           - $lolice/argoproj/reloader/values.yaml
-    - path: argoproj/reloader
-      repoURL: https://github.com/boxp/lolice
-      targetRevision: main
-  # BOXP-795: 3 つ目の source (argoproj/reloader) にこの Application 自身が含まれ、
-  # tracking-id が argocd-apps のものなので常に OutOfSync だった。prometheus-operator(-crd) と同じく無視する。
-  ignoreDifferences:
-    - group: argoproj.io
-      kind: Application
-      jqPathExpressions:
-        - '.metadata.annotations["argocd.argoproj.io/tracking-id"]'
-        # BOXP-795: 2024 年の reloader 自身の同期で付いた label が argocd-controller 所有で残り、
-        # ServerSideApply の差分で削除扱いになり OutOfSync のままだった。追跡には使っていないので無視する。
-        - '.metadata.labels["app.kubernetes.io/instance"]'
   syncPolicy:
     syncOptions:
       - CreateNamespace=true
