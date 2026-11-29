@@ -16,7 +16,7 @@ Gmail・Calendar（google-workspace スキル）とは別の認可。現行仕�
 - `drive.sh get ID` … メタデータ（`version` を含む）。
 - `drive.sh read ID` … 中身。Google ドキュメントは Markdown、スプレッドシートは CSV（先頭シート）、スライドはテキスト。5 MiB まで。
 - `echo '{"name":"メモ","parentId":"フォルダID","content":"本文"}' | drive.sh create` … 作成（`"convertTo":"document"` で Markdown から Google ドキュメント、`"folder":true` でフォルダ）。
-- `echo '{"content":"新しい本文","expectedVersion":"12"}' | drive.sh update ID` … 中身や名前（`name`）の更新。`expectedVersion` には直前の `get` の `version` を入れる（違えば 409 で書かない）。
+- `echo '{"content":"新しい本文","expectedVersion":"12"}' | drive.sh update ID` … 中身や名前（`name`）の更新。`expectedVersion` には直前の `get` の `version` を入れる（違えば 409 で書かない）。Google 形式へ中身を書くときの形式: ドキュメントは Markdown（既定）・text/plain・HTML・docx、スプレッドシートは CSV（既定）・xlsx、スライドは pptx だけ（`"mimeType"` と `contentBase64` で渡す。文字列では書けない）。それ以外の Google 形式（図形描画など）の中身は書けない（415 `unsupported_import`、名前の変更はできる）。
 
 ## 守ること
 
