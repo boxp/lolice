@@ -1,0 +1,27 @@
+---
+name: google-drive
+description: "Use when the Owner asks to find, read, create or update files in their Google Drive (My Drive). Goes through drive-broker; no delete, sharing or publishing."
+---
+
+# Google Drive（drive-broker 経由）
+
+Owner のマイドライブ全域を **検索・読み取り・作成・更新** できる。Google のトークンはこちらに無く、
+`/opt/drive-broker/drive.sh` が Pod の ServiceAccount トークン（audience `drive-broker`）で仲介サービスを呼ぶ。
+Gmail・Calendar（google-workspace スキル）とは別の認可。現行仕様: vault `Projects/google-drive-broker/spec.md`。
+
+## 使い方
+
+- `drive.sh status` … 連携済みか（`connected`）。終了 3 / `not_connected` なら「Owner が https://drive-broker.b0xp.io で Drive の同意をする必要がある」と伝える。
+- `drive.sh search --query 見積` … 全文検索。`--name` 名前の一部、`--parent` フォルダ ID、`--mime`、`--q`（Drive の検索式）、`--limit`（最大 50）、`--page`。ゴミ箱の中は出ない。
+- `drive.sh get ID` … メタデータ（`version` を含む）。
+- `drive.sh read ID` … 中身。Google ドキュメントは Markdown、スプレッドシートは CSV（先頭シート）、スライドはテキスト。5 MiB まで。
+- `echo '{"name":"メモ","parentId":"フォルダID","content":"本文"}' | drive.sh create` … 作成（`"convertTo":"document"` で Markdown から Google ドキュメント、`"folder":true` でフォルダ）。
+- `echo '{"content":"新しい本文","expectedVersion":"12"}' | drive.sh update ID` … 中身や名前（`name`）の更新。`expectedVersion` には直前の `get` の `version` を入れる（違えば 409 で書かない）。
+
+## 守ること
+
+- 作成・更新は Owner の依頼・承認の範囲でだけ行う。既存ファイルを書き換える前に、対象（名前・場所）と変更内容を確かめる。
+- 既存ファイルの中身の更新は全体の置き換えになる（Google ドキュメントは Markdown からの再取り込みで書式が落ちうる）。必要なら先に Owner に伝える。
+- 削除・ゴミ箱移動・共有・権限変更・公開リンク・移動は **できない**（broker に機能がない）。頼まれたら Owner 自身の操作を案内する。
+- 一括での書き換えやループでの更新をしない（broker も 10 分 20 回で 429 を返す）。
+- トークンやファイルの中身をログ・vault・Git に不用意に写さない。

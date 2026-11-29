@@ -1,0 +1,614 @@
+;; BOXP-815: Google Drive broker for Hermes and the Task Board runner.
+;; 仕様: Obsidian Projects/google-drive-broker/spec.md（現行仕様）。
+;;
+;; - API (port 8080): callers authenticate with a Kubernetes ServiceAccount
+;;   projected token (audience "drive-broker"), checked by TokenReview.
+;;   Only six operations exist: status, search, get, read, create, update
+;;   (name/content). There is no route for delete, trash, permissions, copy,
+;;   move or publishing.
+;; - Admin (port 8081): reachable only from the k8s cloudflared (Cloudflare
+;;   Access). Used by the Owner to paste the OAuth client JSON, start consent
+;;   and paste the localhost redirect URL. The first consented account is
+;;   pinned.
+;; - The Google refresh token, client secret and access tokens never leave this
+;;   process except to Google and to the Secret drive-broker-state.
+(ns drive-broker
+  (:require [babashka.http-client :as http]
+            [cheshire.core :as json]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [org.httpkit.server :as srv])
+  (:import (java.net URLEncoder URLDecoder URI)
+           (java.security KeyStore MessageDigest SecureRandom)
+           (java.security.cert CertificateFactory)
+           (java.time Instant)
+           (java.util Base64)
+           (javax.net.ssl SSLContext TrustManagerFactory)))
+
+;; ---------------------------------------------------------------- config
+
+(defn env [k default] (or (System/getenv k) default))
+
+(def config
+  {:port (parse-long (env "PORT" "8080"))
+   :admin-port (parse-long (env "ADMIN_PORT" "8081"))
+   :google-api (env "GOOGLE_API_BASE" "https://www.googleapis.com")
+   :google-token-url (env "GOOGLE_TOKEN_URL" "https://oauth2.googleapis.com/token")
+   :google-revoke-url (env "GOOGLE_REVOKE_URL" "https://oauth2.googleapis.com/revoke")
+   :google-auth-url (env "GOOGLE_AUTH_URL" "https://accounts.google.com/o/oauth2/v2/auth")
+   :k8s-api (env "K8S_API" "https://kubernetes.default.svc")
+   :k8s-token-file (env "K8S_TOKEN_FILE" "/var/run/secrets/kubernetes.io/serviceaccount/token")
+   :k8s-ca-file (env "K8S_CA_FILE" "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
+   :namespace (env "POD_NAMESPACE" "drive-broker")
+   :state-secret (env "STATE_SECRET" "drive-broker-state")
+   :audience (env "TOKEN_AUDIENCE" "drive-broker")
+   :require-access-header (not= "false" (env "ADMIN_REQUIRE_ACCESS_HEADER" "true"))
+   :write-limit (parse-long (env "WRITE_LIMIT" "20"))
+   :write-window-ms (* 1000 (parse-long (env "WRITE_WINDOW_SECONDS" "600")))
+   :pending-ttl-ms (* 1000 (parse-long (env "PENDING_TTL_SECONDS" "600")))
+   :max-bytes (parse-long (env "MAX_CONTENT_BYTES" (str (* 5 1024 1024))))})
+
+(def drive-scope "https://www.googleapis.com/auth/drive")
+(def redirect-uri "http://localhost:1")
+
+;; spec 2-1: allowed callers (Kubernetes username -> client name)
+(def allowed-callers
+  {"system:serviceaccount:hermes-agent:default" "hermes"
+   "system:serviceaccount:codex-workspace:codex-workspace" "runner"})
+
+;; ---------------------------------------------------------------- utils
+
+(defn now-ms [] (System/currentTimeMillis))
+(defn b64 [^bytes bs] (.encodeToString (Base64/getEncoder) bs))
+(defn unb64 [^String s] (.decode (Base64/getDecoder) s))
+(defn b64url [^bytes bs] (.encodeToString (.withoutPadding (Base64/getUrlEncoder)) bs))
+(defn sha256 [^bytes bs] (.digest (MessageDigest/getInstance "SHA-256") bs))
+(defn random-token [n] (let [bs (byte-array n)] (.nextBytes (SecureRandom.) bs) (b64url bs)))
+(defn enc [s] (URLEncoder/encode (str s) "UTF-8"))
+(defn dec* [s] (URLDecoder/decode (str s) "UTF-8"))
+(defn form-encode [m] (str/join "&" (for [[k v] m :when (some? v)] (str (enc (name k)) "=" (enc v)))))
+(defn parse-query [s]
+  (into {} (for [kv (str/split (or s "") #"&") :when (seq kv)
+                 :let [[k v] (str/split kv #"=" 2)]]
+             [(dec* k) (dec* (or v ""))])))
+
+(defn audit [m]
+  ;; spec 2-14: no content, names, queries or tokens.
+  (println (json/generate-string (merge {:ts (str (Instant/now))} m)))
+  (flush))
+
+(defn json-resp [status body]
+  {:status status :headers {"Content-Type" "application/json; charset=utf-8"}
+   :body (json/generate-string body)})
+
+(defn err [status code & [extra]] (json-resp status (merge {:error code} extra)))
+
+(defn mask-email [s]
+  (when s
+    (let [[u d] (str/split s #"@" 2)]
+      (str (subs u 0 (min 2 (count u))) "***@" d))))
+
+;; ---------------------------------------------------------------- k8s
+
+(def k8s-client
+  (delay
+    (let [ca (io/file (:k8s-ca-file config))]
+      (if (and (str/starts-with? (:k8s-api config) "https://") (.exists ca))
+        (let [cert (with-open [in (io/input-stream ca)]
+                     (.generateCertificate (CertificateFactory/getInstance "X.509") in))
+              ks (doto (KeyStore/getInstance (KeyStore/getDefaultType)) (.load nil nil) (.setCertificateEntry "ca" cert))
+              tmf (doto (TrustManagerFactory/getInstance (TrustManagerFactory/getDefaultAlgorithm)) (.init ks))
+              ctx (doto (SSLContext/getInstance "TLS") (.init nil (.getTrustManagers tmf) nil))]
+          (http/client {:ssl-context ctx}))
+        (http/client {})))))
+
+(defn k8s-token [] (str/trim (slurp (:k8s-token-file config))))
+
+(defn k8s [method path & [body]]
+  (let [resp (http/request {:method method :uri (str (:k8s-api config) path)
+                            :client @k8s-client :throw false
+                            :headers (cond-> {"Authorization" (str "Bearer " (k8s-token))
+                                              "Accept" "application/json"}
+                                       body (assoc "Content-Type" "application/json"))
+                            :body (some-> body json/generate-string)})]
+    {:status (:status resp)
+     :body (try (json/parse-string (:body resp)) (catch Exception _ nil))}))
+
+(def review-cache (atom {}))
+
+(defn token-review
+  "Returns the Kubernetes username for a valid token with our audience, else nil."
+  [token]
+  (let [k (b64 (sha256 (.getBytes ^String token "UTF-8")))
+        hit (get @review-cache k)]
+    (if (and hit (> (:until hit) (now-ms)))
+      (:user hit)
+      (let [{:keys [status body]} (k8s :post "/apis/authentication.k8s.io/v1/tokenreviews"
+                                       {"apiVersion" "authentication.k8s.io/v1" "kind" "TokenReview"
+                                        "spec" {"token" token "audiences" [(:audience config)]}})
+            st (get body "status")
+            user (when (and (<= 200 status 299) (true? (get st "authenticated"))
+                            (some #{(:audience config)} (get st "audiences")))
+                   (get-in st ["user" "username"]))]
+        (when user
+          (swap! review-cache (fn [m] (-> (into {} (filter (fn [[_ v]] (> (:until v) (now-ms)))) m)
+                                          (assoc k {:user user :until (+ (now-ms) 60000)})))))
+        user))))
+
+;; ---------------------------------------------------------------- state (Secret)
+
+(def state (atom nil))        ;; {:client {...} :refresh-token s :account s :scopes [..] :bound-at s}
+(def next-client (atom nil))  ;; client JSON pasted while already bound (used by the next consent)
+(def pending (atom nil))      ;; {:state s :verifier s :created ms :client {...}}
+(def access (atom nil))       ;; {:token s :expires ms}
+(def refresh-failed (atom false))
+
+(def secret-path (delay (str "/api/v1/namespaces/" (:namespace config) "/secrets/" (:state-secret config))))
+
+(defn load-state! []
+  (let [{:keys [status body]} (k8s :get @secret-path)]
+    (cond
+      (= 200 status) (reset! state (some-> (get-in body ["data" "state"]) unb64 (String. "UTF-8")
+                                           (json/parse-string true)))
+      (= 404 status) (reset! state nil)
+      :else (throw (ex-info "cannot read state secret" {:status status})))))
+
+(defn save-state! [st]
+  (let [data {"state" (b64 (.getBytes (json/generate-string st) "UTF-8"))}
+        {:keys [status body]} (k8s :get @secret-path)
+        resp (cond
+               (= 200 status)
+               (k8s :put @secret-path (assoc body "data" data))
+               (= 404 status)
+               (k8s :post (str "/api/v1/namespaces/" (:namespace config) "/secrets")
+                    {"apiVersion" "v1" "kind" "Secret" "type" "Opaque"
+                     "metadata" {"name" (:state-secret config) "namespace" (:namespace config)}
+                     "data" data})
+               :else {:status status})]
+    (when-not (<= 200 (:status resp) 299)
+      (throw (ex-info "cannot write state secret" {:status (:status resp)})))
+    (reset! state st)))
+
+;; ---------------------------------------------------------------- google
+
+(defn google-form [url params]
+  (let [resp (http/post url {:throw false
+                             :headers {"Content-Type" "application/x-www-form-urlencoded"}
+                             :body (form-encode params)})]
+    {:status (:status resp)
+     :body (try (json/parse-string (:body resp) true) (catch Exception _ {}))}))
+
+(defn access-token! []
+  (let [a @access]
+    (if (and a (> (:expires a) (+ (now-ms) 60000)))
+      (:token a)
+      (let [{:keys [client refresh-token]} @state
+            {:keys [status body]} (google-form (:google-token-url config)
+                                               {:grant_type "refresh_token"
+                                                :client_id (:client_id client)
+                                                :client_secret (:client_secret client)
+                                                :refresh_token refresh-token})]
+        (if (and (= 200 status) (:access_token body))
+          (do (reset! refresh-failed false)
+              (reset! access {:token (:access_token body)
+                              :expires (+ (now-ms) (* 1000 (or (:expires_in body) 3600)))})
+              (:access_token body))
+          (do (reset! refresh-failed true)
+              (reset! access nil)
+              nil))))))
+
+(defn connected? [] (boolean (and (:refresh-token @state) (:client @state))))
+
+(defn gapi
+  "Calls the Drive API. opts: :method :path :query :json :body :content-type :as-bytes"
+  [{:keys [method path query json body content-type as-bytes]}]
+  (if-let [tok (access-token!)]
+    (let [resp (http/request {:method (or method :get)
+                              :uri (str (:google-api config) path (when (seq query) (str "?" (form-encode query))))
+                              :throw false
+                              :as (if as-bytes :bytes :string)
+                              :headers (cond-> {"Authorization" (str "Bearer " tok)}
+                                         json (assoc "Content-Type" "application/json; charset=utf-8")
+                                         content-type (assoc "Content-Type" content-type))
+                              :body (cond json (json/generate-string json) :else body)})]
+      {:status (:status resp) :headers (:headers resp) :raw (:body resp)
+       :body (when-not as-bytes (try (json/parse-string (:body resp) true) (catch Exception _ nil)))})
+    {:status 503 :not-connected true}))
+
+(defn google-error-resp [{:keys [status body not-connected]}]
+  (if not-connected
+    (err 503 "not_connected" {:reason "refresh_failed"})
+    ;; spec 2-10: same status family, only Google's reason
+    (err (if (<= 400 status 599) status 502) "google_error"
+         {:status status
+          :reason (or (get-in body [:error :errors 0 :reason]) (get-in body [:error :status]))})))
+
+(def file-fields "id,name,mimeType,modifiedTime,size,parents,webViewLink,version,trashed")
+
+;; ---------------------------------------------------------------- policy (pure)
+
+(def file-id-re #"[A-Za-z0-9_-]{1,200}")
+
+(defn q-literal [s] (str "'" (-> (str s) (str/replace "\\" "\\\\") (str/replace "'" "\\'")) "'"))
+
+(defn build-query
+  "spec 2-5: AND of the given filters plus trashed = false."
+  [{:strs [query name parentId mimeType q]}]
+  (str/join " and "
+            (concat
+             (when (seq q) [(str "(" q ")")])
+             (when (seq query) [(str "fullText contains " (q-literal query))])
+             (when (seq name) [(str "name contains " (q-literal name))])
+             (when (seq parentId) [(str (q-literal parentId) " in parents")])
+             (when (seq mimeType) [(str "mimeType = " (q-literal mimeType))])
+             ["trashed = false"])))
+
+(def update-keys #{"name" "content" "contentBase64" "mimeType" "expectedVersion"})
+(def create-keys #{"name" "parentId" "mimeType" "content" "contentBase64" "convertTo" "folder"})
+
+(defn forbidden-keys [body allowed] (sort (remove allowed (keys body))))
+
+(defn write-allowed?
+  "spec 2-8: pure check over timestamps. Returns [allowed? new-timestamps]."
+  [stamps now limit window]
+  (let [recent (filterv #(> % (- now window)) stamps)]
+    (if (< (count recent) limit) [true (conj recent now)] [false recent])))
+
+(def writes (atom {}))
+
+(defn take-write-slot! [client]
+  (let [res (atom nil)]
+    (swap! writes (fn [m]
+                    (let [[ok stamps] (write-allowed? (get m client []) (now-ms)
+                                                      (:write-limit config) (:write-window-ms config))]
+                      (reset! res ok)
+                      (assoc m client stamps))))
+    @res))
+
+(defn export-type [mime]
+  (case mime
+    "application/vnd.google-apps.document" "text/markdown"
+    "application/vnd.google-apps.spreadsheet" "text/csv"
+    "application/vnd.google-apps.presentation" "text/plain"
+    nil))
+
+(defn textual? [mime]
+  (boolean (and mime (or (str/starts-with? mime "text/")
+                         (#{"application/json" "application/xml" "application/x-yaml"} mime)))))
+
+(defn content-bytes
+  "Returns [bytes nil] or [nil error-response]."
+  [{:strs [content contentBase64]}]
+  (cond
+    (and content contentBase64) [nil (err 400 "content_and_contentBase64")]
+    (string? content) [(.getBytes ^String content "UTF-8") nil]
+    (string? contentBase64) (try [(unb64 contentBase64) nil]
+                                 (catch Exception _ [nil (err 400 "invalid_base64")]))
+    (some? content) [nil (err 400 "invalid_content")]
+    :else [nil nil]))
+
+(defn multipart [meta ^bytes data mime]
+  (let [boundary (str "drive-broker-" (random-token 12))
+        out (java.io.ByteArrayOutputStream.)
+        w (fn [^String s] (.write out (.getBytes s "UTF-8")))]
+    (w (str "--" boundary "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"))
+    (w (json/generate-string meta))
+    (w (str "\r\n--" boundary "\r\nContent-Type: " mime "\r\n\r\n"))
+    (.write out data)
+    (w (str "\r\n--" boundary "--\r\n"))
+    [(.toByteArray out) (str "multipart/related; boundary=" boundary)]))
+
+;; ---------------------------------------------------------------- API handlers
+
+(defn read-json-body [req]
+  (try
+    (let [b (some-> (:body req) slurp)]
+      (if (str/blank? b) {} (let [v (json/parse-string b)] (if (map? v) v ::bad))))
+    (catch Exception _ ::bad)))
+
+(defn h-status [_ _]
+  (json-resp 200 (cond-> {:connected (and (connected?) (not @refresh-failed))
+                          :account (mask-email (:account @state))
+                          :scopes (:scopes @state)}
+                   (and (connected?) @refresh-failed) (assoc :reason "refresh_failed"))))
+
+(defn h-search [req _]
+  (let [params (parse-query (:query-string req))
+        size (min 50 (max 1 (or (some-> (get params "limit") parse-long) 20)))
+        r (gapi {:path "/drive/v3/files"
+                 :query (cond-> {:q (build-query params) :pageSize size
+                                 :fields (str "nextPageToken,files(" file-fields ")")
+                                 :orderBy "modifiedTime desc"}
+                          (seq (get params "pageToken")) (assoc :pageToken (get params "pageToken")))})]
+    (if (= 200 (:status r))
+      (json-resp 200 {:files (get-in r [:body :files]) :nextPageToken (get-in r [:body :nextPageToken])})
+      (google-error-resp r))))
+
+(defn get-meta [id] (gapi {:path (str "/drive/v3/files/" id) :query {:fields file-fields}}))
+
+(defn h-get [_ id]
+  (let [r (get-meta id)]
+    (if (= 200 (:status r)) (json-resp 200 (:body r)) (google-error-resp r))))
+
+(defn h-read [_ id]
+  (let [m (get-meta id)]
+    (if (not= 200 (:status m))
+      (google-error-resp m)
+      (let [{:keys [mimeType size] :as meta} (:body m)]
+        (cond
+          (= mimeType "application/vnd.google-apps.folder") (err 400 "is_folder")
+          (export-type mimeType)
+          (let [et (export-type mimeType)
+                r (gapi {:path (str "/drive/v3/files/" id "/export") :query {:mimeType et} :as-bytes true})]
+            (if (= 200 (:status r))
+              (json-resp 200 {:file meta :contentType et :content (String. ^bytes (:raw r) "UTF-8")})
+              (google-error-resp r)))
+          (str/starts-with? (str mimeType) "application/vnd.google-apps.") (err 415 "unsupported_export")
+          (> (or (some-> size parse-long) 0) (:max-bytes config)) (err 413 "too_large" {:maxBytes (:max-bytes config)})
+          :else
+          (let [r (gapi {:path (str "/drive/v3/files/" id) :query {:alt "media"} :as-bytes true})
+                ^bytes bs (:raw r)]
+            (cond
+              (not= 200 (:status r)) (google-error-resp r)
+              (> (alength bs) (:max-bytes config)) (err 413 "too_large" {:maxBytes (:max-bytes config)})
+              (textual? mimeType) (json-resp 200 {:file meta :contentType mimeType :content (String. bs "UTF-8")})
+              :else (json-resp 200 {:file meta :contentType mimeType :contentBase64 (b64 bs)}))))))))
+
+(defn h-create [req client]
+  (let [body (read-json-body req)]
+    (if (= ::bad body)
+      (err 400 "invalid_json")
+      (let [bad (forbidden-keys body create-keys)
+            [data cerr] (content-bytes body)
+            {:strs [name parentId mimeType convertTo folder]} body]
+        (cond
+          (seq bad) (err 400 "forbidden_field" {:fields bad})
+          cerr cerr
+          (not (and (string? name) (seq (str/trim name)))) (err 400 "name_required")
+          (and parentId (not (re-matches file-id-re (str parentId)))) (err 400 "invalid_parent")
+          (and convertTo (not= "document" convertTo)) (err 400 "unsupported_convert")
+          (and folder (or data convertTo)) (err 400 "folder_has_no_content")
+          (and data (> (alength ^bytes data) (:max-bytes config))) (err 413 "too_large")
+          (not (take-write-slot! client)) (err 429 "write_rate_limited")
+          :else
+          (let [meta (cond-> {:name name}
+                       parentId (assoc :parents [parentId])
+                       folder (assoc :mimeType "application/vnd.google-apps.folder")
+                       (= "document" convertTo) (assoc :mimeType "application/vnd.google-apps.document")
+                       (and mimeType (not folder) (not convertTo)) (assoc :mimeType mimeType))
+                media-type (cond (= "document" convertTo) "text/markdown"
+                                 mimeType mimeType
+                                 :else "text/plain")
+                r (if data
+                    (let [[bs ct] (multipart meta data media-type)]
+                      (gapi {:method :post :path "/upload/drive/v3/files"
+                             :query {:uploadType "multipart" :fields file-fields}
+                             :body bs :content-type ct}))
+                    (gapi {:method :post :path "/drive/v3/files" :query {:fields file-fields} :json meta}))]
+            (if (= 200 (:status r)) (json-resp 200 (:body r)) (google-error-resp r))))))))
+
+(defn h-update [req client id]
+  (let [body (read-json-body req)]
+    (if (= ::bad body)
+      (err 400 "invalid_json")
+      (let [bad (forbidden-keys body update-keys)
+            [data cerr] (content-bytes body)
+            {:strs [name mimeType expectedVersion]} body]
+        (cond
+          (seq bad) (err 400 "forbidden_field" {:fields bad})
+          cerr cerr
+          (and (nil? data) (nil? name)) (err 400 "nothing_to_update")
+          (and (some? name) (not (and (string? name) (seq (str/trim name))))) (err 400 "invalid_name")
+          (and data (> (alength ^bytes data) (:max-bytes config))) (err 413 "too_large")
+          :else
+          (let [m (get-meta id)]
+            (cond
+              (not= 200 (:status m)) (google-error-resp m)
+              (true? (get-in m [:body :trashed])) (err 409 "trashed")
+              (and expectedVersion (not= (str expectedVersion) (str (get-in m [:body :version]))))
+              (err 409 "version_conflict" {:version (get-in m [:body :version])})
+              (and data (= "application/vnd.google-apps.folder" (get-in m [:body :mimeType]))) (err 400 "is_folder")
+              (not (take-write-slot! client)) (err 429 "write_rate_limited")
+              :else
+              (let [fmime (get-in m [:body :mimeType])
+                    media-type (cond (= fmime "application/vnd.google-apps.document") "text/markdown"
+                                     mimeType mimeType
+                                     (str/starts-with? (str fmime) "application/vnd.google-apps.") "text/plain"
+                                     :else fmime)
+                    meta (cond-> {} name (assoc :name name))
+                    r (if data
+                        (let [[bs ct] (multipart meta data media-type)]
+                          (gapi {:method :patch :path (str "/upload/drive/v3/files/" id)
+                                 :query {:uploadType "multipart" :fields file-fields}
+                                 :body bs :content-type ct}))
+                        (gapi {:method :patch :path (str "/drive/v3/files/" id)
+                               :query {:fields file-fields} :json meta}))]
+                (if (= 200 (:status r)) (json-resp 200 (:body r)) (google-error-resp r))))))))))
+
+(defn route-api [req]
+  (let [m (:request-method req) uri (:uri req)
+        id (second (re-matches #"/v1/files/([^/]+)(?:/content)?" uri))]
+    (cond
+      (and (= m :get) (= uri "/v1/status")) [:status h-status]
+      (and (= m :get) (= uri "/v1/files")) [:search h-search]
+      (and (= m :post) (= uri "/v1/files")) [:create h-create]
+      (and id (not (re-matches file-id-re id))) [:bad-id nil]
+      (and (= m :get) id (str/ends-with? uri "/content")) [:read (fn [r _] (h-read r id))]
+      (and (= m :get) id) [:get (fn [r _] (h-get r id))]
+      (and (= m :patch) id (not (str/ends-with? uri "/content"))) [:update (fn [r c] (h-update r c id))]
+      :else nil)))
+
+(defn api-handler [req]
+  (if (and (= :get (:request-method req)) (= "/healthz" (:uri req)))
+    {:status 200 :body "ok"}
+    (let [auth (get-in req [:headers "authorization"])
+          token (some->> auth (re-matches #"(?i)Bearer\s+(\S+)") second)
+          user (when token (try (token-review token) (catch Exception _ nil)))
+          client (get allowed-callers user)
+          [op f] (route-api req)
+          id (second (re-matches #"/v1/files/([^/]+).*" (:uri req)))
+          resp (cond
+                 (nil? token) (err 401 "unauthenticated")
+                 (nil? user) (err 401 "invalid_token")
+                 (nil? client) (err 403 "caller_not_allowed")
+                 (nil? op) (err 404 "no_such_operation")
+                 (= op :bad-id) (err 400 "invalid_file_id")
+                 (and (not= op :status) (not (connected?))) (err 503 "not_connected")
+                 :else (try (f req client)
+                            (catch Exception e
+                              (binding [*out* *err*] (println "handler error:" (.getMessage e)))
+                              (err 500 "internal_error"))))]
+      (audit {:client (or client "-") :op (or op "-") :fileId (when (and id (re-matches file-id-re id)) id)
+              :status (:status resp) :bytes (count (str (:body resp)))})
+      resp)))
+
+;; ---------------------------------------------------------------- consent (admin)
+
+(defn valid-client [m]
+  (let [c (:installed m)]
+    (when (and (map? c) (string? (:client_id c)) (string? (:client_secret c)))
+      (select-keys c [:client_id :client_secret]))))
+
+(defn set-client! [text]
+  (let [parsed (try (json/parse-string text true) (catch Exception _ nil))
+        c (when (map? parsed) (valid-client parsed))]
+    (cond
+      (nil? c) [:error "invalid_client_json"]
+      (connected?) (do (reset! next-client c) [:ok "next"])
+      :else (do (save-state! (assoc (or @state {}) :client c)) [:ok "saved"]))))
+
+(defn start-consent! []
+  (if-let [c (or @next-client (:client @state))]
+    (let [st (random-token 24) verifier (random-token 48)
+          challenge (b64url (sha256 (.getBytes ^String verifier "US-ASCII")))]
+      (reset! pending {:state st :verifier verifier :created (now-ms) :client c})
+      [:ok (str (:google-auth-url config) "?"
+                (form-encode {:client_id (:client_id c) :redirect_uri redirect-uri
+                              :response_type "code" :scope drive-scope
+                              :access_type "offline" :prompt "consent"
+                              :state st :code_challenge challenge :code_challenge_method "S256"}))])
+    [:error "client_not_set"]))
+
+(defn revoke! [token]
+  (when token (try (google-form (:google-revoke-url config) {:token token}) (catch Exception _ nil))))
+
+(defn finish-consent!
+  "spec 2-12. Returns [:ok account] or [:error code]."
+  [redirect-url]
+  (let [params (try (parse-query (.getRawQuery (URI. (str/trim (str redirect-url))))) (catch Exception _ nil))
+        p @pending]
+    (cond
+      (nil? params) [:error "invalid_redirect_url"]
+      (get params "error") [:error "consent_denied"]
+      (nil? p) [:error "no_pending_consent"]
+      (not= (get params "state") (:state p)) [:error "state_mismatch"]
+      (> (- (now-ms) (:created p)) (:pending-ttl-ms config)) (do (reset! pending nil) [:error "state_expired"])
+      :else
+      (let [_ (reset! pending nil)
+            c (:client p)
+            {:keys [status body]} (google-form (:google-token-url config)
+                                               {:grant_type "authorization_code" :code (get params "code")
+                                                :code_verifier (:verifier p) :redirect_uri redirect-uri
+                                                :client_id (:client_id c) :client_secret (:client_secret c)})
+            scopes (set (str/split (str (:scope body)) #"\s+"))]
+        (cond
+          (not (and (= 200 status) (:refresh_token body))) (do (revoke! (:access_token body)) [:error "exchange_failed"])
+          (not (scopes drive-scope)) (do (revoke! (:refresh_token body)) [:error "drive_scope_missing"])
+          :else
+          (let [about (http/get (str (:google-api config) "/drive/v3/about?fields=" (enc "user(emailAddress)"))
+                                {:throw false :headers {"Authorization" (str "Bearer " (:access_token body))}})
+                email (try (get-in (json/parse-string (:body about) true) [:user :emailAddress]) (catch Exception _ nil))
+                pinned (:account @state)]
+            (cond
+              (nil? email) (do (revoke! (:refresh_token body)) [:error "account_unknown"])
+              (and pinned (not= pinned email)) (do (revoke! (:refresh_token body)) [:error "account_mismatch"])
+              :else
+              (do (save-state! {:client c :refresh-token (:refresh_token body) :account email
+                                :scopes (sort scopes) :bound-at (str (Instant/now))})
+                  (reset! next-client nil)
+                  (reset! refresh-failed false)
+                  (reset! access {:token (:access_token body)
+                                  :expires (+ (now-ms) (* 1000 (or (:expires_in body) 3600)))})
+                  [:ok email]))))))))
+
+;; ---------------------------------------------------------------- admin UI
+
+(def csrf (random-token 24))
+
+(defn h [s] (-> (str s) (str/replace "&" "&amp;") (str/replace "<" "&lt;") (str/replace ">" "&gt;") (str/replace "\"" "&quot;")))
+
+(defn page [& [msg auth-url status]]
+  (let [st @state]
+    {:status (or status 200) :headers {"Content-Type" "text/html; charset=utf-8" "Cache-Control" "no-store"
+                           "Referrer-Policy" "no-referrer" "X-Frame-Options" "DENY"}
+     :body (str "<!doctype html><html lang=ja><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                "<title>drive-broker</title><body style='font-family:sans-serif;max-width:46em;margin:1em auto;padding:0 1em'>"
+                "<h1>Google Drive 連携（drive-broker）</h1>"
+                (when msg (str "<p style='padding:.5em;background:#eef'>" (h msg) "</p>"))
+                "<ul><li>client: " (if (or (:client st) @next-client) "設定済み" "未設定") (when @next-client "（次の同意で使う client あり）")
+                "<li>連携: " (if (connected?) (str "済み（" (h (:account st)) "、" (h (:bound-at st)) "）") "まだ")
+                (when (and (connected?) @refresh-failed) "（更新失敗: 再同意が必要）")
+                "<li>権限: マイドライブ全体の参照・作成・更新（scope drive）。削除・共有・公開の機能はこの broker にありません。</ul>"
+                "<h2>1. OAuth client（Desktop app）の JSON を貼る</h2>"
+                "<form method=post action=/client><input type=hidden name=csrf value=" csrf ">"
+                "<textarea name=client rows=4 style='width:100%' autocomplete=off></textarea><button>保存</button></form>"
+                "<h2>2. 同意 URL を作る</h2><form method=post action=/consent/start><input type=hidden name=csrf value=" csrf "><button>同意 URL を作る</button></form>"
+                (when auth-url (str "<p><a href=\"" (h auth-url) "\" target=_blank rel=noreferrer>Google の同意画面を開く</a>（10 分有効）</p>"))
+                "<h2>3. 同意後に表示された http://localhost:1/... の URL を貼る</h2>"
+                "<form method=post action=/consent/finish><input type=hidden name=csrf value=" csrf ">"
+                "<input name=redirect style='width:100%' autocomplete=off><button>連携する</button></form>"
+                "</body></html>")}))
+
+;; spec 2-12 / §3: 別アカウントは 409、それ以外の拒否は 400。
+(defn admin-error-status [code] (if (= "account_mismatch" code) 409 400))
+
+(def admin-messages
+  {"saved" "client を保存しました。次に同意 URL を作ってください。"
+   "next" "連携済みのため、client は次の同意のときに使います。"
+   "invalid_client_json" "client JSON が読めません（Desktop app の client の JSON を貼ってください）。"
+   "client_not_set" "先に client JSON を保存してください。"
+   "invalid_redirect_url" "URL が読めません。"
+   "consent_denied" "同意が拒否されました。"
+   "no_pending_consent" "同意 URL を作り直してください。"
+   "state_mismatch" "この URL は今の同意のものではありません。同意 URL を作り直してください。"
+   "state_expired" "同意 URL の期限（10 分）が切れました。作り直してください。"
+   "exchange_failed" "Google との交換に失敗しました。同意 URL を作り直してください。"
+   "drive_scope_missing" "Drive の権限が許可されていません。同意画面で Drive にチェックを入れてください。"
+   "account_unknown" "アカウントを確認できませんでした。"
+   "account_mismatch" "連携済みのアカウントと違うアカウントです。連携は変えていません。"})
+
+(defn admin-handler [req]
+  (let [m (:request-method req) uri (:uri req)
+        form (when (= m :post) (parse-query (some-> (:body req) slurp)))
+        result
+        (cond
+          (and (= m :get) (= uri "/healthz")) {:status 200 :body "ok"}
+          (and (:require-access-header config) (str/blank? (get-in req [:headers "cf-access-jwt-assertion"])))
+          {:status 403 :body "forbidden"}
+          (and (= m :get) (= uri "/")) (page)
+          (not= m :post) {:status 404 :body "not found"}
+          (not= csrf (get form "csrf")) {:status 403 :body "csrf"}
+          (= uri "/client") (let [[k code] (set-client! (get form "client"))]
+                              (page (admin-messages code) nil (when (= k :error) (admin-error-status code))))
+          (= uri "/consent/start") (let [[k v] (start-consent!)]
+                                     (if (= k :ok) (page "同意 URL を作りました。" v) (page (admin-messages v) nil (admin-error-status v))))
+          (= uri "/consent/finish") (let [[k v] (finish-consent! (get form "redirect"))]
+                                      (if (= k :ok) (page (str "連携しました: " v)) (page (admin-messages v) nil (admin-error-status v))))
+          :else {:status 404 :body "not found"})]
+    (when (= m :post)
+      (audit {:client "admin" :op (str "admin" uri) :status (:status result)}))
+    result))
+
+;; ---------------------------------------------------------------- main
+
+(defn -main []
+  (load-state!)
+  (srv/run-server #'api-handler {:port (:port config) :max-body (* 8 1024 1024)})
+  (srv/run-server #'admin-handler {:port (:admin-port config) :max-body (* 64 1024)})
+  (println (json/generate-string {:ts (str (Instant/now)) :msg "drive-broker started"
+                                  :connected (connected?) :apiPort (:port config) :adminPort (:admin-port config)}))
+  (flush)
+  @(promise))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (-main))

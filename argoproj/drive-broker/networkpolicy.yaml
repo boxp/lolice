@@ -1,0 +1,55 @@
+# BOXP-815 spec 2-1 / 2-11 / §3:
+# - API port 8080: only the Hermes Pod and the codex-workspace Pod.
+# - Admin port 8081: only the k8s cloudflared (Access JWT required at the tunnel).
+# - Egress: kube-dns, the Kubernetes API (TokenReview, own Secret) and HTTPS
+#   to Google.
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: drive-broker
+  namespace: drive-broker
+spec:
+  selector: app == 'drive-broker'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'hermes-agent'
+        selector: app == 'hermes-agent'
+      destination:
+        ports: [8080]
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'codex-workspace'
+        selector: app == 'codex-workspace'
+      destination:
+        ports: [8080]
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'k8s'
+        selector: app == 'cloudflared'
+      destination:
+        ports: [8081]
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    # Kubernetes API (Service 443 -> apiserver 6443 on the control-plane nodes).
+    - action: Allow
+      protocol: TCP
+      destination:
+        ports: [443, 6443]

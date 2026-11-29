@@ -11,6 +11,7 @@ resources:
 - calico/application.yaml
 - agent-egress-audit/application.yaml
 - codex-workspace/application.yaml
+- drive-broker/application.yaml
 - descheduler/application.yaml
 - external-secrets-operator/application.yaml
 - etcd-defrag/application.yaml

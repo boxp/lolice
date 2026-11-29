@@ -68,6 +68,11 @@ configMapGenerator:
       - scripts/nature-remo/nature_remo_wakeup.clj
       - scripts/nature-remo/nature_remo_wakeup.sh
       - scripts/nature-remo/wakeup.edn
+  # BOXP-815: Google Drive の仲介（drive-broker）の CLI とスキル。正本は argoproj/drive-broker/client/（CI が一致を確かめる）。
+  - name: hermes-agent-drive
+    files:
+      - scripts/drive/drive.sh
+      - scripts/drive/SKILL.md
   - name: hermes-agent-kohako-navilog-script
     files:
       - scripts/kohako-navilog/kohako_navilog_source.py
