@@ -428,5 +428,36 @@
       (is (re-matches #"created INC-\d+" (str (:last_result st))))
       (is (= 1 (count (filter #{"auto-open"} calls)))))))
 
+(deftest unreadable-ticket-stops-the-pass
+  (testing "仕様 11.2 の 10: 保持票が読めない → error、2 枚目を作らない、記録を変えない。読めれば active"
+    (let [v (vault) id (open-inc! v "検知")
+          _ (put-ticket! v "BOXP-9" "Ready" (str "対応\n\nincident-response-of:: " id))
+          before (slurp (ipath v id))
+          _ (fs/set-posix-file-permissions (tpath v "BOXP-9") "---------")
+          r (pass! v)]
+      (is (empty? @created) "読めない票を保持票なしと見なして起票しない")
+      (is (empty? @restored))
+      (is (false? (:ok r)))
+      (is (= 1 (:errors r)))
+      (is (= "error" (:state (first (:incidents r)))))
+      (is (= before (slurp (ipath v id))) "記録は変えない")
+      (is (= ["BOXP-9.md"] (map fs/file-name (fs/list-dir (fs/path v "Tickets")))))
+      (fs/set-posix-file-permissions (tpath v "BOXP-9") "rw-r--r--")
+      (let [r2 (pass! v)]
+        (is (true? (:ok r2)))
+        (is (= [{:incident id :ticket "BOXP-9" :state "active"}] (map #(select-keys % [:incident :ticket :state]) (:incidents r2))))
+        (is (empty? @created)))))
+  (testing "関係のない票が読めない → 同じく error で何も書かない"
+    (let [v (vault) id (open-inc! v "検知")
+          _ (put-ticket! v "BOXP-3" "Ready" "別件")
+          before (slurp (ipath v id))
+          _ (fs/set-posix-file-permissions (tpath v "BOXP-3") "---------")
+          r (pass! v)]
+      (is (empty? @created))
+      (is (false? (:ok r)))
+      (is (= "error" (:state (first (:incidents r)))))
+      (is (= before (slurp (ipath v id))))
+      (fs/set-posix-file-permissions (tpath v "BOXP-3") "rw-r--r--"))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
