@@ -13,6 +13,7 @@
 (def cli (str (fs/path root "scripts/incident/incident.bb")))
 (def watch (str (fs/path root "scripts/incident/incident_watch.bb")))
 (def fake-tb (str (fs/path root "tests/incident/fake-task-board.bb")))
+(def stuck-cli (str (fs/path root "tests/incident/fake-stuck-cli.bb")))
 (def steps (str (fs/path root "tests/incident/handoff-steps.txt")))
 
 ;; CLI を library として読む（main は走らない）。
@@ -310,6 +311,42 @@
       (is (zero? (:exit (run {"INCIDENT_HANDOFF_ENABLED" "true"}))))
       (is (= "BOXP-1" (fmv v id "response_ticket")))
       (is (fs/exists? (fs/path dir "handoff.json"))))))
+
+
+;; ---- 巡回は測定を止めない（仕様 11.2 の 8。レビュー指摘: 巡回を測定と同じ流れで待つと、巡回が詰まるたびに測定が遅れた） ----
+
+(defn run-loop!
+  "監視ループを ms だけ動かして止め、[状態 呼ばれた命令の列] を返す。空きは毎回ガード未満（1 バイト）。"
+  [v dir env ms]
+  (let [log (str (fs/path dir "fake-cli.log"))
+        proc (p/process {:out :string :err :string
+                         :extra-env (merge {"INCIDENT_CLI" stuck-cli "FAKE_CLI_LOG" log "FAKE_REAL_CLI" cli "INCIDENT_HANDOFF_ENABLED" "true"
+                                            "INCIDENT_WATCH_INTERVAL_SECONDS" "1" "INCIDENT_WATCH_SUSTAIN" "3"
+                                            "INCIDENT_LOCK_TIMEOUT_SECONDS" "1"} env)}
+                        "bb" watch "loop" "--free-bytes" "1" "--free-inode-percent" "50" "--vault" v "--state-dir" dir)]
+    (Thread/sleep ms)
+    (p/destroy-tree proc)
+    [(json/parse-string (slurp (str (fs/path dir "status.json"))) true)
+     (if (fs/exists? log) (str/split-lines (slurp log)) [])]))
+
+(deftest stuck-handoff-does-not-delay-measurement
+  (testing "巡回が詰まっていても 1 秒ごとの測定は進み、巡回は重ねて起動しない"
+    (let [v (vault) dir (str (fs/path v "state"))
+          [st calls] (run-loop! v dir {"INCIDENT_HANDOFF_YIELD_MS" "60000" "INCIDENT_WATCH_SUSTAIN" "1000"} 7000)]
+      (is (>= (:consecutive st) 4) "7 秒で 4 回以上測れている（巡回を待つと 1 回のまま）")
+      (is (= ["handoff"] calls) "詰まった巡回が動いている間は次の巡回を起動しない")))
+  (testing "時間切れになった巡回は止めて、次の巡回を起動する"
+    (let [v (vault) dir (str (fs/path v "state"))
+          [st calls] (run-loop! v dir {"INCIDENT_HANDOFF_TIMEOUT_MS" "1500" "INCIDENT_WATCH_SUSTAIN" "1000"} 7000)]
+      (is (>= (:consecutive st) 4))
+      (is (<= 2 (count (filter #{"handoff"} calls)) 4))))
+  (testing "起票が要るときは、詰まった巡回を少し待ってから止めて先に起票する（ロックを握られたまま起票に失敗し続けない）"
+    (let [v (vault) dir (str (fs/path v "state"))
+          [st calls] (run-loop! v dir {"INCIDENT_HANDOFF_YIELD_MS" "300"} 9000)]
+      (is (true? (:blocked st)))
+      (is (true? (:last_file_ok st)) (str (:last_error st)))
+      (is (re-matches #"created INC-\d+" (str (:last_result st))))
+      (is (= 1 (count (filter #{"auto-open"} calls)))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

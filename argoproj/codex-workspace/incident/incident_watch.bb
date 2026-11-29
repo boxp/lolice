@@ -10,7 +10,9 @@
 ;; env: INCIDENT_WATCH_ROOT（測る場所）、INCIDENT_WATCH_MIN_FREE_BYTES（既定 8589934592 = runner の
 ;;      CODEX_TASK_BOARD_MIN_FREE_BYTES）、INCIDENT_WATCH_MIN_FREE_INODE_PERCENT（3）、INCIDENT_WATCH_SUSTAIN（5 回）、
 ;;      INCIDENT_WATCH_REFILE_SECONDS（600）、INCIDENT_WATCH_INTERVAL_SECONDS（60）、INCIDENT_CLI、
-;;      INCIDENT_HANDOFF_ENABLED（true で測定のたびに incident.bb handoff を呼ぶ。BOXP-800、仕様 11 章）
+;;      INCIDENT_HANDOFF_ENABLED（true で測定のたびに incident.bb handoff を起動する。終わるのは待たず、
+;;      前の巡回が動いている間は重ねない。BOXP-800、仕様 11 章）、INCIDENT_HANDOFF_TIMEOUT_MS（180000。超えたら止める）、
+;;      INCIDENT_HANDOFF_YIELD_MS（20000。起票が要るとき、動いている巡回をここまで待ち、終わらなければ止めてから起票する）
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -26,6 +28,7 @@
 (def interval-seconds (env-long "INCIDENT_WATCH_INTERVAL_SECONDS" 60))
 (def file-timeout-ms (env-long "INCIDENT_WATCH_FILE_TIMEOUT_MS" 60000))
 (def handoff-timeout-ms (env-long "INCIDENT_HANDOFF_TIMEOUT_MS" 180000))
+(def handoff-yield-ms (env-long "INCIDENT_HANDOFF_YIELD_MS" 20000))
 (def dedupe-key "codex-task-board-runner/new-work-blocked")
 
 (defn now [] (or (some-> (System/getenv "INCIDENT_NOW") java.time.Instant/parse)
@@ -99,18 +102,44 @@
        unfiled? (assoc :last_file_ok nil :last_unfiled_at (str at)))
      file?]))
 
-(defn handoff!
-  "BOXP-800（仕様 11 章）: 未完了の記録を Task Board の対応票に結び付ける巡回を 1 回呼ぶ。
-  INCIDENT_HANDOFF_ENABLED=true のときだけ。失敗しても起票（上の測定）は止めない。成否は CLI が handoff.json に書く。"
+(defonce handoff-run (atom nil)) ; 動いている巡回 {:proc :started（nanoTime）}。1 つだけ。
+
+(defn handoff-log [& xs] (binding [*out* *err*] (apply println "incident-handoff:" xs)))
+
+(defn handoff-reap!
+  "動いている巡回の片付け。終わっていれば結果を見て空にし、時間切れなら止めて空にする。まだ動いていれば true。"
+  []
+  (when-let [{:keys [proc started]} @handoff-run]
+    (cond (not (p/alive? proc))
+          (do (reset! handoff-run nil)
+              (let [r (try @proc (catch Exception e {:exit 1 :err (str (.getMessage e))}))]
+                (when-not (zero? (:exit r)) (handoff-log (str/trim (str (:err r) " " (:out r))))))
+              false)
+          (>= (- (System/nanoTime) started) (* 1000000 handoff-timeout-ms))
+          (do (p/destroy-tree proc) (reset! handoff-run nil) (handoff-log "時間切れ") false)
+          :else true)))
+
+(defn handoff-start!
+  "BOXP-800（仕様 11 章）: 未完了の記録を Task Board の対応票に結び付ける巡回を起動する（終わるのを待たない）。
+  INCIDENT_HANDOFF_ENABLED=true のときだけ。前の巡回がまだ動いていれば起動しない（重ねない）。
+  測定と起票は巡回を待たない（仕様 11.2 の 8）。成否は CLI が handoff.json に書く。"
   [vault dir]
-  (when (= "true" (some-> (System/getenv "INCIDENT_HANDOFF_ENABLED") str/trim))
+  (when (and (= "true" (some-> (System/getenv "INCIDENT_HANDOFF_ENABLED") str/trim))
+             (not (handoff-reap!)))
     (let [cli (or (System/getenv "INCIDENT_CLI") (str (fs/path (fs/parent *file*) "incident.bb")))]
-      (try (let [proc (p/process ["bb" cli "handoff" "--vault" vault "--state-dir" dir] {:out :string :err :string})
-                 r (deref proc handoff-timeout-ms ::timeout)]
-             (cond (= r ::timeout) (do (p/destroy-tree proc) (binding [*out* *err*] (println "incident-handoff: 時間切れ")))
-                   (not (zero? (:exit r))) (binding [*out* *err*]
-                                             (println "incident-handoff:" (str/trim (str (:err r) " " (:out r)))))))
-           (catch Exception e (binding [*out* *err*] (println "incident-handoff:" (.getMessage e))))))))
+      (try (reset! handoff-run {:proc (p/process ["bb" cli "handoff" "--vault" vault "--state-dir" dir] {:out :string :err :string})
+                                :started (System/nanoTime)})
+           (catch Exception e (handoff-log (.getMessage e)))))))
+
+(defn handoff-wait!
+  "動いている巡回が終わるのを ms まで待つ。終わらなければ止める（why を記録に残す）。"
+  [ms why]
+  (when-let [{:keys [proc]} @handoff-run]
+    (when (= ::timeout (deref proc ms ::timeout))
+      (p/destroy-tree proc)
+      (reset! handoff-run nil)
+      (handoff-log why))
+    (handoff-reap!)))
 
 (defn once! [opts]
   (let [vault (or (:vault opts) (System/getenv "CODEX_TASK_BOARD_VAULT")
@@ -124,6 +153,9 @@
             (measure root))
         at (now)
         [state file?] (step state m at)
+        ;; 起票は巡回より先。巡回は起票と同じ vault のロックを握るので、少し待っても終わらなければ止めてから起票する
+        ;; （巡回は 票 → 記録 の順に書くので、途中で止めても次の巡回がやり直せる。仕様 11.2 の 5・8）。
+        _ (when file? (handoff-wait! handoff-yield-ms "起票を先にするため止めた"))
         state (if file?
                 (let [{:keys [ok? result error]} (file! vault m (:consecutive state) (:synthetic opts))]
                   (cond-> (assoc state :last_file_at (str at) :last_file_ok ok?)
@@ -134,12 +166,15 @@
     (fs/create-dirs dir)
     (spit (str tmp) (json/generate-string state))
     (fs/move tmp file {:replace-existing true :atomic-move true})
-    (when-not (:synthetic opts) (handoff! vault (str dir)))
+    (when-not (:synthetic opts) (handoff-start! vault (str dir)))
     state))
 
 (let [[cmd & args] *command-line-args* opts (parse-args args)]
   (case cmd
-    "once" (println (json/generate-string (once! opts)))
+    "once" (let [s (once! opts)]
+             ;; 1 回だけの実行は巡回が終わるまで待つ（loop は待たない）。
+             (handoff-wait! handoff-timeout-ms "時間切れ")
+             (println (json/generate-string s)))
     "loop" (loop []
              (try (let [s (once! opts)]
                     (when (or (:blocked s) (pos? (:consecutive s 0)) (false? (:measurement_ok s)))
