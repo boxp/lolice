@@ -628,6 +628,12 @@ spec:
               chmod 0644 /opt/data/scripts/nature_remo.clj
               chmod 0755 /opt/data/scripts/nature_remo.sh
               chown 1000:10000 /opt/data/scripts/nature_remo.clj /opt/data/scripts/nature_remo.sh
+              # BOXP-797: 起床前の空調予約（cron job は本人確認後に register-job.sh で登録する）。
+              cp /bootstrap-scripts/nature-remo/nature_remo_wakeup.clj /opt/data/scripts/nature_remo_wakeup.clj
+              cp /bootstrap-scripts/nature-remo/nature_remo_wakeup.sh /opt/data/scripts/nature_remo_wakeup.sh
+              chmod 0644 /opt/data/scripts/nature_remo_wakeup.clj
+              chmod 0755 /opt/data/scripts/nature_remo_wakeup.sh
+              chown 1000:10000 /opt/data/scripts/nature_remo_wakeup.clj /opt/data/scripts/nature_remo_wakeup.sh
               mkdir -p /opt/data/skills/smart-home/nature-remo /opt/data/nature-remo
               cp /bootstrap-scripts/nature-remo/SKILL.md /opt/data/skills/smart-home/nature-remo/SKILL.md
               chmod 0644 /opt/data/skills/smart-home/nature-remo/SKILL.md
@@ -850,6 +856,11 @@ spec:
             - name: nature-remo
               mountPath: /etc/nature-remo/allowlist.edn
               subPath: allowlist.edn
+              readOnly: true
+            # BOXP-797: 起床前の空調予約の設定（:enabled false のまま）。読み取り専用。
+            - name: nature-remo
+              mountPath: /etc/nature-remo/wakeup.edn
+              subPath: wakeup.edn
               readOnly: true
         # BOXP-360: read-only /metrics for the observer plugin's exposition file. Mounts
         # only the ai-ops directory of the data PVC (no sessions / config / memory).

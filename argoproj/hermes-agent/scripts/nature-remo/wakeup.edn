@@ -1,0 +1,24 @@
+;; BOXP-797: 9 時の起床前に寝室のエアコンとシーリングファン（Fan）を季節に合わせて動かす予約の設定。
+;; Pod には /etc/nature-remo/wakeup.edn として読み取り専用でマウントされ、コハコ自身は書き換えられない。
+;; 変更は lolice への PR だけ。形と判定順は vault Projects/kohako-nature-remo/wakeup-spec.md。
+;;
+;; ★ 今は無効（:enabled false）。値はすべて案で、本人が時刻・曜日・季節の切り替え方・温度を確かめるまで
+;;   true にしない。無効のあいだ run は「未送信（確認用）」で許可リストの照合までしか行わない。
+;; id は allowlist.edn（2026-11-25 に実 API から写した値）と同じ。
+{:enabled false
+ :wake-time "09:00"
+ :lead-minutes 30
+ :days ["mon" "tue" "wed" "thu" "fri" "sat" "sun"]
+ ;; 月で決める案。11〜3 月は暖房、6〜9 月は冷房、4・5・10 月は何もしない。
+ ;; 室温で決める案: {:by "room-temp" :heat-below 18 :cool-above 26 :max-age-minutes 120}
+ :season {:by "month" :heat [11 12 1 2 3] :cool [6 7 8 9]}
+ :aircon {:appliance "e0d81682-5443-49e1-adbc-027647b8a562"
+          :heat {:power "on" :mode "warm" :temp "22" :vol "auto"}
+          :cool {:power "on" :mode "cool" :temp "26" :vol "auto"}}
+ ;; Fan = 寝室のシーリングファン。既に回っていても off → 季節の on の順で送る。
+ :fan {:appliance "8f33d919-7c2a-457f-9cd4-7c9d2dafc7cb"
+       :off "7ec885cc-200e-4558-8949-4fb6abb9c31a"
+       :heat-on "c8d5fd9f-99bc-4354-b5f4-363581e5aef9"
+       :cool-on "fca92cad-d3fa-42a8-a58d-21c7840ed35d"}
+ ;; 許可リストの家電ごとの待ち時間（60 秒）より長くしないと Fan の on が拒否される。
+ :fan-on-delay-seconds 65}
