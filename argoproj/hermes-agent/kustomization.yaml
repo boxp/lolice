@@ -50,7 +50,8 @@ configMapGenerator:
     files:
       - plugins/boxp-notify/plugin.yaml
       - plugins/boxp-notify/__init__.py
-  # BOXP-786: copy of boxp/kohako-hikae c8818d6 (three files, byte-identical).
+  # BOXP-786/BOXP-798: copy of the boxp/kohako-hikae release named in plugins/kohako-hikae/SOURCE.json
+  # (three files, byte-identical; CI: scripts/kohako-hikae-source.sh verify). SOURCE.json is not shipped.
   - name: hermes-agent-kohako-hikae-plugin
     files:
       - plugins/kohako-hikae/plugin.yaml

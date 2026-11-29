@@ -1,0 +1,10 @@
+{
+  "repository": "boxp/kohako-hikae",
+  "tag": "v0.1.0",
+  "commit": "d69c62f3f3c76ec7786febf72fe90e19d266d0e4",
+  "sha256": {
+    "plugin.yaml": "40efbb6bca706328bbb23f6f19555fc43c0cbfb3aefc927c79732f675bfea6a5",
+    "__init__.py": "da0c8edb4d81ff1f91a92058e2003846b668ce4b42c572effa41655a11b33626",
+    "core.py": "2a9cff0e0680fe838266eb321366fb415abfb2b7e301cb031ba95fe67a160374"
+  }
+}
