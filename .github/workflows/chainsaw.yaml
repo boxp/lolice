@@ -174,6 +174,15 @@ jobs:
         run: bb tests/hermes-agent/nature-remo-wakeup-test.bb
 
       # BOXP-815: Google Drive の仲介（模擬 TokenReview・Secret・Google API 相手、実 Google は呼ばない）と CLI。
+      # BOXP-815: Calico の selector は値を引用符で囲まないと apply 時に拒否される
+      # (kustomize / conftest では検出できず、ArgoCD の同期で初めて失敗した)。
+      - name: Calico selector values are quoted
+        run: |
+          if grep -rnE "^[[:space:]]*-?[[:space:]]*(selector|namespaceSelector):[[:space:]].*[!=]=[[:space:]]*[^[:space:]'\"]" argoproj --include=*.yaml; then
+            echo "::error::Calico selector の == / != の右辺は 'value' のように引用符で囲むこと"
+            exit 1
+          fi
+
       - name: drive-broker tests
         run: |
           bb tests/drive-broker/broker-test.bb

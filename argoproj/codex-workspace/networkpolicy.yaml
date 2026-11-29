@@ -105,8 +105,8 @@ spec:
     - action: Allow
       protocol: TCP
       destination:
-        selector: app == drive-broker
-        namespaceSelector: kubernetes.io/metadata.name == drive-broker
+        selector: app == 'drive-broker'
+        namespaceSelector: kubernetes.io/metadata.name == 'drive-broker'
         ports: [8080]
     # BOXP-679: headless browser verification of the Owner-only code-server (lean-reading).
     # Paired with the ingress rule in argoproj/lean-reading/networkpolicy.yaml.
