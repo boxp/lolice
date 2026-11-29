@@ -1,22 +1,19 @@
-# BOXP-799: kohako-home が返事をしない（toolset interlock 不一致）
+# BOXP-799: Hermes toolset の違いを家・G2 で止めず、構造化警告 → Loki ruler → Alertmanager で知らせる
 
-## 原因
-- BOXP-786（PR #1476）で kohako-hikae plugin が有効になり、Hermes の `/v1/toolsets` に `kohako-hikae`（tool: `recall`）が増えた。
-- kohako-studio BFF と even-g2-lab BFF は `/v1/toolsets` の enabled 集合と `KOHAKO_HERMES_TOOLSETS` の完全一致を送信前に要求する（BOXP-503 の interlock）。不一致のため `toolsets_open` で `POST /v1/runs` を送らず、2026-11-29 00:34Z 以降の家の発言が Hermes に届いていない。
+## 背景
+- 2026-11-29 00:34Z、Hermes に toolset `kohako-hikae` が増え、家・G2 の BFF の送信前チェック（BOXP-503）が `toolsets_open` で会話を止めた（#1484 で許可リストを揃えて復旧）。
+- Owner 判断: 動的に落とさず警告に止める。警告は既存 Loki 経由で検知して運用アラートにし、家/G2 ごとに重複通知を抑える。Hermes 接続障害と区別し、通知に会話本文・ツール一覧を含めない。セッション別のツール実行ガード（kohako-g2-context）は維持。定期照合は含めない。
 
-## 対応
-- 両 BFF の `KOHAKO_HERMES_TOOLSETS` に `kohako-hikae` を追加し、本番 `/v1/toolsets` の enabled（14 個）と揃える:
-  `browser,code_execution,connections,cronjob,delegation,file,kohako-hikae,memory,session_search,skills,terminal,todo,vision,web`
-- interlock は緩めない。kohako-hikae も無効化しない（BOXP-786 を巻き戻さない）。
-- `recall` は `kohako-g2-*`（と G2 経由の家のターン）では kohako-g2-context の gate で block される（`_FREE_TOOLS` 等に無く、terminal 以外は `_NO_APPROVAL`）。BOXP-503 / BOXP-332 の方針は変わらない。
+## 変更（このリポジトリ）
+- `argoproj/loki/helm/values.yaml`: Loki ruler を有効化（ルールは local の `/etc/loki/rules`、`alertmanager_url` は alertmanager-main、評価 1 分）。sidecar の rules watcher は使わず ConfigMap を直接 mount。
+- `argoproj/loki/resources/rules-configmap.yaml`: `KohakoHermesToolsetsWarning`。`{namespace=~"kohako-studio|even-g2-lab"}` の `event=hermes_toolsets_warning` 行を 15 分窓で `surface` ごとに数え 1 件以上で warning（component=kohako-toolsets）。
+- `argoproj/prometheus-operator/overlays/network-policy-alertmanager.yaml`: loki-0 → alertmanager 9093 を許可。
+- `argoproj/prometheus-operator/external-secret-alertmanager.yaml`: `component="kohako-toolsets"` を Hermes へ（group_by alertname,surface、再送 24h、continue でメールにも）。
+
+## 関連 PR
+- boxp/arch#15911（家の BFF）、boxp/even-g2-lab#110（G2 の BFF）: 不一致で止めず構造化警告を出す。
+- 仕様: vault `Projects/kohako-home/toolset-check-spec.md`。Lean / TLA+ 不要（状態を持たない比較 + 設定）。
 
 ## 確認
-1. merge → Argo CD 同期 → 両 BFF Pod の env が新しい値であること。
-2. 家から 1 回発言し、hermes access log に `POST /v1/runs` と `kohako-web-*` の `response ready`。
-3. G2 も run が送られること（`toolsets_open` が出ない）。
-
-## 再発防止
-- 新しい toolset を出す plugin を Hermes に入れる PR では、同じ PR で両 BFF の `KOHAKO_HERMES_TOOLSETS` を更新する（BOXP-503 の手順 3 と同じ）。
-
-## Spec-first / Lean
-- 設定値の変更のみで新しい振る舞いは無いため、spec 追記・Lean モデルは対象外。
+- 配備前: LogQL を本番 Loki（Grafana 経由・読み取り）で実行し、現在 0 件（平常時に誤発報しない）。同じ形のパイプラインが実 JSON ログで集計値を返すことを確認。
+- 配備後: Loki の ruler がルールを読み込み、テスト警告で Alertmanager にアラートが入ること、平常時に発報しないことを確認する。
