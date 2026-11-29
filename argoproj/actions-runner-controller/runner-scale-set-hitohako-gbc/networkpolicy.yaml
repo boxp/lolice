@@ -1,0 +1,31 @@
+# BOXP-827: boxp/hitohako-gbc (private) の CI を動かす runner pod の通信を絞る。
+# runner は GitHub (Actions の制御・checkout・artifact・release の取得) と、道具の取得元
+# (GBDK・hUGE・SameBoy・bb・elan/Lean・npm・Chrome) へ外向きに出るだけでよい。
+# cluster の中 (Pod CIDR 192.178.0.0/16) と家の private 網へは DNS 以外出さず、外からの接続も受けない。
+# 22 は試遊ページの配布物を git@github.com へ送る step (tools/play_publish.sh) のため。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: arc-runners-hitohako-gbc
+  namespace: arc-runners-hitohako-gbc
+spec:
+  selector: all()
+  types: [Ingress, Egress]
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16]
+        ports: [22, 80, 443]

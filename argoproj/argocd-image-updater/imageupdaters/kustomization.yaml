@@ -9,6 +9,7 @@ resources:
   - kohako-studio.yaml
   - arc-runners-arch.yaml
   - arc-runners-is01-linux.yaml
+  - arc-runners-hitohako-gbc.yaml
   - stable-diffusion.yaml
   - palserver.yaml
   - palserver-2.yaml
