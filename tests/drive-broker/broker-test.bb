@@ -38,6 +38,9 @@
 (def file-meta {"id" "F1" "name" "見積メモ" "mimeType" "text/plain" "version" "7" "trashed" false "size" "5"})
 (def big-doc-meta {"id" "D2" "name" "大きな文書" "mimeType" "application/vnd.google-apps.document" "version" "1" "trashed" false})
 (def huge-doc-meta {"id" "D3" "name" "巨大な文書" "mimeType" "application/vnd.google-apps.document" "version" "1" "trashed" false})
+(def native-meta {"P1" {"id" "P1" "name" "発表" "mimeType" "application/vnd.google-apps.presentation" "version" "2" "trashed" false}
+                  "S1" {"id" "S1" "name" "家計" "mimeType" "application/vnd.google-apps.spreadsheet" "version" "4" "trashed" false}
+                  "G1" {"id" "G1" "name" "図" "mimeType" "application/vnd.google-apps.drawing" "version" "1" "trashed" false}})
 (def doc-meta {"id" "D1" "name" "議事録" "mimeType" "application/vnd.google-apps.document" "version" "3" "trashed" false})
 
 (defn handler [req]
@@ -64,7 +67,8 @@
       (= uri "/token")
       (let [f (parse-form body)]
         (case (get f "grant_type")
-          "authorization_code" (let [rt (str "refresh-" (get f "code"))]
+          "authorization_code" (let [_ (when (= "slow" (get f "code")) (Thread/sleep 800))
+                                     rt (str "refresh-" (get f "code"))]
                                  (swap! secrets-in-google conj rt)
                                  (jresp 200 {"access_token" (str "access-" (get f "code")) "expires_in" 3600
                                              "refresh_token" rt
@@ -74,7 +78,10 @@
                             (jresp 400 {"error" "invalid_grant"}))))
       (= uri "/revoke") (do (swap! revoked conj (get (parse-form body) "token")) (jresp 200 {}))
       ;; --- drive
-      (= uri "/drive/v3/about") (jresp 200 {"user" {"emailAddress" @account}})
+      (= uri "/drive/v3/about") (jresp 200 {"user" {"emailAddress" (if (= "Bearer access-intruder" (get-in req [:headers "authorization"]))
+                                                                     "intruder@example.com" @account)}})
+      (and (= m :get) (re-matches #"/drive/v3/files/(P1|S1|G1)" uri)) (jresp 200 (get native-meta (subs uri 16)))
+      (and (= m :patch) (re-matches #"/upload/drive/v3/files/(D1|P1|S1|G1)" uri)) (jresp 200 {"id" (subs uri 23)})
       (and (= m :get) (= uri "/drive/v3/files")) (jresp 200 {"files" [file-meta] "nextPageToken" "NP"})
       (and (= m :get) (= uri "/drive/v3/files/F1"))
       (if (= "media" (get q "alt")) {:status 200 :body "hello"} (jresp 200 (assoc file-meta "version" @drive-version)))
@@ -86,6 +93,7 @@
       ;; Drive API: export over 10 MB is refused with 403 exportSizeLimitExceeded
       (and (= m :get) (= uri "/drive/v3/files/D3/export")) (jresp 403 {"error" {"code" 403 "errors" [{"reason" "exportSizeLimitExceeded" "domain" "global"}]}})
       (and (= m :get) (= uri "/drive/v3/files/NOPE")) (jresp 404 {"error" {"errors" [{"reason" "notFound"}]}})
+      (and (= m :patch) (= uri "/drive/v3/files/G1")) (jresp 200 (merge (get native-meta "G1") (json/parse-string body)))
       (and (= m :patch) (= uri "/drive/v3/files/F1")) (jresp 200 (merge file-meta (json/parse-string body)))
       (and (= m :patch) (= uri "/upload/drive/v3/files/F1"))
       (if @patch-bump
@@ -173,6 +181,19 @@
 (let [qs (start-consent)
       r (finish "noscope" (get qs "state"))]
   (check "drive scope がない交換は 400 で捨てて失効させる" (and (= 400 (:status r)) (some #{"refresh-noscope"} @revoked)) [(:status r) @revoked]))
+;; §3: 未固定のとき、交換中の同意 A（遅い）の間に別アカウント B の同意を完了しようとしても、固定は A だけ。
+(let [qa (start-consent)
+      fa (future (finish "slow" (get qa "state")))
+      _ (Thread/sleep 200)
+      qb (start-consent)
+      rb (finish "intruder" (get qb "state"))
+      ra @fa
+      saved (some-> @secret (get-in ["data" "state"]) (->> (.decode (java.util.Base64/getDecoder))) (String. "UTF-8"))]
+  (check "未固定での同時の同意: 先の A が連携し、後の別アカウント B は 409 account_mismatch"
+         (and (= 200 (:status ra)) (= 409 (:status rb))) [(:status ra) (:status rb)])
+  (check "未固定での同時の同意: Secret は A のまま、B の新トークンは失効"
+         (and saved (str/includes? saved "refresh-slow") (not (str/includes? saved "intruder")) (some #{"refresh-intruder"} @revoked))
+         [saved @revoked]))
 (let [qs (start-consent)
       r (finish "c1" (get qs "state"))]
   (check "初回の同意で連携し、アカウントを固定する" (and (= 200 (:status r)) (str/includes? (:body r) "owner@example.com")) (:status r))
@@ -268,6 +289,29 @@
   (check "Google の 404 は 404 google_error と reason だけ"
          (and (= 404 (:status r)) (= "google_error" (get-in r [:json "error"])) (= "notFound" (get-in r [:json "reason"]))) (:body r)))
 (check "不正な fileId は 400" (= 400 (:status (api :get "/v1/files/a.b" {:token "tok-runner"}))))
+
+;; §2-15: Google 形式へ中身を書くときは変換表にある形式だけ。表に無ければ Google へ送らず 415。
+(defn upload-part-type [id]
+  (some->> (filter #(= (str "/upload/drive/v3/files/" id) (:uri %)) @reqs) last :body
+           (re-seq #"Content-Type: ([^\r;]+)") second second))
+(reset! reqs [])
+(let [r (api :patch "/v1/files/P1" {:token "tok-hermes" :body {"content" "見出し"}})]
+  (check "スライドへ文字列（text/plain）は 415 unsupported_import で Google へ送らない"
+         (and (= 415 (:status r)) (= "unsupported_import" (get-in r [:json "error"])) (empty? (google-writes))) (:body r)))
+(let [r (api :patch "/v1/files/P1" {:token "tok-hermes" :body {"contentBase64" "UEsDBA==" "mimeType" "application/vnd.openxmlformats-officedocument.presentationml.presentation"}})]
+  (check "スライドへ pptx は pptx として送る"
+         (and (= 200 (:status r)) (= "application/vnd.openxmlformats-officedocument.presentationml.presentation" (upload-part-type "P1"))) [(:body r) (upload-part-type "P1")]))
+(let [r (api :patch "/v1/files/S1" {:token "tok-hermes" :body {"content" "a,b\n1,2\n"}})]
+  (check "スプレッドシートへ文字列は text/csv で送る" (and (= 200 (:status r)) (= "text/csv" (upload-part-type "S1"))) [(:body r) (upload-part-type "S1")]))
+(let [r (api :patch "/v1/files/D1" {:token "tok-hermes" :body {"content" "# 新\n"}})]
+  (check "Google ドキュメントへ文字列は text/markdown で送る" (and (= 200 (:status r)) (= "text/markdown" (upload-part-type "D1"))) [(:body r) (upload-part-type "D1")]))
+(reset! reqs [])
+(let [r (api :patch "/v1/files/D1" {:token "tok-hermes" :body {"content" "x" "mimeType" "image/png"}})]
+  (check "Google ドキュメントへ表に無い形式（image/png）は 415" (and (= 415 (:status r)) (empty? (google-writes))) (:body r)))
+(let [r (api :patch "/v1/files/G1" {:token "tok-hermes" :body {"content" "x"}})]
+  (check "表に無い Google 形式（図形描画）へ中身は 415" (and (= 415 (:status r)) (empty? (google-writes))) (:body r)))
+(let [r (api :patch "/v1/files/G1" {:token "tok-hermes" :body {"name" "図2"}})]
+  (check "表に無い Google 形式でも名前の変更はできる" (= 200 (:status r)) (:body r)))
 
 ;; 書き込み上限: runner は直近 10 分で 20 回まで。ここまで runner の書き込み成功は 0 回。
 (let [rs (doall (for [i (range 21)] (api :post "/v1/files" {:token "tok-runner" :body {"name" (str "t" i) "folder" true}})))]

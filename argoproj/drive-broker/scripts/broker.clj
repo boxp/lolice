@@ -178,7 +178,9 @@
     {:status (:status resp)
      :body (try (json/parse-string (:body resp) true) (catch Exception _ {}))}))
 
+(def token-lock (Object.))
 (defn access-token! []
+  (locking token-lock
   (let [a @access]
     (if (and a (> (:expires a) (+ (now-ms) 60000)))
       (:token a)
@@ -195,7 +197,7 @@
               (:access_token body))
           (do (reset! refresh-failed true)
               (reset! access nil)
-              nil))))))
+              nil)))))))
 
 (defn connected? [] (boolean (and (:refresh-token @state) (:client @state))))
 
@@ -268,12 +270,32 @@
                       (assoc m client stamps))))
     @res))
 
-(defn export-type [mime]
-  (case mime
-    "application/vnd.google-apps.document" "text/markdown"
-    "application/vnd.google-apps.spreadsheet" "text/csv"
-    "application/vnd.google-apps.presentation" "text/plain"
-    nil))
+;; spec 2-6 / 2-15: Google 形式ごとの変換表。Drive が対応する形式（about.exportFormats /
+;; importFormats）のうち broker が使うものだけを並べ、表に無い組み合わせは Google へ送らずに断る。
+(def native-formats
+  {"application/vnd.google-apps.document"
+   {:export "text/markdown"
+    :import ["text/markdown" "text/plain" "text/html"
+             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]}
+   "application/vnd.google-apps.spreadsheet"
+   {:export "text/csv"
+    :import ["text/csv" "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]}
+   "application/vnd.google-apps.presentation"
+   ;; Drive はスライドへの text/plain 取り込みに対応しない。pptx だけ（既定なし）。
+   {:export "text/plain"
+    :import-only-explicit true
+    :import ["application/vnd.openxmlformats-officedocument.presentationml.presentation"]}})
+
+(defn export-type [mime] (get-in native-formats [mime :export]))
+
+(defn import-type
+  "spec 2-15: 既存の Google 形式ファイルへ中身を書くときの media type。表に無ければ nil。"
+  [file-mime requested]
+  (let [{:keys [import import-only-explicit]} (get native-formats file-mime)]
+    (cond
+      requested (some #{requested} import)
+      import-only-explicit nil
+      :else (first import))))
 
 (defn textual? [mime]
   (boolean (and mime (or (str/starts-with? mime "text/")
@@ -399,6 +421,8 @@
 ;; broker callers (hermes / runner) cannot both pass the same expectedVersion.
 ;; Drive v3 has no conditional write, so an edit made outside the broker between
 ;; the check and the PATCH is not detected (spec 2-7 states this limit).
+;; spec 2-12 / 2-16: 連携状態（client・保留中の同意・Secret）を変える管理操作と、access token の
+;; 更新は、それぞれ 1 つの鍵で直列にする（確かめてから書く処理を割り込ませない）。
 (def file-locks (atom {}))
 (defn file-lock [id] (get (swap! file-locks update id #(or % (Object.))) id))
 
@@ -424,12 +448,14 @@
               (and expectedVersion (not= (str expectedVersion) (str (get-in m [:body :version]))))
               (err 409 "version_conflict" {:version (get-in m [:body :version])})
               (and data (= "application/vnd.google-apps.folder" (get-in m [:body :mimeType]))) (err 400 "is_folder")
+              (and data (str/starts-with? (str (get-in m [:body :mimeType])) "application/vnd.google-apps.")
+                   (nil? (import-type (get-in m [:body :mimeType]) mimeType)))
+              (err 415 "unsupported_import" {:accepted (get-in native-formats [(get-in m [:body :mimeType]) :import] [])})
               (not (take-write-slot! client)) (err 429 "write_rate_limited")
               :else
               (let [fmime (get-in m [:body :mimeType])
-                    media-type (cond (= fmime "application/vnd.google-apps.document") "text/markdown"
+                    media-type (cond (str/starts-with? (str fmime) "application/vnd.google-apps.") (import-type fmime mimeType)
                                      mimeType mimeType
-                                     (str/starts-with? (str fmime) "application/vnd.google-apps.") "text/plain"
                                      :else fmime)
                     meta (cond-> {} name (assoc :name name))
                     r (if data
@@ -595,7 +621,9 @@
    "account_unknown" "アカウントを確認できませんでした。"
    "account_mismatch" "連携済みのアカウントと違うアカウントです。連携は変えていません。"})
 
-(defn admin-handler [req]
+(def admin-lock (Object.))
+
+(defn admin-handler* [req]
   (let [m (:request-method req) uri (:uri req)
         form (when (= m :post) (parse-query (some-> (:body req) slurp)))
         result
@@ -616,6 +644,11 @@
     (when (= m :post)
       (audit {:client "admin" :op (str "admin" uri) :status (:status result)}))
     result))
+
+(defn admin-handler
+  "spec 2-16: 管理画面の要求は 1 件ずつ処理する（同意の完了どうしが同時に『未固定』と判断しない）。"
+  [req]
+  (locking admin-lock (admin-handler* req)))
 
 ;; ---------------------------------------------------------------- main
 
