@@ -63,6 +63,10 @@ configMapGenerator:
       - scripts/nature-remo/nature_remo.sh
       - scripts/nature-remo/SKILL.md
       - scripts/nature-remo/allowlist.edn
+      # BOXP-797: 起床前の空調予約（設定は無効のまま配備）。
+      - scripts/nature-remo/nature_remo_wakeup.clj
+      - scripts/nature-remo/nature_remo_wakeup.sh
+      - scripts/nature-remo/wakeup.edn
   - name: hermes-agent-kohako-navilog-script
     files:
       - scripts/kohako-navilog/kohako_navilog_source.py
