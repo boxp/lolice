@@ -20,6 +20,11 @@ spec:
         valueFiles:
           - $lolice/argoproj/descheduler/helm/values.yaml
   syncPolicy:
+    # BOXP-795: 自動同期が無く、values.yaml の schedule */30 (INC-5 D2, #761) が実機に
+    # 届かず */2 のまま残っていた。Git の変更を自動で反映する。prune はしない。
+    automated:
+      prune: false
+      selfHeal: false
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true
