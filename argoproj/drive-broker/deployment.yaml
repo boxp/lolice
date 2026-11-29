@@ -17,6 +17,20 @@ spec:
         app: drive-broker
     spec:
       serviceAccountName: drive-broker
+      # BOXP-815 (same as BOXP-634 in codex-workspace): the Pod CIDR (192.178.0.0/16)
+      # overlaps Google public IPs. When oauth2.googleapis.com resolves to 192.178.x,
+      # Calico skips SNAT for that destination and the token exchange / refresh hangs
+      # for ~2 minutes (Cloudflare 524 on /consent/finish). Pin it to Google front ends
+      # outside that range (several, so one going away is not fatal).
+      # Re-check with: curl -4 --resolve oauth2.googleapis.com:443:<ip> -X POST
+      # https://oauth2.googleapis.com/token  (expect 400 invalid_request).
+      hostAliases:
+        - ip: 172.217.221.95
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.112.4
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.119.4
+          hostnames: [oauth2.googleapis.com]
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
