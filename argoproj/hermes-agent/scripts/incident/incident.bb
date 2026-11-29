@@ -163,6 +163,14 @@
           (let [at (+ i (count h))]
             (spit b (str (subs text 0 at) "\n" card "\n" (subs text at)))))))))
 
+(defn card-status
+  "Board のカードに書いてある status（カードや Board が無ければ nil）。"
+  [vault id]
+  (let [b (str (:board (paths vault)))]
+    (when (and (str/starts-with? id "INC-") (fs/exists? b))
+      (some->> (re-find (re-pattern (str "(?m)^- \\[ \\] \\[\\[Incidents/Tickets/" id "\\|.*$")) (slurp b))
+               (re-find #"status::(\S+)") second))))
+
 (defn ensure-card!
   "Board にカードが無ければ、記録の欄から作って今の status のレーンに置く（別の vault で起票され、Board の同期が遅れた・欠けた場合）。"
   [vault id]
@@ -732,8 +740,11 @@
       (write-incident! (assoc inc :body body)
                        (concat (when link? [["response_ticket" ticket]])
                                (when ack? [["acknowledged" at] ["assignee" owner]])
-                               (when triage? [["status" "triage"]])))
-      (when triage? (move-card! vault id "triage" nil)))))
+                               (when triage? [["status" "triage"]]))))
+    ;; カードは記録の後に動かす。記録を書いた直後に止まると次回は初動が済んでいて上の書き込みを通らないので、
+    ;; 記録が triage なのにカードが Reported に残っていれば毎回動かし直す（そろっていれば何も書かない）。
+    (when (and (or triage? (= "triage" (m "status"))) (= "reported" (card-status vault id)))
+      (move-card! vault id "triage" nil))))
 
 (defn handoff-one!
   "記録 1 件の引継ぎ（仕様 11.2）。書く順は 票 → 記録。返すのは {:incident :ticket :state :action}。"

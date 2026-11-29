@@ -590,6 +590,11 @@ class IncidentFollowupTest(IncidentMetricsTest):
             self.assertEqual(m['lolice_incident_handoff_status_present'], 0, text)
             self.assertNotIn('lolice_incident_handoff_ok', m)
             self.assertNotIn('lolice_incident_handoff_records{state="stalled"}', m)
+        # 必須項目（heartbeat と ok）の無い・読めない JSON は「読めていない」と同じ扱い（警告が出る側）
+        for text in ('{}', '{"ok":true}', '{"heartbeat":"2026-11-28T23:59:00Z"}',
+                     '{"heartbeat":"きのう","ok":true}', '{"heartbeat":"2026-11-28T23:59:00Z","ok":"yes"}'):
+            _, m = self.handoff(text)
+            self.assertEqual(m['lolice_incident_handoff_status_present'], 0, text)
         _, m = self.handoff('{"heartbeat":"きのう","ok":"yes","stalled":"たくさん","active":0}')
         self.assertNotIn('lolice_incident_handoff_heartbeat_timestamp_seconds', m)
         self.assertNotIn('lolice_incident_handoff_ok', m)

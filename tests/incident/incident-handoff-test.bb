@@ -242,6 +242,32 @@
       (is (empty? @created))
       (is (= "BOXP-5" (fmv v id "response_ticket"))))))
 
+(deftest card-move-is-retried-after-stop
+  (testing "仕様 11.2 の 4: 記録を書いた直後（Incident Board のカードを動かす前）に止まっても、次の巡回でカードが Triage に移る"
+    (let [v (vault) id (open-inc! v "検知")
+          ib #(slurp (str (fs/path v "Incidents/Incident Board.md")))
+          card-lane (fn [] (loop [[l & more] (str/split-lines (ib)) lane nil]
+                             (cond (nil? l) nil
+                                   (str/starts-with? l "## ") (recur more (subs l 3))
+                                   (str/includes? l (str "[[Incidents/Tickets/" id "|")) lane
+                                   :else (recur more lane))))]
+      (is (= "Reported" (card-lane)))
+      (is (thrown? Exception
+                   (with-redefs [ticket-create! fake-create! ticket-note! fake-note!
+                                 move-card! (fn [& _] (throw (ex-info "カードの移動の前に停止" {})))]
+                     (handoff-one! v (first (handoff-targets v false)) (task-tickets v)
+                                   {:synthetic false :assignee "claude-fable" :lane "Ready"}))))
+      (is (= "triage" (fmv v id "status")) "記録は書き終えている")
+      (is (not (str/blank? (fmv v id "acknowledged"))))
+      (is (= "Reported" (card-lane)) "カードは取り残されている")
+      (pass! v)
+      (is (empty? @created) "票は増えない")
+      (is (= "Triage" (card-lane)))
+      (is (str/includes? (ib) "status::triage"))
+      (let [before [(ib) (slurp (ipath v id))]]
+        (pass! v)
+        (is (= before [(ib) (slurp (ipath v id))]) "そろった後は何も書かない")))))
+
 ;; ---- (3) 実 process: CLI → Task Board CLI（代役）、状態ファイル、サイドカーからの呼び出し ----
 
 (defn run-cli [v env & args]

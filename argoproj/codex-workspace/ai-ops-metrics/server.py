@@ -491,9 +491,12 @@ def watch_metrics(now):
         hs_ = hs or {}
         ok = hs_.get("ok")
         hb = hs_.get("heartbeat")
-        metric("lolice_incident_handoff_status_present", "1 when the incident hand-off state file could be read.", int(hs is not None))
-        metric("lolice_incident_handoff_heartbeat_timestamp_seconds", "Last incident hand-off pass.",
-               parse_incident_time(hb) if isinstance(hb, str) else None)
+        hb_ts = parse_incident_time(hb) if isinstance(hb, str) else None
+        # 必須項目（heartbeat と ok）が読めない JSON は「読めていない」。present が 1 のまま他の系列が消えると警告が出ない。
+        metric("lolice_incident_handoff_status_present",
+               "1 when the incident hand-off state file could be read and carries a heartbeat and a result.",
+               int(hs is not None and hb_ts is not None and isinstance(ok, bool)))
+        metric("lolice_incident_handoff_heartbeat_timestamp_seconds", "Last incident hand-off pass.", hb_ts)
         metric("lolice_incident_handoff_ok", "1 when the last hand-off pass handled every open record, 0 when one failed.",
                int(ok) if isinstance(ok, bool) else None)
         lines.append("# HELP lolice_incident_handoff_records Open incident records by who holds the response (stalled = ticket limit reached, needs a person).")
