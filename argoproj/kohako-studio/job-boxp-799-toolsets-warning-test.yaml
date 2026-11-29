@@ -1,0 +1,44 @@
+# BOXP-799 一時リソース: 家（surface=home）の BFF と同じ形の構造化警告を 1 行だけ出して終わる Job。
+# Loki ruler の KohakoHermesToolsetsWarning → Alertmanager → Hermes（家と Telegram）・メールの経路を、
+# 本番の BFF の設定を変えずに 1 回だけ確かめるためのもの（reason=test で本物の不一致と区別する）。
+# 会話本文・ツール一覧は含めない。確認が済んだら次の PR でこのファイルを消す（prune で Job も消える）。
+# ttlSecondsAfterFinished は付けない（付けると Argo CD が Job を作り直し、警告が繰り返し出る）。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: boxp-799-toolsets-warning-test
+  namespace: kohako-studio
+  labels:
+    app.kubernetes.io/name: boxp-799-toolsets-warning-test
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: boxp-799-toolsets-warning-test
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: warn
+          image: ghcr.io/boxp/arch/kohako-studio:sha-8d6bf1f
+          command:
+            - node
+            - -e
+            - console.warn(JSON.stringify({event:'hermes_toolsets_warning',surface:'home',reason:'test',ticket:'BOXP-799'}))
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 128Mi}

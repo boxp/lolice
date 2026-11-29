@@ -17,3 +17,7 @@
 ## 確認
 - 配備前: LogQL を本番 Loki（Grafana 経由・読み取り）で実行し、現在 0 件（平常時に誤発報しない）。同じ形のパイプラインが実 JSON ログで集計値を返すことを確認。
 - 配備後: Loki の ruler がルールを読み込み、テスト警告で Alertmanager にアラートが入ること、平常時に発報しないことを確認する。
+
+## 配備後のテスト警告（一時 Job）
+- Grafana 経由の Loki push は許可されておらず、codex-workspace に Pod 作成権限もないため、`argoproj/kohako-studio/job-boxp-799-toolsets-warning-test.yaml` で家の BFF と同じ形の警告を 1 行（`surface=home, reason=test`）だけ出す Job を一時的に置く。
+- 期待: 15 分窓の間だけ `KohakoHermesToolsetsWarning{surface="home"}` が firing → Alertmanager → Hermes/メールに 1 通、窓を外れると resolved。確認後に次の PR で Job を消す。
