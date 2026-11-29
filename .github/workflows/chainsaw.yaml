@@ -153,6 +153,11 @@ jobs:
             python3 -B -m unittest discover -s "$dir" -p "test_*.py"
           done
 
+      # BOXP-798: 写しが SOURCE.json の版（公開の boxp/kohako-hikae の tag・commit）と byte まで同じか。
+      # 公開のリポジトリを読めない時も不合格にする。
+      - name: kohako-hikae copy matches its public release
+        run: bash scripts/kohako-hikae-source.sh verify
+
       - name: Task Board webhook filter unit tests
         run: bb tests/hermes-agent/task-board-webhook-filter-test.bb
 
