@@ -22,11 +22,14 @@
 (def secret (atom nil))            ;; stored Secret object (map) or nil
 (def account (atom "owner@example.com"))
 (def drive-version (atom "7"))
+(def t7 "2026-11-07T00:00:00.000Z")
+(def modified (atom t7))       ;; Drive の modifiedTime（spec 2-7: broker の version はこれ）
 (def refresh-ok (atom true))
 (def secrets-in-google (atom #{})) ;; refresh tokens issued
 (def revoked (atom []))
 (def patch-bump (atom false))   ;; 真なら中身の PATCH は 300ms かかり、Drive の version を 1 上げる
 
+(defn tick [t] (str (.plusMillis (java.time.Instant/parse t) 1)))
 (defn jresp [status body] {:status status :headers {"Content-Type" "application/json"} :body (json/generate-string body)})
 (defn parse-form [s] (into {} (for [kv (str/split (or s "") #"&") :when (seq kv) :let [[k v] (str/split kv #"=" 2)]]
                                 [(URLDecoder/decode k "UTF-8") (URLDecoder/decode (or v "") "UTF-8")])))
@@ -84,7 +87,7 @@
       (and (= m :patch) (re-matches #"/upload/drive/v3/files/(D1|P1|S1|G1)" uri)) (jresp 200 {"id" (subs uri 23)})
       (and (= m :get) (= uri "/drive/v3/files")) (jresp 200 {"files" [file-meta] "nextPageToken" "NP"})
       (and (= m :get) (= uri "/drive/v3/files/F1"))
-      (if (= "media" (get q "alt")) {:status 200 :body "hello"} (jresp 200 (assoc file-meta "version" @drive-version)))
+      (if (= "media" (get q "alt")) {:status 200 :body "hello"} (jresp 200 (assoc file-meta "version" @drive-version "modifiedTime" @modified)))
       (and (= m :get) (= uri "/drive/v3/files/D1")) (jresp 200 doc-meta)
       (and (= m :get) (= uri "/drive/v3/files/D1/export")) {:status 200 :body "# 議事録\n"}
       (and (= m :get) (= uri "/drive/v3/files/D2")) (jresp 200 big-doc-meta)
@@ -97,7 +100,7 @@
       (and (= m :patch) (= uri "/drive/v3/files/F1")) (jresp 200 (merge file-meta (json/parse-string body)))
       (and (= m :patch) (= uri "/upload/drive/v3/files/F1"))
       (if @patch-bump
-        (do (Thread/sleep 300) (jresp 200 (assoc file-meta "version" (swap! drive-version #(str (inc (parse-long %)))))))
+        (do (Thread/sleep 300) (jresp 200 (assoc file-meta "version" (swap! drive-version #(str (inc (parse-long %)))) "modifiedTime" (swap! modified tick))))
         (jresp 200 file-meta))
       (and (= m :post) (= uri "/drive/v3/files")) (jresp 200 (merge {"id" "NEW"} (json/parse-string body)))
       (and (= m :post) (= uri "/upload/drive/v3/files")) (jresp 200 {"id" "NEWU" "name" "x"})
@@ -202,7 +205,9 @@
 (let [r (api :get "/v1/status" {:token "tok-hermes"})]
   (check "連携済み: status は connected=true で、トークンは返さない"
          (and (true? (get-in r [:json "connected"])) (not (str/includes? (:body r) "refresh-c1"))
-              (not (str/includes? (:body r) "access-"))) (:body r)))
+              (not (str/includes? (:body r) "access-"))) (:body r))
+  (check "連携済み: status は最後の同意時刻 boundAt を返す（spec 2-17）"
+         (some? (try (java.time.Instant/parse (str (get-in r [:json "boundAt"]))) (catch Exception _ nil))) (:body r)))
 
 (reset! account "someone-else@example.com")
 (let [qs (start-consent)
@@ -248,26 +253,37 @@
   (check (str (name m) " " path " は 404（道がない）") (= 404 (:status (api m path {:token "tok-runner"})))))
 
 (reset! reqs [])
-(let [r (api :patch "/v1/files/F1" {:token "tok-hermes" :body {"content" "x" "expectedVersion" "5"}})]
-  (check "expectedVersion が Drive の version と違えば 409 version_conflict" (and (= 409 (:status r)) (= "version_conflict" (get-in r [:json "error"]))))
+(let [r (api :get "/v1/files/F1" {:token "tok-runner"})]
+  (check "ファイル情報の version は Drive の modifiedTime（spec 2-7）" (= t7 (get-in r [:json "version"])) (:body r)))
+(let [r (api :patch "/v1/files/F1" {:token "tok-hermes" :body {"content" "x" "expectedVersion" "2026-11-01T00:00:00.000Z"}})]
+  (check "expectedVersion がいまの modifiedTime と違えば 409 version_conflict（version はいまの modifiedTime）"
+         (and (= 409 (:status r)) (= "version_conflict" (get-in r [:json "error"])) (= t7 (get-in r [:json "version"]))) (:body r))
   (check "version 不一致では書かない" (empty? (google-writes))))
-(let [r (api :patch "/v1/files/F1" {:token "tok-hermes" :body {"content" "x" "expectedVersion" "7"}})]
+(let [r (api :patch "/v1/files/F1" {:token "tok-hermes" :body {"content" "x" "expectedVersion" t7}})]
   (check "expectedVersion が一致すれば中身を書く" (and (= 200 (:status r)) (= 1 (count (google-writes)))) (:body r)))
+;; §3: Drive の番号だけ進み modifiedTime は同じ（実地: 作成直後に 1→3）なら誤って 409 にしない
+(reset! reqs [])
+(reset! drive-version "9")
+(let [r (api :patch "/v1/files/F1" {:token "tok-hermes" :body {"content" "y" "expectedVersion" t7}})]
+  (check "Drive の番号だけ進んでも modifiedTime が同じなら 200（previousVersion=modifiedTime）"
+         (and (= 200 (:status r)) (= t7 (get-in r [:json "previousVersion"])) (= 1 (count (google-writes)))) (:body r)))
+(reset! drive-version "7")
 
 ;; §3: 同じ expectedVersion の同時更新は片方だけ通る（broker 内の鍵）。hermes の書き込みで数える。
 (reset! reqs [])
 (reset! drive-version "7")
 (reset! patch-bump true)
-(let [fs (doall (for [i (range 2)] (future (api :patch "/v1/files/F1" {:token "tok-hermes" :body {"content" (str "c" i) "expectedVersion" "7"}}))))
+(let [fs (doall (for [i (range 2)] (future (api :patch "/v1/files/F1" {:token "tok-hermes" :body {"content" (str "c" i) "expectedVersion" t7}}))))
       rs (mapv deref fs)
       ok (filter #(= 200 (:status %)) rs)]
   (check "同時の更新は片方だけ 200、もう片方は 409 version_conflict"
          (and (= 1 (count ok)) (= 1 (count (filter #(and (= 409 (:status %)) (= "version_conflict" (get-in % [:json "error"]))) rs))))
          (mapv :status rs))
-  (check "成功した方の応答に previousVersion=7" (= "7" (get-in (first ok) [:json "previousVersion"])) (:body (first ok)))
+  (check "成功した方の応答に previousVersion=T7" (= t7 (get-in (first ok) [:json "previousVersion"])) (:body (first ok)))
   (check "同時の更新で Google へ書くのは 1 回" (= 1 (count (google-writes))) (count (google-writes))))
 (reset! patch-bump false)
 (reset! drive-version "7")
+(reset! modified t7)
 
 (let [r (api :post "/v1/files" {:token "tok-runner" :body {"name" "t" "parents" ["X"]}})]
   (check "作成に未知の項目があれば 400" (= 400 (:status r))))

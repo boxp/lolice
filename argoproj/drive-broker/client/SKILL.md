@@ -13,12 +13,12 @@ Gmail・Calendar（google-workspace スキル）とは別の認可。現行仕�
 
 CLI は PATH に無いので、必ず絶対パス `/opt/drive-broker/drive.sh` で呼ぶ。
 
-- `/opt/drive-broker/drive.sh status` … 連携済みか（`connected`）。終了 3 / `not_connected` なら「Owner が https://drive-broker.b0xp.io で Drive の同意をする必要がある」と伝える。
+- `/opt/drive-broker/drive.sh status` … 連携済みか（`connected`）と最後の同意時刻（`boundAt`）。終了 3 / `not_connected` なら「Owner が https://drive-broker.b0xp.io で Drive の同意をする必要がある」と伝える。
 - `/opt/drive-broker/drive.sh search --query 見積` … 全文検索。`--name` 名前の一部、`--parent` フォルダ ID、`--mime`、`--q`（Drive の検索式）、`--limit`（最大 50）、`--page`。ゴミ箱の中は出ない。
-- `/opt/drive-broker/drive.sh get ID` … メタデータ（`version` を含む）。
+- `/opt/drive-broker/drive.sh get ID` … メタデータ（`version` を含む。`version` は最終更新時刻 modifiedTime の文字列）。
 - `/opt/drive-broker/drive.sh read ID` … 中身。Google ドキュメントは Markdown、スプレッドシートは CSV（先頭シート）、スライドはテキスト。5 MiB まで。
 - `echo '{"name":"メモ","parentId":"フォルダID","content":"本文"}' | /opt/drive-broker/drive.sh create` … 作成（`"convertTo":"document"` で Markdown から Google ドキュメント、`"folder":true` でフォルダ）。
-- `echo '{"content":"新しい本文","expectedVersion":"12"}' | /opt/drive-broker/drive.sh update ID` … 中身や名前（`name`）の更新。`expectedVersion` には直前の `get` の `version` を入れる（違えば 409 で書かない）。Google 形式へ中身を書くときの形式: ドキュメントは Markdown（既定）・text/plain・HTML・docx、スプレッドシートは CSV（既定）・xlsx、スライドは pptx だけ（`"mimeType"` と `contentBase64` で渡す。文字列では書けない）。それ以外の Google 形式（図形描画など）の中身は書けない（415 `unsupported_import`、名前の変更はできる）。
+- `echo '{"content":"新しい本文","expectedVersion":"2026-11-29T06:48:15.363Z"}' | /opt/drive-broker/drive.sh update ID` … 中身や名前（`name`）の更新。`expectedVersion` には直前の `get`・`create`・`update` の応答の `version` をそのまま入れる（違えば 409 で書かない）。Google 形式へ中身を書くときの形式: ドキュメントは Markdown（既定）・text/plain・HTML・docx、スプレッドシートは CSV（既定）・xlsx、スライドは pptx だけ（`"mimeType"` と `contentBase64` で渡す。文字列では書けない）。それ以外の Google 形式（図形描画など）の中身は書けない（415 `unsupported_import`、名前の変更はできる）。
 
 ## 守ること
 

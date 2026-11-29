@@ -228,7 +228,13 @@
          {:status status
           :reason (or (get-in body [:error :errors 0 :reason]) (get-in body [:error :status]))})))
 
-(def file-fields "id,name,mimeType,modifiedTime,size,parents,webViewLink,version,trashed")
+(def file-fields "id,name,mimeType,modifiedTime,size,parents,webViewLink,trashed")
+
+;; spec 2-7: the version we hand out (and compare expectedVersion with) is Drive's
+;; modifiedTime. Drive's own version number also moves on server-side processing
+;; unrelated to content (seen: 1 -> 3 right after create), which made a create-then-update
+;; with the returned version fail with a false 409.
+(defn pub [m] (if (map? m) (-> m (dissoc :version) (cond-> (:modifiedTime m) (assoc :version (:modifiedTime m)))) m))
 
 ;; ---------------------------------------------------------------- policy (pure)
 
@@ -335,6 +341,7 @@
   (json-resp 200 (cond-> {:connected (and (connected?) (not @refresh-failed))
                           :account (mask-email (:account @state))
                           :scopes (:scopes @state)}
+                   (and (connected?) (:bound-at @state)) (assoc :boundAt (:bound-at @state))
                    (and (connected?) @refresh-failed) (assoc :reason "refresh_failed"))))
 
 (defn h-search [req _]
@@ -346,10 +353,12 @@
                                  :orderBy "modifiedTime desc"}
                           (seq (get params "pageToken")) (assoc :pageToken (get params "pageToken")))})]
     (if (= 200 (:status r))
-      (json-resp 200 {:files (get-in r [:body :files]) :nextPageToken (get-in r [:body :nextPageToken])})
+      (json-resp 200 {:files (mapv pub (get-in r [:body :files])) :nextPageToken (get-in r [:body :nextPageToken])})
       (google-error-resp r))))
 
-(defn get-meta [id] (gapi {:path (str "/drive/v3/files/" id) :query {:fields file-fields}}))
+(defn get-meta [id]
+  (let [r (gapi {:path (str "/drive/v3/files/" id) :query {:fields file-fields}})]
+    (if (= 200 (:status r)) (update r :body pub) r)))
 
 (defn h-get [_ id]
   (let [r (get-meta id)]
@@ -415,7 +424,7 @@
                              :query {:uploadType "multipart" :fields file-fields}
                              :body bs :content-type ct}))
                     (gapi {:method :post :path "/drive/v3/files" :query {:fields file-fields} :json meta}))]
-            (if (= 200 (:status r)) (json-resp 200 (:body r)) (google-error-resp r))))))))
+            (if (= 200 (:status r)) (json-resp 200 (pub (:body r))) (google-error-resp r))))))))
 
 ;; spec 2-7: one lock per fileId spans the version check and the PATCH, so two
 ;; broker callers (hermes / runner) cannot both pass the same expectedVersion.
@@ -466,7 +475,7 @@
                         (gapi {:method :patch :path (str "/drive/v3/files/" id)
                                :query {:fields file-fields} :json meta}))]
                 (if (= 200 (:status r))
-                  (json-resp 200 (assoc (:body r) :previousVersion (get-in m [:body :version])))
+                  (json-resp 200 (assoc (pub (:body r)) :previousVersion (get-in m [:body :version])))
                   (google-error-resp r)))))))))))
 
 (defn route-api [req]
@@ -592,7 +601,7 @@
                 "<ul><li>client: " (if (or (:client st) @next-client) "設定済み" "未設定") (when @next-client "（次の同意で使う client あり）")
                 "<li>連携: " (if (connected?) (str "済み（" (h (:account st)) "、" (h (:bound-at st)) "）") "まだ")
                 (when (and (connected?) @refresh-failed) "（更新失敗: 再同意が必要）")
-                "<li>権限: マイドライブ全体の参照・作成・更新（scope drive）。削除・共有・公開の機能はこの broker にありません。</ul>"
+                "<li>権限: マイドライブ全体の参照・作成・更新（scope drive）。削除・共有・公開の機能はこの broker にありません。<li>継続運用: Google の OAuth 同意画面の公開ステータスが「テスト中」だと連携は 7 日で切れます。「本番環境」にしてから、ここで同じアカウントで 1 回だけ再同意してください（再同意が済むまで今の連携はそのまま使えます）。</ul>"
                 "<h2>1. OAuth client（Desktop app）の JSON を貼る</h2>"
                 "<form method=post action=/client><input type=hidden name=csrf value=" csrf ">"
                 "<textarea name=client rows=4 style='width:100%' autocomplete=off></textarea><button>保存</button></form>"
