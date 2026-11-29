@@ -20,5 +20,3 @@ resources:
   - service-drama3.yaml
   - service.yaml
   - networkpolicy.yaml
-  # BOXP-799 一時: 警告アラートの経路確認（確認後に削除）
-  - job-boxp-799-toolsets-warning-test.yaml

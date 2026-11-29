@@ -21,3 +21,8 @@
 ## 配備後のテスト警告（一時 Job）
 - Grafana 経由の Loki push は許可されておらず、codex-workspace に Pod 作成権限もないため、`argoproj/kohako-studio/job-boxp-799-toolsets-warning-test.yaml` で家の BFF と同じ形の警告を 1 行（`surface=home, reason=test`）だけ出す Job を一時的に置く。
 - 期待: 15 分窓の間だけ `KohakoHermesToolsetsWarning{surface="home"}` が firing → Alertmanager → Hermes/メールに 1 通、窓を外れると resolved。確認後に次の PR で Job を消す。
+
+## 結果（2026-11-29）
+- 04:22Z: ruler がルールを読込（health=ok, inactive, alerts なし = 平常時未発報）。Alertmanager discovered=1, errors=0。
+- 04:37Z: 一時 Job（#1492）の警告 1 行が Loki に到達 → 04:39:36Z `KohakoHermesToolsetsWarning{surface="home"}` firing → Alertmanager receivers=[Hermes, Warning] → 04:40:36Z Hermes に 1 通配送（会話本文・ツール一覧なし）。
+- Hermes の通知整形が `_` `|` `~` を落として説明内の LogQL が崩れたため、説明文を記号の無い文に変更。一時 Job はこの PR で削除。
