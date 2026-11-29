@@ -183,11 +183,24 @@ jobs:
           # BOXP-785: 自動起票・起票後の流れ・runner 側サイドカー・Hermes 側の受信 script（一時 vault だけを使う）。
           bb tests/incident/incident-auto-test.bb
           bb tests/hermes-agent/alertmanager-relay-incident-test.bb
+          # BOXP-800: 対応票への引継ぎ。Lean モデルが出した 1 手の表（handoff-steps.txt）と仕様 11.3 の例を実装に流す。
+          bb tests/incident/incident-handoff-test.bb
           # 配備用の写し（kustomize は app の外のファイルを読めない）が正本と同じであること。
           diff -u scripts/incident/incident.bb argoproj/codex-workspace/incident/incident.bb
           diff -u scripts/incident/incident_watch.bb argoproj/codex-workspace/incident/incident_watch.bb
           diff -u scripts/incident/incident.bb argoproj/hermes-agent/scripts/incident/incident.bb
           bb argoproj/prometheus-operator/lolice-dora/dashboard.bb | diff -u argoproj/prometheus-operator/dashboards/lolice-dora.json -
+
+      # BOXP-800: 対応票への引継ぎのモデル（仕様 11.6）。定理が通ること、照合の表がモデルの出力と同じであること。
+      # elan は版を固定した release の実行ファイルを使う（install script を流し込まない）。
+      - name: Incident handoff Lean model
+        run: |
+          set -euo pipefail
+          curl -sSfL -o /tmp/elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          tar -xzf /tmp/elan.tar.gz -C /tmp
+          /tmp/elan-init -y --no-modify-path --default-toolchain leanprover/lean4:v4.35.0
+          "$HOME/.elan/bin/lean" tests/incident/lean/Handoff.lean
+          "$HOME/.elan/bin/lean" --run tests/incident/lean/Handoff.lean | diff -u tests/incident/handoff-steps.txt -
 
       # BOXP-623: 監視入口ダッシュボードの生成再現性と、Grafana Alerting リンク等の不変条件。
       - name: Alert entry dashboard tests
