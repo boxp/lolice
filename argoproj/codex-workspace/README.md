@@ -83,6 +83,25 @@ kubectl -n "${NS}" exec "${POD}" -c task-board-runner -- \
 
 lock の手動削除は、Deployment が 1 replica、旧 owner UID の Pod が存在しない、heartbeat が stale、`recover` が error になったことをすべて確認した場合の最終手段です。削除前に lock と run directory を退避し、対応 run の `summary.edn` を `interrupted` として残し、ticket Notes に理由を追記します。Task Board lane を source of truth とし、frontmatter や card status を古い run state から巻き戻しません。
 
+### Node placement (BOXP-816)
+
+`codex-workspace` Pod は golyat-4（16 コア）を優先して配置します。4 コアの golyat-1 に載っていた期間だけ、runner の負荷でノードの CPU が足りなくなり飽和警告が出ていたためです（BOXP-810）。
+
+- 優先であり固定ではありません。`preferredDuringSchedulingIgnoredDuringExecution`（weight 100）だけを使い、`requiredDuringScheduling…`・`nodeName`・ホスト名の `nodeSelector` は置きません。
+- 必須の条件は従来どおり `kubernetes.io/arch: amd64` だけです。golyat-4 が停止中・cordon 中・空き不足のときは、スケジューラがほかの amd64 ノード（golyat-1〜3）へ配置します。
+- 動作中の Pod は動かしません。配置を選び直すのは Pod が作り直されるとき（image 更新・設定変更・ノード障害）だけです。退避先から golyat-4 へ自動では戻りません。
+- 優先は点数の加算です。ほかの採点（空きリソースなど）の差が大きいと golyat-4 以外が選ばれることがあります。配置先は `kubectl -n codex-workspace get pod -o wide` で確認します。
+- home PVC は Longhorn の RWO（`dataLocality: disabled`）で、どのノードからも接続できます。ストレージの配置はこの設定で変わりません。
+
+例:
+
+| 状況 | 配置先 |
+| --- | --- |
+| golyat-4 が Ready で空きがある | golyat-4 |
+| golyat-4 が NotReady / cordon 中 | ほかの amd64 ノード |
+| golyat-4 の CPU・メモリ request の空きが足りない | ほかの amd64 ノード |
+| 退避先で動作中に golyat-4 が復帰 | そのまま（次の Pod 作り直しで選び直す） |
+
 ### Remaining single points of failure
 
 - 単一 `codex-workspace` Pod、RWO home PVC、配置 node
