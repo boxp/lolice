@@ -9,9 +9,11 @@ Secret `drive-broker-state` にだけ置く。削除・ゴミ箱・共有・権�
 - 本体: `scripts/broker.clj`（Babashka、port 8080 = API、8081 = 管理画面）
 - CLI / スキル正本: `client/drive.sh`, `client/SKILL.md`（hermes-agent・codex-workspace に写し。CI が一致を確認）
 - テスト: `bb tests/drive-broker/broker-test.bb`
-- 管理画面: https://drive-broker.b0xp.io（arch `terraform/cloudflare/b0xp.io/k8s/drive_broker.tf`、Cloudflare Access の後ろ）
+- 管理画面: https://drive-broker.b0xp.io（Cloudflare Access の後ろ）。DNS・Access・Tunnel の公開経路はこのリポジトリではなく arch 側で作る: https://github.com/boxp/arch/pull/15915 （`terraform/cloudflare/b0xp.io/k8s/drive_broker.tf` と k8s tunnel の ingress）。**arch の PR が merge・apply されるまで管理画面には届かず、初回連携はできない。** API（port 8080）は cluster 内だけで使うので、arch 側が無くても broker 自体は起動し、`/v1/status` は `connected=false`、他の操作は 503 `not_connected` を返す。
 
 ## 初回連携（Owner だけ）
+
+前提: arch PR #15915 が merge され、terraform apply で `drive-broker.b0xp.io` の DNS・Access・Tunnel ルートができていること（`curl -sI https://drive-broker.b0xp.io` が Cloudflare Access のログインへ転送されれば届いている）。
 
 1. Google Cloud Console で Drive API を有効にし、OAuth client（種類: デスクトップ アプリ）を作って JSON を取得する。
 2. https://drive-broker.b0xp.io に Owner の GitHub で入り、JSON を貼って保存する。

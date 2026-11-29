@@ -25,6 +25,7 @@
 (def refresh-ok (atom true))
 (def secrets-in-google (atom #{})) ;; refresh tokens issued
 (def revoked (atom []))
+(def patch-bump (atom false))   ;; 真なら中身の PATCH は 300ms かかり、Drive の version を 1 上げる
 
 (defn jresp [status body] {:status status :headers {"Content-Type" "application/json"} :body (json/generate-string body)})
 (defn parse-form [s] (into {} (for [kv (str/split (or s "") #"&") :when (seq kv) :let [[k v] (str/split kv #"=" 2)]]
@@ -35,6 +36,7 @@
              "tok-other" "system:serviceaccount:default:default"})
 
 (def file-meta {"id" "F1" "name" "見積メモ" "mimeType" "text/plain" "version" "7" "trashed" false "size" "5"})
+(def big-doc-meta {"id" "D2" "name" "大きな文書" "mimeType" "application/vnd.google-apps.document" "version" "1" "trashed" false})
 (def doc-meta {"id" "D1" "name" "議事録" "mimeType" "application/vnd.google-apps.document" "version" "3" "trashed" false})
 
 (defn handler [req]
@@ -77,9 +79,14 @@
       (if (= "media" (get q "alt")) {:status 200 :body "hello"} (jresp 200 (assoc file-meta "version" @drive-version)))
       (and (= m :get) (= uri "/drive/v3/files/D1")) (jresp 200 doc-meta)
       (and (= m :get) (= uri "/drive/v3/files/D1/export")) {:status 200 :body "# 議事録\n"}
+      (and (= m :get) (= uri "/drive/v3/files/D2")) (jresp 200 big-doc-meta)
+      (and (= m :get) (= uri "/drive/v3/files/D2/export")) {:status 200 :body (apply str (repeat (inc (* 5 1024 1024)) "a"))}
       (and (= m :get) (= uri "/drive/v3/files/NOPE")) (jresp 404 {"error" {"errors" [{"reason" "notFound"}]}})
       (and (= m :patch) (= uri "/drive/v3/files/F1")) (jresp 200 (merge file-meta (json/parse-string body)))
-      (and (= m :patch) (= uri "/upload/drive/v3/files/F1")) (jresp 200 file-meta)
+      (and (= m :patch) (= uri "/upload/drive/v3/files/F1"))
+      (if @patch-bump
+        (do (Thread/sleep 300) (jresp 200 (assoc file-meta "version" (swap! drive-version #(str (inc (parse-long %)))))))
+        (jresp 200 file-meta))
       (and (= m :post) (= uri "/drive/v3/files")) (jresp 200 (merge {"id" "NEW"} (json/parse-string body)))
       (and (= m :post) (= uri "/upload/drive/v3/files")) (jresp 200 {"id" "NEWU" "name" "x"})
       :else (jresp 599 {"unexpected" uri}))))
@@ -222,6 +229,21 @@
 (let [r (api :patch "/v1/files/F1" {:token "tok-hermes" :body {"content" "x" "expectedVersion" "7"}})]
   (check "expectedVersion が一致すれば中身を書く" (and (= 200 (:status r)) (= 1 (count (google-writes)))) (:body r)))
 
+;; §3: 同じ expectedVersion の同時更新は片方だけ通る（broker 内の鍵）。hermes の書き込みで数える。
+(reset! reqs [])
+(reset! drive-version "7")
+(reset! patch-bump true)
+(let [fs (doall (for [i (range 2)] (future (api :patch "/v1/files/F1" {:token "tok-hermes" :body {"content" (str "c" i) "expectedVersion" "7"}}))))
+      rs (mapv deref fs)
+      ok (filter #(= 200 (:status %)) rs)]
+  (check "同時の更新は片方だけ 200、もう片方は 409 version_conflict"
+         (and (= 1 (count ok)) (= 1 (count (filter #(and (= 409 (:status %)) (= "version_conflict" (get-in % [:json "error"]))) rs))))
+         (mapv :status rs))
+  (check "成功した方の応答に previousVersion=7" (= "7" (get-in (first ok) [:json "previousVersion"])) (:body (first ok)))
+  (check "同時の更新で Google へ書くのは 1 回" (= 1 (count (google-writes))) (count (google-writes))))
+(reset! patch-bump false)
+(reset! drive-version "7")
+
 (let [r (api :post "/v1/files" {:token "tok-runner" :body {"name" "t" "parents" ["X"]}})]
   (check "作成に未知の項目があれば 400" (= 400 (:status r))))
 (let [r (api :post "/v1/files" {:token "tok-runner" :body {"name" "t" "convertTo" "spreadsheet"}})]
@@ -230,6 +252,9 @@
 (let [r (api :get "/v1/files/D1/content" {:token "tok-runner"})]
   (check "Google ドキュメントは Markdown で読める"
          (and (= 200 (:status r)) (= "text/markdown" (get-in r [:json "contentType"])) (= "# 議事録\n" (get-in r [:json "content"]))) (:body r)))
+(let [r (api :get "/v1/files/D2/content" {:token "tok-runner"})]
+  (check "書き出し結果が 5 MiB を超えれば 413 too_large で中身を返さない"
+         (and (= 413 (:status r)) (= "too_large" (get-in r [:json "error"])) (nil? (get-in r [:json "content"]))) (:status r)))
 (let [r (api :get "/v1/files/F1/content" {:token "tok-runner"})]
   (check "text/* はそのまま文字列で読める" (= "hello" (get-in r [:json "content"])) (:body r)))
 (let [r (api :get "/v1/files/NOPE" {:token "tok-runner"})]

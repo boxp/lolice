@@ -340,9 +340,11 @@
           (export-type mimeType)
           (let [et (export-type mimeType)
                 r (gapi {:path (str "/drive/v3/files/" id "/export") :query {:mimeType et} :as-bytes true})]
-            (if (= 200 (:status r))
-              (json-resp 200 {:file meta :contentType et :content (String. ^bytes (:raw r) "UTF-8")})
-              (google-error-resp r)))
+            (cond
+              (not= 200 (:status r)) (google-error-resp r)
+              ;; spec 2-6: the 5 MiB limit applies to the exported result too
+              (> (alength ^bytes (:raw r)) (:max-bytes config)) (err 413 "too_large" {:maxBytes (:max-bytes config)})
+              :else (json-resp 200 {:file meta :contentType et :content (String. ^bytes (:raw r) "UTF-8")})))
           (str/starts-with? (str mimeType) "application/vnd.google-apps.") (err 415 "unsupported_export")
           (> (or (some-> size parse-long) 0) (:max-bytes config)) (err 413 "too_large" {:maxBytes (:max-bytes config)})
           :else
@@ -387,6 +389,13 @@
                     (gapi {:method :post :path "/drive/v3/files" :query {:fields file-fields} :json meta}))]
             (if (= 200 (:status r)) (json-resp 200 (:body r)) (google-error-resp r))))))))
 
+;; spec 2-7: one lock per fileId spans the version check and the PATCH, so two
+;; broker callers (hermes / runner) cannot both pass the same expectedVersion.
+;; Drive v3 has no conditional write, so an edit made outside the broker between
+;; the check and the PATCH is not detected (spec 2-7 states this limit).
+(def file-locks (atom {}))
+(defn file-lock [id] (get (swap! file-locks update id #(or % (Object.))) id))
+
 (defn h-update [req client id]
   (let [body (read-json-body req)]
     (if (= ::bad body)
@@ -401,7 +410,8 @@
           (and (some? name) (not (and (string? name) (seq (str/trim name))))) (err 400 "invalid_name")
           (and data (> (alength ^bytes data) (:max-bytes config))) (err 413 "too_large")
           :else
-          (let [m (get-meta id)]
+          (locking (file-lock id)
+           (let [m (get-meta id)]
             (cond
               (not= 200 (:status m)) (google-error-resp m)
               (true? (get-in m [:body :trashed])) (err 409 "trashed")
@@ -423,7 +433,9 @@
                                  :body bs :content-type ct}))
                         (gapi {:method :patch :path (str "/drive/v3/files/" id)
                                :query {:fields file-fields} :json meta}))]
-                (if (= 200 (:status r)) (json-resp 200 (:body r)) (google-error-resp r))))))))))
+                (if (= 200 (:status r))
+                  (json-resp 200 (assoc (:body r) :previousVersion (get-in m [:body :version])))
+                  (google-error-resp r)))))))))))
 
 (defn route-api [req]
   (let [m (:request-method req) uri (:uri req)
