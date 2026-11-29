@@ -212,7 +212,10 @@
                                          content-type (assoc "Content-Type" content-type))
                               :body (cond json (json/generate-string json) :else body)})]
       {:status (:status resp) :headers (:headers resp) :raw (:body resp)
-       :body (when-not as-bytes (try (json/parse-string (:body resp) true) (catch Exception _ nil)))})
+       :body (when (or (not as-bytes) (not (<= 200 (:status resp) 299)))
+               ;; error bodies are JSON even for byte downloads (spec 2-6, 2-10 need the reason)
+               (try (json/parse-string (if (bytes? (:body resp)) (String. ^bytes (:body resp) "UTF-8") (:body resp)) true)
+                    (catch Exception _ nil)))})
     {:status 503 :not-connected true}))
 
 (defn google-error-resp [{:keys [status body not-connected]}]
@@ -341,6 +344,9 @@
           (let [et (export-type mimeType)
                 r (gapi {:path (str "/drive/v3/files/" id "/export") :query {:mimeType et} :as-bytes true})]
             (cond
+              ;; spec 2-6: Google refuses exports over 10 MB; report it as our too_large
+              (= "exportSizeLimitExceeded" (get-in r [:body :error :errors 0 :reason]))
+              (err 413 "too_large" {:maxBytes (:max-bytes config)})
               (not= 200 (:status r)) (google-error-resp r)
               ;; spec 2-6: the 5 MiB limit applies to the exported result too
               (> (alength ^bytes (:raw r)) (:max-bytes config)) (err 413 "too_large" {:maxBytes (:max-bytes config)})

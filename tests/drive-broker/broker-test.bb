@@ -37,6 +37,7 @@
 
 (def file-meta {"id" "F1" "name" "見積メモ" "mimeType" "text/plain" "version" "7" "trashed" false "size" "5"})
 (def big-doc-meta {"id" "D2" "name" "大きな文書" "mimeType" "application/vnd.google-apps.document" "version" "1" "trashed" false})
+(def huge-doc-meta {"id" "D3" "name" "巨大な文書" "mimeType" "application/vnd.google-apps.document" "version" "1" "trashed" false})
 (def doc-meta {"id" "D1" "name" "議事録" "mimeType" "application/vnd.google-apps.document" "version" "3" "trashed" false})
 
 (defn handler [req]
@@ -81,6 +82,9 @@
       (and (= m :get) (= uri "/drive/v3/files/D1/export")) {:status 200 :body "# 議事録\n"}
       (and (= m :get) (= uri "/drive/v3/files/D2")) (jresp 200 big-doc-meta)
       (and (= m :get) (= uri "/drive/v3/files/D2/export")) {:status 200 :body (apply str (repeat (inc (* 5 1024 1024)) "a"))}
+      (and (= m :get) (= uri "/drive/v3/files/D3")) (jresp 200 huge-doc-meta)
+      ;; Drive API: export over 10 MB is refused with 403 exportSizeLimitExceeded
+      (and (= m :get) (= uri "/drive/v3/files/D3/export")) (jresp 403 {"error" {"code" 403 "errors" [{"reason" "exportSizeLimitExceeded" "domain" "global"}]}})
       (and (= m :get) (= uri "/drive/v3/files/NOPE")) (jresp 404 {"error" {"errors" [{"reason" "notFound"}]}})
       (and (= m :patch) (= uri "/drive/v3/files/F1")) (jresp 200 (merge file-meta (json/parse-string body)))
       (and (= m :patch) (= uri "/upload/drive/v3/files/F1"))
@@ -255,6 +259,9 @@
 (let [r (api :get "/v1/files/D2/content" {:token "tok-runner"})]
   (check "書き出し結果が 5 MiB を超えれば 413 too_large で中身を返さない"
          (and (= 413 (:status r)) (= "too_large" (get-in r [:json "error"])) (nil? (get-in r [:json "content"]))) (:status r)))
+(let [r (api :get "/v1/files/D3/content" {:token "tok-runner"})]
+  (check "Google が書き出しを exportSizeLimitExceeded で拒否しても 413 too_large"
+         (and (= 413 (:status r)) (= "too_large" (get-in r [:json "error"])) (nil? (get-in r [:json "content"]))) (:body r)))
 (let [r (api :get "/v1/files/F1/content" {:token "tok-runner"})]
   (check "text/* はそのまま文字列で読める" (= "hello" (get-in r [:json "content"])) (:body r)))
 (let [r (api :get "/v1/files/NOPE" {:token "tok-runner"})]
