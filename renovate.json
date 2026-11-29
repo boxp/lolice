@@ -11,7 +11,8 @@
   "argocd": {
     "managerFilePatterns": [
       "/^argoproj/tailscale-operator/application\\.yaml$/",
-      "/^argoproj/external-secrets-operator/application\\.yaml$/"
+      "/^argoproj/external-secrets-operator/application\\.yaml$/",
+      "/^argoproj/prometheus-operator-crd/application\\.yaml$/"
     ]
   },
   "customManagers": [
@@ -53,6 +54,14 @@
     }
   ],
   "packageRules": [
+    {
+      "description": "CRD (prometheus-operator-crd) と operator (prometheus-operator の kustomize remote) の kube-prometheus は同じ tag で一緒に上げる (BOXP-795)",
+      "matchPackageNames": [
+        "prometheus-operator/kube-prometheus",
+        "https://github.com/prometheus-operator/kube-prometheus"
+      ],
+      "groupName": "kube-prometheus"
+    },
     {
       "description": "ADR 検査のツールは SHA-256 の更新が必要なので手動で merge する",
       "matchFileNames": [

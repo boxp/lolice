@@ -21,6 +21,13 @@ spec:
     - path: argoproj/reloader
       repoURL: https://github.com/boxp/lolice
       targetRevision: main
+  # BOXP-795: 3 つ目の source (argoproj/reloader) にこの Application 自身が含まれ、
+  # tracking-id が argocd-apps のものなので常に OutOfSync だった。prometheus-operator(-crd) と同じく無視する。
+  ignoreDifferences:
+    - group: argoproj.io
+      kind: Application
+      jqPathExpressions:
+        - '.metadata.annotations["argocd.argoproj.io/tracking-id"]'
   syncPolicy:
     syncOptions:
       - CreateNamespace=true
