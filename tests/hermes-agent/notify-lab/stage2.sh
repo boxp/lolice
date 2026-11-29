@@ -101,7 +101,9 @@ echo "# init (first Pod start)"
 init
 echo "# init again (a normal Pod re-creation must change nothing)"
 init
-"$here/lab.sh" up "$tag" "$name"
+# 受信 script の静音時間（02:00-09:00 JST）の判定を昼に固定する。解除だけの通知（A1 の 3 件目）が、
+# CI の実行時刻によって [SILENT] になり落ちていた（BOXP-785 で確認: 17:27Z = 02:27 JST の実行）。
+"$here/lab.sh" up "$tag" "$name" -e ALERT_RELAY_NOW=2026-11-14T03:00:00Z
 docker exec -d -u 1000:10000 "$name" sh -c 'bb /lab/home.bb >> /lab/logs/home.out 2>&1'
 routing home
 ready 0

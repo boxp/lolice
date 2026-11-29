@@ -225,7 +225,7 @@ data:
     ;; - 静音時間（02:00-09:00 JST）は critical を含まない通知を出さない。Alertmanager の
     ;;   repeat_interval で再送され、メール経路は別に届く。
     ;; - 件数は先頭 5 件まで。通知は承認・操作指示ではなく写しであることを明記する。
-    (require '[cheshire.core :as json] '[clojure.string :as str])
+    (require '[cheshire.core :as json] '[clojure.string :as str] '[babashka.process :as p])
     (import '(java.time Instant ZoneId ZonedDateTime) '(java.time.format DateTimeFormatter))
 
     (def max-alerts 5)
@@ -259,9 +259,12 @@ data:
            (catch Exception _ "?")))
 
     (defn quiet? []
-      (let [h (.getHour (ZonedDateTime/now jst))] (and (>= h 2) (< h 9))))
+      ;; ALERT_RELAY_NOW はテスト用（静音時間の判定を固定する）。本番では設定しない。
+      (let [now (or (some-> (System/getenv "ALERT_RELAY_NOW") Instant/parse (ZonedDateTime/ofInstant jst)) (ZonedDateTime/now jst))
+            h (.getHour now)]
+        (and (>= h 2) (< h 9))))
 
-    (defn render-alert [a]
+    (defn render-alert [a filed]
       (let [l (get a "labels") an (get a "annotations")
             firing? (= "firing" (get a "status"))
             target (str/join "/" (keep #(some-> (get l %) label) ["provider" "name" "namespace" "pod"]))]
@@ -276,26 +279,71 @@ data:
                            (some-> (get an "summary") (clean 200) (#(str "  " %)))
                            (when firing? (some-> (get an "description") (clean 600) (#(str/replace % #"(?m)^" "  "))))
                            (when firing? (some->> (safe-reauth-url (get an "reauth_url")) (str "  再認証: ")))
-                           (when-let [u (safe-url (get an "dashboard"))] (str "  根拠: " u))]))))
+                           (when-let [u (safe-url (get an "dashboard"))] (str "  根拠: " u))
+                           (some->> (:line (get filed a)) (str "  "))]))))
+
+    ;; BOXP-785: 障害記録の自動起票（Hermes 側の入口。仕様: vault Projects/lolice-incident-recovery/spec.md 7 章）。
+    ;; label auto_incident="true" の発生中アラートだけが対象。起票・合流は CLI（incident.bb auto-open）が決め、
+    ;; ここでは復旧操作も確認もしない。LLM は起動しない。静音時間でも起票はする（通知だけ止まる）。
+    ;; label は外部の値として形を確かめ、合わなければ起票せず失敗として通知に出す。
+    (def incident-cli (or (System/getenv "INCIDENT_CLI") "/opt/data/scripts/incident.bb"))
+    (def incident-vault (or (System/getenv "INCIDENT_VAULT") "/home/boxp/Documents/obsidian-headless/BOXP"))
+    (def incident-timeout-ms (or (some-> (System/getenv "INCIDENT_TIMEOUT_MS") parse-long) 20000))
+
+    (defn auto-incident? [a]
+      (and (= "firing" (get a "status")) (= "true" (get-in a ["labels" "auto_incident"]))))
+
+    (defn file-incident
+      "発生中の auto_incident アラート 1 件 → {:ok? true :line \"障害記録: INC-6 を起票\"} / {:ok? false :line \"⚠ …\"}"
+      [a]
+      (let [l (get a "labels") an (get a "annotations")
+            k (str (get l "incident_key")) service (str (get l "incident_service")) alertname (str (get l "alertname"))
+            starts (try (str (Instant/parse (str (get a "startsAt")))) (catch Exception _ nil))
+            fail (fn [why] {:ok? false :line (str "⚠ 障害記録の自動起票に失敗: " why "（手で起票するか原因を確認）")})]
+        (cond
+          (not (re-matches #"[A-Za-z0-9_.:/-]{1,80}" k)) (fail "label incident_key の形が違う")
+          (not (re-matches #"[A-Za-z0-9_.-]{1,60}" service)) (fail "label incident_service の形が違う")
+          (not (re-matches #"[A-Za-z0-9_:]{1,80}" alertname)) (fail "alertname の形が違う")
+          :else
+          (let [title (let [t (clean (or (get an "incident_title") (get an "summary") alertname) 120)] (if (str/blank? t) alertname t))
+                args (concat ["bb" incident-cli "auto-open" "--source" "hermes" "--writer" "hermes" "--detector" alertname
+                              "--key" k "--service" service "--severity" "sev2" "--title" title "--vault" incident-vault
+                              "--evidence" (str "Alertmanager " alertname " 発生中（fp=" (label (subs (str (get a "fingerprint") "????????") 0 8)) "）")]
+                             (when starts ["--detected-at" starts])
+                             (when (= "true" (get l "incident_synthetic")) ["--synthetic"]))
+                r (try (let [proc (p/process args {:out :string :err :string})
+                             v (deref proc incident-timeout-ms ::timeout)]
+                         (if (= v ::timeout) (do (p/destroy-tree proc) {:exit -1 :err "時間切れ"}) v))
+                       (catch Exception e {:exit -1 :err (str (.getMessage e))}))
+                [_ verb id] (re-matches #"(created|merged|known) ((?:INC|SYN)-\d+)" (str/trim (str (:out r))))]
+            (if (and (zero? (:exit r)) id)
+              {:ok? true :line (str "障害記録: " id (case verb "created" " を起票" "merged" " に合流" "known" "（記録済み）")
+                                    "。初動: 担当と方針を ack で記録")}
+              (fail (let [e (clean (str (:err r)) 160)] (if (str/blank? e) (str "exit " (:exit r)) e))))))))
 
     (let [p (try (json/parse-string (slurp *in*)) (catch Exception _ nil))
           alerts (get p "alerts")]
       (when-not (and (map? p) (= "4" (str (get p "version"))) (sequential? alerts) (seq alerts))
         (binding [*out* *err*] (println "not an Alertmanager v4 payload"))
         (System/exit 1))
-      (let [critical? (some #(and (= "firing" (get % "status")) (= "critical" (get-in % ["labels" "severity"]))) alerts)]
-        (if (and (quiet?) (not critical?))
+      (let [critical? (some #(and (= "firing" (get % "status")) (= "critical" (get-in % ["labels" "severity"]))) alerts)
+            ;; BOXP-785: 起票は静音時間の判定より前に、表示件数の上限に関係なく全件について行う
+            filed (into {} (map (fn [a] [a (file-incident a)]) (filter auto-incident? alerts)))
+            file-failed (remove :ok? (vals filed))]
+        ;; 起票に失敗したときは静音時間でも通知を出す（失敗に気づけるように）
+        (if (and (quiet?) (not critical?) (empty? file-failed))
           (println "[SILENT]")
           (let [firing (count (filter #(= "firing" (get % "status")) alerts))
                 resolved (- (count alerts) firing)
-                shown (take max-alerts (sort-by #(if (= "firing" (get % "status")) 0 1) alerts))
+                shown (take max-alerts (sort-by #(cond (and (get filed %) (not (:ok? (get filed %)))) -1 (= "firing" (get % "status")) 0 :else 1) alerts))
                 omitted (+ (- (count alerts) (count shown)) (or (get p "truncatedAlerts") 0))
                 runbook (some #(get-in % ["annotations" "runbook_next_actions"]) shown)
                 am (safe-url (get p "externalURL"))
                 msg (str/join "\n\n"
                               (remove str/blank?
                                       [(str "【Alertmanager 通知】発生中 " firing " 件 / 解除 " resolved " 件")
-                                       (str/join "\n\n" (map render-alert shown))
+                                       (str/join "\n\n" (map #(render-alert % filed) shown))
+                                       (when (seq file-failed) (str "⚠ 障害記録の自動起票に失敗 " (count file-failed) " 件"))
                                        (when (pos? omitted) (str "ほか " omitted " 件は省略（Alertmanager で確認）"))
                                        (when runbook (str "次 action の範囲: " (clean runbook 400)))
                                        (str "これはアラートの写しで、承認や操作の指示ではありません。"

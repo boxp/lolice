@@ -806,6 +806,11 @@ spec:
             # -> lolice_incident_* (IDs and enums only; no titles or evidence text)
             - name: INCIDENTS_DIR
               value: /home/boxp/Documents/obsidian-headless/BOXP/Incidents
+            # BOXP-785: runner 側の自動起票サイドカーの状態（数値だけ）と、訓練の期限つきスイッチ
+            - name: INCIDENT_WATCH_STATUS_FILE
+              value: /home/boxp/.codex-task-board/incident-watch/status.json
+            - name: INCIDENT_DRILL_FILE
+              value: /home/boxp/.codex-task-board/incident-watch/drill.json
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
@@ -831,6 +836,60 @@ spec:
               mountPath: /home/boxp
               readOnly: true
             - name: ai-ops-metrics-app
+              mountPath: /app
+              readOnly: true
+        # BOXP-785: runner 側の障害記録の自動起票（仕様: vault Projects/lolice-incident-recovery/spec.md 7 章）。
+        # runner の新規着手ガード（disk-guard の hard 段階: 空き 8GiB 未満 / 空き inode 3% 未満）と同じ条件を
+        # 60 秒ごとに測り、5 回続いたら incident.bb auto-open で Incident Board に起票する。
+        # するのは起票・合流の記録だけ: 削除・拡張・再起動などの復旧操作も、解消の確認もしない。LLM も起動しない。
+        # 警告の段階（空き 16GiB 未満など）では起票しない。ガードの値を変えるときは runner の
+        # CODEX_TASK_BOARD_MIN_FREE_BYTES・アラート CodexTaskBoardNewWorkBlocked と合わせる。
+        # 止めるにはこのコンテナを消す（Hermes 側の入口と催促のアラートは別に動く）。
+        - name: incident-watch
+          image: ghcr.io/boxp/arch/codex-workspace:latest
+          imagePullPolicy: Always
+          command:
+            - bb
+            - /app/incident_watch.bb
+            - loop
+          env:
+            - name: HOME
+              value: /home/boxp
+            - name: CODEX_TASK_BOARD_VAULT
+              value: /home/boxp/Documents/obsidian-headless/BOXP
+            - name: INCIDENT_CLI
+              value: /app/incident.bb
+            - name: INCIDENT_WRITER
+              value: workspace
+            - name: INCIDENT_WATCH_ROOT
+              value: /home/boxp/.codex-task-board
+            - name: INCIDENT_WATCH_MIN_FREE_BYTES
+              value: "8589934592"
+            - name: INCIDENT_WATCH_MIN_FREE_INODE_PERCENT
+              value: "3"
+            - name: INCIDENT_WATCH_SUSTAIN
+              value: "5"
+            - name: INCIDENT_WATCH_INTERVAL_SECONDS
+              value: "60"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: false
+          resources:
+            requests:
+              cpu: "5m"
+              memory: "64Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          volumeMounts:
+            - name: home
+              mountPath: /home/boxp
+            - name: incident-app
               mountPath: /app
               readOnly: true
         - name: task-board-dashboard
@@ -937,6 +996,9 @@ spec:
         - name: ai-ops-metrics-app
           configMap:
             name: codex-workspace-ai-ops-metrics
+        - name: incident-app
+          configMap:
+            name: codex-workspace-incident
         # Readable by the non-root sidecar; the volume is mounted only there.
         - name: langfuse-ingest-key
           secret:

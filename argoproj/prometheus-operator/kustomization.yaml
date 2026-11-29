@@ -23,6 +23,7 @@ resources:
 - ai-provider-quota-rules.yaml
 - ai-subscription-forecast-rules.yaml
 - agent-auth-expiry-rules.yaml
+- lolice-incident-rules.yaml
 - cloudflared-pod-monitor.yaml
 - etcd-service.yaml
 - etcd-servicemonitor.yaml

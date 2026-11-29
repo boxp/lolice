@@ -255,6 +255,12 @@ REDEPLOY = {"rollback", "revert", "hotfix", "forward_fix"}
 NO_REDEPLOY = {"restart", "manual_op", "self_healed", "external"}
 SAFE_LABEL = re.compile(r"[^A-Za-z0-9_.:/-]")
 INCOMPLETE_REASONS = ("unreadable", "unterminated", "no_frontmatter", "bad_name", "over_limit")
+# BOXP-785 (spec 7.3, 8.2): follow-up stage per record, open dedupe keys, runner-side watcher state, drill switch.
+INCIDENT_WATCH_STATUS_FILE = os.environ.get("INCIDENT_WATCH_STATUS_FILE", "")
+INCIDENT_DRILL_FILE = os.environ.get("INCIDENT_DRILL_FILE", "")
+INCIDENT_DRILL_MAX_SECONDS = 7200
+INCIDENT_KEY = re.compile(r"[A-Za-z0-9_.:/-]{1,80}")
+FOLLOWUP_TIME_FIELDS = ("acknowledged", "postmortem_at", "closed")
 
 
 def label_value(v):
@@ -393,8 +399,95 @@ def classify_incident(iid, f):
     else:
         cs = "unknown"
     r.update(recovery_state=rs, cause_state=cs, duplicate_of=g("duplicate_of"))
+    # BOXP-785 (spec 8.2): where the record is waiting after filing. Unreadable follow-up fields make the record
+    # invalid (shown as a problem) instead of guessing a stage.
+    ft = {}
+    for field in FOLLOWUP_TIME_FIELDS:
+        if g(field):
+            v = parse_incident_time(g(field))
+            if v is None:
+                r["problems"].add("bad_time")
+            else:
+                ft[field] = v
+    pending = 0
+    for field in ("actions_open", "actions_unverified"):
+        if g(field):
+            if re.fullmatch(r"\d{1,4}", g(field)):
+                pending += int(g(field))
+            else:
+                r["problems"].add("bad_value")
+    due = None
+    if g("actions_next_due"):
+        try:
+            d = datetime.strptime(g("actions_next_due"), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            due = int(d.timestamp()) + 86400  # 期限の日の終わり（UTC）
+        except ValueError:
+            r["problems"].add("bad_time")
+    if "closed" in ft:
+        stage, since = "closed", ft["closed"]
+    elif rs == "recovered":
+        if not g("postmortem"):
+            stage, since = "needs_postmortem", t["impact_resolved"]
+        else:
+            stage = "actions_pending" if pending else "ready_to_close"
+            since = ft.get("postmortem_at")
+    elif "acknowledged" in ft:
+        stage, since = "responding", ft["acknowledged"]
+    else:
+        stage, since = "needs_ack", t.get("detected")
+    # The due date is exported at every stage but closed: actions can be added before the postmortem.
+    r.update(stage=stage, stage_since=since, action_due=due if stage != "closed" else None)
     r["state"] = "invalid" if r["problems"] & {"bad_time", "bad_value", "time_order"} else "counted"
     return r
+
+
+def watch_metrics(now):
+    """Runner-side watcher state file -> lolice_incident_watch_* (numbers only; the error text is not exported)."""
+    lines = []
+    def metric(name, help_text, value):
+        lines.append(f"# HELP {name} {help_text}")
+        lines.append(f"# TYPE {name} gauge")
+        if value is not None:
+            lines.append(f"{name} {value}")
+    if INCIDENT_WATCH_STATUS_FILE:
+        try:
+            with open(INCIDENT_WATCH_STATUS_FILE, "rb") as fh:
+                st = json.loads(fh.read(64 * 1024).decode("utf-8", "replace"))
+            if not isinstance(st, dict):
+                st = None
+        except (OSError, ValueError):
+            st = None
+        flag = lambda v: None if not isinstance(v, bool) else int(v)
+        ts = lambda v: parse_incident_time(v) if isinstance(v, str) else None
+        st_ = st or {}
+        cons = st_.get("consecutive")
+        metric("lolice_incident_watch_status_present", "1 when the runner-side incident watcher state file could be read.",
+               int(st is not None))
+        metric("lolice_incident_watch_heartbeat_timestamp_seconds", "Last measurement by the runner-side incident watcher.",
+               ts(st_.get("heartbeat")))
+        metric("lolice_incident_watch_consecutive_low", "Consecutive measurements below the new-work guard.",
+               cons if isinstance(cons, int) and not isinstance(cons, bool) and 0 <= cons < 10**9 else None)
+        metric("lolice_incident_watch_blocked", "1 while the new-work guard condition has held long enough to file.",
+               flag(st_.get("blocked")))
+        metric("lolice_incident_watch_measurement_ok", "1 when the last check could decide blocked or not (both values measured, or one below its guard).", flag(st_.get("measurement_ok")))
+        metric("lolice_incident_watch_last_file_ok", "1 when the last automatic filing succeeded, 0 when it failed.",
+               flag(st_.get("last_file_ok")))
+        metric("lolice_incident_watch_last_file_timestamp_seconds", "Last automatic filing attempt.", ts(st_.get("last_file_at")))
+        metric("lolice_incident_watch_last_unfiled_timestamp_seconds",
+               "Last time the new-work guard condition ended while the automatic filing had not succeeded.",
+               ts(st_.get("last_unfiled_at")))
+    if INCIDENT_DRILL_FILE:
+        # 訓練（spec 10 章）: Owner 側の人・票が置くファイルで、期限つき（最長 2 時間）。読めない・期限切れは 0。
+        active = 0
+        try:
+            with open(INCIDENT_DRILL_FILE, "rb") as fh:
+                until = parse_incident_time(str(json.loads(fh.read(4096).decode("utf-8", "replace")).get("until", "")))
+            if until is not None and 0 < until - now <= INCIDENT_DRILL_MAX_SECONDS:
+                active = 1
+        except (OSError, ValueError, AttributeError):
+            pass
+        metric("lolice_incident_drill_active", "1 while a synthetic incident drill is requested (never a real outage).", active)
+    return ("\n".join(lines) + "\n").encode() if lines else b""
 
 
 def incident_metrics(root, now=None):
@@ -433,7 +526,8 @@ def incident_metrics(root, now=None):
                     unreadable[skey] += 1
                 recs.append({"id": iid, "service": "", "problems": {reason}, "times": {}, "synthetic": syn,
                              "cause": "unknown", "recovery": "unknown", "key": "", "app": "", "state": "invalid",
-                             "recovery_state": "unknown", "cause_state": "unknown", "duplicate_of": ""})
+                             "recovery_state": "unknown", "cause_state": "unknown", "duplicate_of": "",
+                             "stage": None, "stage_since": None, "action_due": None})
                 continue
             recs.append(classify_incident(iid, f))
     # 上限は記録ごとの系列の数だけに効かせる。集計は全件から数え、上限超えは収集失敗として出す
@@ -507,6 +601,20 @@ def incident_metrics(root, now=None):
             for r in ok if r["cause_state"] == "deployment"])
     metric("lolice_incident_record_problem", "Problems found in an incident record.",
            [(labels(incident=r["id"], problem=p, synthetic=syn(r)), 1) for r in shown for p in sorted(r["problems"])])
+    # BOXP-785 (spec 8.2): follow-up stage of every counted record, and the dedupe keys that have an open record
+    tracked = [r for r in shown if r["state"] == "counted"]
+    metric("lolice_incident_followup_info",
+           "Where a counted incident record is waiting (needs_ack, responding, needs_postmortem, actions_pending, ready_to_close, closed).",
+           [(labels(incident=r["id"], stage=r["stage"], synthetic=syn(r)), 1) for r in tracked])
+    metric("lolice_incident_followup_since_seconds", "When the record entered its current follow-up stage (UTC epoch).",
+           [(labels(incident=r["id"], synthetic=syn(r)), r["stage_since"]) for r in tracked if r["stage_since"] is not None])
+    metric("lolice_incident_action_next_due_timestamp_seconds",
+           "End of the earliest due date among preventive actions not yet verified or dropped (UTC epoch).",
+           [(labels(incident=r["id"], synthetic=syn(r)), r["action_due"]) for r in tracked if r["action_due"] is not None])
+    open_keys = sorted({(r["key"] if INCIDENT_KEY.fullmatch(r["key"]) else "invalid", syn(r))
+                        for r in recs if r["state"] == "counted" and r["recovery_state"] != "recovered"})
+    metric("lolice_incident_open_key_info", "Dedupe keys that have a counted record without confirmed impact resolution.",
+           [(labels(key=k, synthetic=s), 1) for k, s in open_keys])
     states = ("counted", "legacy", "duplicate", "invalid")
     metric("lolice_incident_records", "Incident records by state (all records, not capped).",
            [(labels(state=s), sum(1 for r in recs if r["state"] == s)) for s in states])
@@ -552,6 +660,7 @@ class Handler(BaseHTTPRequestHandler):
             out += cached_ticket_titles()
         if INCIDENTS_DIR:
             out += cached_incidents()
+        out += watch_metrics(int(time.time()))
         self._send(200, out, "text/plain; version=0.0.4")
 
     def _send(self, code, body, ctype="text/plain"):
