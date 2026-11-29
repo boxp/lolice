@@ -554,6 +554,48 @@ class IncidentFollowupTest(IncidentMetricsTest):
         m = self.watch('{"consecutive":0,"blocked":false,"measurement_ok":true,"heartbeat":"2026-11-28T23:59:00Z"}')
         self.assertNotIn('lolice_incident_watch_last_file_ok', m, '起票を試みていない間は成否を出さない')
 
+    def handoff(self, text, now=NOW):
+        f = self.root / 'handoff.json'
+        if text is None:
+            f.unlink(missing_ok=True)
+        else:
+            f.write_text(text)
+        old = server.INCIDENT_HANDOFF_STATUS_FILE
+        server.INCIDENT_HANDOFF_STATUS_FILE = str(f)
+        try:
+            out = server.watch_metrics(now).decode()
+        finally:
+            server.INCIDENT_HANDOFF_STATUS_FILE = old
+        for line in out.splitlines():
+            if not line.startswith('#'):
+                self.assertRegex(line, SAMPLE)
+        return out, {l.split(' ')[0]: float(l.split(' ')[1]) for l in out.splitlines() if not l.startswith('#')}
+
+    def test_handoff_status(self):
+        # 仕様 11.4: 数だけを出す。記録・票の ID、失敗の本文は出さない
+        out, m = self.handoff('{"heartbeat":"2026-11-28T23:59:00Z","ok":false,"targets":4,"active":1,"waiting_human":1,'
+                              '"stalled":1,"errors":1,"incidents":[{"incident":"INC-6","ticket":"BOXP-799",'
+                              '"state":"error","error":"secret-body"}]}')
+        self.assertEqual(m['lolice_incident_handoff_status_present'], 1)
+        self.assertEqual(m['lolice_incident_handoff_heartbeat_timestamp_seconds'], NOW - 60)
+        self.assertEqual(m['lolice_incident_handoff_ok'], 0)
+        for state in ('active', 'waiting_human', 'stalled', 'error'):
+            self.assertEqual(m['lolice_incident_handoff_records{state="%s"}' % state], 1)
+        for leaked in ('secret-body', 'INC-6', 'BOXP-799'):
+            self.assertNotIn(leaked, out)
+
+    def test_handoff_status_missing_or_broken(self):
+        for text in (None, '{not json', '[1]'):
+            _, m = self.handoff(text)
+            self.assertEqual(m['lolice_incident_handoff_status_present'], 0, text)
+            self.assertNotIn('lolice_incident_handoff_ok', m)
+            self.assertNotIn('lolice_incident_handoff_records{state="stalled"}', m)
+        _, m = self.handoff('{"heartbeat":"きのう","ok":"yes","stalled":"たくさん","active":0}')
+        self.assertNotIn('lolice_incident_handoff_heartbeat_timestamp_seconds', m)
+        self.assertNotIn('lolice_incident_handoff_ok', m)
+        self.assertNotIn('lolice_incident_handoff_records{state="stalled"}', m)
+        self.assertEqual(m['lolice_incident_handoff_records{state="active"}'], 0)
+
     def test_drill_is_time_limited(self):
         iso = lambda t: server.datetime.fromtimestamp(t, server.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
         cases = [(None, 0), ('{not json', 0), ('[]', 0), ('{"until":"あした"}', 0),

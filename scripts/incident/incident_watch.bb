@@ -9,7 +9,8 @@
 ;; 共通: --vault DIR --state-dir DIR
 ;; env: INCIDENT_WATCH_ROOT（測る場所）、INCIDENT_WATCH_MIN_FREE_BYTES（既定 8589934592 = runner の
 ;;      CODEX_TASK_BOARD_MIN_FREE_BYTES）、INCIDENT_WATCH_MIN_FREE_INODE_PERCENT（3）、INCIDENT_WATCH_SUSTAIN（5 回）、
-;;      INCIDENT_WATCH_REFILE_SECONDS（600）、INCIDENT_WATCH_INTERVAL_SECONDS（60）、INCIDENT_CLI
+;;      INCIDENT_WATCH_REFILE_SECONDS（600）、INCIDENT_WATCH_INTERVAL_SECONDS（60）、INCIDENT_CLI、
+;;      INCIDENT_HANDOFF_ENABLED（true で測定のたびに incident.bb handoff を呼ぶ。BOXP-800、仕様 11 章）
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -24,6 +25,7 @@
 (def refile-seconds (env-long "INCIDENT_WATCH_REFILE_SECONDS" 600))
 (def interval-seconds (env-long "INCIDENT_WATCH_INTERVAL_SECONDS" 60))
 (def file-timeout-ms (env-long "INCIDENT_WATCH_FILE_TIMEOUT_MS" 60000))
+(def handoff-timeout-ms (env-long "INCIDENT_HANDOFF_TIMEOUT_MS" 180000))
 (def dedupe-key "codex-task-board-runner/new-work-blocked")
 
 (defn now [] (or (some-> (System/getenv "INCIDENT_NOW") java.time.Instant/parse)
@@ -97,6 +99,19 @@
        unfiled? (assoc :last_file_ok nil :last_unfiled_at (str at)))
      file?]))
 
+(defn handoff!
+  "BOXP-800（仕様 11 章）: 未完了の記録を Task Board の対応票に結び付ける巡回を 1 回呼ぶ。
+  INCIDENT_HANDOFF_ENABLED=true のときだけ。失敗しても起票（上の測定）は止めない。成否は CLI が handoff.json に書く。"
+  [vault dir]
+  (when (= "true" (some-> (System/getenv "INCIDENT_HANDOFF_ENABLED") str/trim))
+    (let [cli (or (System/getenv "INCIDENT_CLI") (str (fs/path (fs/parent *file*) "incident.bb")))]
+      (try (let [proc (p/process ["bb" cli "handoff" "--vault" vault "--state-dir" dir] {:out :string :err :string})
+                 r (deref proc handoff-timeout-ms ::timeout)]
+             (cond (= r ::timeout) (do (p/destroy-tree proc) (binding [*out* *err*] (println "incident-handoff: 時間切れ")))
+                   (not (zero? (:exit r))) (binding [*out* *err*]
+                                             (println "incident-handoff:" (str/trim (str (:err r) " " (:out r)))))))
+           (catch Exception e (binding [*out* *err*] (println "incident-handoff:" (.getMessage e))))))))
+
 (defn once! [opts]
   (let [vault (or (:vault opts) (System/getenv "CODEX_TASK_BOARD_VAULT")
                   (str (fs/path (System/getProperty "user.home") "Documents/obsidian-headless/BOXP")))
@@ -119,6 +134,7 @@
     (fs/create-dirs dir)
     (spit (str tmp) (json/generate-string state))
     (fs/move tmp file {:replace-existing true :atomic-move true})
+    (when-not (:synthetic opts) (handoff! vault (str dir)))
     state))
 
 (let [[cmd & args] *command-line-args* opts (parse-args args)]

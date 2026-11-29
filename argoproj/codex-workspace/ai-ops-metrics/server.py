@@ -258,6 +258,9 @@ INCOMPLETE_REASONS = ("unreadable", "unterminated", "no_frontmatter", "bad_name"
 # BOXP-785 (spec 7.3, 8.2): follow-up stage per record, open dedupe keys, runner-side watcher state, drill switch.
 INCIDENT_WATCH_STATUS_FILE = os.environ.get("INCIDENT_WATCH_STATUS_FILE", "")
 INCIDENT_DRILL_FILE = os.environ.get("INCIDENT_DRILL_FILE", "")
+# BOXP-800 (spec 11.4): state of the hand-off pass that links open records to Task Board tickets (counts only).
+INCIDENT_HANDOFF_STATUS_FILE = os.environ.get("INCIDENT_HANDOFF_STATUS_FILE", "")
+INCIDENT_HANDOFF_STATES = ("active", "waiting_human", "stalled", "error")
 INCIDENT_DRILL_MAX_SECONDS = 7200
 INCIDENT_KEY = re.compile(r"[A-Za-z0-9_.:/-]{1,80}")
 FOLLOWUP_TIME_FIELDS = ("acknowledged", "postmortem_at", "closed")
@@ -476,6 +479,29 @@ def watch_metrics(now):
         metric("lolice_incident_watch_last_unfiled_timestamp_seconds",
                "Last time the new-work guard condition ended while the automatic filing had not succeeded.",
                ts(st_.get("last_unfiled_at")))
+    if INCIDENT_HANDOFF_STATUS_FILE:
+        # BOXP-800（spec 11.4）: 引継ぎの巡回の状態。数だけを出し、記録・票の ID や失敗の本文は出さない。
+        try:
+            with open(INCIDENT_HANDOFF_STATUS_FILE, "rb") as fh:
+                hs = json.loads(fh.read(256 * 1024).decode("utf-8", "replace"))
+            if not isinstance(hs, dict):
+                hs = None
+        except (OSError, ValueError):
+            hs = None
+        hs_ = hs or {}
+        ok = hs_.get("ok")
+        hb = hs_.get("heartbeat")
+        metric("lolice_incident_handoff_status_present", "1 when the incident hand-off state file could be read.", int(hs is not None))
+        metric("lolice_incident_handoff_heartbeat_timestamp_seconds", "Last incident hand-off pass.",
+               parse_incident_time(hb) if isinstance(hb, str) else None)
+        metric("lolice_incident_handoff_ok", "1 when the last hand-off pass handled every open record, 0 when one failed.",
+               int(ok) if isinstance(ok, bool) else None)
+        lines.append("# HELP lolice_incident_handoff_records Open incident records by who holds the response (stalled = ticket limit reached, needs a person).")
+        lines.append("# TYPE lolice_incident_handoff_records gauge")
+        for state in INCIDENT_HANDOFF_STATES:
+            n = hs_.get("errors" if state == "error" else state)
+            if isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 10**6:
+                lines.append('lolice_incident_handoff_records{state="%s"} %d' % (state, n))
     if INCIDENT_DRILL_FILE:
         # 訓練（spec 10 章）: Owner 側の人・票が置くファイルで、期限つき（最長 2 時間）。読めない・期限切れは 0。
         active = 0

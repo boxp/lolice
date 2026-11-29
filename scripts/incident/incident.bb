@@ -22,6 +22,10 @@
 ;;   bb incident.bb action done|verify ID AI-n --evidence E
 ;;   bb incident.bb action drop ID AI-n --reason R
 ;;   bb incident.bb close ID
+;; BOXP-800（仕様 11 章）:
+;;   bb incident.bb handoff [--synthetic --only SYN-N] [--assignee A] [--lane L] [--state-dir DIR]
+;;       → 未完了の記録を Task Board の対応票に結び付ける（票を探す・拾う・起票する、記録に response_ticket と初動）。
+;;         復旧操作・解消の確認・完了はしない。env: INCIDENT_TASK_BOARD_CLI、INCIDENT_HANDOFF_ASSIGNEE、INCIDENT_HANDOFF_MAX_TICKETS
 ;; 共通: --vault DIR（既定 $CODEX_TASK_BOARD_VAULT、無ければ ~/Documents/obsidian-headless/BOXP）
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -254,7 +258,9 @@
                   ["detected_by" (or (:source opts) "")] ["auto" (if (:auto opts) "true" "false")]
                   ["detector" (or (some-> (:detector opts) one-line) "")]
                   ["acknowledged" ""] ["postmortem" ""] ["postmortem_at" ""]
-                  ["actions_open" "0"] ["actions_unverified" "0"] ["actions_next_due" ""] ["closed" ""]]
+                  ["actions_open" "0"] ["actions_unverified" "0"] ["actions_next_due" ""] ["closed" ""]
+                  ;; BOXP-800: 対応票（仕様 11 章）
+                  ["response_ticket" ""]]
           body (str "\n# " id ": " title "\n\n## Summary\n\n" title "\n\n## Impact\n\n- Affected service: " service
                     "\n- User-visible symptom:\n\n## Timeline\n\n- " detected ": 検知（" (one-line evidence) "）\n"
                     (when started (str "- " started ": 影響開始\n"))
@@ -622,22 +628,218 @@
             (do (Thread/sleep 50) (recur))
             (die "vault のロックを" limit "秒待っても取れなかった（何も書いていない）:" (str dir)))))))
 
-(let [[cmd & args] *command-line-args*
-      [pos opts] (parse-args args)
-      vault (or (:vault opts) (System/getenv "CODEX_TASK_BOARD_VAULT")
-                (str (fs/path (System/getProperty "user.home") "Documents/obsidian-headless/BOXP")))]
-  (when (#{"open" "auto-open" "ack" "postmortem" "action" "close" "cause" "recover" "confirm" "correct" "duplicate"} cmd)
-    (lock-vault! vault))
-  (case cmd
-    "open" (open! vault opts)
-    "auto-open" (auto-open! vault opts)
-    "ack" (ack! vault (first pos) opts)
-    "postmortem" (postmortem! vault (first pos) opts)
-    "action" (action! vault pos opts)
-    "close" (close! vault (first pos) opts)
-    "cause" (cause! vault (first pos) opts)
-    "recover" (recover! vault (first pos) opts)
-    "confirm" (confirm! vault (first pos) opts)
-    "correct" (correct! vault (first pos) (rest pos) opts)
-    "duplicate" (duplicate! vault (first pos) opts)
-    (die "使い方: bb incident.bb (open|auto-open|ack|cause|recover|confirm|postmortem|action|close|correct|duplicate) ...")))
+;; ---- BOXP-800: 対応票への引継ぎ（仕様 11 章。モデル: tests/incident/lean/Handoff.lean） ----
+;; 巡回がするのは「票を探す・拾う・起票する」と「記録に response_ticket と初動を書く」だけ。
+;; cause・recover・confirm・postmortem・action・close、票のレーン移動・担当変更はしない。
+
+(defn env-or [k default] (let [v (some-> (System/getenv k) str/trim)] (if (str/blank? v) default v)))
+
+(defn handoff-max [] (or (parse-long (env-or "INCIDENT_HANDOFF_MAX_TICKETS" "3")) 3))
+
+(defn marker-rx [id] (re-pattern (str "(?m)^\\s*incident-response-of:: " id "\\s*$")))
+
+(defn task-lanes
+  "Task Board のカード → レーン名。Board が読めなければ空。"
+  [vault]
+  (let [b (fs/path vault "Boards/Task Board.md")]
+    (if-not (fs/exists? b)
+      {}
+      (loop [[l & more] (str/split-lines (slurp (str b))) lane nil acc {}]
+        (cond (nil? l) acc
+              (re-matches #"##\s+.+" l) (recur more (str/trim (subs l 2)) acc)
+              :else (recur more lane (if-let [[_ id] (and lane (re-find #"- \[[ xX]\] \[\[Tickets/([A-Z]+-\d+)\|" l))]
+                                       (assoc acc id lane)
+                                       acc)))))))
+
+(defn task-tickets
+  "Task Board の票を全部読む。{:id :n :text :assignee :state}。state（仕様 11.1）: レーン Done → :done、Blocked → :blocked、
+  それ以外 → :live。カードが無ければ票の status、それも無ければ :live（重複起票しない側に倒す）。"
+  [vault]
+  (let [dir (fs/path vault "Tickets") lanes (task-lanes vault)]
+    (->> (if (fs/directory? dir) (fs/list-dir dir) [])
+         (keep (fn [f]
+                 (when-let [[_ id n] (re-matches #"([A-Z]+-(\d+))\.md" (fs/file-name f))]
+                   (when-let [text (try (slurp (str f)) (catch Exception _ nil))]
+                     (let [m (or (some-> (re-matches #"(?s)﻿?---\n(.*?)\n---\n?.*" text) second str/split-lines fm-map) {})
+                           where (or (lanes id) (str (m "status")))]
+                       {:id id :n (parse-long n) :text text :assignee (str (m "assignee"))
+                        :state (case (str/lower-case where) "done" :done "blocked" :blocked :live)})))))
+         (sort-by :n)
+         vec)))
+
+(defn followup-stage
+  "記録の今の段階（仕様 8.2）と、次にすること。"
+  [m]
+  (let [n (fn [k] (or (parse-long (str (m k))) 0))]
+    (cond (not (resolved? m)) (if (str/blank? (m "acknowledged"))
+                                ["needs_ack" "初動（ack）→ 切り分け（cause）→ 復旧操作の記録（recover）→ 利用者影響の解消を証拠で確認（confirm）"]
+                                ["responding" "切り分け（cause）→ 復旧操作の記録（recover）→ 利用者影響の解消を証拠で確認（confirm）"])
+          (str/blank? (m "postmortem")) ["needs_postmortem" "ポストモーテム（postmortem。見送りは理由つき）→ 再発防止策（action add --ticket）"]
+          (pos? (+ (n "actions_open") (n "actions_unverified"))) ["actions_pending" "再発防止策の実施（action done）と実施検証（action verify）→ close"]
+          :else ["ready_to_close" "再発防止策に漏れが無いか確かめて close"])))
+
+(defn handoff-instructions [id]
+  (str "- 通常の承認範囲（調査・切り分け・レビューを通る修正・検証・記録）は止まらず、記録が close できるまで進める。"
+       "再発防止策は `action add --ticket` で票にし、実施（done）と実施検証（verify）まで追う。\n"
+       "- 本番の復旧操作（再起動・rollback・手作業）、削除、権限の変更など新しい承認が要る操作は実行しない。"
+       "理由と次の一手を Notes に書いて blocked で返す（承認後に票が Ready に戻れば再開する）。\n"
+       "- 復旧・完了は証拠で確かめる。起票時刻・アラートの解除・票の状態だけで confirm / close しない。確かめられないことは「未確認」と書く。\n"
+       "- 時間の経過や外部を待つだけなら、再確認の時刻つきの blocked で返す。\n"
+       "- 記録（" id "）が close できる前にこの票を完了にすると、後続の対応票が自動で起票される（1 件の記録につき " (handoff-max) " 枚まで）。\n"
+       "- 手順: [[Incidents/Runbooks/incident-auto-filing-and-followup]]。記録は boxp/lolice の `bb scripts/incident/incident.bb`"
+       "（ack → cause → recover → confirm → postmortem → action add/done/verify → close）で書く。"))
+
+(defn task-board-cli []
+  (env-or "INCIDENT_TASK_BOARD_CLI" (str (fs/path (System/getProperty "user.home") ".claude/skills/obsidian-task-board/bin/task-board.bb"))))
+
+(defn task-board!
+  "Task Board CLI を呼ぶ。失敗・時間切れは例外（票も記録も書かずに、その記録の引継ぎを失敗にする）。"
+  [& args]
+  (let [proc (p/process (concat ["bb" (task-board-cli)] args) {:out :string :err :string})
+        r (deref proc 60000 ::timeout)]
+    (when (= r ::timeout) (p/destroy-tree proc) (throw (ex-info "Task Board CLI が時間切れ" {})))
+    (when-not (zero? (:exit r))
+      (throw (ex-info (str "Task Board CLI が失敗: " (one-line (let [e (str (:err r))] (subs e 0 (min 200 (count e)))))) {})))
+    (:out r)))
+
+(defn ticket-create!
+  "Task Board に票を作り、ID を返す。"
+  [vault {:keys [title lane assignee priority repo summary acceptance]}]
+  (let [tmp (fs/create-temp-dir) s (str (fs/path tmp "summary.md")) a (str (fs/path tmp "acceptance.md"))]
+    (try (spit s summary) (spit a acceptance)
+         (let [out (task-board! "create" "--vault" (str vault) "--lane" lane "--assignee" assignee "--priority" priority
+                                "--repo" (str repo) "--title" title "--summary-file" s "--acceptance-file" a "--json")
+               id (:id (json/parse-string out true))]
+           (if (and (string? id) (re-matches #"[A-Z]+-\d+" id)) id (throw (ex-info "Task Board CLI が票の ID を返さなかった" {}))))
+         (finally (fs/delete-tree tmp)))))
+
+(defn ticket-note! [vault id note]
+  (task-board! "append-note" id "--vault" (str vault) "--source" "incident-handoff" "--note" note "--json"))
+
+(defn handoff-record!
+  "記録に書く部分（仕様 11.2 の 4）: response_ticket が違えば書き換え、初動が無ければ記録する。"
+  [vault id ticket owner]
+  (let [inc (read-incident vault id) m (:fm inc) at (now-str)
+        old (str (m "response_ticket"))
+        link? (not= old ticket) ack? (str/blank? (m "acknowledged"))
+        owner (let [o (one-line owner)] (if (re-matches #"[A-Za-z0-9_.-]+" o) o "boxp"))
+        body (cond-> (:body inc)
+               link? (append-under "Timeline" (str "- " at ": 対応票 " ticket " へ引継ぎ（自動"
+                                                   (when-not (str/blank? old) (str "。以前の対応票 " old)) "）"))
+               ack? (append-under "Timeline" (str "- " at ": 初動 担当 " owner "（対応票 " ticket " へ自動引継ぎ。初動の中身は対応票の Notes）")))
+        triage? (and ack? (= "reported" (m "status")))]
+    (when (or link? ack?)
+      (write-incident! (assoc inc :body body)
+                       (concat (when link? [["response_ticket" ticket]])
+                               (when ack? [["acknowledged" at] ["assignee" owner]])
+                               (when triage? [["status" "triage"]])))
+      (when triage? (move-card! vault id "triage" nil)))))
+
+(defn handoff-one!
+  "記録 1 件の引継ぎ（仕様 11.2）。書く順は 票 → 記録。返すのは {:incident :ticket :state :action}。"
+  [vault {:keys [id fm text title]} tickets {:keys [synthetic assignee lane]}]
+  (let [marked (filter #(re-find (marker-rx id) (:text %)) tickets)
+        holder (first (remove #(= :done (:state %)) marked))
+        dir (if synthetic "Incidents/Synthetic/" "Incidents/Tickets/")
+        back-link (re-pattern (str "\\[\\[" dir id "[|\\]]"))
+        linked (set (map second (re-seq #"\[\[Tickets/([A-Z]+-\d+)[|\]]" text)))
+        [stage next-step] (followup-stage fm)
+        [holder action]
+        (cond holder [holder "none"]
+              (>= (count marked) (handoff-max)) [nil "stalled"]
+              :else
+              (if-let [t (first (filter #(and (linked (:id %)) (not= :done (:state %)) (re-find back-link (:text %))) tickets))]
+                (do (ticket-note! vault (:id t)
+                                  (str "障害記録 [[" dir id "|" id "]] の対応票として自動で引き継いだ（今の段階: " stage "。次: " next-step "）。\n"
+                                       "  incident-response-of:: " id "\n" (str/replace (handoff-instructions id) #"(?m)^" "  ")))
+                    [t "adopted"])
+                (let [k (inc (count marked))
+                      title (str (when synthetic "【訓練】") id " 対応" (when (> k 1) (str "（続き " k "）")) ": " title)
+                      new-id (ticket-create!
+                              vault
+                              {:title title :lane lane :assignee assignee :priority "high" :repo (str (fm "repo"))
+                               :summary (str "incident-response-of:: " id "\n\n"
+                                             "障害記録 [[" dir id "|" id "]]（service " (fm "service") "、" (fm "severity") "）の対応票（自動引継ぎ"
+                                             (when (> k 1) (str "、" k " 枚目")) "）。記録を今の段階から対応完了（close）まで進める。\n\n"
+                                             "- 今の段階: " stage "\n- 次にすること: " next-step "\n" (handoff-instructions id))
+                               :acceptance (str "- [ ] " id " が close 済み（利用者影響の解消の根拠・ポストモーテム・再発防止策の実施検証）。未確認事項は記録に明示する")})]
+                  [{:id new-id :assignee assignee :state (if (= lane "Blocked") :blocked :live)} "created"])))]
+    (when holder (handoff-record! vault id (:id holder) (:assignee holder)))
+    {:incident id :ticket (or (:id holder) (str (fm "response_ticket")))
+     :state (cond (nil? holder) "stalled" (= :blocked (:state holder)) "waiting_human" :else "active")
+     :action action}))
+
+(defn handoff-targets
+  "対象（仕様 11.2 の 1）: incident/v1・duplicate_of が空・closed が空。"
+  [vault syn?]
+  (let [{:keys [tickets synthetic]} (paths vault)
+        dir (if syn? synthetic tickets) prefix (if syn? "SYN" "INC")]
+    (->> (if (fs/directory? dir) (fs/list-dir dir) [])
+         (keep (fn [f]
+                 (when-let [[_ n] (re-matches (re-pattern (str prefix "-(\\d+)\\.md")) (fs/file-name f))]
+                   (let [m (fm-of-file f) id (str prefix "-" n)]
+                     (when (and m (= "incident/v1" (m "schema")) (str/blank? (m "duplicate_of")) (str/blank? (m "closed")))
+                       (let [text (slurp (str f))]
+                         {:id id :n (parse-long n) :fm m :text text
+                          :title (or (some->> (re-find (re-pattern (str "(?m)^# " id ": (.*)$")) text) second one-line) id)}))))))
+         (sort-by :n)
+         vec)))
+
+(defn handoff-pass!
+  "巡回 1 回。状態ファイルを書き、結果を返す。記録 1 件の失敗は他の記録を止めない。"
+  [vault opts]
+  (let [syn? (boolean (:synthetic opts))
+        opts (assoc opts :synthetic syn?
+                    :assignee (or (:assignee opts) (env-or "INCIDENT_HANDOFF_ASSIGNEE" "claude-fable"))
+                    :lane (or (:lane opts) "Ready"))
+        ;; 訓練（仕様 11.5）は記録を 1 件に絞る（閉じていない古い合成事例に票を作らない）
+        targets (cond->> (handoff-targets vault syn?) (:only opts) (filter #(= (:only opts) (:id %))))
+        results (loop [[t & more] targets acc []]
+                  (if (nil? t)
+                    acc
+                    ;; 票は毎回読み直す（前の記録のために起票・拾った票を見落とさない）
+                    (recur more (conj acc (try (handoff-one! vault t (task-tickets vault) opts)
+                                               (catch Exception e
+                                                 {:incident (:id t) :ticket (str ((:fm t) "response_ticket")) :state "error" :action "none"
+                                                  :error (let [s (one-line (str (.getMessage e)))] (subs s 0 (min 200 (count s))))}))))))
+        n (fn [s] (count (filter #(= s (:state %)) results)))
+        state {:heartbeat (now-str) :ok (zero? (n "error")) :targets (count targets)
+               :active (n "active") :waiting_human (n "waiting_human") :stalled (n "stalled") :errors (n "error")
+               :incidents results}
+        dir (or (:state-dir opts) (str (fs/path (env-or "INCIDENT_WATCH_ROOT" "/home/boxp/.codex-task-board") "incident-watch")))
+        file (fs/path dir (if syn? "handoff-synthetic.json" "handoff.json"))
+        tmp (fs/path dir (str "." (fs/file-name file) ".tmp"))]
+    (fs/create-dirs dir)
+    (spit (str tmp) (json/generate-string state))
+    (fs/move tmp file {:replace-existing true :atomic-move true})
+    state))
+
+(defn -main [& cli-args]
+  (let [[cmd & args] cli-args
+        [pos opts] (parse-args args)
+        vault (or (:vault opts) (System/getenv "CODEX_TASK_BOARD_VAULT")
+                  (str (fs/path (System/getProperty "user.home") "Documents/obsidian-headless/BOXP")))]
+    (when (#{"open" "auto-open" "ack" "postmortem" "action" "close" "cause" "recover" "confirm" "correct" "duplicate" "handoff"} cmd)
+      (lock-vault! vault))
+    (case cmd
+      "open" (open! vault opts)
+      "auto-open" (auto-open! vault opts)
+      "ack" (ack! vault (first pos) opts)
+      "postmortem" (postmortem! vault (first pos) opts)
+      "action" (action! vault pos opts)
+      "close" (close! vault (first pos) opts)
+      "cause" (cause! vault (first pos) opts)
+      "recover" (recover! vault (first pos) opts)
+      "confirm" (confirm! vault (first pos) opts)
+      "correct" (correct! vault (first pos) (rest pos) opts)
+      "duplicate" (duplicate! vault (first pos) opts)
+      "handoff" (let [_ (when (and (:synthetic opts) (not (re-matches #"SYN-\d+" (str (:only opts)))))
+                          (die "訓練（--synthetic）は対象の合成事例を 1 件指定する（--only SYN-N）"))
+                      s (handoff-pass! vault opts)]
+                  (println (json/generate-string (dissoc s :incidents)))
+                  (when-not (:ok s) (System/exit 1)))
+      (die "使い方: bb incident.bb (open|auto-open|ack|cause|recover|confirm|postmortem|action|close|correct|duplicate|handoff) ..."))))
+
+;; 直接実行されたときだけ動く（テストは load-file で関数を読む）。
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))

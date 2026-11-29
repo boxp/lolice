@@ -212,6 +212,89 @@ tests:
       - eval_time: 80m
         alertname: LoliceIncidentDrill
         exp_alerts: []
+  # 11.4（BOXP-800）: 引継ぎの巡回。人待ちだけでは鳴らず、失敗・stalled・停止が 10 分続くと鳴る。
+  - name: 引継ぎ - 人待ちでは鳴らず、失敗が続くと鳴り、直ると止まる
+    interval: 1m
+    input_series:
+      # 0-29 分 成功、30-32 分 失敗（3 分で直る）、33-59 分 成功、60-89 分 失敗、90 分以降 成功
+      - series: 'lolice_incident_handoff_ok{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x29 0x2 1x26 0x29 1x60'
+      - series: 'lolice_incident_handoff_status_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x150'
+      - series: 'lolice_incident_handoff_heartbeat_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x150'
+      - series: 'lolice_incident_handoff_records{job="codex-workspace-ai-ops-metrics",state="waiting_human"}'
+        values: '1x150'
+      - series: 'lolice_incident_handoff_records{job="codex-workspace-ai-ops-metrics",state="stalled"}'
+        values: '0x150'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: LoliceIncidentHandoffFailing
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: LoliceIncidentHandoffFailing
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: LoliceIncidentHandoffFailing
+        exp_alerts: []
+      - eval_time: 71m
+        alertname: LoliceIncidentHandoffFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 障害記録の対応票への引継ぎが失敗している、止まっている、または持つ人のいない記録がある
+              description: "未完了の障害記録を Task Board の対応票に結び付ける巡回（incident-watch サイドカー）が、最後の巡回で失敗した、状態ファイルが無い、10 分より古い、または対応票が上限に達して全部完了しているのに記録が閉じていない（stalled）。\nその記録は誰も進めていない可能性がある。\n確認: /home/boxp/.codex-task-board/incident-watch/handoff.json の incidents（state と error）、サイドカーのログ、Incident Board。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、記録と対応票の確認、Owner への報告、承認済みの票での対応の続行。禁止 = 根拠のない confirm・close、承認のない本番操作・Pod 再起動。
+      - eval_time: 95m
+        alertname: LoliceIncidentHandoffFailing
+        exp_alerts: []
+  - name: 引継ぎ - stalled の記録がある、または巡回が止まると鳴る
+    interval: 1m
+    input_series:
+      # stalled は 20 分から。heartbeat は 60 分で止まる（stalled は 50 分に解消）
+      - series: 'lolice_incident_handoff_ok{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x150'
+      - series: 'lolice_incident_handoff_status_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x150'
+      - series: 'lolice_incident_handoff_heartbeat_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x60 3600x90'
+      - series: 'lolice_incident_handoff_records{job="codex-workspace-ai-ops-metrics",state="stalled"}'
+        values: '0x19 1x29 0x100'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoliceIncidentHandoffFailing
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: LoliceIncidentHandoffFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 障害記録の対応票への引継ぎが失敗している、止まっている、または持つ人のいない記録がある
+              description: "未完了の障害記録を Task Board の対応票に結び付ける巡回（incident-watch サイドカー）が、最後の巡回で失敗した、状態ファイルが無い、10 分より古い、または対応票が上限に達して全部完了しているのに記録が閉じていない（stalled）。\nその記録は誰も進めていない可能性がある。\n確認: /home/boxp/.codex-task-board/incident-watch/handoff.json の incidents（state と error）、サイドカーのログ、Incident Board。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、記録と対応票の確認、Owner への報告、承認済みの票での対応の続行。禁止 = 根拠のない confirm・close、承認のない本番操作・Pod 再起動。
+      - eval_time: 55m
+        alertname: LoliceIncidentHandoffFailing
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: LoliceIncidentHandoffFailing
+        exp_alerts: []
+      - eval_time: 85m
+        alertname: LoliceIncidentHandoffFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 障害記録の対応票への引継ぎが失敗している、止まっている、または持つ人のいない記録がある
+              description: "未完了の障害記録を Task Board の対応票に結び付ける巡回（incident-watch サイドカー）が、最後の巡回で失敗した、状態ファイルが無い、10 分より古い、または対応票が上限に達して全部完了しているのに記録が閉じていない（stalled）。\nその記録は誰も進めていない可能性がある。\n確認: /home/boxp/.codex-task-board/incident-watch/handoff.json の incidents（state と error）、サイドカーのログ、Incident Board。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、記録と対応票の確認、Owner への報告、承認済みの票での対応の続行。禁止 = 根拠のない confirm・close、承認のない本番操作・Pod 再起動。
   # 7.3: runner 側の入口の失敗・停止
   - name: 起票の失敗 - 最後の起票が失敗、状態が古い、状態が無い
     interval: 1m

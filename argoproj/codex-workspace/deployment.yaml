@@ -811,6 +811,9 @@ spec:
               value: /home/boxp/.codex-task-board/incident-watch/status.json
             - name: INCIDENT_DRILL_FILE
               value: /home/boxp/.codex-task-board/incident-watch/drill.json
+            # BOXP-800: 対応票への引継ぎの巡回の状態（数だけ）
+            - name: INCIDENT_HANDOFF_STATUS_FILE
+              value: /home/boxp/.codex-task-board/incident-watch/handoff.json
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
@@ -871,6 +874,18 @@ spec:
               value: "5"
             - name: INCIDENT_WATCH_INTERVAL_SECONDS
               value: "60"
+            # BOXP-800（仕様 11 章）: 測定のたびに、未完了の障害記録を Task Board の対応票に結び付ける
+            # （印のある票を探す → 相互リンクの票を拾う → 無ければ Ready に起票、記録に response_ticket と初動）。
+            # 復旧操作・解消の確認・完了・票のレーン移動はしない。LLM も起動しない（起票した票は runner が通常どおり動かす）。
+            # 止めるには INCIDENT_HANDOFF_ENABLED を "false" にする（起票と催促は別に動く）。
+            - name: INCIDENT_HANDOFF_ENABLED
+              value: "true"
+            - name: INCIDENT_HANDOFF_ASSIGNEE
+              value: claude-fable
+            - name: INCIDENT_HANDOFF_MAX_TICKETS
+              value: "3"
+            - name: INCIDENT_TASK_BOARD_CLI
+              value: /home/boxp/.claude/skills/obsidian-task-board/bin/task-board.bb
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
