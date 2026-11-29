@@ -32,4 +32,5 @@ data:
               component: kohako-toolsets
             annotations:
               summary: "コハコの BFF（{{ $labels.surface }}）が Hermes の toolset の違いを検知しました（会話は止めていません）"
-              description: "surface={{ $labels.surface }} の BFF が Hermes の /v1/toolsets と KOHAKO_HERMES_TOOLSETS の違い（または読めない応答）を警告しました。会話は送信を続けています。中身は Loki で {namespace=~\"kohako-studio|even-g2-lab\"} |= \"hermes_toolsets_warning\" を確認し、意図した変更なら lolice の両 BFF の KOHAKO_HERMES_TOOLSETS を揃えてください（BOXP-799）。"
+              # Hermes の通知整形は _ | ~ などの記号を落とすので、説明には LogQL や環境変数名を書かない。
+              description: "surface={{ $labels.surface }} の BFF が、Hermes の道具構成（/v1/toolsets）と BFF の許可リストの違い、または読めない応答を警告しました。会話は送信を続けています。中身は Grafana の Loki で kohako-studio と even-g2-lab 名前空間の警告ログを確認し、意図した変更なら lolice の両 BFF の許可リストを揃えてください（BOXP-799）。"
