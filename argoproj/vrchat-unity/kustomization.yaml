@@ -1,0 +1,26 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - external-secret-cloudflared.yaml
+  - deployment-cloudflared.yaml
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+
+# boxp/arch の .github/workflows/build-vrchat-unity-image.yml が main で push するタグに固定する。
+images:
+  - name: ghcr.io/boxp/arch/vrchat-unity
+    newTag: PENDING-ARCH-BUILD
+
+# 決まった操作の口（README.md「段階 1.5」）。request-id を変えると ConfigMap の hash が変わり、
+# Pod が作り直されて 1 回だけ実行される。none のときは何もしない。
+configMapGenerator:
+  - name: vrchat-unity-ops
+    namespace: vrchat-unity
+    files:
+      - request-id=ops/request-id
+      - run.sh=ops/run.sh
+      - SmokeBuild.cs=ops/SmokeBuild.cs

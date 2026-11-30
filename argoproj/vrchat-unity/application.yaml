@@ -1,0 +1,22 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: vrchat-unity
+  namespace: argocd
+spec:
+  destination:
+    namespace: vrchat-unity
+    server: https://kubernetes.default.svc
+  project: default
+  source:
+    repoURL: https://github.com/boxp/lolice
+    targetRevision: main
+    path: argoproj/vrchat-unity
+  syncPolicy:
+    automated:
+      # PVC（プロジェクトと HOME）は prune で消さない（pvc.yaml の Prune=false）。
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

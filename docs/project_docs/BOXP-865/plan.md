@@ -1,0 +1,44 @@
+# BOXP-865: VRChat アバター用 Unity Editor を lolice で動かす（段階 1・1.5）
+
+正本の計画は Obsidian vault `Projects/vrchat-avatar-on-lolice/plan.md`（BOXP-866 で具体化）。
+今回の承認範囲は **段階 1（基盤）と段階 1.5（公開サンプルの空プロジェクトでの Windows 向けビルド）だけ**。
+
+## 変更（2 リポジトリ）
+
+- boxp/arch
+  - `docker/vrchat-unity/`: `unityci/editor:ubuntu-2022.3.22f1-windows-mono-3.2.2`（digest 固定）に
+    Xvfb / openbox / x11vnc / noVNC と Unity Hub 4.0.2（公式 deb、sha256 固定）を足したイメージ。非 root。
+    プロジェクト・素材・認証情報は入れない（workflow で COPY/ADD を検査）。
+  - `.github/workflows/build-vrchat-unity-image.yml`: `ghcr.io/boxp/arch/vrchat-unity`（main のみ push）。
+  - `terraform/cloudflare/b0xp.io/vrchat-unity/`: 専用 tunnel・DNS・本人限定 Access（session 4h）・
+    cloudflared の JWT 検証・SSM `vrchat-unity-tunnel-token`。lean-reading を雛形にした。
+- boxp/lolice
+  - `argoproj/vrchat-unity/`: namespace、PVC 2 本、Deployment `unity-editor`（replicas 0 既定、golyat-4）、
+    noVNC Service（操作 6080 / 閲覧専用 6081）、cloudflared、ExternalSecret、Calico NetworkPolicy、
+    段階 1.5 用の決まった操作の口（`ops/`）、README。
+  - `argoproj/codex-workspace/networkpolicy.yaml`: 閲覧専用 noVNC（6081）への egress だけを追加。
+
+## 判断
+
+- PVC は 2 本に分ける（BOXP-865 TD-01）。`vrchat-unity-project`（/work）はプロジェクト一式で将来の
+  Longhorn Backup（既存 BackupTarget default）候補。`vrchat-unity-home`（/home/unity）は Unity / VRChat の
+  再利用できる認証状態と machine-id で、バックアップ対象にしない。いまはどちらにも backup job を付けない。
+- runner（codex-workspace）の SA は他 namespace の exec / patch を持たないので、権限は足さない。
+  replicas と段階 1.5 の試験要求（`ops/request-id`）は git の PR で切り替える。画面確認は閲覧専用 noVNC だけ。
+- machine-id は HOME の PVC 上の値を subPath で `/etc/machine-id` に差し込み、hostname も固定する。
+- requests は golyat-4 の空き（CPU 約 2.9 / メモリ約 27GiB）に収まる 2 CPU / 8Gi、limits 8 CPU / 16Gi。
+
+## 段階 1.5 の流れ
+
+1. arch の PR を merge → イメージ build・tunnel 作成。
+2. lolice の PR でイメージタグを固定して merge（replicas 0 のまま）。
+3. replicas 1 の PR → noVNC で Hub が出ることを確認 → Owner に Hub サインインと Personal 取得を依頼。
+4. Pod 作り直しでライセンスが残ることを確認。
+5. `ops/request-id` を変える PR → 空プロジェクト作成・SDK 3.10.1・Robot Avatar を `Build`（アップロードなし）。
+6. 結果を Notes に記録し、replicas 0 に戻して報告。段階 2 以降へは自動で進まない。
+
+## 仕様先行・Lean / TLA+ の判断
+
+インフラ構成（マニフェスト・イメージ・Terraform）と、外部（Unity / VRChat SDK）の応答で決まる試験手順だけで、
+小さな状態機械として述べられる規則が無いので、Lean モデルと TLA+ は使わない。検証は kustomize build /
+kubectl dry-run / 静的ゲート / ローカルのイメージ build と起動、配備後の実機確認で行う。

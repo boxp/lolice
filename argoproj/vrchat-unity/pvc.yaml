@@ -1,0 +1,48 @@
+# BOXP-865: 保存場所は 2 つに分ける。
+#
+# vrchat-unity-project（/work）
+#   アバターのプロジェクト（将来は購入素材を含む）、Library、ビルド成果物。
+#   Owner 方針（BOXP-865 TD-01）: 将来 Longhorn 標準の Backup で個人 AWS の非公開 S3
+#   （既存 BackupTarget default）へ保存する候補。いまは backup の recurring job を付けない
+#   （default グループには backup job が無いので、何も付けなければ対象外のまま）。
+#   段階 1・1.5 では公開サンプルの空プロジェクトだけを置く。
+#
+# vrchat-unity-home（/home/unity）
+#   Unity Hub のサインイン状態・Unity のライセンス、VRChat SDK のログイン Cookie、EditorPrefs、
+#   固定した machine-id。再利用できる認証状態なので、**バックアップ対象にしない**
+#   （recurring job のラベルを付けない。クラスタ外へ出さない）。
+#
+# どちらも Pod の再作成や Argo CD の prune では消さない。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vrchat-unity-project
+  namespace: vrchat-unity
+  labels:
+    vrchat-unity.lolice.io/content: project
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    vrchat-unity.lolice.io/offsite-backup: "candidate-not-enabled"
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 100Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vrchat-unity-home
+  namespace: vrchat-unity
+  labels:
+    vrchat-unity.lolice.io/content: credentials
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    vrchat-unity.lolice.io/offsite-backup: "never"
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 20Gi
