@@ -15,9 +15,9 @@ on:
       - 'scripts/argocd-prune-guard/**'
       - '.github/workflows/argocd-prune-guard.yaml'
 
-concurrency:
-  group: argocd-prune-guard-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+# concurrency で取り消さない: push 直後の本文編集で先の実行が cancelled になると、その head の
+# チェックが失敗扱いになる。各実行は PR 本文と main を実行時に読み直すので、並走しても古い条件で
+# 判定しない（仕様 規則 10 / E19）。
 
 jobs:
   argocd-prune-guard:
@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      pull-requests: read # PR 本文を実行時に読む
       id-token: write # Tailscale WIF
     env:
       KUSTOMIZE_VERSION: v5.7.1
@@ -123,11 +124,16 @@ jobs:
 
       - name: Judge deletions
         env:
-          PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -uo pipefail
           D="$RUNNER_TEMP/pg"
-          printf '%s\n' "$PR_BODY" > "$D/pr-body.txt"
+          # イベント payload の本文は Re-run や並走した古い実行では古いので、実行時に読み直す（仕様 規則 10）。
+          if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.body // ""' > "$D/pr-body.txt"; then
+            echo "::error::PR 本文を読めない（結果不明）"
+            exit 2
+          fi
           LIVE_ERROR="$(head -c 300 "$D/live-error.txt" 2>/dev/null | tr '\n' ' ')"
           bb scripts/argocd-prune-guard/prune_guard.bb \
             --parent argocd-apps \
