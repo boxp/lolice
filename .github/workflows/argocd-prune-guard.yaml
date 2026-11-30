@@ -11,8 +11,10 @@ name: ArgoCD Prune Guard
 on:
   pull_request:
     branches: [main]
-    # PR 本文は読まない（許可は PR のコミットメッセージから読む）ので edited では走らせない。
-    types: [opened, synchronize, reopened]
+    # edited: 既存 PR の base を別ブランチから main に変えた時に来る唯一のイベント。これが無いと必須チェックが報告されず
+    # 無関係な PR も詰まる（仕様 7.1 S13/S14）。本文・タイトルの編集でも走るが、許可はコミットメッセージから読むので結果は変わらない。
+    # job の if で base 変更以外を飛ばすと skipped（＝合格扱い）が同じ head の先の失敗を上書きしうるので、edited は全部実行する。
+    types: [opened, synchronize, reopened, edited]
 
 # concurrency で取り消さない: 先の実行が cancelled になると、その head のチェックが失敗扱いになる。
 # 許可は main..head のコミットメッセージから読むので、同じ head の実行は並走しても同じ許可で判定する
