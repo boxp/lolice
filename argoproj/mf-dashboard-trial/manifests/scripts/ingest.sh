@@ -2,7 +2,9 @@
 # BOXP-861: 合成データの取り込み。仕様 2 章（vault Projects/mf-dashboard-trial/spec.md）。
 #   ingest.sh once [--simulate-failure]   1 回だけ取り込む（検証で kubectl exec から呼ぶ）
 #   ingest.sh loop                        起動時に 1 回、その後 MF_INGEST_INTERVAL_SECONDS ごと
+#                                         MF_FAILURE_DRILL_SECONDS > 0 なら起動ごとに 1 回だけ失敗訓練（仕様 2 章 9）
 # 上流 seed の出力は pod の標準出力（Loki に集まる）へ出さず、emptyDir 内の控えにだけ書く。
+# 取り込みは flock で同時に 1 つだけ（仕様 2 章 8）。
 set -eu
 
 SRC_DIR="${MF_SRC_DIR:-/opt/mf}"
@@ -11,7 +13,7 @@ WORK_DIR="${MF_WORK_DIR:-/work}"
 SCRIPTS="$(dirname "$0")"
 umask 077
 
-once() {
+once_locked() {
   mkdir -p "$DATA_DIR/.staging"
   staging="$DATA_DIR/.staging/next.db"
   rm -f "$staging" "$staging-wal" "$staging-shm" "$staging-journal"
@@ -24,6 +26,22 @@ once() {
   fi
 }
 
+once() {
+  mkdir -p "$DATA_DIR"
+  (
+    if ! flock -n 9; then
+      echo "ingest: busy (another ingest is running)"
+      exit 75
+    fi
+    once_locked "$@"
+  ) 9>"$DATA_DIR/.ingest.lock"
+}
+
+pause() {
+  sleep "$1" &
+  wait $!
+}
+
 case "${1:-}" in
   once)
     shift
@@ -31,10 +49,17 @@ case "${1:-}" in
     ;;
   loop)
     interval="${MF_INGEST_INTERVAL_SECONDS:-21600}"
-    while :; do
+    drill="${MF_FAILURE_DRILL_SECONDS:-0}"
+    once || true
+    if [ "$drill" -gt 0 ]; then
+      pause "$drill"
+      once --simulate-failure || true
+      pause "$drill"
       once || true
-      sleep "$interval" &
-      wait $!
+    fi
+    while :; do
+      pause "$interval"
+      once || true
     done
     ;;
   *)

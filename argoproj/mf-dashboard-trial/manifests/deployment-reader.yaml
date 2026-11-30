@@ -1,5 +1,6 @@
 # BOXP-861: summary へ届くことを確かめるための読み手（検証用）。
-# 管理者が kubectl exec で node -e 'fetch(...)' を流す。何も持たず、summary の :8080 以外へ出られない。
+# 60 秒ごとに summary を取得し、判定だけ（金額・日付なし）を 1 行ずつ標準出力（Loki）へ出す（仕様 7 章）。
+# 何も持たず、summary の :8080 以外へ出られない。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -29,7 +30,10 @@ spec:
         - name: reader
           image: docker.io/library/node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
           imagePullPolicy: IfNotPresent
-          command: ["sleep", "infinity"]
+          command: ["node", "/scripts/mf-trial.mjs", "reader"]
+          env:
+            - {name: MF_SUMMARY_URL, value: "http://mf-trial-summary:8080/v1/summary"}
+            - {name: MF_READER_INTERVAL_SECONDS, value: "60"}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -38,3 +42,9 @@ spec:
           resources:
             requests: {cpu: 5m, memory: 32Mi}
             limits: {memory: 128Mi}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+      volumes:
+        - name: scripts
+          configMap:
+            name: mf-trial-scripts
