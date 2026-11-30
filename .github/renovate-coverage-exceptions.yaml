@@ -1,0 +1,70 @@
+# BOXP-852: Renovate で意図的に追わない固定依存の台帳。
+# scripts/renovate-coverage/check.bb (chainsaw.yaml の job renovate-coverage) が読む。
+# 仕様: Obsidian Projects/renovate-coverage-audit/coverage-gate-spec.md
+#
+# 新しく版・commit・digest・checksum を固定するときは、原則として renovate.json に
+# manager を足して Renovate に追わせる。ここに足すのは「追わない理由」があるものだけで、
+# reason / alternative / review を必ず書く。どの行にも当たらなくなった項目は
+# 検査が stale として失敗させるので、固定を消したら台帳からも消す。
+
+exceptions:
+  - path: argoproj/*/.argocd-source-*.yaml
+    match: '.'
+    reason: Argo CD Image Updater が書き戻す image の固定 (自前 image の build ごとの tag / commit)。
+    alternative: argoproj/argocd-image-updater/imageupdaters/ の ImageUpdater が registry の新 tag を追う。Renovate で二重に追わない。
+    review: その app を Image Updater の対象から外すとき。
+
+  - path: .github/workflows/chainsaw.yaml
+    match: 'CALICO_VERSION: '
+    reason: calico-upgrade の chainsaw 試験が「upgrade 前」の版として入れる Calico。本番の版 (argoproj/calico/application.yaml) より 1 つ前に置く。
+    alternative: 本番の Calico chart (argoproj/calico/application.yaml) を argocd manager が追う。その upgrade 票で upgrade 前の版をここに合わせる。
+    review: calico-upgrade 試験の作りを変えるとき。
+
+  - path: .github/workflows/chainsaw-preflight.yaml
+    match: '^\s*ARGOCD_COMMIT_SHA='
+    reason: ARGOCD_TAG が指す commit を検証する値 (tag の付け替えを検出する)。版そのものではない。
+    alternative: ARGOCD_TAG を argoproj/argo-cd (github-releases) として Renovate が追い、その PR (自動 merge しない) で commit も更新する。
+    review: tag 検証の方式を変えるとき。
+
+  - path: argoproj/even-g2-lab/deployment-kohako-stt.yaml
+    match: 'huggingface\.co/'
+    reason: Hugging Face 上の model file を commit と sha256 で固定している。Renovate に Hugging Face の datasource が無い。
+    alternative: model の更新は kohako-stt の精度確認を伴う票で手動で行う。BOXP-314 の定期棚卸しが例外を見直す。
+    review: Renovate が Hugging Face を扱えるようになったとき、または model を image に焼き込むとき。
+
+  - path: argoproj/hermes-agent/configmap.yaml
+    match: 'api\.openweathermap\.org/data/2\.5/'
+    reason: OpenWeather の API の版 (path の /data/2.5/)。依存の固定ではない。
+    alternative: 不要。
+    review: API の版を上げるとき。
+
+  - path: argoproj/hermes-agent/plugins/*/plugin.yaml
+    match: '^version: '
+    reason: この repo で作っている hermes plugin 自身の版。依存ではない。
+    alternative: 不要。
+    review: plugin を外部から取り込むようになったとき。
+
+  - path: argoproj/kohako-studio/configmap-tts-launcher.yaml
+    match: 'latest_version='
+    reason: AivisSpeech の音声 model の版を launcher に渡す値で、model の配布元は Renovate の datasource で追えない。
+    alternative: model の更新は kohako-studio の音声確認を伴う票で手動で行う。BOXP-314 の定期棚卸しが例外を見直す。
+    review: model の取得方法を変えるとき。
+
+  - path: argoproj/prometheus-operator/lolice-dora/collector.bb
+    match: 'text/plain; version=0\.0\.4'
+    reason: Prometheus text exposition format の版 (Content-Type)。依存ではない。
+    alternative: 不要。
+    review: exposition format を変えるとき。
+
+exclude-paths:
+  - path: tests/chainsaw/**
+    reason: >-
+      chainsaw (kind) 試験の fixture (probe 用の python / curl image、試験用 commit 等)。本番に入る版ではなく、
+      Renovate も config:recommended の既定で tests/ を抽出しない。
+    alternative: 試験は PR ごとに image を取得するので、消えた・壊れた版は chainsaw の失敗で表に出る。本番の image・chart は argoproj/ を Renovate が追う。
+    review: fixture の版を本番と揃えて追う必要が出たとき。
+
+  - path: tests/renovate-coverage/**
+    reason: 監視漏れ検査そのもののテストで、検出させるための架空の版・commit・URL を書いている。
+    alternative: 不要 (検査の動作はこのテストと CI の実抽出で確かめる)。
+    review: テストを別の場所へ移すとき。

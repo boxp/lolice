@@ -876,6 +876,45 @@ jobs:
     permissions:
       contents: read
 
+  # BOXP-852: 固定依存 (版・commit・digest・checksum) が Renovate に実際に抽出されているかを全 PR で検査する。
+  # 抽出されていない固定は .github/renovate-coverage-exceptions.yaml に reason / alternative / review が
+  # 無い限り失敗にする。仕様: Obsidian Projects/renovate-coverage-audit/coverage-gate-spec.md
+  renovate-coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      BABASHKA_VERSION: 1.13.230
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Install Babashka
+        run: |
+          set -eux
+          tmp="$(mktemp -d)"
+          curl --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -fsSL \
+            "https://github.com/babashka/babashka/releases/download/v${BABASHKA_VERSION}/babashka-${BABASHKA_VERSION}-linux-amd64-static.tar.gz" \
+            -o "${tmp}/bb.tar.gz"
+          tar -xzf "${tmp}/bb.tar.gz" -C "${tmp}"
+          sudo install -m 0755 "$(find "${tmp}" -type f -name bb | head -n 1)" /usr/local/bin/bb
+
+      - name: Unit tests of the checker
+        run: bb tests/renovate-coverage/check_test.bb
+
+      - name: Check Renovate coverage of pinned dependencies
+        env:
+          # Renovate の preset 取得の rate limit を避ける読み取り専用 token。
+          GITHUB_COM_TOKEN: ${{ github.token }}
+        run: scripts/renovate-coverage/run.sh
+
   # main の ruleset 509073 で required status check にしている集約 job (BOXP-266)。
   # 対象外で skip された job (chainsaw / renovate-config-validator) は成功扱い、
   # failure / cancelled が 1 つでもあれば失敗にする。新しい job を足したら needs にも足すこと。
@@ -885,6 +924,7 @@ jobs:
       - adr
       - static-policy
       - renovate-config-validator
+      - renovate-coverage
       - chainsaw
       - calico-upgrade
     if: always()
