@@ -14,7 +14,7 @@ metadata:
   name: unity-editor
   namespace: vrchat-unity
 spec:
-  replicas: 0
+  replicas: 1
   strategy:
     type: Recreate
   revisionHistoryLimit: 3
