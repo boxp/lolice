@@ -34,11 +34,11 @@ description: "Use when the Owner asks about home appliances (air conditioner, ce
 - トークンの値を表示・保存・転記すること。トークン未設定なら「本人が home.nature.global で発行し、
   SSM の `/lolice/hermes-agent/nature-remo-token` に保存する必要がある」と伝える。
 
-## 起床前の空調予約（BOXP-797、今は無効）
+## 起床前の空調予約（BOXP-797、BOXP-835 で有効）
 
-`/opt/data/scripts/nature_remo_wakeup.sh` が、9 時の起床前（案 8:30）に寝室のエアコンと Fan を季節に合わせて 1 日 1 回だけ動かす
+`/opt/data/scripts/nature_remo_wakeup.sh` が、9 時の起床前（8:30、毎日）に寝室のエアコンと Fan を季節に合わせて 1 日 1 回だけ動かす
 （エアコン → Fan off → 65 秒 → Fan 暖房用on / 冷房用on）。現行仕様: vault `Projects/kohako-nature-remo/wakeup-spec.md`。
-設定 `/etc/nature-remo/wakeup.edn` は `:enabled false` で、cron job も未登録。有効にするのは本人が時刻・曜日・季節・温度を確かめた後の lolice PR だけ。
+設定 `/etc/nature-remo/wakeup.edn` は本人承認済みで `:enabled true`、cron job「Nature Remo 起床前の空調（寝室・通知なし）」が 1 件だけ。設定の変更は lolice PR だけ。予約を手で `run` したり強制実行したりしない。
 
 - 見る: `nature_remo_wakeup.sh status`（有効/無効・休止・直近の結果）、`nature_remo_wakeup.sh plan --date YYYY-MM-DD`（その日に何をするか、送信なし）。
 - 止める（本人に「明日は止めて」「しばらく止めて」と言われたら確認なしでよい）: `nature_remo_wakeup.sh pause --until YYYY-MM-DD`、期限なしは `pause`。

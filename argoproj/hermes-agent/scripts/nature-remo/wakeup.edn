@@ -2,14 +2,16 @@
 ;; Pod には /etc/nature-remo/wakeup.edn として読み取り専用でマウントされ、コハコ自身は書き換えられない。
 ;; 変更は lolice への PR だけ。形と判定順は vault Projects/kohako-nature-remo/wakeup-spec.md。
 ;;
-;; ★ 今は無効（:enabled false）。値はすべて案で、本人が時刻・曜日・季節の切り替え方・温度を確かめるまで
-;;   true にしない。無効のあいだ run は「未送信（確認用）」で許可リストの照合までしか行わない。
+;; ★ BOXP-835 で有効（2026-11-30 本人承認「有効化しておいて」）。値は BOXP-797 の案のまま:
+;;   毎日 08:30 開始・09:00 起床（祝日の区別なし）、11〜3 月 暖房22℃・6〜9 月 冷房26℃・ほかは何もしない、
+;;   風量auto・風向は変えない、エアコン → Fan off → 65 秒 → 季節の on。通知なし・止める予約なし。
+;;   止めるときは pause / 停止中ファイル / hermes cron pause、恒久的には :enabled false の PR。
 ;; id は allowlist.edn（2026-11-25 に実 API から写した値）と同じ。
-{:enabled false
+{:enabled true
  :wake-time "09:00"
  :lead-minutes 30
  :days ["mon" "tue" "wed" "thu" "fri" "sat" "sun"]
- ;; 月で決める案。11〜3 月は暖房、6〜9 月は冷房、4・5・10 月は何もしない。
+ ;; 月で決める（本人承認）。11〜3 月は暖房、6〜9 月は冷房、4・5・10 月は何もしない。
  ;; 室温で決める案: {:by "room-temp" :heat-below 18 :cool-above 26 :max-age-minutes 120}
  :season {:by "month" :heat [11 12 1 2 3] :cool [6 7 8 9]}
  :aircon {:appliance "e0d81682-5443-49e1-adbc-027647b8a562"
