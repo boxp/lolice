@@ -490,7 +490,7 @@
       "justifyMode" : "center"
     }
   }, {
-    "description" : "agent.log の kohako_hikae の行のうち WARNING・ERROR・CRITICAL の数（本文は集めない）",
+    "description" : "agent.log の kohako_hikae の行のうち WARNING・ERROR・CRITICAL の数（本文は集めない）。期間のどこかでログを読めなかったら欠測",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -508,7 +508,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum(increase(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\",level=~\"WARNING|ERROR|CRITICAL\"}[$__range]))",
+      "expr" : "sum(increase(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\",level=~\"WARNING|ERROR|CRITICAL\"}[$__range])) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) == 1)",
       "legendFormat" : "行",
       "instant" : true,
       "range" : false
@@ -545,7 +545,7 @@
       "justifyMode" : "center"
     }
   }, {
-    "description" : "plugin の起動の記録 ready (...) の数。ok = 点検が全部 ok、degraded = どれかが ok でない（1 回の起動で 2 行出る）",
+    "description" : "plugin の起動の記録 ready (...) の数。ok = 点検が全部 ok、degraded = どれかが ok でない（1 回の起動で 2 行出る）。期間のどこかでログを読めなかったら欠測",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -563,7 +563,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum by (state) (increase(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"}[$__range]))",
+      "expr" : "sum by (state) (increase(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) == 1)",
       "legendFormat" : "{{state}}",
       "instant" : true,
       "range" : false
@@ -956,7 +956,7 @@
     },
     "interval" : "5m"
   }, {
-    "description" : "agent.log の kohako_hikae の行の数。ready は起動の自己点検",
+    "description" : "agent.log の kohako_hikae の行の数。ready は起動の自己点検。ログを読めなかった bin は欠測（棒が出ない）",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -974,7 +974,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum by (level) (increase(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\",level=~\"WARNING|ERROR|CRITICAL\"}[$__interval]))",
+      "expr" : "sum by (level) (increase(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\",level=~\"WARNING|ERROR|CRITICAL\"}[$__interval])) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) == 1)",
       "legendFormat" : "{{level}}"
     }, {
       "refId" : "B",
@@ -982,7 +982,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum by (state) (increase(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval]))",
+      "expr" : "sum by (state) (increase(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) == 1)",
       "legendFormat" : "ready {{state}}"
     } ],
     "title" : "plugin のログ（水準別、bin ごと）",

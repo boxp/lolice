@@ -31,6 +31,11 @@ jq -e '[.. | objects | select(.datasource.type? == "loki" and has("expr")) | .ex
 jq -e '[.links[] | .keepTime == true and (.url | startswith("/d/"))] | (length >= 3 and all)' "$d" > /dev/null
 # Grafana 側でアラートを定義しない
 jq -e '[.. | objects | select(has("alert"))] | length == 0' "$d" > /dev/null
+# ログ由来の件数は、窓のどこかでログを読めなかったら欠測にする（increase() が過去の sample から 0 を返さない）
+if jq -r '.. | objects | .expr? // empty' "$d" | grep -E 'kohako_hikae_(log_lines|ready)_total' \
+    | grep -vE 'and on\(\) \(min\(min_over_time\(kohako_hikae_log_read_ok\{job="hermes-agent-ai-ops-metrics"\}\[[^]]+\]\)\) == 1\)$' | grep -q .; then
+  echo 'log-derived counts must be guarded by min_over_time(kohako_hikae_log_read_ok[window]) == 1' >&2; exit 1
+fi
 # 系列名は observer が出す名前と一致する（打ち間違いで常に欠測になるのを防ぐ）
 obs=argoproj/hermes-agent/plugins/boxp-ai-ops-observer/__init__.py
 for m in $(jq -r '.. | objects | .expr? // empty' "$d" | grep -oE '(kohako_hikae|ai_ops_hermes)_[a-z_]+' | sed -E 's/_(bucket|sum|count)$//' | sort -u); do

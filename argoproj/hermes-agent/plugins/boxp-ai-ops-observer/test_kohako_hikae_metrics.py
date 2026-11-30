@@ -333,6 +333,24 @@ class TurnDurationTests(unittest.TestCase):
         t = plugin._metrics_text()  # not counted twice
         self.assertEqual(metric(t, "ai_ops_hermes_turn_duration_seconds_count", status="succeeded"), 1)
 
+    def test_state_file_keeps_no_identifiers(self):  # O1: offsets and numbers only, no task/run IDs
+        Path(TMP, "ledger", "events-2026-11-30.jsonl").write_text(
+            ev("run.started", "2026-11-30T10:00:00.000000Z", task="conv-secret-77", run="run-secret-88")
+            + ev("run.started", "2026-11-30T10:00:01.000000Z", task="conv-secret-78", run="run-secret-89")
+            + ev("run.finished", "2026-11-30T10:00:09.000000Z", task="conv-secret-78", run="run-secret-89",
+                 status="succeeded"))
+        plugin._metrics_text()
+        raw = Path(TMP, "turn-duration-state.json").read_text()
+        for word in ("conv-secret", "run-secret", "secret-77", "secret-88"):
+            self.assertNotIn(word, raw)
+        reset_state()  # owner change: the still-open turn is found again from the ledger
+        with Path(TMP, "ledger", "events-2026-11-30.jsonl").open("a") as fh:
+            fh.write(ev("run.finished", "2026-11-30T10:00:20.000000Z", task="conv-secret-77", run="run-secret-88",
+                        status="succeeded"))
+        t = plugin._metrics_text()
+        self.assertEqual(metric(t, "ai_ops_hermes_turn_duration_seconds_count", status="succeeded"), 2)
+        self.assertEqual(metric(t, "ai_ops_hermes_turn_duration_seconds_sum", status="succeeded"), 28)
+
     def test_backfill_when_histogram_starts(self):  # O6
         f = Path(TMP, "ledger", "events-2026-11-30.jsonl")
         f.write_text(ev("run.started", "2026-11-30T10:00:00.000000Z", run="r1")

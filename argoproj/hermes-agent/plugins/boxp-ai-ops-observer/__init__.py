@@ -526,6 +526,8 @@ _dur_state_loaded = False
 def _dur_state_reset():
     global _dur_state_loaded
     _dur_state.clear()
+    # pending: in-memory only, key -> (start time, ledger file, byte offset of the start line).
+    # The state file keeps byte offsets and numbers only, never task/run IDs (O1).
     _dur_state.update(offsets={}, pending=OrderedDict(),
                       hist={st: {"buckets": [0] * len(_DUR_BUCKETS), "count": 0, "sum": 0.0} for st in _STATUSES})
     _dur_state_loaded = False
@@ -561,16 +563,50 @@ def _load_dur_state():
     _dur_state_reset()
     if state is not None:
         _dur_state["offsets"] = {str(k): (int(v[0]), int(v[1])) for k, v in state["offsets"].items()}
-        _dur_state["pending"] = OrderedDict((str(k), float(v)) for k, v in state["pending"])
         for st in _STATUSES:
             h = state["hist"][st]
             _dur_state["hist"][st] = {"buckets": [int(x) for x in h["buckets"]][:len(_DUR_BUCKETS)],
                                       "count": int(h["count"]), "sum": float(h["sum"])}
+        replay = state.get("replay_from")
+        if replay:
+            _replay_pending(str(replay[0]), int(replay[1]))
     # No state yet (histogram just started): offsets start at 0, so the retained ledger is backfilled (O6).
     _dur_state_loaded = True
 
 
-def _observe_duration(event):
+def _ledger_lines(fh, offset, limit=None):
+    """(line start, line end, event dict) for complete lines from offset (up to limit)."""
+    fh.seek(offset)
+    while limit is None or offset < limit:
+        line = fh.readline()
+        if not line or not line.endswith(b"\n"):
+            break
+        start, offset = offset, fh.tell()
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(event, dict):
+            yield start, offset, event
+
+
+def _replay_pending(first, offset):
+    """Rebuild the in-memory pending starts after a restart or owner change by re-reading the
+    already counted part of the ledger from the oldest open start; nothing is counted again (O6)."""
+    directory = os.path.join(_DIR, "ledger")
+    for name in sorted(_dur_state["offsets"]):
+        if name < first:
+            continue
+        done = _dur_state["offsets"][name][1]
+        try:
+            with open(os.path.join(directory, name), "rb") as fh:
+                for start, _, event in _ledger_lines(fh, offset if name == first else 0, done):
+                    _observe_duration(event, name, start, count=False)
+        except FileNotFoundError:
+            continue
+
+
+def _observe_duration(event, name="", line_offset=0, count=True):
     kind = event.get("event_type")
     run_id = event.get("run_id")
     if kind not in ("run.started", "run.finished") or not run_id:
@@ -580,14 +616,15 @@ def _observe_duration(event):
     pending = _dur_state["pending"]
     if kind == "run.started":
         if at is not None:
-            pending[key] = at
+            pending[key] = (at, name, line_offset)
             pending.move_to_end(key)
             while len(pending) > _DUR_PENDING_MAX:
                 pending.popitem(last=False)
         return
-    start = pending.pop(key, None)
-    if start is None or at is None:
+    entry = pending.pop(key, None)
+    if entry is None or at is None or not count:
         return
+    start = entry[0]
     seconds = at - start
     if seconds < 0 or seconds > _DUR_MAX_SECONDS:
         return
@@ -598,6 +635,13 @@ def _observe_duration(event):
             h["buckets"][i] += 1
     h["count"] += 1
     h["sum"] += seconds
+
+
+def _replay_from(offsets):
+    """Oldest ledger position of a start that can still be paired (over a day old never pairs)."""
+    pending = list(_dur_state["pending"].values())
+    newest = max((at for at, _, _ in pending), default=0)
+    return min(([n, o] for at, n, o in pending if n in offsets and newest - at <= _DUR_MAX_SECONDS), default=None)
 
 
 def _read_durations():
@@ -614,18 +658,8 @@ def _read_durations():
                 stat = os.fstat(fh.fileno())
                 previous = offsets.get(name)
                 offset = previous[1] if previous and previous[0] == stat.st_ino and stat.st_size >= previous[1] else 0
-                fh.seek(offset)
-                while True:
-                    line = fh.readline()
-                    if not line or not line.endswith(b"\n"):
-                        break
-                    offset = fh.tell()
-                    try:
-                        event = json.loads(line)
-                    except (ValueError, UnicodeDecodeError):
-                        continue
-                    if isinstance(event, dict):
-                        _observe_duration(event)
+                for start, offset, event in _ledger_lines(fh, offset):
+                    _observe_duration(event, name, start)
                 offsets[name] = (stat.st_ino, offset)
         except FileNotFoundError:
             continue
@@ -633,7 +667,7 @@ def _read_durations():
         del offsets[name]
     _atomic_json(os.path.join(_DIR, "turn-duration-state.json"), {
         "offsets": {k: list(v) for k, v in offsets.items()},
-        "pending": [[k, v] for k, v in _dur_state["pending"].items()],
+        "replay_from": _replay_from(offsets),
         "hist": _dur_state["hist"]})
 
 
