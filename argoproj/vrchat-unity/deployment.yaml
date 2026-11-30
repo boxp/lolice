@@ -1,0 +1,140 @@
+# BOXP-865: VRChat アバター用の Unity Editor（Xvfb + noVNC + Unity Hub）。
+#
+# - 既定は replicas: 0。golyat-4 の requests に常時ぶんの空きが無いので、使うときだけ
+#   git（この行）で 1 にして、終わったら 0 に戻す（README.md）。Argo CD の selfHeal が
+#   git の値に戻すので、kubectl scale ではなく PR で切り替える。
+# - イメージ（boxp/arch docker/vrchat-unity）には Unity 本体と画面まわりだけが入っていて、
+#   プロジェクト・素材・認証情報は入っていない。
+# - /work = プロジェクト用 PVC、/home/unity = 認証状態（Unity ライセンス、VRChat の Cookie）用 PVC。
+# - /etc/machine-id は HOME の PVC 上の値で固定する（Unity のライセンスが Pod の作り直しで外れないように）。
+# - ServiceAccount token・Secret は mount しない。外への通信は NetworkPolicy で DNS と 443 だけ。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unity-editor
+  namespace: vrchat-unity
+spec:
+  replicas: 0
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: unity-editor
+  template:
+    metadata:
+      labels:
+        app: unity-editor
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # ライセンスの紐付けがホスト名にも依存し得るので固定する。
+      hostname: vrchat-unity
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        lolice.io/gpu-worker: "true"
+      tolerations:
+        - key: lolice.io/gpu-worker
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # HOME の PVC に machine-id が無ければ 1 回だけ作る（以後は同じ値を使い続ける）。
+        - name: machine-id
+          image: ghcr.io/boxp/arch/vrchat-unity
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -eu
+              mkdir -p /home/unity/.vrchat-unity
+              f=/home/unity/.vrchat-unity/machine-id
+              if ! grep -Eq '^[0-9a-f]{32}$' "$f" 2>/dev/null; then
+                tr -d '-' < /proc/sys/kernel/random/uuid > "$f"
+                echo "created machine-id"
+              fi
+              chmod 0444 "$f"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - name: home
+              mountPath: /home/unity
+      containers:
+        - name: unity
+          image: ghcr.io/boxp/arch/vrchat-unity
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HOME
+              value: /home/unity
+            - name: VRCHAT_UNITY_WORK
+              value: /work
+          ports:
+            - name: novnc
+              containerPort: 6080
+            - name: novnc-view
+              containerPort: 6081
+          readinessProbe:
+            tcpSocket: {port: novnc}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: novnc}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 4
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # 段階 1・1.5（空プロジェクト）向け。golyat-4 の requests の空き（CPU 約 2.9 / メモリ約 27GiB）に
+          # 収まる値にしている。段階 2 の初回 import で実測して見直す。
+          resources:
+            requests: {cpu: "2", memory: 8Gi}
+            limits: {cpu: "8", memory: 16Gi}
+          volumeMounts:
+            - name: home
+              mountPath: /home/unity
+            - name: home
+              mountPath: /etc/machine-id
+              subPath: .vrchat-unity/machine-id
+              readOnly: true
+            - name: project
+              mountPath: /work
+            - name: dshm
+              mountPath: /dev/shm
+            - name: tmp
+              mountPath: /tmp
+            - name: ops
+              mountPath: /etc/vrchat-unity/ops
+              readOnly: true
+      volumes:
+        - name: home
+          persistentVolumeClaim:
+            claimName: vrchat-unity-home
+        - name: project
+          persistentVolumeClaim:
+            claimName: vrchat-unity-project
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 20Gi
+        - name: ops
+          configMap:
+            name: vrchat-unity-ops

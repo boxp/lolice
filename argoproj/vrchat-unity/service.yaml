@@ -1,0 +1,27 @@
+# noVNC（操作可）。cloudflared（vrchat-unity.b0xp.io、本人限定 Access + JWT 検証）だけが使う。
+apiVersion: v1
+kind: Service
+metadata:
+  name: novnc
+  namespace: vrchat-unity
+spec:
+  selector:
+    app: unity-editor
+  ports:
+    - name: http
+      port: 6080
+      targetPort: novnc
+---
+# noVNC（閲覧専用。キー・マウス入力を受け付けない）。runner（codex-workspace）の画面確認用。
+apiVersion: v1
+kind: Service
+metadata:
+  name: novnc-view
+  namespace: vrchat-unity
+spec:
+  selector:
+    app: unity-editor
+  ports:
+    - name: http
+      port: 6081
+      targetPort: novnc-view
