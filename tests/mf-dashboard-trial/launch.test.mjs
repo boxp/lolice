@@ -96,16 +96,27 @@ test("取り込みは同時に 1 つだけ: 後から始めた方は busy で終
   assert.equal(status.lastAttemptResult, "ok");
 });
 
-test("失敗訓練: 起動時 ok → N 秒後に simulated-failure → さらに N 秒後に ok", async () => {
+test("失敗訓練: 起動後 N 秒は欠測 → ok → N 秒後に simulated-failure → さらに N 秒後に ok", async () => {
   const cm = configMapDir();
-  const e = env({ MF_SRC_DIR: fakeSrc(), MF_FAILURE_DRILL_SECONDS: "1", MF_INGEST_INTERVAL_SECONDS: "3600" });
+  const e = env({ MF_SRC_DIR: fakeSrc(), MF_FAILURE_DRILL_SECONDS: "2", MF_INGEST_INTERVAL_SECONDS: "3600" });
   // 子の sleep も止めるためプロセスグループごと kill する
   const p = spawn("sh", [join(cm, "ingest.sh"), "loop"], { env: e, detached: true });
   let out = "";
   p.stdout.on("data", (d) => (out += d));
   p.stderr.on("data", (d) => (out += d));
-  await new Promise((r) => setTimeout(r, 6000));
-  process.kill(-p.pid, "SIGKILL");
+  try {
+    // 欠測の時間（起動後 N 秒）: まだ取り込まず、summary は missing / no-database
+    await new Promise((r) => setTimeout(r, 1000));
+    const early = spawnSync("node", [join(cm, "mf-trial.mjs"), "summary"], { env: e, encoding: "utf8" });
+    const s = JSON.parse(early.stdout);
+    assert.equal(s.state, "missing", out);
+    assert.deepEqual(s.reasons, ["no-database"]);
+    assert.equal(s.totalAssetsJpy, null);
+    assert.doesNotMatch(out, /ingest result=/);
+    await new Promise((r) => setTimeout(r, 8000));
+  } finally {
+    process.kill(-p.pid, "SIGKILL");
+  }
   const results = [...out.matchAll(/ingest result=(\w+)(?: cause=([\w-]+))?/g)].map((m) => m[2] ? `${m[1]}:${m[2]}` : m[1]);
   assert.deepEqual(results, ["ok", "failed:simulated-failure", "ok"], out);
 });

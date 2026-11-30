@@ -64,7 +64,7 @@ spec:
             - {name: HOME, value: /tmp}
             - {name: TZ, value: Asia/Tokyo}
             - {name: MF_INGEST_INTERVAL_SECONDS, value: "21600"}
-            # 検証用: 起動ごとに 1 回、起動時の取り込みの 300 秒後に失敗を模擬し、さらに 300 秒後に戻す（仕様 2 章 9）
+            # 検証用: 起動ごとに 1 回、起動後 300 秒は取り込まず（欠測）、取り込み後 300 秒で失敗を模擬し、さらに 300 秒後に戻す（仕様 2 章 9）
             - {name: MF_FAILURE_DRILL_SECONDS, value: "300"}
           securityContext: *sc
           resources:

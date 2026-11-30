@@ -1,6 +1,9 @@
 # BOXP-861: summary へ届くことを確かめるための読み手（検証用）。
 # 60 秒ごとに summary を取得し、判定だけ（金額・日付なし）を 1 行ずつ標準出力（Loki）へ出す（仕様 7 章）。
 # 何も持たず、summary の :8080 以外へ出られない。
+# missing の観測: mf-trial は起動後 MF_FAILURE_DRILL_SECONDS（300 秒）取り込まずに待つので、この reader（60 秒間隔）が
+# 動いていれば欠測を 4 回以上記録する。reader は mf-trial と別 Deployment で、mf-trial の再起動では止まらない。
+# reader だけ後から起動した場合は、mf-trial を rollout し直して 欠測 → fresh → stale → fresh をやり直す（仕様 2 章 9）。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
