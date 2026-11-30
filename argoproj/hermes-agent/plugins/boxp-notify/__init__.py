@@ -55,7 +55,9 @@ NAME = "boxp_notify"
 NOTICE = "【Task Board 配送要確認】"
 EVENT = re.compile(
     r"(BOXP-\d+)-(?:\d{8}T\d{6}Z-[a-f0-9-]+-(?:review|blocked|done)"
-    r"|lane-(?:review|blocked|done)-\d{8}T\d{6}Z-[a-f0-9]+|digest-\d{8}T\d{6}Z-[a-f0-9]+)")
+    r"|lane-(?:review|blocked|done)-\d{8}T\d{6}Z-[a-f0-9]+|digest-\d{8}T\d{6}Z-[a-f0-9]+)"
+    # BOXP-844 rule B4: the dispatcher redelivers an event without a handled marker as `<root>-rd<N>`.
+    r"(?:-rd[1-9]\d*)?")
 SILENT_RESULTS = {"silent", "deferred", "continued"}
 REPORT_RESULTS = {"notified", "question"}
 TB = "Projects/task-board-events"
