@@ -123,6 +123,25 @@
       (and (str/starts-with? a "--") (seq more)) (recur (assoc m (keyword (subs a 2)) (first more)) (rest more))
       :else (die 2 (str "使い方: 不明な引数 " a)))))
 
+;; BOXP-863: 待ち時間はミリ秒で記録・比較する。秒に切り捨てると境目をまたぐだけで待ち時間が最大1秒短くなる。
+;; 時刻を引数で受ける純関数にして、テストが起動時間に左右されず境目を確かめられるようにする。
+(defn last-send-ms
+  "送信記録から前回の時刻（epoch ミリ秒）。以前の形 {:at <epoch 秒>} は秒×1000 として読む。読めなければ nil。"
+  [m]
+  (when (map? m)
+    (cond (int? (:at-ms m)) (:at-ms m)
+          (int? (:at m)) (* 1000 (:at m)))))
+
+(defn cooldown-remain-ms
+  "待ち時間内なら残りミリ秒（正）、送ってよければ nil。"
+  [last-ms now-ms cooldown-seconds]
+  (when last-ms
+    (let [remain (- (* 1000 cooldown-seconds) (- now-ms last-ms))]
+      (when (pos? remain) remain))))
+
+(defn remain-seconds "残りミリ秒を秒に切り上げる（0.001 秒でも残れば 1 秒）。" [remain-ms]
+  (quot (+ remain-ms 999) 1000))
+
 (defn lock-and-cooldown! [appliance-id label f]
   (.mkdirs (io/file state-dir))
   (with-open [ch (FileChannel/open (.toPath (io/file state-dir "send.lock"))
@@ -133,12 +152,12 @@
       (let [allow (load-allowlist)
               cooldown (long (or (:cooldown-seconds allow) 60))
               f-state (io/file state-dir (str "last-send-" (str/replace appliance-id #"[^A-Za-z0-9_-]" "_") ".edn"))
-              last-at (try (:at (edn/read-string (slurp f-state))) (catch Exception _ nil))
-              now (quot (System/currentTimeMillis) 1000)]
-          (when (and last-at (< (- now last-at) cooldown))
-            (die 5 (str "拒否: " label " は前回の送信から待ち時間内（連打・重複防止）。あと" (- cooldown (- now last-at)) "秒。")))
+              last-ms (try (last-send-ms (edn/read-string (slurp f-state))) (catch Exception _ nil))
+              now-ms (System/currentTimeMillis)]
+          (when-let [remain-ms (cooldown-remain-ms last-ms now-ms cooldown)]
+            (die 5 (str "拒否: " label " は前回の送信から待ち時間内（連打・重複防止）。あと" (remain-seconds remain-ms) "秒。")))
           ;; 結果不明でも次の待ち時間を効かせるため、POST の前に記録する
-          (spit f-state (pr-str {:at now}))
+          (spit f-state (pr-str {:at-ms now-ms}))
           (f)))))
 
 (def toggle-note "トグル信号: 今の状態によって逆になる。送る前に本人が今の状態を確認すること。")
@@ -251,11 +270,13 @@
   aircon --appliance ID [--mode M] [--temp T] [--vol V] [--dir D] [--power on|off] [--execute]
 --execute なしは確認用の表示だけで送信しない。")
 
-(let [[cmd & args] *command-line-args*]
-  (case cmd
-    "status" (cmd-status args)
-    "list" (cmd-list args)
-    "sensors" (cmd-sensors args)
-    "send" (cmd-send args)
-    "aircon" (cmd-aircon args)
-    (die 2 usage)))
+;; bb で直接実行したときだけ動かす（テストが load-file して純関数を確かめられるように）
+(when (= *file* (System/getProperty "babashka.file"))
+  (let [[cmd & args] *command-line-args*]
+    (case cmd
+      "status" (cmd-status args)
+      "list" (cmd-list args)
+      "sensors" (cmd-sensors args)
+      "send" (cmd-send args)
+      "aircon" (cmd-aircon args)
+      (die 2 usage))))
