@@ -800,30 +800,45 @@ def _count_log_bytes(data):
 
 
 def _read_from(path, offset):
+    """Count up to _LOG_READ_MAX bytes from offset; returns (next offset, whether the end was reached)."""
     with open(path, "rb") as fh:
         fh.seek(offset)
         data = fh.read(_LOG_READ_MAX)
-    return offset + _count_log_bytes(data)
+    return offset + _count_log_bytes(data), len(data) < _LOG_READ_MAX
 
 
 def _read_agent_log():
-    """Count kohako_hikae records appended since the last pass; follows one rotation (O5)."""
+    """Count kohako_hikae records appended since the last pass; follows one rotation (O5).
+    Returns False when records were lost (the rotated file is gone, or the log was truncated
+    below the offset): that pass is a gap, not "read ok" (O3). A rotated file whose rest is larger
+    than one pass is finished over the next passes before moving to the new file."""
     st = os.stat(_AGENT_LOG)
     inode, offset = _hikae_state["log_inode"], _hikae_state["log_offset"]
+    complete = True
     if inode is not None and inode != st.st_ino:
         for n in range(1, 4):  # the rotated file keeps the inode we were reading
             old = f"{_AGENT_LOG}.{n}"
             try:
-                if os.stat(old).st_ino == inode:
-                    _read_from(old, offset)
-                    break
+                if os.stat(old).st_ino != inode:
+                    continue
+                offset, done = _read_from(old, offset)
             except OSError:
                 continue
+            if not done:  # stay on the old file; the new one is read once it is finished
+                _hikae_state["log_offset"] = offset
+                return True
+            break
+        else:
+            complete = False
         offset = 0
-    elif inode is None or st.st_size < offset:
+    elif inode is not None and st.st_size < offset:
+        complete = False
         offset = 0
-    _hikae_state["log_offset"] = _read_from(_AGENT_LOG, offset)
+    elif inode is None:
+        offset = 0
+    _hikae_state["log_offset"] = _read_from(_AGENT_LOG, offset)[0]
     _hikae_state["log_inode"] = st.st_ino
+    return complete
 
 
 def _kohako_hikae_text():
@@ -844,8 +859,7 @@ def _kohako_hikae_text():
     if counts is not None:
         _advance(counts.pop("marks"))
     try:
-        _read_agent_log()
-        log_ok = 1
+        log_ok = int(_read_agent_log())
     except OSError:
         log_ok = 0
     _atomic_json(os.path.join(_DIR, "kohako-hikae-state.json"), _hikae_state)

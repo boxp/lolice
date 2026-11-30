@@ -51,6 +51,14 @@ while IFS= read -r e; do
       *) echo "log-derived $c must be guarded by min_over_time(kohako_hikae_log_read_ok[window]) == 1" >&2; exit 1 ;; esac ;;
   esac
 done < "$tmp/inc.txt"
+# observer が止まり古い metrics.prom が scrape され続けても、hikae の状態を正常のまま出さない。
+# hikae の系列を読む式はすべて、集計が 3 分以内に書かれた時だけ値を出す（それ以外は欠測、O3）。
+while IFS= read -r e; do
+  case "$e" in *"time() - max($g) <= 180"*) ;; *) echo "hikae query must be guarded by freshness: $e" >&2; exit 1 ;; esac
+done < <(jq -r '.. | objects | .expr? // empty' "$d" | grep -E 'kohako_hikae_')
+# 「数えられたか」の帯は、集計そのものの更新を 赤 / 緑 で出す（古いファイルは赤）
+jq -e --arg g "$g" '[.panels[] | select(.type == "state-timeline") | .targets[].expr | select(. == "(time() - max(\($g))) <= bool 180")] | length == 1' "$d" > /dev/null \
+  || { echo 'state timeline must show metrics freshness as a 0/1 row' >&2; exit 1; }
 # 系列名は observer が出す名前と一致する（打ち間違いで常に欠測になるのを防ぐ）
 obs=argoproj/hermes-agent/plugins/boxp-ai-ops-observer/__init__.py
 for m in $(jq -r '.. | objects | .expr? // empty' "$d" | grep -oE '(kohako_hikae|ai_ops_hermes)_[a-z_]+' | sed -E 's/_(bucket|sum|count)$//' | sort -u); do

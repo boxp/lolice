@@ -329,6 +329,50 @@ class HikaeLogTests(unittest.TestCase):
         t = plugin._kohako_hikae_text()
         self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="WARNING"), 2)
 
+    def test_rotation_with_large_unread_rest_finishes_old_file_first(self):  # O5
+        LOG.write_text(log_line("WARNING", "kohako_hikae", "a"))
+        plugin._kohako_hikae_text()
+        with open(LOG, "a") as fh:
+            for _ in range(5):
+                fh.write(log_line("WARNING", "kohako_hikae", "b"))
+        os.replace(LOG, str(LOG) + ".1")
+        LOG.write_text(log_line("ERROR", "kohako_hikae", "c"))
+        one = len(log_line("WARNING", "kohako_hikae", "b").encode())
+        saved = plugin._LOG_READ_MAX
+        plugin._LOG_READ_MAX = 2 * one  # the old file's rest is larger than one pass may read
+        try:
+            seen = []
+            for _ in range(5):
+                t = plugin._kohako_hikae_text()
+                self.assertEqual(metric(t, "kohako_hikae_log_read_ok"), 1)  # nothing lost, only later
+                seen.append(metric(t, "kohako_hikae_log_lines_total", level="WARNING"))
+        finally:
+            plugin._LOG_READ_MAX = saved
+        self.assertEqual(seen[-1], 6)  # every line of the old file, not just its first chunk
+        self.assertEqual(seen, sorted(seen))
+        self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="ERROR"), 1)
+
+    def test_rotated_file_gone_is_a_gap(self):  # O3, O5: lost lines are not "read ok"
+        LOG.write_text(log_line("WARNING", "kohako_hikae", "a"))
+        plugin._kohako_hikae_text()
+        with open(LOG, "a") as fh:
+            fh.write(log_line("WARNING", "kohako_hikae", "b"))
+        os.replace(LOG, str(LOG) + ".9")  # beyond the rotations we follow
+        LOG.write_text(log_line("ERROR", "kohako_hikae", "c"))
+        t = plugin._kohako_hikae_text()
+        self.assertEqual(metric(t, "kohako_hikae_log_read_ok"), 0)
+        self.assertIsNone(metric(t, "kohako_hikae_log_lines_total", level="ERROR"))
+        t = plugin._kohako_hikae_text()  # the new file was still counted; the next pass is ok again
+        self.assertEqual(metric(t, "kohako_hikae_log_read_ok"), 1)
+        self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="ERROR"), 1)
+
+    def test_truncated_log_is_a_gap(self):  # O3: lines between the offset and the truncation are lost
+        LOG.write_text(log_line("WARNING", "kohako_hikae", "a") * 3)
+        plugin._kohako_hikae_text()
+        LOG.write_text(log_line("ERROR", "kohako_hikae", "c"))  # same inode, shorter
+        t = plugin._kohako_hikae_text()
+        self.assertEqual(metric(t, "kohako_hikae_log_read_ok"), 0)
+
     def test_missing_log_is_missing(self):
         LOG.parent.rmdir()
         t = plugin._kohako_hikae_text()

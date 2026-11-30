@@ -95,7 +95,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max(kohako_hikae_installed{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "max(kohako_hikae_installed{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "導入",
       "instant" : true,
       "range" : false
@@ -217,7 +217,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (reason) (kohako_hikae_store_read_ok{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "max by (reason) (kohako_hikae_store_read_ok{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "{{reason}}",
       "instant" : true,
       "range" : false
@@ -281,7 +281,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max(kohako_hikae_store_bytes{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "max(kohako_hikae_store_bytes{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "hikae.db",
       "instant" : true,
       "range" : false
@@ -340,7 +340,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max(kohako_hikae_injections_pending{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "max(kohako_hikae_injections_pending{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "会話",
       "instant" : true,
       "range" : false
@@ -394,7 +394,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "time() - max(kohako_hikae_store_modified_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "time() - max(kohako_hikae_store_modified_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "経過",
       "instant" : true,
       "range" : false
@@ -795,7 +795,7 @@
       "h" : 1
     }
   }, {
-    "description" : "集計そのものが動いているか。空白の時間帯の数字は 0 ではなく「分からない」",
+    "description" : "集計そのものが動いているか。集計が 3 分以上書かれていない時間帯は「集計の更新」が赤になり、ほかの帯は空白（欠測）になる。空白の時間帯の数字は 0 ではなく「分からない」",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -813,15 +813,15 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max(ai_ops_metrics_file_present{job=\"hermes-agent-ai-ops-metrics\"})",
-      "legendFormat" : "集計ファイル"
+      "expr" : "(time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"})) <= bool 180",
+      "legendFormat" : "集計の更新（3 分以内）"
     }, {
       "refId" : "B",
       "datasource" : {
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max(kohako_hikae_installed{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "max(kohako_hikae_installed{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "導入"
     }, {
       "refId" : "C",
@@ -829,7 +829,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max(kohako_hikae_store_read_ok{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "max(kohako_hikae_store_read_ok{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "控えの保存"
     }, {
       "refId" : "D",
@@ -837,7 +837,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "max(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "plugin のログ"
     } ],
     "title" : "数えられたか（赤 = できない、空白 = 欠測）",
@@ -924,7 +924,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max(kohako_hikae_injections_pending{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "max(kohako_hikae_injections_pending{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "未処理"
     } ],
     "title" : "圧縮と添付（bin ごと）・未処理",
@@ -1153,7 +1153,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (table) (kohako_hikae_store_rows{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "max by (table) (kohako_hikae_store_rows{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "{{table}}"
     }, {
       "refId" : "B",
@@ -1161,7 +1161,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max(kohako_hikae_conversations{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "max(kohako_hikae_conversations{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "会話"
     } ],
     "title" : "控えの保存（表ごとの行数）・会話の数",
@@ -1211,7 +1211,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max(kohako_hikae_store_bytes{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "max(kohako_hikae_store_bytes{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "hikae.db"
     }, {
       "refId" : "B",
@@ -1329,7 +1329,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max(kohako_hikae_store_read_seconds{job=\"hermes-agent-ai-ops-metrics\"})",
+      "expr" : "max(kohako_hikae_store_read_seconds{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
       "legendFormat" : "数えた秒"
     }, {
       "refId" : "B",

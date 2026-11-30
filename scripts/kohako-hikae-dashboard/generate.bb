@@ -2,7 +2,8 @@
 ;; BOXP-853: kohako-hikae の使用状況と異常を掘り下げるダッシュボード (uid kohako-hikae) を生成する。
 ;; 決まりは vault Projects/kohako-hikae/observability-spec.md。系列は boxp-ai-ops-observer が
 ;; Hermes の中で数えた件数・大きさ・時刻だけ (会話 ID・本文・秘密の語は無い)。JSON を直接編集しないこと。
-(require '[cheshire.core :as json])
+(require '[cheshire.core :as json]
+         '[clojure.string :as str])
 
 (def out "argoproj/prometheus-operator/dashboards/kohako-hikae.json")
 (def prom {:type "prometheus" :uid "${datasource}"})
@@ -13,8 +14,19 @@
 (def ids (atom 0))
 (defn nid [] (swap! ids inc))
 
+(def gen (str "ai_ops_hermes_metrics_generated_timestamp_seconds{" job "}"))
+(def fresh-guard (str "time() - max(" gen ") <= 180"))
+
+(defn fresh
+  "observer が止まっても古い metrics.prom は scrape され続け、最後の値（導入・数えた・0 件など）が正常に見える。
+  hikae の系列は、集計が 3 分以内に書かれた時だけ出し、それ以外は欠測にする (O3)。"
+  [expr]
+  (if (and (str/includes? expr "kohako_hikae_") (not (str/includes? expr fresh-guard)))
+    (str expr " and on() (" fresh-guard ")")
+    expr))
+
 (defn target [expr & {:keys [legend instant ref interval] :or {ref "A"}}]
-  (cond-> {:refId ref :datasource prom :expr expr}
+  (cond-> {:refId ref :datasource prom :expr (fresh expr)}
     legend (assoc :legendFormat legend)
     instant (assoc :instant true :range false)
     interval (assoc :interval interval)))
@@ -82,7 +94,6 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
 
 (def sum-inc (fn [m sel w] (str "sum(increase(" m "{" job sel "}[" w "]))")))
 
-(def gen (str "ai_ops_hermes_metrics_generated_timestamp_seconds{" job "}"))
 (def window-seconds {"$__range" "$__range_s" "$__interval" "($__interval_ms / 1000)"})
 
 (defn covered
@@ -92,7 +103,7 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
   状態ファイルから続けて数えて追いつくので欠測にしない (O3)。"
   [expr counter w]
   (str expr
-       " and on() (time() - max(" gen ") <= 180)"
+       " and on() (" fresh-guard ")"
        " and on() (min(min_over_time(" gen "[" w "])) <= time() - " (window-seconds w) " + 180)"
        " and on() (time() - max(timestamp(" counter "{" job "})) <= 180)"))
 
@@ -154,8 +165,8 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
           (steps "green" nil "orange" 1) :decimals 0) 4 4]
    [(row "2. 時系列（同じ時間帯で切り分ける）") 24 1]
    [(timeline "数えられたか（赤 = できない、空白 = 欠測）"
-              "集計そのものが動いているか。空白の時間帯の数字は 0 ではなく「分からない」"
-              [[(str "max(ai_ops_metrics_file_present{" job "})") "集計ファイル"]
+              "集計そのものが動いているか。集計が 3 分以上書かれていない時間帯は「集計の更新」が赤になり、ほかの帯は空白（欠測）になる。空白の時間帯の数字は 0 ではなく「分からない」"
+              [[(str "(time() - max(" gen ")) <= bool 180") "集計の更新（3 分以内）"]
                [(str "max(kohako_hikae_installed{" job "})") "導入"]
                [(str "max(kohako_hikae_store_read_ok{" job "})") "控えの保存"]
                [(str "max(kohako_hikae_log_read_ok{" job "})") "plugin のログ"]]) 24 5]
