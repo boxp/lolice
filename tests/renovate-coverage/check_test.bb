@@ -303,6 +303,27 @@
   (check "例21 次行の別名 checksum は companion" (contains? st [".github/workflows/c.yaml" 3 "checksum-companion"]))
   (check "例21 離れた別名 checksum は uncovered" (contains? st [".github/workflows/c.yaml" 7 "uncovered"])))
 
+;; 例 22: 同じ値の別の固定 (BAR) は、FOO の replaceString 付き抽出では covered にならない
+(let [dir (make-repo {"docker/x/Dockerfile" "FROM scratch\nARG FOO_VERSION=1.2.3\nARG BAR_VERSION=1.2.3\n"}
+                     {:regex [(regex-dep "docker/x/Dockerfile" "ARG FOO_VERSION=1.2.3" "1.2.3" "foo")]}
+                     nil)
+      res (run-check dir)
+      st (statuses res)]
+  (check "例22 exit 1" (= 1 (:exit res)))
+  (check "例22 FOO は covered" (contains? st ["docker/x/Dockerfile" 2 "covered"]))
+  (check "例22 BAR は uncovered" (contains? st ["docker/x/Dockerfile" 3 "uncovered"])))
+
+;; 例 23: replaceString 無しの依存 1 件は候補 1 つだけを covered にする
+(let [dir (make-repo {"k8s/c.yaml" "a:\n  image: docker.io/foo/bar:1.2.3\nb:\n  image: docker.io/foo/baz:1.2.3\n"}
+                     {:kubernetes [{:packageFile "k8s/c.yaml"
+                                    :deps [{:depName "docker.io/foo/bar" :currentValue "1.2.3" :datasource "docker"}]}]}
+                     nil)
+      res (run-check dir)
+      st (statuses res)]
+  (check "例23 exit 1" (= 1 (:exit res)))
+  (check "例23 先の行は covered" (contains? st ["k8s/c.yaml" 2 "covered"]))
+  (check "例23 後の行は uncovered" (contains? st ["k8s/c.yaml" 4 "uncovered"])))
+
 (println)
 (if (zero? @failures)
   (println "all passed")

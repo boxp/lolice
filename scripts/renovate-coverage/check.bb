@@ -179,27 +179,46 @@
 
 (def harmless-skip #{"github-token-required"})
 
-(defn dep-hit? [text value dep]
+(defn line-hit?
+  "replaceString を持つ依存: その行が候補の行に含まれる (または逆)。"
+  [text dep]
   (let [t (str/trim text)
         rs-lines (->> (str/split-lines (str (:replaceString dep)))
                       (map str/trim) (remove str/blank?)
-                      (remove #(str/starts-with? % "#")))
-        line-hit (some #(or (str/includes? t %) (str/includes? % t)) rs-lines)
-        nv (norm value)
-        value-hit (some #(= nv (norm %)) (keep dep [:currentValue :currentDigest :lockedVersion :currentVersion]))]
-    (boolean (or line-hit value-hit))))
+                      (remove #(str/starts-with? % "#")))]
+    (boolean (some #(or (str/includes? t %) (str/includes? % t)) rs-lines))))
 
-(defn classify [deps-by-file exceptions {:keys [file text value] :as cand}]
+(defn value-hit?
+  "replaceString を持たない依存: 値が一致する。"
+  [value dep]
+  (let [nv (norm value)]
+    (boolean (some #(= nv (norm %)) (keep dep [:currentValue :currentDigest :lockedVersion :currentVersion])))))
+
+(defn classify
+  "claimed: 既に候補を covered にした replaceString 無し依存の id 集合。→ [結果 claimed']"
+  [deps-by-file exceptions claimed {:keys [file text value] :as cand}]
   (let [exc (first (filter #(and (glob-match? (str (:path %)) file) (:re %) (re-find (:re %) text)) exceptions))
-        hits (filter #(dep-hit? text value %) (get deps-by-file file))
-        good (first (remove #(and (:skipReason %) (not (harmless-skip (:skipReason %)))) hits))]
+        deps (map-indexed (fn [i d] (assoc d ::id [file i])) (get deps-by-file file))
+        rs-hits (filter #(and (:replaceString %) (line-hit? text %)) deps)
+        val-hits (filter #(and (not (:replaceString %)) (not (claimed (::id %))) (value-hit? value %)) deps)
+        hits (concat rs-hits val-hits)
+        usable? #(not (and (:skipReason %) (not (harmless-skip (:skipReason %)))))
+        good (first (filter usable? hits))
+        claim (fn [d] (if (and d (not (:replaceString d))) (conj claimed (::id d)) claimed))]
     (cond
-      exc (assoc cand :status "excepted" :exception (:index exc) :detail (:reason exc))
-      good (assoc cand :status "covered" :detail (str (:manager good) " " (:depName good)))
-      (seq hits) (assoc cand :status "detected-skipped"
-                        :detail (str (:manager (first hits)) " " (:depName (first hits))
-                                     " skipReason=" (:skipReason (first hits))))
-      :else (assoc cand :status "uncovered"))))
+      exc [(assoc cand :status "excepted" :exception (:index exc) :detail (:reason exc)) claimed]
+      good [(assoc cand :status "covered" :detail (str (:manager good) " " (:depName good))) (claim good)]
+      (seq hits) [(assoc cand :status "detected-skipped"
+                         :detail (str (:manager (first hits)) " " (:depName (first hits))
+                                      " skipReason=" (:skipReason (first hits))))
+                  (claim (first hits))]
+      :else [(assoc cand :status "uncovered") claimed])))
+
+(defn classify-all [deps-by-file exceptions cands]
+  (first (reduce (fn [[acc claimed] c]
+                   (let [[r claimed'] (classify deps-by-file exceptions claimed c)]
+                     [(conj acc r) claimed']))
+                 [[] #{}] cands)))
 
 (defn resolve-checksums
   "checksum 候補は、同じファイルの同じ接頭辞の版 (pin) か、前後 3 行以内の url・pin が
@@ -244,8 +263,8 @@
                          :when (not-any? #(glob-match? (str (:path x)) %) all-files)]
                      (str "stale exclude-paths #" i " (" (:path x) "): matches no file; remove it"))
         results (->> (scan root files)
-                     (map #(classify deps excs %))
-                     vec resolve-checksums)
+                     (classify-all deps excs)
+                     resolve-checksums)
         used (set (keep :exception results))
         stale (for [e excs :when (and (:re e) (not (used (:index e))))]
                 (str "stale exception #" (:index e) " (" (:path e) " / " (:match e) "): matches no candidate; remove it"))
