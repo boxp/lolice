@@ -56,8 +56,15 @@ jobs:
           echo "::notice::base(main)=$BASE_SHA head=$PR_HEAD_SHA"
           echo "BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
           echo "PR_HEAD_SHA=$PR_HEAD_SHA" >> "$GITHUB_ENV"
-          # 判定できなければ set -e でここで失敗する（skip を出した時だけ照合を飛ばす）。
-          SCOPE="$(bash scripts/argocd-prune-guard/scope.sh "$BASE_SHA" HEAD)"
+          # 判定には PR 側ではなく main（BASE）の scope.sh を使う（PR が判定を skip に書き換えて照合を飛ばせないように）。
+          # main にまだ無ければ target 扱い（安全側）。判定できなければ set -e でここで失敗する（skip の時だけ照合を飛ばす）。
+          if git cat-file -e "$BASE_SHA:scripts/argocd-prune-guard/scope.sh" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/argocd-prune-guard/scope.sh" > "$RUNNER_TEMP/scope.sh"
+            SCOPE="$(bash "$RUNNER_TEMP/scope.sh" "$BASE_SHA" HEAD)"
+          else
+            echo "::notice::main に scope.sh が無いので対象として照合する"
+            SCOPE=target
+          fi
           echo "scope=$SCOPE" >> "$GITHUB_OUTPUT"
           echo "::notice::scope=$SCOPE"
 

@@ -58,6 +58,9 @@ if grep -qE '^\s+paths:' "$WF"; then ng "workflow に paths の絞り込みが�
 jobs="$(awk '/^jobs:/{f=1;next} f && /^  [A-Za-z0-9_-]+:/{print}' "$WF" | wc -l)"
 if [ "$jobs" -eq 1 ] && grep -q '^  argocd-prune-guard:' "$WF"; then ok; else ng "job は argocd-prune-guard の 1 つだけ (jobs=$jobs)"; fi
 if grep -q "scope.sh" "$WF"; then ok; else ng "workflow が scope.sh を呼んでいない"; fi
+# 判定は main（BASE）側の scope.sh で行い、PR 側の scripts/argocd-prune-guard/scope.sh を直接実行しない。
+if grep -qE "bash scripts/argocd-prune-guard/scope.sh" "$WF"; then ng "PR 側の scope.sh を実行している"; else ok; fi
+if grep -q "git show \"\$BASE_SHA:scripts/argocd-prune-guard/scope.sh\"" "$WF"; then ok; else ng "main 側の scope.sh を取り出していない"; fi
 # 照合を飛ばす条件は出力が skip の時だけ（!= 'skip'）。== 'target' だと判定失敗で飛ばされる。
 if grep -qE "steps\.scope\.outputs\.scope == 'target'" "$WF"; then ng "照合の条件が == 'target' になっている"; else ok; fi
 if grep -qE "steps\.scope\.outputs\.scope != 'skip'" "$WF"; then ok; else ng "照合の条件に != 'skip' がない"; fi
