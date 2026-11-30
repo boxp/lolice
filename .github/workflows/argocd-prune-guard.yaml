@@ -65,6 +65,10 @@ jobs:
             echo "::notice::main に scope.sh が無いので対象として照合する"
             SCOPE=target
           fi
+          case "$SCOPE" in
+            target|skip) ;;
+            *) echo "::error::対象の判定が target/skip 以外（判定不能）"; exit 2 ;;
+          esac
           echo "scope=$SCOPE" >> "$GITHUB_OUTPUT"
           echo "::notice::scope=$SCOPE"
 
