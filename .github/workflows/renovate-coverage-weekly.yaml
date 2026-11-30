@@ -1,0 +1,66 @@
+---
+name: Renovate coverage weekly
+# BOXP-852: 定期棚卸しの機械的な部分 (仕様 Obsidian Projects/renovate-coverage-audit/coverage-gate-spec.md 9 章)。
+# 週 1 回 main で、抽出の照合 (漏れ・stale 例外・抽出失敗、chainsaw.yaml の renovate-coverage と同じ) に加えて
+# 実 lookup (renovate --dry-run=lookup) を行い、lookup 失敗 (台帳の lookup-exceptions に無いもの) で失敗し、
+# 更新停滞を job summary に報告する。検査そのものを変える PR でも実行し、merge 前に確かめる。
+# agent の週次棚卸し renovate-coverage-audit (Recurring Event) はこれで見えないものを扱う補完で、
+# 有効化は BOXP-314 の設計どおり Owner 承認後。
+on:
+  pull_request:
+    paths:
+      - scripts/renovate-coverage/**
+      - tests/renovate-coverage/**
+      - renovate.json
+      - .github/renovate-coverage-exceptions.yaml
+      - .github/workflows/renovate-coverage-weekly.yaml
+  schedule:
+    - cron: "23 1 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  renovate-lookup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      BABASHKA_VERSION: 1.13.230
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Install Babashka
+        run: |
+          set -eux
+          tmp="$(mktemp -d)"
+          curl --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -fsSL \
+            "https://github.com/babashka/babashka/releases/download/v${BABASHKA_VERSION}/babashka-${BABASHKA_VERSION}-linux-amd64-static.tar.gz" \
+            -o "${tmp}/bb.tar.gz"
+          tar -xzf "${tmp}/bb.tar.gz" -C "${tmp}"
+          sudo install -m 0755 "$(find "${tmp}" -type f -name bb | head -n 1)" /usr/local/bin/bb
+
+      - name: Unit tests of the checkers
+        run: |
+          bb tests/renovate-coverage/check_test.bb
+          bb tests/renovate-coverage/lookup_test.bb
+
+      - name: Check Renovate coverage of pinned dependencies
+        env:
+          GITHUB_COM_TOKEN: ${{ github.token }}
+        run: scripts/renovate-coverage/run.sh
+
+      - name: Weekly lookup check (lookup failures fail, stale updates are reported)
+        if: always()
+        env:
+          # github datasource の lookup と preset 取得に使う読み取り専用 token。
+          GITHUB_COM_TOKEN: ${{ github.token }}
+        run: scripts/renovate-coverage/lookup.sh

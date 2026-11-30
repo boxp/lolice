@@ -22,6 +22,7 @@
 ## 検証
 - 仕様の具体例テスト: `bb tests/renovate-coverage/check_test.bb`。
 - 実 repo: 現行 main + 本変更で exit 0、未監視の `ARG PROBE_TOOL_VERSION=1.2.3` を足すと uncovered で exit 1。
+- 週次 lookup 検査: `bb tests/renovate-coverage/lookup_test.bb`、`.github/workflows/renovate-coverage-weekly.yaml` (schedule・PR) が `scripts/renovate-coverage/lookup.sh` を実行し、lookup 失敗 (lookup-exceptions に無いもの) で失敗、更新停滞は job summary に報告のみ (仕様 9 章)。
 - Lean / TLA+ は使わない: 状態・順序・並行の無い入力→判定の関数のため、具体例テストと実抽出で確かめる。
 
 仕様の正本: Obsidian `Projects/renovate-coverage-audit/coverage-gate-spec.md`。
