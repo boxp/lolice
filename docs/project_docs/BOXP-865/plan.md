@@ -43,3 +43,11 @@
 インフラ構成（マニフェスト・イメージ・Terraform）と、外部（Unity / VRChat SDK）の応答で決まる試験手順だけで、
 小さな状態機械として述べられる規則が無いので、Lean モデルと TLA+ は使わない。検証は kustomize build /
 kubectl dry-run / 静的ゲート / ローカルのイメージ build と起動、配備後の実機確認で行う。
+
+## 追記（2026-11-30）Hub の Sign in が「Signing in...」で止まる件
+
+- 原因: イメージにブラウザが無く、Hub 3.x の Sign in が外部ブラウザを開く `xdg-open https://…` で失敗していた（rc=3）。
+- 対処: arch#15941（Firefox ESR を版と sha256 固定で追加し既定ブラウザにする、`unityhub://` を Hub に戻す）。
+  このリポジトリではイメージタグを `sha-eff83c6` に上げ、Pod を作り直す（home PVC は残る）。
+- Owner には Sign in の再試行だけを案内する（Firefox で Unity ID にログインし「Unity Hub で開く」を許可）。
+  Access や認証保護の緩和、資格情報・Cookie・認証 URL の取得はしない。
