@@ -16,8 +16,8 @@ on:
       - '.github/workflows/argocd-prune-guard.yaml'
 
 # concurrency で取り消さない: push 直後の本文編集で先の実行が cancelled になると、その head の
-# チェックが失敗扱いになる。各実行は PR 本文と main を実行時に読み直すので、並走しても古い条件で
-# 判定しない（仕様 規則 10 / E19）。
+# チェックが失敗扱いになる。各実行は main を実行時に取り直し、PR 本文は判定後にも読み直して変われば
+# 判定し直すので、並走しても古い条件の成功を残さない（仕様 規則 10 / E19・E26）。
 
 jobs:
   argocd-prune-guard:
@@ -129,17 +129,13 @@ jobs:
         run: |
           set -uo pipefail
           D="$RUNNER_TEMP/pg"
-          # イベント payload の本文は Re-run や並走した古い実行では古いので、実行時に読み直す（仕様 規則 10）。
-          if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.body // ""' > "$D/pr-body.txt"; then
-            echo "::error::PR 本文を読めない（結果不明）"
-            exit 2
-          fi
           LIVE_ERROR="$(head -c 300 "$D/live-error.txt" 2>/dev/null | tr '\n' ' ')"
-          bb scripts/argocd-prune-guard/prune_guard.bb \
+          # PR 本文はイベント payload ではなく実行時に API で読み、判定後にもう一度読んで変わっていたら
+          # 最新の本文で判定し直す。並走した古い実行が古い本文の許可で成功を残さない（仕様 規則 10 / E26）。
+          bash scripts/argocd-prune-guard/judge-current-body.sh "$D/body" \
             --parent argocd-apps \
             --before "$D/before.yaml" --after "$D/after.yaml" \
             --live "$D/live.json" --live-error "${LIVE_ERROR:-unknown}" \
-            --allow-file "$D/pr-body.txt" \
             --parent-before "$D/parent-before.yaml" --parent-after "$D/parent-after.yaml" \
             --base-sha "$BASE_SHA" --head-sha "$PR_HEAD_SHA" > "$D/report.md"
           rc=$?

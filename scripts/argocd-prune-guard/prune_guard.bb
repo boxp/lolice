@@ -26,6 +26,10 @@
 (def important-kinds
   #{"Namespace" "CustomResourceDefinition" "PersistentVolumeClaim" "PersistentVolume" "AppProject" "Application"})
 
+;; 消すと Argo CD の追跡に関係なく中身が全部消える kind（Namespace は中の資源、CRD はその種類の CR）。
+;; 本番の追跡からは消えるものを全部は列挙できないので、直接でも連鎖でも削除は照合不能（規則 4 列挙できない削除）。
+(def unenumerable-kinds #{"Namespace" "CustomResourceDefinition"})
+
 (defn rkey [kind ns name] (str kind "/" (or ns "") "/" name))
 
 (defn status-key [r] (rkey (:kind r) (:namespace r) (:name r)))
@@ -153,6 +157,18 @@
          {:key (rkey "Application" ns name)
           :reason "Namespace・連鎖削除の影響判定に使う Application の status.resources がない（どの namespace の資源を持つか分からない）"})))))
 
+(defn- unenumerable-deletions
+  "規則 4 の列挙できない削除。prune 対象そのものか、連鎖削除で消える資源に Namespace・CRD があるもの。"
+  [targets]
+  (concat
+   (for [t targets :when (unenumerable-kinds (:kind t))]
+     {:key (:key t) :reason (str (:kind t) " を消すと追跡外の中身も消え、消えるものを列挙できない（許可があっても照合不能。段階撤去と個別削除で行う）")})
+   (for [t targets
+         :when (= :cascade (get-in t [:cascade :mode]))
+         :let [ks (sort (keep #(when (unenumerable-kinds (:kind %)) (:key %)) (get-in t [:cascade :resources])))]
+         :when (seq ks)]
+     {:key (:key t) :reason (str "連鎖削除で " (str/join ", " ks) " が消え、追跡外の中身も消えるため列挙できない（許可があっても照合不能）")})))
+
 (defn- one-doc "1 文書（map）か文書の並びの先頭。" [x] (if (map? x) x (first x)))
 
 (defn- unknown [reason] {:exit 2 :result :unknown :reason reason :targets [] :mismatch []})
@@ -202,6 +218,7 @@
                              [{:key (rkey "Application" dest-ns parent)
                                :reason "本番の親の同期対象（spec.source）が PR 前の親の定義と違う"}])
                            (observation-gaps parent-app (rkey "Application" dest-ns parent) live-apps targets)
+                           (unenumerable-deletions targets)
                            (for [k (sort (remove L B))]
                              {:key k :reason "PR 前の定義にあるが本番が追跡していない"})
                            (for [k (sort (remove B (remove P L)))]
@@ -276,6 +293,7 @@
     (ln)
     (ln "- 意図した削除は PR 本文に 1 行ずつ `argocd-prune-allow: <Kind>/<namespace>/<name>` と書く（cluster 単位は `Namespace//name`）。本文を直すと再実行される。")
     (ln "- main が進んだ・親が別 revision に同期した・本番の追跡が変わった時は自動では再実行されない。merge 前に Re-run する。")
+    (ln "- Namespace・CRD の削除（連鎖で消える場合も）は追跡外の中身も消えるので、許可があっても照合不能で失敗する。中身を先に空にする段階撤去と管理者の個別削除で行う。")
     (ln "- このチェックは必須チェックではない（ruleset 509073 の必須は gitleaks と status-check）。")
     (ln)
     (ln "</details>")

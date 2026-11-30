@@ -1,6 +1,6 @@
 #!/usr/bin/env bb
 ;; BOXP-864: 削除チェック（prune guard）の判定テスト。
-;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E23 から取る（実装から写さない）。
+;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E26 から取る（実装から写さない）。
 ;; 実行: bb tests/argocd-prune-guard/prune-guard-test.bb
 (require '[clojure.test :refer [deftest is testing run-tests]]
          '[babashka.fs :as fs]
@@ -113,7 +113,9 @@
   (let [after (remove #(= "Namespace" (:kind %)) base-defs)
         r (run :after after :allow "argocd-prune-allow: Namespace//shared")
         t (target r "Namespace//shared")]
-    (is (= 0 (:exit r)))
+    (is (= 1 (:exit r)))
+    (is (:allowed t))
+    (is (some #(= "Namespace//shared" (:key %)) (:mismatch r)))
     (is (= :namespace (get-in t [:cascade :mode])))
     (is (= #{"ConfigMap/shared/b-conf" "Service/shared/c-svc"}
            (set (map :key (get-in t [:cascade :resources])))))
@@ -236,10 +238,11 @@
         r (run :after after :allow allow :live (without-status-resources (live-world) "app-a"))]
     (is (= 1 (:exit r)))
     (is (some #(= "Application/argocd/app-a" (:key %)) (:mismatch r))))
-  (testing "app-a が [] なら合格"
+  (testing "app-a が [] でも列挙できない削除で失敗"
     (let [live (mapv #(if (= "app-a" (get-in % [:metadata :name])) (assoc-in % [:status :resources] []) %) (live-world))
           r (run :after (remove #(= "Namespace" (:kind %)) base-defs) :allow "argocd-prune-allow: Namespace//shared" :live live)]
-      (is (= 0 (:exit r))))))
+      (is (= 1 (:exit r)))
+      (is (some #(= "Namespace//shared" (:key %)) (:mismatch r))))))
 
 (deftest e22-survivor-resources-missing
   (let [r (run :after without-a :allow "argocd-prune-allow: Application/argocd/app-a"
@@ -256,6 +259,71 @@
   (let [r (run :live (with-parent (live-world) #(update-in % [:status :resources] conj {:kind "ConfigMap" :namespace "argocd"})))]
     (is (= 1 (:exit r)))
     (is (seq (:mismatch r)))))
+
+(defn with-app [live app-name f]
+  (mapv #(if (= app-name (get-in % [:metadata :name])) (f %) %) live))
+
+(deftest e24-cascade-deletes-namespace
+  (let [live (with-app (live-world) "app-a" #(update-in % [:status :resources] conj (res "Namespace" "" "team-a")))
+        r (run :after without-a :allow "argocd-prune-allow: Application/argocd/app-a" :live live)
+        t (target r "Application/argocd/app-a")]
+    (is (= 1 (:exit r)))
+    (is (some #(= "Application/argocd/app-a" (:key %)) (:mismatch r)))
+    (is (some #(= "Namespace//team-a" (:key %)) (get-in t [:cascade :resources])))
+    (is (re-find #"`Namespace//team-a`" (pg/report r))))
+  (testing "非連鎖の Application が Namespace を追跡していても合格"
+    (let [live (with-app (live-world) "app-b" #(update-in % [:status :resources] conj (res "Namespace" "" "shared-b")))
+          r (run :after (remove #(= "app-b" (get-in % [:metadata :name])) base-defs)
+                 :allow "argocd-prune-allow: Application/argocd/app-b" :live live)]
+      (is (= 0 (:exit r))))))
+
+(deftest e25-crd-deletion
+  (let [crd {:apiVersion "apiextensions.k8s.io/v1" :kind "CustomResourceDefinition" :metadata {:name "widgets.example.com"}}
+        live (live-world :parent-resources (conj parent-tracked (res "CustomResourceDefinition" "" "widgets.example.com" :group "apiextensions.k8s.io")))
+        r (run :before (conj (vec base-defs) crd) :live live
+               :allow "argocd-prune-allow: CustomResourceDefinition//widgets.example.com")]
+    (is (= 1 (:exit r)))
+    (is (:allowed (target r "CustomResourceDefinition//widgets.example.com")))
+    (is (some #(= "CustomResourceDefinition//widgets.example.com" (:key %)) (:mismatch r)))))
+
+;; E26: CI の判定ラッパー（判定後に本文を読み直し、変わっていたら最新の本文で判定し直す）。偽の gh で本文の変化を再現する。
+(defn run-wrapper [bodies]
+  (let [dir (str (fs/create-temp-dir))
+        bin (str dir "/bin")
+        yaml (fn [docs] (apply str (map #(str "---\n" (json/generate-string %) "\n") docs)))
+        w (fn [n s] (spit (str dir "/" n) s) (str dir "/" n))]
+    (fs/create-dirs bin)
+    (doseq [[i b] (map-indexed vector bodies)] (w (str "body-" (inc i)) b))
+    ;; 呼ばれるたびに次の本文を返し、最後の本文で止まる。
+    (spit (str bin "/gh") (str "#!/usr/bin/env bash\nset -eu\nc=$(cat " dir "/count 2>/dev/null || echo 0); c=$((c+1)); echo $c > " dir "/count\n"
+                               "n=" (count bodies) "; [ $c -gt $n ] && c=$n\ncat " dir "/body-$c\n"))
+    (fs/set-posix-file-permissions (str bin "/gh") "rwxr-xr-x")
+    (let [r (p/shell {:out :string :err :string :continue true
+                      :extra-env {"PATH" (str bin ":" (System/getenv "PATH")) "GITHUB_REPOSITORY" "boxp/lolice" "PR_NUMBER" "1"}}
+                     "bash" (str root "/scripts/argocd-prune-guard/judge-current-body.sh") (str dir "/work")
+                     "--parent" "argocd-apps"
+                     "--before" (w "before.yaml" (yaml base-defs))
+                     "--after" (w "after.yaml" (yaml without-a))
+                     "--live" (w "live.json" (json/generate-string (live-world)))
+                     "--parent-before" (w "pb.yaml" (yaml [parent-def]))
+                     "--parent-after" (w "pa.yaml" (yaml [parent-def]))
+                     "--base-sha" "base111" "--head-sha" "head222")]
+      (assoc r :calls (parse-long (str/trim (slurp (str dir "/count"))))))))
+
+(deftest e26-body-changes-during-judgement
+  (let [allow "argocd-prune-allow: Application/argocd/app-a\n"]
+    (testing "判定の間に許可あり→許可なしに変わったら、許可なしの本文で判定し直して失敗"
+      (let [r (run-wrapper [allow ""])]
+        (is (= 1 (:exit r)))
+        (is (re-find #"❌ 予定外" (:out r)))
+        (is (not (re-find #"✅ 合格" (:out r))))))
+    (testing "変わらなければ 1 回の判定の結果"
+      (let [r (run-wrapper [allow])]
+        (is (= 0 (:exit r)))
+        (is (= 2 (:calls r)))))
+    (testing "3 回続けて変わったら結果不明"
+      (let [r (run-wrapper [allow "" allow "" allow "" allow])]
+        (is (= 2 (:exit r)))))))
 
 (deftest cli-end-to-end
   (testing "CLI はファイルを読み、報告を書き、exit code を返す"
