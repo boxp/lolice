@@ -432,6 +432,52 @@
   (check "例32 pin は covered" (contains? r ["pin" "covered"]))
   (check "例32 同じ値でも別の箇所の url は uncovered" (contains? r ["url" "uncovered"])))
 
+
+;; 例 33: 拡張子の許可リストに無い JSON (CI スクリプトが読む) に固定を足す → uncovered (codex review P1、§2 fail-closed)
+(let [dir (make-repo {"ci/tools.json" "{\n  \"fooVersion\": \"1.2.3\"\n}\n"}
+                     {:regex [{:packageFile "other.txt" :deps []}]}
+                     nil)
+      res (run-check dir)]
+  (check "例33 exit 1" (= 1 (:exit res)))
+  (check "例33 JSON の fooVersion が uncovered" (contains? (statuses res) ["ci/tools.json" 2 "uncovered"])))
+
+;; 例 34: 拡張子の無いスクリプトの固定 → uncovered
+(let [dir (make-repo {"scripts/install" "#!/bin/sh\nFOO_VERSION=1.2.3\n"}
+                     {:regex [{:packageFile "other.txt" :deps []}]}
+                     nil)
+      res (run-check dir)]
+  (check "例34 exit 1" (= 1 (:exit res)))
+  (check "例34 uncovered" (contains? (statuses res) ["scripts/install" 2 "uncovered"])))
+
+;; 例 35: Renovate 設定自身は候補にしない
+(let [dir (make-repo {"renovate.json5" "{\n  currentValueTemplate: \"1.2.3\",\n  fooVersion: \"1.2.3\",\n}\n"
+                      ".github/renovate.json" "{\"fooVersion\": \"1.2.3\"}\n"}
+                     {:regex [{:packageFile "other.txt" :deps []}]}
+                     nil)
+      res (run-check dir)]
+  (check "例35 exit 0" (= 0 (:exit res)))
+  (check "例35 候補なし" (empty? (:results res))))
+
+;; 例 36: tag と commit を組で抽出する依存 1 件 (currentValue + currentDigest) → 2 行とも covered (仕様 §4 版の枠と digest の枠)
+(let [dir (make-repo {"p/SOURCE.json" "{\n  \"tag\": \"v0.1.0\",\n  \"commit\": \"d69c62f3f3c76ec7786febf72fe90e19d266d0e4\"\n}\n"}
+                     {:regex [{:packageFile "p/SOURCE.json"
+                               :deps [{:depName "boxp/x" :currentValue "v0.1.0" :currentDigest "d69c62f3f3c76ec7786febf72fe90e19d266d0e4" :datasource "github-tags"
+                                       :replaceString "\"tag\": \"v0.1.0\",\n  \"commit\": \"d69c62f3f3c76ec7786febf72fe90e19d266d0e4\""}]}]}
+                     nil)
+      res (run-check dir)]
+  (check "例36 exit 0" (= 0 (:exit res)))
+  (check "例36 tag covered" (contains? (statuses res) ["p/SOURCE.json" 2 "covered"]))
+  (check "例36 commit covered" (contains? (statuses res) ["p/SOURCE.json" 3 "covered"])))
+
+;; 例 37: 同じ依存 1 件 (currentDigest のみ一致) と、別の行の同じ commit → 先だけ covered
+(let [dir (make-repo {"p/a.txt" "FOO_COMMIT=d69c62f3f3c76ec7786febf72fe90e19d266d0e4\nBAR_COMMIT=d69c62f3f3c76ec7786febf72fe90e19d266d0e4\n"}
+                     {:regex [{:packageFile "p/a.txt"
+                               :deps [{:depName "foo" :currentValue "main" :currentDigest "d69c62f3f3c76ec7786febf72fe90e19d266d0e4" :datasource "git-refs"}]}]}
+                     nil)
+      res (run-check dir)]
+  (check "例37 exit 1" (= 1 (:exit res)))
+  (check "例37 先は covered" (contains? (statuses res) ["p/a.txt" 1 "covered"]))
+  (check "例37 後は uncovered" (contains? (statuses res) ["p/a.txt" 2 "uncovered"])))
 (println)
 (if (zero? @failures)
   (println "all passed")

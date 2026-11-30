@@ -1,7 +1,7 @@
 #!/usr/bin/env bb
 ;; BOXP-852: 週次 lookup 検査 (定期棚卸しの機械的な部分)。
 ;; renovate --platform=local --dry-run=lookup --report-type=file の report から
-;; lookup 失敗 (依存の warnings) と更新停滞を拾う。lookup 失敗は例外台帳の
+;; lookup 失敗 (依存の warnings、または updates が無い = Updates undefined) と更新停滞を拾う。lookup 失敗は例外台帳の
 ;; lookup-exceptions に理由・代替監視・見直し条件が無い限り失敗にする。停滞は報告のみ。
 ;;
 ;; 仕様: Obsidian Projects/renovate-coverage-audit/coverage-gate-spec.md 9 章
@@ -62,13 +62,16 @@
         now (if now (java.time.Instant/parse now) (java.time.Instant/now))
         limit (.minus now (java.time.Duration/ofDays stale-days))
         {:keys [entries errors]} (load-lookup-exceptions exceptions)
-        warned (for [d deps :when (seq (:warnings d))]
+        ;; lookup 失敗 = skipReason 無しで warnings あり、または updates が無い (Updates undefined) (仕様 §9)
+        warned (for [d deps :when (or (seq (:warnings d)) (and (not (:skipReason d)) (nil? (:updates d))))]
                  (let [e (first (filter #(and (:re %) (re-find (:re %) (str (:depName d)))
                                               (check/glob-match? (str (:path %)) (:packageFile d)))
                                         entries))]
                    (cond-> {:packageFile (:packageFile d) :manager (:manager d) :depName (:depName d)
                             :currentValue (:currentValue d)
-                            :message (str/join "; " (distinct (map :message (:warnings d))))}
+                            :message (if (seq (:warnings d))
+                                       (str/join "; " (distinct (map :message (:warnings d))))
+                                       "updates undefined (lookup produced no updates field)")}
                      e (assoc :exception (:index e)))))
         used (set (keep :exception warned))
         stale (for [e entries :when (and (:re e) (not (used (:index e))))]
