@@ -26,6 +26,18 @@
     },
     {
       "customType": "regex",
+      "description": "BOXP-852: hermes-agent の kohako-hikae plugin の写し元 (SOURCE.json の tag と commit)。写し 3 ファイルの sha256 と組なので Dependency Dashboard の承認制で検知だけを出し、更新は scripts/kohako-hikae-source.sh sync で行う (verify は弱めない)",
+      "managerFilePatterns": [
+        "/^argoproj\\/hermes-agent\\/plugins\\/kohako-hikae\\/SOURCE\\.json$/"
+      ],
+      "matchStrings": [
+        "\"tag\": \"(?<currentValue>v[0-9][0-9.]*)\",\\s*\"commit\": \"(?<currentDigest>[0-9a-f]{40})\""
+      ],
+      "depNameTemplate": "boxp/kohako-hikae",
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
       "description": "ADR 検査のツール版。SHA-256 の更新が必要なので自動 merge しない",
       "managerFilePatterns": [
         "/^\\.regomark\\/tools\\.env$/"
@@ -231,6 +243,20 @@
         "argoproj/argocd/upstream.env"
       ],
       "automerge": false
+    },
+    {
+      "description": "BOXP-852: kohako-hikae plugin の写し元は sync で写し 3 ファイルと sha256 を組で更新するため、Owner が Dashboard でチェックするまで PR を作らず自動 merge もしない",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchPackageNames": [
+        "boxp/kohako-hikae"
+      ],
+      "dependencyDashboardApproval": true,
+      "automerge": false,
+      "addLabels": [
+        "manual-review-required"
+      ]
     },
     {
       "description": "CRD (prometheus-operator-crd) と operator (prometheus-operator の kustomize remote) の kube-prometheus は同じ tag で一緒に上げる (BOXP-795)",

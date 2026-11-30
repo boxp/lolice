@@ -75,6 +75,15 @@
 (let [res (run-lookup [] nil :report false)]
   (check "L6 exit 2" (= 2 (:exit res))))
 
+
+;; 例 L7: warnings は無いが updates の無い依存 (Updates undefined) → lookup-failure (codex review P1)
+(let [res (run-lookup [{:depName "undef" :datasource "docker" :currentValue "1.0.0"}
+                       {:depName "none" :datasource "docker" :currentValue "1.0.0" :updates []}
+                       {:depName "skipped" :currentValue "1.0.0" :skipReason "unsupported-datasource"}]
+                      nil)]
+  (check "L7 exit 1" (= 1 (:exit res)))
+  (check "L7 undef だけ失敗" (= ["undef"] (map :depName (:failures res))))
+  (check "L7 理由 updates undefined" (re-find #"updates undefined" (str (:message (first (:failures res)))))))
 (println)
 (if (zero? @failures)
   (println "all passed")

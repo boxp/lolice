@@ -87,19 +87,18 @@
 
 ;; ---------------------------------------------------------------- 対象ファイル
 
-(def include-re
-  #"(^|/)(Dockerfile[^/]*|[^/]+\.dockerfile|[^/]+\.ya?ml|[^/]*\.env|[^/]+\.sh|[^/]+\.bash|[^/]+\.bb|[^/]+\.tf|[^/]+\.hcl|[^/]+\.toml|\.tool-versions|[^/]+\.cfg)$")
-
 (def default-exclude-re
-  #"(^|/)(docs/|node_modules/|testdata/|fixtures/)|\.md$|\.lock$|(^|/)(package-lock\.json|aqua-checksums\.json|\.terraform\.lock\.hcl)$")
+  #"(^|/)(docs/|node_modules/|testdata/|fixtures/)|\.md$|\.lock$|(^|/)(package-lock\.json|aqua-checksums\.json|\.terraform\.lock\.hcl)$|^(\.github/|\.gitlab/)?\.?renovate(rc)?\.json5?$|^\.renovaterc$")
 
-(defn base-files [root exceptions-path]
+(defn base-files
+  "検査対象 = 追跡ファイルすべて − 既定の除外 − 例外台帳自身 (仕様 §2、拡張子の許可リストを持たない fail-closed)。
+  バイナリは scan で読まない。"
+  [root exceptions-path]
   (let [out (:out (p/shell {:dir root :out :string} "git" "ls-files"))
         exc-rel (when exceptions-path
                   (str (fs/relativize (fs/absolutize root) (fs/absolutize exceptions-path))))]
     (->> (str/split-lines out)
          (remove str/blank?)
-         (filter #(re-find include-re %))
          (remove #(re-find default-exclude-re %))
          (remove #(= % exc-rel))
          sort)))
@@ -244,20 +243,26 @@
   (let [nv (norm value)]
     (boolean (some #(= nv (norm %)) (keep dep [:currentValue :currentDigest :lockedVersion :currentVersion])))))
 
+(defn slot
+  "候補が依存のどの枠を使うか (仕様 §4): 値が currentDigest と一致すれば :digest、それ以外は :value。"
+  [value dep]
+  (if (and (:currentDigest dep) (= (norm value) (norm (:currentDigest dep)))) :digest :value))
+
 (defn classify
-  "claimed: 既に候補を covered にした依存の id 集合。→ [結果 claimed']"
+  "claimed: 既に候補を covered にした [依存の id 枠] の集合。→ [結果 claimed']"
   [deps-by-file exceptions claimed {:keys [file text value] :as cand}]
   (let [exc (first (filter #(and (glob-match? (str (:path %)) file) (:re %) (re-find (:re %) text)) exceptions))
         deps (map-indexed (fn [i d] (assoc d ::id [file i])) (get deps-by-file file))
         rs-deps (filter :replaceString deps)
-        ;; 1 依存が covered にできる候補は 1 つだけ (claimed)。同じ行・同じ値の別の固定を巻き込まない
-        span-hits (filter #(and (not (claimed (::id %))) (= :span (line-hit cand %))) rs-deps)
-        whole-hits (filter #(and (not (claimed (::id %))) (= :whole (line-hit cand %))) rs-deps)
-        val-hits (filter #(and (not (:replaceString %)) (not (claimed (::id %))) (value-hit? value %)) deps)
+        ;; 1 依存が covered にできる候補は版の枠と digest の枠にそれぞれ 1 つだけ (claimed)。同じ行・同じ値の別の固定を巻き込まない
+        free? #(not (claimed [(::id %) (slot value %)]))
+        span-hits (filter #(and (free? %) (= :span (line-hit cand %))) rs-deps)
+        whole-hits (filter #(and (free? %) (= :whole (line-hit cand %))) rs-deps)
+        val-hits (filter #(and (not (:replaceString %)) (free? %) (value-hit? value %)) deps)
         hits (concat span-hits whole-hits val-hits)
         usable? #(not (and (:skipReason %) (not (harmless-skip (:skipReason %)))))
         good (first (filter usable? hits))
-        claim (fn [d] (if d (conj claimed (::id d)) claimed))]
+        claim (fn [d] (if d (conj claimed [(::id d) (slot value d)]) claimed))]
     (cond
       exc [(assoc cand :status "excepted" :exception (:index exc) :detail (:reason exc)) claimed]
       good [(assoc cand :status "covered" :detail (str (:manager good) " " (:depName good))) (claim good)]

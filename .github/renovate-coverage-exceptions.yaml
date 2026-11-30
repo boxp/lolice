@@ -56,6 +56,26 @@ exceptions:
     alternative: 不要。
     review: exposition format を変えるとき。
 
+
+  # 以下 BOXP-852 (codex review P1): 検査対象を拡張子の許可リストから全追跡ファイルに広げて見えた、依存ではない値。
+  - path: 'argoproj/**/*.py'
+    match: 'text/plain; version=0\.0\.4'
+    reason: Prometheus exposition format の Content-Type (text/plain; version=0.0.4)。形式の版で依存の固定ではない。
+    alternative: 不要。
+    review: 自前 exporter を OpenMetrics 形式に切り替えるとき。
+
+  - path: argoproj/prometheus-operator/dashboards/*.json
+    match: '"pluginVersion": '
+    reason: Grafana が dashboard を保存した時の panel plugin 版を書き込む値。dashboard の描画には使われず、依存の固定ではない。
+    alternative: Grafana 本体・plugin の版は argoproj/prometheus-operator の chart / image を Renovate が追っている。
+    review: panel に外部 plugin を固定して入れるようになったとき。
+
+  - path: argoproj/hermes-agent/plugins/boxp-langfuse-observer/__init__.py
+    match: '^VERSION = '
+    reason: この repo で作っている hermes plugin (boxp-langfuse-observer) 自身の版。依存ではない。
+    alternative: 不要。
+    review: plugin を外部から取り込むようになったとき。
+
 exclude-paths:
   - path: tests/chainsaw/**
     reason: >-
@@ -68,6 +88,16 @@ exclude-paths:
     reason: 監視漏れ検査そのもののテストで、検出させるための架空の版・commit・URL を書いている。
     alternative: 不要 (検査の動作はこのテストと CI の実抽出で確かめる)。
     review: テストを別の場所へ移すとき。
+
+  - path: tests/{hermes-agent,workflows}/test_*.py
+    reason: hermes-agent plugin 写し元の検査・workflow 検査の unittest で、検査させるための架空の tag・commit・chart 版を書いている。本番の版ではない。
+    alternative: 本番の写し元 (argoproj/hermes-agent/plugins/kohako-hikae/SOURCE.json) と chart は Renovate が追っている。
+    review: テストが実在の版を固定して取得するようになったとき。
+
+  - path: policy/**/*_test.rego
+    reason: conftest policy のテストの入力 fixture (架空の chart と targetRevision)。依存ではない。
+    alternative: 不要 (本番の Application は argocd manager が追っている)。
+    review: テストを本番の manifest から生成するようになったとき。
 
 # lookup-exceptions: 週次 lookup 検査 (scripts/renovate-coverage/lookup.sh、仕様 9 章) で、Renovate が
 # 抽出はしているが lookup に失敗する (warnings が付く) 依存のうち、既知で理由のあるもの。
