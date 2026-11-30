@@ -27,9 +27,6 @@ resources:
 - strata-eval/namespace.yaml
 - strata-eval/appproject.yaml
 - strata-eval/application.yaml
-- mf-dashboard-trial/namespace.yaml
-- mf-dashboard-trial/appproject.yaml
-- mf-dashboard-trial/application.yaml
 - stable-diffusion/application.yaml
 - longhorn/application.yaml
 - node-feature-discovery/application.yaml

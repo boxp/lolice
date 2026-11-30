@@ -1,6 +1,0 @@
-# BOXP-861 撤去 段階1（vault Projects/mf-dashboard-trial/spec.md 4 章）: Owner 選択 A により中身を空にし、
-# Application の prune で Deployment・Service・ConfigMap・Calico NP を消す。段階2 でこの dir ごと削除する。
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-
-resources: []
