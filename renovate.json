@@ -10,9 +10,7 @@
   },
   "argocd": {
     "managerFilePatterns": [
-      "/^argoproj/tailscale-operator/application\\.yaml$/",
-      "/^argoproj/external-secrets-operator/application\\.yaml$/",
-      "/^argoproj/prometheus-operator-crd/application\\.yaml$/"
+      "/^argoproj/.+/application\\.yaml$/"
     ]
   },
   "customManagers": [
@@ -51,6 +49,169 @@
       "depNameTemplate": "docker.io/cloudflare/cloudflared",
       "versioningTemplate": "docker",
       "currentValueTemplate": "{{currentValue}}"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: CI の kustomize (KUSTOMIZE_SHA256 を同じ PR で更新する)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "KUSTOMIZE_VERSION[=:] ?(?<currentValue>v[0-9.]+)"
+      ],
+      "depNameTemplate": "kubernetes-sigs/kustomize",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^kustomize/(?<version>v.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: CI の kubectl (KUBECTL_SHA256 を同じ PR で更新する)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "KUBECTL_VERSION[=:] ?(?<currentValue>v[0-9.]+)"
+      ],
+      "depNameTemplate": "kubernetes/kubernetes",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: CI の conftest (CONFTEST_SHA256 を同じ PR で更新する)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "CONFTEST_VERSION[=:] ?(?<currentValue>[0-9.]+)"
+      ],
+      "depNameTemplate": "open-policy-agent/conftest",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: chainsaw preflight の prometheus-operator CRD (PROM_OPERATOR_CRD_SHA256 を同じ PR で更新する)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "PROM_OPERATOR_VERSION=(?<currentValue>[0-9.]+)"
+      ],
+      "depNameTemplate": "prometheus-operator/prometheus-operator",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: chainsaw preflight の Argo CD (ARGOCD_COMMIT_SHA を同じ PR で更新する)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "ARGOCD_TAG=(?<currentValue>v[0-9.]+)"
+      ],
+      "depNameTemplate": "argoproj/argo-cd",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: chainsaw の Argo CD CRD (install.yaml)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "argoproj/argo-cd/(?<currentValue>v[0-9.]+)/manifests/install\\.yaml"
+      ],
+      "depNameTemplate": "argoproj/argo-cd",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: Lean toolchain installer (elan)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/",
+        "/^argoproj/lean-reading/seed/seed\\.sh$/"
+      ],
+      "matchStrings": [
+        "(?:elan/releases/download/|ELAN_VERSION=\")(?<currentValue>v[0-9.]+)"
+      ],
+      "depNameTemplate": "leanprover/elan",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: kohako-studio の speech.cpp (zip の sha256 を同じ PR で更新する)",
+      "managerFilePatterns": [
+        "/^argoproj/kohako-studio/configmap-drama3-launcher\\.yaml$/"
+      ],
+      "matchStrings": [
+        "speech\\.cpp/releases/download/v(?<currentValue>[0-9.]+)/"
+      ],
+      "depNameTemplate": "nyosegawa/speech.cpp",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: chainsaw preflight の external-secrets chart (ESO_CHART_SHA256 を同じ PR で更新する。Application と同じ版で group)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "ESO_CHART_VERSION=(?<currentValue>[0-9.]+)"
+      ],
+      "depNameTemplate": "external-secrets",
+      "registryUrlTemplate": "https://charts.external-secrets.io",
+      "datasourceTemplate": "helm"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: chart 既定の repository のまま tag だけ固定した Grafana Alloy image",
+      "managerFilePatterns": [
+        "/^argoproj/grafana-alloy/helm/values\\.yaml$/"
+      ],
+      "matchStrings": [
+        "\\nimage:\\n  tag: (?<currentValue>v[0-9.]+)"
+      ],
+      "depNameTemplate": "docker.io/grafana/alloy",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: chart 既定の repository のまま tag だけ固定した Tailscale operator image",
+      "managerFilePatterns": [
+        "/^argoproj/tailscale-operator/helm/values\\.yaml$/"
+      ],
+      "matchStrings": [
+        "\\n  image:\\n    tag: (?<currentValue>v[0-9.]+)"
+      ],
+      "depNameTemplate": "docker.io/tailscale/k8s-operator",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: 監視漏れ検査 (scripts/renovate-coverage/run.sh) が使う Renovate 本体",
+      "managerFilePatterns": [
+        "/^scripts/renovate-coverage/renovate-version\\.env$/"
+      ],
+      "matchStrings": [
+        "RENOVATE_VERSION=(?<currentValue>[0-9.]+)"
+      ],
+      "depNameTemplate": "renovate",
+      "datasourceTemplate": "npm"
+    },
+    {
+      "customType": "regex",
+      "description": "BOXP-852: CI で入れる Babashka (workflow の env BABASHKA_VERSION)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "BABASHKA_VERSION: (?<currentValue>[0-9.]+)"
+      ],
+      "depNameTemplate": "babashka/babashka",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
     }
   ],
   "packageRules": [
@@ -111,6 +272,74 @@
         "docker.io/postgres"
       ],
       "allowedVersions": "<17"
+    },
+    {
+      "description": "BOXP-852: 監視漏れの是正で Renovate に追わせた CI ツール・image・chart は、checksum の併置や手動 upgrade の手順があるので PR 作成までで自動 merge しない",
+      "matchPackageNames": [
+        "kubernetes-sigs/kustomize",
+        "kubernetes/kubernetes",
+        "open-policy-agent/conftest",
+        "prometheus-operator/prometheus-operator",
+        "argoproj/argo-cd",
+        "leanprover/elan",
+        "nyosegawa/speech.cpp",
+        "docker.io/grafana/alloy",
+        "docker.io/tailscale/k8s-operator"
+      ],
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "automerge": false,
+      "addLabels": [
+        "manual-review-required"
+      ]
+    },
+    {
+      "description": "BOXP-852: argocd manager の対象を全 application.yaml に広げた。以前から追っていた 3 app 以外の chart / source は手動 upgrade (BOXP-190 系) だったので自動 merge しない",
+      "matchManagers": [
+        "argocd"
+      ],
+      "matchFileNames": [
+        "argoproj/**/application.yaml",
+        "!argoproj/tailscale-operator/application.yaml",
+        "!argoproj/external-secrets-operator/application.yaml",
+        "!argoproj/prometheus-operator-crd/application.yaml"
+      ],
+      "automerge": false,
+      "addLabels": [
+        "manual-review-required"
+      ]
+    },
+    {
+      "description": "BOXP-852: external-secrets chart は Application と chainsaw preflight の pin (と ESO_CHART_SHA256) を同じ PR で上げる",
+      "matchPackageNames": [
+        "external-secrets"
+      ],
+      "groupName": "external-secrets chart",
+      "automerge": false
+    },
+    {
+      "description": "BOXP-852: 監視漏れ検査の Renovate 本体はほぼ毎日出るので週 1 回にまとめる",
+      "matchFileNames": [
+        "scripts/renovate-coverage/renovate-version.env"
+      ],
+      "matchPackageNames": [
+        "renovate"
+      ],
+      "schedule": [
+        "before 9am on monday"
+      ]
+    },
+    {
+      "description": "BOXP-852: argocd manager が拾う自 repo (boxp/lolice) の source は main / HEAD を指す GitOps 参照で、版の固定ではないので追わない",
+      "matchManagers": [
+        "argocd"
+      ],
+      "matchPackageNames": [
+        "https://github.com/boxp/lolice",
+        "https://github.com/boxp/lolice.git"
+      ],
+      "enabled": false
     }
   ],
   "major": {
