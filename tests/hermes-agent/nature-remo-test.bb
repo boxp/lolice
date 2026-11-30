@@ -198,14 +198,57 @@
 (let [r (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state2")]
   (check (= 5 (:exit r)) "結果不明の直後の再実行は待ち時間で拒否")
   (check (empty? (posts)) "結果不明の直後: POST しない"))
-;; 待ち時間が過ぎれば送れる
-(write-allow! (assoc allow-full :cooldown-seconds 1))
+;; 待ち時間が過ぎれば送れる（BOXP-863: 子プロセスの起動時間に左右されないよう、
+;; 待ち時間は起動時間より十分長くし、「経過後」は記録を待ち時間より前へ置き直して確かめる）
+(defn last-send-file [state id] (io/file (path state) (str "last-send-" id ".edn")))
+(write-allow! (assoc allow-full :cooldown-seconds 30))
 (reset-reqs!)
-(check (= 0 (:exit (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state3"))) "待ち時間1秒: 1回目は受付")
-(check (= 5 (:exit (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state3"))) "待ち時間1秒: 直後は拒否")
-(Thread/sleep 1300)
-(check (= 0 (:exit (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state3"))) "待ち時間1秒: 経過後は受付")
-(check (= 2 (count (posts))) "待ち時間1秒: POST は合計2回")
+(check (= 0 (:exit (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state3"))) "待ち時間30秒: 1回目は受付")
+(check (= 5 (:exit (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state3"))) "待ち時間30秒: 直後は拒否")
+(spit (last-send-file "state3" "f1") (pr-str {:at-ms (- (System/currentTimeMillis) 31000)}))
+(check (= 0 (:exit (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state3"))) "待ち時間30秒: 31秒前の記録なら受付")
+(check (= 2 (count (posts))) "待ち時間30秒: POST は合計2回")
+;; BOXP-863: 秒の境目の判定は、時刻を引数で受ける純関数で決定的に確かめる（spec.md 3 の例から）。
+;; 秒に切り捨てる実装は、前回記録が秒の境目の直前だと直後の命令を通してしまう。
+(load-file script) ; 直接実行ではないので CLI の本体は動かない
+(def last-send-ms (resolve 'nature-remo/last-send-ms))
+(def cooldown-remain-ms (resolve 'nature-remo/cooldown-remain-ms))
+(def remain-seconds (resolve 'nature-remo/remain-seconds))
+(check (and last-send-ms cooldown-remain-ms remain-seconds) "純関数を読み込める")
+;; 例: 待ち時間1秒、12:00:08.990 受付 → 12:00:09.030（0.04秒後）は拒否（attempt 2 の再現）
+(let [t0 (.toEpochMilli (java.time.Instant/parse "2026-11-30T12:00:08.990Z"))
+      t1 (.toEpochMilli (java.time.Instant/parse "2026-11-30T12:00:09.030Z"))]
+  (check (= 960 (cooldown-remain-ms t0 t1 1)) "待ち時間1秒: 秒の境目をまたいだ0.04秒後は残り960ms で拒否")
+  (check (= 1 (some-> (cooldown-remain-ms t0 t1 1) remain-seconds)) "待ち時間1秒: 残り0.96秒は「あと1秒」"))
+;; 例: 待ち時間5秒、前回記録が4.2秒前なら秒の境目を5回またいでいても拒否
+(check (= 800 (cooldown-remain-ms 10900 15100 5)) "待ち時間5秒: 4.2秒前は拒否（境目を5回またぐ）")
+(check (= 1 (cooldown-remain-ms 10999 15998 5)) "待ち時間5秒: 残り1msでも拒否")
+(check (nil? (cooldown-remain-ms 10999 15999 5)) "待ち時間5秒: ちょうど5秒経過なら受付")
+(check (nil? (cooldown-remain-ms 10999 16500 5)) "待ち時間5秒: 5.5秒経過なら受付")
+(check (= 5000 (cooldown-remain-ms 10000 10000 5)) "待ち時間5秒: 同時刻は残り5000ms")
+(check (nil? (cooldown-remain-ms nil 10000 5)) "記録なしなら受付")
+(check (nil? (cooldown-remain-ms 10000 10000 0)) "待ち時間0なら受付")
+;; 「あとN秒」は切り上げ（残り49.9秒なら「あと50秒」）
+(check (= [1 1 50 50] (map remain-seconds [1 1000 49001 49900])) "あとN秒: 残りミリ秒を秒に切り上げる")
+;; 記録の形: {:at-ms} はそのまま、以前の形 {:at 秒} は秒×1000、読めない記録は記録なし
+(check (= 1764504008990 (last-send-ms {:at-ms 1764504008990})) "記録 {:at-ms} はそのまま")
+(check (= 1764504008000 (last-send-ms {:at 1764504008})) "以前の形 {:at 秒} は秒×1000")
+(check (every? nil? (map last-send-ms [nil {} {:at "x"} {:at-ms 1.5} "x"])) "読めない記録は記録なし")
+;; CLI でも: 以前の形の記録（秒）で待ち時間内は拒否、POST しない
+(reset-reqs!)
+(.mkdirs (io/file (path "state6")))
+(spit (last-send-file "state6" "f1") (pr-str {:at (quot (System/currentTimeMillis) 1000)}))
+(let [r (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state6")]
+  (check (= 5 (:exit r)) "以前の形の記録（秒）でも待ち時間内は拒否"))
+(check (empty? (posts)) "以前の形の記録: POST しない")
+;; 受付時はミリ秒で記録する
+(write-allow! (assoc allow-full :cooldown-seconds 0))
+(reset-reqs!)
+(let [before (System/currentTimeMillis)
+      _ (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state7")
+      after (System/currentTimeMillis)
+      at-ms (try (:at-ms (clojure.edn/read-string (slurp (last-send-file "state7" "f1")))) (catch Exception _ nil))]
+  (check (and (int? at-ms) (<= before at-ms after)) "受付時の記録はミリ秒 {:at-ms}"))
 ;; 送信ロック: 他の送信中は拒否
 (reset-reqs!)
 (.mkdirs (io/file (path "state4")))
