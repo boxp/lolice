@@ -375,6 +375,46 @@ class HikaeLogTests(unittest.TestCase):
         self.assertEqual(seen, sorted(seen))
         self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="ERROR"), 1)
 
+    def test_two_rotations_read_the_middle_file_too(self):  # O5: no rotated file is skipped
+        LOG.write_text(log_line("WARNING", "kohako_hikae", "a"))
+        plugin._kohako_hikae_text()
+        with open(LOG, "a") as fh:
+            fh.write(log_line("WARNING", "kohako_hikae", "b"))
+        os.replace(LOG, str(LOG) + ".1")
+        LOG.write_text(log_line("ERROR", "kohako_hikae", "c"))  # never seen before the next rotation
+        os.replace(str(LOG) + ".1", str(LOG) + ".2")
+        os.replace(LOG, str(LOG) + ".1")
+        LOG.write_text(log_line("CRITICAL", "kohako_hikae", "d"))
+        t = plugin._kohako_hikae_text()
+        self.assertEqual(metric(t, "kohako_hikae_log_read_ok"), 1)
+        self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="WARNING"), 2)
+        self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="ERROR"), 1)
+        self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="CRITICAL"), 1)
+
+    def test_two_rotations_with_large_rest_keep_order(self):  # O5: chunked, still nothing skipped
+        LOG.write_text(log_line("WARNING", "kohako_hikae", "a"))
+        plugin._kohako_hikae_text()
+        one = len(log_line("WARNING", "kohako_hikae", "b").encode())
+        with open(LOG, "a") as fh:
+            for _ in range(3):
+                fh.write(log_line("WARNING", "kohako_hikae", "b"))
+        os.replace(LOG, str(LOG) + ".1")
+        LOG.write_text(log_line("ERROR", "kohako_hikae", "c") * 3)
+        os.replace(str(LOG) + ".1", str(LOG) + ".2")
+        os.replace(LOG, str(LOG) + ".1")
+        LOG.write_text(log_line("CRITICAL", "kohako_hikae", "d"))
+        saved = plugin._LOG_READ_MAX
+        plugin._LOG_READ_MAX = 2 * one
+        try:
+            for _ in range(8):
+                t = plugin._kohako_hikae_text()
+                self.assertEqual(metric(t, "kohako_hikae_log_read_ok"), 1)
+        finally:
+            plugin._LOG_READ_MAX = saved
+        self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="WARNING"), 4)
+        self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="ERROR"), 3)
+        self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="CRITICAL"), 1)
+
     def test_rotated_file_gone_is_a_gap(self):  # O3, O5: lost lines are not "read ok"
         LOG.write_text(log_line("WARNING", "kohako_hikae", "a"))
         plugin._kohako_hikae_text()

@@ -808,29 +808,49 @@ def _read_from(path, offset):
     return offset + _count_log_bytes(data), len(data) < _LOG_READ_MAX
 
 
+def _rotated_index(inode):
+    """Index n of the rotated file agent.log.n that keeps this inode, or None."""
+    for n in range(1, 4):
+        try:
+            if os.stat(f"{_AGENT_LOG}.{n}").st_ino == inode:
+                return n
+        except OSError:
+            continue
+    return None
+
+
 def _read_agent_log():
-    """Count kohako_hikae records appended since the last pass; follows one rotation (O5).
-    Returns False when records were lost (the rotated file is gone, or the log was truncated
-    below the offset): that pass is a gap, not "read ok" (O3). A rotated file whose rest is larger
-    than one pass is finished over the next passes before moving to the new file."""
+    """Count kohako_hikae records appended since the last pass; follows rotations (O5).
+    Rotated files are read oldest first: the one we were reading, then every newer rotated
+    file (from its start), then the current file, so a file rotated twice between passes is
+    not skipped. Returns False when records were lost (the file we were reading is gone, or
+    the log was truncated below the offset): that pass is a gap, not "read ok" (O3). A rotated
+    file whose rest is larger than one pass is finished over the next passes before moving on."""
     st = os.stat(_AGENT_LOG)
     inode, offset = _hikae_state["log_inode"], _hikae_state["log_offset"]
     complete = True
     if inode is not None and inode != st.st_ino:
-        for n in range(1, 4):  # the rotated file keeps the inode we were reading
-            old = f"{_AGENT_LOG}.{n}"
-            try:
-                if os.stat(old).st_ino != inode:
-                    continue
-                offset, done = _read_from(old, offset)
-            except OSError:
-                continue
-            if not done:  # stay on the old file; the new one is read once it is finished
-                _hikae_state["log_offset"] = offset
-                return True
-            break
-        else:
+        n = _rotated_index(inode)
+        if n is None:
             complete = False
+        while n is not None:
+            try:
+                offset, done = _read_from(f"{_AGENT_LOG}.{n}", offset)
+            except OSError:
+                complete = False
+                break
+            if not done:  # stay on this file; newer ones are read once it is finished
+                _hikae_state["log_inode"], _hikae_state["log_offset"] = inode, offset
+                return True
+            if n == 1:
+                break
+            try:  # the next newer rotated file, read from its start
+                inode, offset, n = os.stat(f"{_AGENT_LOG}.{n - 1}").st_ino, 0, n - 1
+            except OSError:
+                complete = False
+                break
+            if inode == st.st_ino:  # rotated again meanwhile: the current file is read below
+                break
         offset = 0
     elif inode is not None and st.st_size < offset:
         complete = False
