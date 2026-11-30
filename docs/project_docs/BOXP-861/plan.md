@@ -49,3 +49,15 @@
 
 - Lean は使わない: 判定は入力 → 出力の関数で、仕様の例から書いた直接テスト（`tests/mf-dashboard-trial/`）で足りる。
 - TLA+ は使わない: 書き手は ingest 1 つ。DB → status の順に rename し、読み手は「失敗時刻 ≥ updatedAt のときだけ stale」と比べるので読む順に依らない。実際の同時実行は cluster 上の手動確認だけ。
+
+## 初回配備後の修正（2026-11-30）
+
+- 事象: #1513 配備後、`summary` が起動直後に exit 0 で CrashLoopBackOff、`ingest` も取り込みをせず無出力（Loki には `prepare: ok` だけ）。
+- 原因: ConfigMap のファイルは `<dir>/f -> ..data/f` の symlink で mount される。`import.meta.filename`（実体パス）と `process.argv[1]`（symlink パス）が一致せず、main 判定が偽になっていた。手元の docker 検証は symlink のない mount だったため再現しなかった。
+- 修正: 実体パス同士（`realpathSync`）で比べる。ConfigMap と同じ symlink 構成で起動するテストを追加。
+- 観測: 検証する側（codex-workspace）は `mf-dashboard-trial` で `pods/exec`・`pods/log` を持たないため、exec なしで受入条件を観測できるようにする。
+  - reader は 60 秒ごとに summary を取得し、判定だけを 1 行（`reader state=… reasons=… total=present|null ageHours=… lastAttempt=…`）出す。金額・日付は出さない。Loki（Grafana 読み取り）で確認する。
+  - ingest は `MF_FAILURE_DRILL_SECONDS=300` のとき、起動ごとに 1 回だけ「起動時の取り込み → 300 秒後に失敗の模擬 → 300 秒後に通常の取り込み」を行う。
+- レビュー P2（定期取り込みと手動検証の重なり）: `flock -n` で取り込みを 1 つに限り、後から始めた方は何も触らず `busy` で終わる。
+- 確認方法（受入条件との対応の更新）: Loki の reader 行で `missing(no-database)` → `fresh` → `stale(last-attempt-failed, total=present)` → `fresh` の順に並ぶこと、`summary`/`ingest`/`reader` のログに金額がないこと、codex-workspace から `mf-trial-summary:8080` に届かないこと。
+- レビュー P1（reader が初回取り込み後に起動すると missing を記録できない）: 失敗訓練の最初に「起動後 300 秒は取り込まない欠測の時間」を置く。reader の間隔 60 秒より十分長く、reader が動いていれば missing を 4 回以上記録する。reader は別 Deployment で mf-trial の再起動では止まらず、prepare（数分）の間に起動済みになる。reader だけ後から起動した場合は mf-trial を rollout し直す。テスト: 起動 1 秒後（N=2）に summary が `missing/no-database` で取り込みがまだないことを確認してから ok → failed → ok を見る。

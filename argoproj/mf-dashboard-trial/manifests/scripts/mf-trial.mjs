@@ -2,13 +2,14 @@
 //
 //   node mf-trial.mjs serve                     GET /v1/summary だけを返す読み取り専用 server
 //   node mf-trial.mjs summary [--now ISO]       同じ JSON を標準出力へ（検証用）
+//   node mf-trial.mjs reader                    検証用: summary を定期取得し判定だけを 1 行ずつ出す
 //   node mf-trial.mjs finish-ingest STAGING [--simulate-failure]
 //                                               staging DB を検査し、更新時刻を記録して本番へ差し替える
 //
 // 依存は Node 本体だけ（node:sqlite）。上流のコードは読み込まない。
 // 応答とログに口座名・金融機関名・明細・口座ごとの残高を出さない。
 import { createServer } from "node:http";
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -150,6 +151,30 @@ export function finishIngest({ dataDir, staging, simulateFailure, now = new Date
   }
 }
 
+// --- reader（仕様 7 章）: 金額・日付は書かず、合計は present / null だけ ---
+export function readerLine(s) {
+  const reasons = Array.isArray(s.reasons) && s.reasons.length > 0 ? s.reasons.join(",") : "-";
+  const total = s.totalAssetsJpy === null || s.totalAssetsJpy === undefined ? "null" : "present";
+  const age = typeof s.ageHours === "number" ? String(s.ageHours) : "null";
+  const last = s.lastAttempt?.result === "ok" || s.lastAttempt?.result === "failed" ? s.lastAttempt.result : "none";
+  return `reader state=${s.state} reasons=${reasons} total=${total} ageHours=${age} lastAttempt=${last}`;
+}
+
+async function reader() {
+  const url = process.env.MF_SUMMARY_URL ?? "http://mf-trial-summary:8080/v1/summary";
+  const intervalMs = Number(process.env.MF_READER_INTERVAL_SECONDS ?? "60") * 1000;
+  for (;;) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) console.log(`reader error=http-${res.status}`);
+      else console.log(readerLine(await res.json()));
+    } catch (e) {
+      console.log(`reader error=${e?.cause?.code ?? e?.name ?? "unknown"}`);
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
 // --- CLI ---
 function config() {
   return {
@@ -187,11 +212,21 @@ function serve() {
   process.on("SIGINT", stop);
 }
 
-const isMain = process.argv[1] && import.meta.filename === process.argv[1];
+// ConfigMap の mount は symlink（<dir>/f -> ..data/f）なので実体のパス同士で比べる（仕様 3 章「起動」）
+function isMainModule() {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(import.meta.filename);
+  } catch {
+    return false;
+  }
+}
+const isMain = isMainModule();
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === "serve") {
     serve();
+  } else if (cmd === "reader") {
+    reader();
   } else if (cmd === "summary") {
     const i = rest.indexOf("--now");
     const now = i >= 0 ? new Date(rest[i + 1]) : new Date();
@@ -202,7 +237,7 @@ if (isMain) {
     console.log(`ingest result=${r.result}${r.cause ? ` cause=${r.cause}` : ""} at=${r.at}`);
     process.exit(r.result === "ok" ? 0 : 1);
   } else {
-    console.error("usage: mf-trial.mjs serve | summary [--now ISO] | finish-ingest STAGING|--none [--simulate-failure]");
+    console.error("usage: mf-trial.mjs serve | reader | summary [--now ISO] | finish-ingest STAGING|--none [--simulate-failure]");
     process.exit(2);
   }
 }
