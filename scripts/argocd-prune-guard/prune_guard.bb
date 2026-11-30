@@ -107,11 +107,11 @@
                              (resource-entry r)))
             dest-apps (filter #(= name (get-in % [:spec :destination :namespace])) live-apps)
             apps (sort (map #(get-in % [:metadata :name]) dest-apps))]
+        ;; 欠測は規則 4 の observation-gaps が本番の全 Application について見る（destination に限らない）。
         (assoc t
                :cascade {:mode :namespace :resources resources :apps (vec apps)}
                :important true
-               :shared (boolean (some #(contains? (namespaces-used-by %) name) survivors))
-               :resources-unknown (boolean (some (complement resources-known?) dest-apps))))
+               :shared (boolean (some #(contains? (namespaces-used-by %) name) survivors))))
 
       "AppProject"
       (let [users (sort (for [a live-apps :when (= name (get-in a [:spec :project]))]
@@ -122,6 +122,36 @@
                :shared (boolean (some #(= name (get-in % [:spec :project])) survivors))))
 
       (assoc t :cascade {:mode :none} :important (important? kind ns) :shared false))))
+
+(def known-sync-statuses #{"Synced" "OutOfSync"})
+
+(defn- observation-gaps
+  "規則 4 の観測値の欠け（fail-closed）。判定に必要な項目が揃っていると確かめられないものを全部返す。
+   列挙した欠け方だけを拾うのではなく、必要項目ごとに「ある・想定内の値」を確かめる。"
+  [parent-app parent-key live-apps targets]
+  (let [sync (get-in parent-app [:status :sync])
+        resources (get-in parent-app [:status :resources])
+        needs-all-resources (some #(or (= :namespace (get-in % [:cascade :mode]))
+                                       (= :cascade (get-in % [:cascade :mode])))
+                                  targets)]
+    (concat
+     (when-not (known-sync-statuses (:status sync))
+       [{:key parent-key :reason (str "親の同期状態が確認できない（status.sync.status=" (pr-str (:status sync)) "）")}])
+     (when (str/blank? (:revision sync))
+       [{:key parent-key :reason "親の同期 revision（status.sync.revision）がない"}])
+     (when-not (sequential? resources)
+       [{:key parent-key :reason "親の status.resources がない"}])
+     (when (sequential? resources)
+       (for [r resources :when (or (str/blank? (:kind r)) (str/blank? (:name r)))]
+         {:key parent-key :reason (str "親の status.resources に kind か name のない要素がある: " (pr-str r))}))
+     (for [a live-apps :when (str/blank? (get-in a [:metadata :name]))]
+       {:key "Application/?/?" :reason "本番に metadata.name のない Application がある"})
+     (when needs-all-resources
+       (for [a live-apps
+             :let [[ns name] (app-id a)]
+             :when (and (not (str/blank? name)) (not (resources-known? a)))]
+         {:key (rkey "Application" ns name)
+          :reason "Namespace・連鎖削除の影響判定に使う Application の status.resources がない（どの namespace の資源を持つか分からない）"})))))
 
 (defn- one-doc "1 文書（map）か文書の並びの先頭。" [x] (if (map? x) x (first x)))
 
@@ -171,10 +201,7 @@
                            (when source-differs
                              [{:key (rkey "Application" dest-ns parent)
                                :reason "本番の親の同期対象（spec.source）が PR 前の親の定義と違う"}])
-                           (when (nil? status-resources)
-                             [{:key (rkey "Application" dest-ns parent) :reason "親の status.resources がない"}])
-                           (when (= "Unknown" sync-status)
-                             [{:key (rkey "Application" dest-ns parent) :reason "親の同期状態が Unknown"}])
+                           (observation-gaps parent-app (rkey "Application" dest-ns parent) live-apps targets)
                            (for [k (sort (remove L B))]
                              {:key k :reason "PR 前の定義にあるが本番が追跡していない"})
                            (for [k (sort (remove B (remove P L)))]
@@ -183,6 +210,7 @@
                              {:key (:key t) :reason "prune 対象の Application が本番にない（連鎖が分からない）"})
                            (for [t targets :when (:resources-unknown t)]
                              {:key (:key t) :reason "連鎖先の status.resources が本番にない（連鎖が分からない）"})))
+            mismatch (vec (distinct mismatch))
             blocked (or (some (complement :allowed) targets) (seq mismatch) policy-changed)]
         {:exit (if blocked 1 0)
          :result (if blocked :block :pass)

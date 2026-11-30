@@ -1,6 +1,6 @@
 #!/usr/bin/env bb
 ;; BOXP-864: 削除チェック（prune guard）の判定テスト。
-;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E18 から取る（実装から写さない）。
+;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E23 から取る（実装から写さない）。
 ;; 実行: bb tests/argocd-prune-guard/prune-guard-test.bb
 (require '[clojure.test :refer [deftest is testing run-tests]]
          '[babashka.fs :as fs]
@@ -217,6 +217,45 @@
   (let [out (pg/report (run :after without-a :allow "argocd-prune-allow: Application/argocd/app-a"))]
     (is (re-find #"`Deployment/team-a/web`" out))
     (is (re-find #"`PersistentVolumeClaim/team-a/data`[^\n]*【重要】" out))))
+
+(defn with-parent [live f]
+  (mapv #(if (= "argocd-apps" (get-in % [:metadata :name])) (f %) %) live))
+
+(deftest e20-parent-sync-observation-missing
+  (doseq [[label f] [["sync.status がない" #(update-in % [:status :sync] dissoc :status)]
+                     ["sync.status が想定外" #(assoc-in % [:status :sync :status] "Progressing")]
+                     ["sync.revision がない" #(update-in % [:status :sync] dissoc :revision)]]]
+    (testing label
+      (let [r (run :live (with-parent (live-world) f))]
+        (is (= 1 (:exit r)))
+        (is (some #(= "Application/argocd/argocd-apps" (:key %)) (:mismatch r)))))))
+
+(deftest e21-namespace-other-destination-app-resources-missing
+  (let [after (remove #(= "Namespace" (:kind %)) base-defs)
+        allow "argocd-prune-allow: Namespace//shared"
+        r (run :after after :allow allow :live (without-status-resources (live-world) "app-a"))]
+    (is (= 1 (:exit r)))
+    (is (some #(= "Application/argocd/app-a" (:key %)) (:mismatch r))))
+  (testing "app-a が [] なら合格"
+    (let [live (mapv #(if (= "app-a" (get-in % [:metadata :name])) (assoc-in % [:status :resources] []) %) (live-world))
+          r (run :after (remove #(= "Namespace" (:kind %)) base-defs) :allow "argocd-prune-allow: Namespace//shared" :live live)]
+      (is (= 0 (:exit r))))))
+
+(deftest e22-survivor-resources-missing
+  (let [r (run :after without-a :allow "argocd-prune-allow: Application/argocd/app-a"
+               :live (without-status-resources (live-world) "app-b"))]
+    (is (= 1 (:exit r)))
+    (is (some #(= "Application/argocd/app-b" (:key %)) (:mismatch r))))
+  (testing "非連鎖の削除なら合格"
+    (let [r (run :after (remove #(= "app-b" (get-in % [:metadata :name])) base-defs)
+                 :allow "argocd-prune-allow: Application/argocd/app-b"
+                 :live (without-status-resources (live-world) "app-c"))]
+      (is (= 0 (:exit r))))))
+
+(deftest e23-parent-resource-entry-missing-name
+  (let [r (run :live (with-parent (live-world) #(update-in % [:status :resources] conj {:kind "ConfigMap" :namespace "argocd"})))]
+    (is (= 1 (:exit r)))
+    (is (seq (:mismatch r)))))
 
 (deftest cli-end-to-end
   (testing "CLI はファイルを読み、報告を書き、exit code を返す"
