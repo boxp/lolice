@@ -1,0 +1,264 @@
+#!/usr/bin/env bb
+;; BOXP-864: lolice の親 Application（argocd-apps）の削除チェック（prune guard）。
+;; 現行仕様: Obsidian vault Projects/argocd-prune-guard/spec.md
+;;
+;; PR 前後の親のレンダリング（kustomize build argoproj）と、本番 Argo CD が追跡している実態
+;; （argocd app list -o json の読み取り結果）を照らし、merge すると prune 待ちになるもの・既存の prune 待ち・
+;; 照合できないもの・連鎖して消えるものを報告する。本番には何も書き込まない。
+;;
+;; 使い方:
+;;   bb prune_guard.bb --parent argocd-apps --before before.yaml --after after.yaml \
+;;      --live live.json [--live-error TEXT] [--allow-file pr-body.txt] \
+;;      --parent-before parent-before.yaml --parent-after parent-after.yaml \
+;;      [--base-sha SHA] [--head-sha SHA]
+;; 終了コード: 0 合格 / 1 予定外の削除・照合不能・親の設定変更 / 2 接続失敗・結果不明
+(ns prune-guard
+  (:require [babashka.fs :as fs]
+            [cheshire.core :as json]
+            [clj-yaml.core :as yaml]
+            [clojure.string :as str]))
+
+(def cluster-scoped-kinds
+  #{"Namespace" "CustomResourceDefinition" "ClusterRole" "ClusterRoleBinding" "PersistentVolume"
+    "StorageClass" "PriorityClass" "ValidatingWebhookConfiguration" "MutatingWebhookConfiguration"
+    "APIService" "IngressClass" "RuntimeClass" "CSIDriver" "ClusterIssuer"})
+
+(def important-kinds
+  #{"Namespace" "CustomResourceDefinition" "PersistentVolumeClaim" "PersistentVolume" "AppProject" "Application"})
+
+(defn rkey [kind ns name] (str kind "/" (or ns "") "/" name))
+
+(defn status-key [r] (rkey (:kind r) (:namespace r) (:name r)))
+
+(defn important? [kind ns]
+  (boolean (or (important-kinds kind) (str/blank? ns) (cluster-scoped-kinds kind))))
+
+;; ---- 読み込み ----
+(defn parse-yaml-docs [s]
+  (->> (yaml/parse-string s :load-all true :keywords true)
+       (remove nil?)
+       vec))
+
+(defn parse-live [s]
+  (let [v (json/parse-string s true)]
+    (cond (sequential? v) (vec v)
+          (sequential? (:items v)) (vec (:items v))
+          :else nil)))
+
+(defn parse-allow [text]
+  (->> (re-seq #"(?m)^[\s>*-]*`?argocd-prune-allow:\s*([^\s`]+)`?\s*$" (or text ""))
+       (map second)
+       set))
+
+(defn sha12 [s]
+  (let [d (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes s "UTF-8"))]
+    (subs (apply str (map #(format "%02x" (bit-and % 0xff)) d)) 0 12)))
+
+;; ---- 判定 ----
+(defn- doc-key
+  "レンダリング結果の 1 文書の鍵。namespace を書いていない資源は cluster 単位の既知の kind なら空、
+   そうでなければ親の destination namespace。本番がもう一方の鍵で追跡していればそちらに合わせる。"
+  [doc dest-ns live-keys]
+  (let [kind (:kind doc) name (get-in doc [:metadata :name]) ns (get-in doc [:metadata :namespace])]
+    (cond
+      (some? ns) (rkey kind ns name)
+      (cluster-scoped-kinds kind) (rkey kind "" name)
+      (contains? live-keys (rkey kind "" name)) (rkey kind "" name)
+      :else (rkey kind dest-ns name))))
+
+(defn- app-id [a] [(get-in a [:metadata :namespace]) (get-in a [:metadata :name])])
+
+(defn- cascade-finalizer? [a]
+  (boolean (some #(str/starts-with? % "resources-finalizer.argocd.argoproj.io")
+                 (get-in a [:metadata :finalizers]))))
+
+(defn- resource-entry [r]
+  {:key (status-key r) :kind (:kind r) :namespace (or (:namespace r) "")
+   :important (important? (:kind r) (:namespace r))})
+
+(defn- namespaces-used-by [a]
+  (into (set (keep #(not-empty (:namespace %)) (get-in a [:status :resources])))
+        (keep not-empty [(get-in a [:spec :destination :namespace])])))
+
+(defn- describe-target
+  [{:keys [kind ns name] :as t} live-apps pruned-app-ids]
+  (let [survivors (remove #(pruned-app-ids (app-id %)) live-apps)]
+    (case kind
+      "Application"
+      (if-let [a (first (filter #(= [ns name] (app-id %)) live-apps))]
+        (let [resources (mapv resource-entry (get-in a [:status :resources]))
+              res-ns (set (keep #(not-empty (:namespace %)) resources))
+              shared-ns (set (filter (fn [n] (some #(contains? (namespaces-used-by %) n) survivors)) res-ns))]
+          (assoc t
+                 :cascade {:mode (if (cascade-finalizer? a) :cascade :orphan) :resources resources}
+                 :important true
+                 :shared (and (cascade-finalizer? a) (boolean (seq shared-ns)))
+                 :shared-namespaces (sort shared-ns)))
+        (assoc t :missing-live true :important true))
+
+      "Namespace"
+      (let [resources (vec (for [a live-apps r (get-in a [:status :resources])
+                                 :when (= name (:namespace r))]
+                             (resource-entry r)))
+            apps (sort (for [a live-apps :when (= name (get-in a [:spec :destination :namespace]))]
+                         (get-in a [:metadata :name])))]
+        (assoc t
+               :cascade {:mode :namespace :resources resources :apps (vec apps)}
+               :important true
+               :shared (boolean (some #(contains? (namespaces-used-by %) name) survivors))))
+
+      "AppProject"
+      (let [users (sort (for [a live-apps :when (= name (get-in a [:spec :project]))]
+                          (get-in a [:metadata :name])))]
+        (assoc t
+               :cascade {:mode :project :apps (vec users)}
+               :important true
+               :shared (boolean (some #(= name (get-in % [:spec :project])) survivors))))
+
+      (assoc t :cascade {:mode :none} :important (important? kind ns) :shared false))))
+
+(defn- one-doc "1 文書（map）か文書の並びの先頭。" [x] (if (map? x) x (first x)))
+
+(defn- unknown [reason] {:exit 2 :result :unknown :reason reason :targets [] :mismatch []})
+
+(defn- split-key [k] (let [[kind ns & name] (str/split k #"/" -1)] [kind ns (str/join "/" name)]))
+
+(defn judge
+  [{:keys [parent before after live live-error allow-text parent-before parent-after base-sha head-sha]}]
+  (let [parent-app (when (sequential? live)
+                     (first (filter #(= parent (get-in % [:metadata :name])) live)))]
+    (cond
+      (not (sequential? live)) (unknown (str "本番 Argo CD を読めない（接続失敗）: " (or live-error "live が無い・形式が違う")))
+      (empty? live) (unknown "本番 Argo CD の Application が 0 件（結果不明）")
+      (nil? parent-app) (unknown (str "本番に親 Application " parent " がない（結果不明）"))
+      (or (nil? before) (nil? after)) (unknown "PR 前後のレンダリングが読めない（結果不明）")
+      (or (nil? parent-before) (nil? parent-after)) (unknown "親の定義が読めない（結果不明）")
+      :else
+      (let [dest-ns (or (get-in parent-app [:spec :destination :namespace]) "argocd")
+            status-resources (get-in parent-app [:status :resources])
+            L (set (map status-key status-resources))
+            P (set (map status-key (filter :requiresPruning status-resources)))
+            B (set (map #(doc-key % dest-ns L) before))
+            A (set (map #(doc-key % dest-ns L) after))
+            allow (parse-allow allow-text)
+            sync-status (get-in parent-app [:status :sync :status])
+            live-revision (get-in parent-app [:status :sync :revision])
+            prune-keys (sort (remove A L))
+            pruned-app-ids (set (for [k prune-keys :let [[kind ns name] (split-key k)] :when (= "Application" kind)]
+                                  [ns name]))
+            live-apps (vec live)
+            targets (vec (for [k prune-keys
+                               :let [[kind ns name] (split-key k)]]
+                           (describe-target {:key k :kind kind :ns ns :name name
+                                             :origin (cond (P k) :existing (B k) :this-pr :else :untracked-def)
+                                             :allowed (contains? allow k)}
+                                            live-apps pruned-app-ids)))
+            mismatch (vec (concat
+                           (when (nil? status-resources)
+                             [{:key (rkey "Application" dest-ns parent) :reason "親の status.resources がない"}])
+                           (when (= "Unknown" sync-status)
+                             [{:key (rkey "Application" dest-ns parent) :reason "親の同期状態が Unknown"}])
+                           (for [k (sort (remove L B))]
+                             {:key k :reason "PR 前の定義にあるが本番が追跡していない"})
+                           (for [k (sort (remove B (remove P L)))]
+                             {:key k :reason "本番が通常どおり追跡しているが PR 前の定義にない"})
+                           (for [t targets :when (:missing-live t)]
+                             {:key (:key t) :reason "prune 対象の Application が本番にない（連鎖が分からない）"})))
+            policy-changed (not= (get-in (one-doc parent-before) [:spec :syncPolicy])
+                                 (get-in (one-doc parent-after) [:spec :syncPolicy]))
+            blocked (or (some (complement :allowed) targets) (seq mismatch) policy-changed)]
+        {:exit (if blocked 1 0)
+         :result (if blocked :block :pass)
+         :targets targets
+         :mismatch mismatch
+         :parent-policy-changed policy-changed
+         :unused-allow (vec (sort (remove (set prune-keys) allow)))
+         :recheck (and (some? base-sha) (not= base-sha live-revision))
+         :stamp {:head-sha head-sha :base-sha base-sha :live-revision live-revision :sync-status sync-status
+                 :live-prune (get-in parent-app [:spec :syncPolicy :automated :prune])
+                 :tracked-count (count L) :pending-count (count P)
+                 :tracked-hash (sha12 (str/join "\n" (sort L)))}}))))
+
+;; ---- 報告 ----
+(def origin-label {:this-pr "この PR で消す" :existing "既存の prune 待ち" :untracked-def "定義外の追跡"})
+(def mode-label {:cascade "連鎖削除（resources-finalizer あり: 管理資源も全部消える）"
+                 :orphan "非連鎖（Application だけ消え、管理資源は残って管理外になる）"
+                 :namespace "Namespace ごと中身が消える"
+                 :project "この AppProject を使う Application が壊れる"
+                 :none "単体"})
+
+(defn- marks [x] (str (when (:important x) " 【重要】") (when (:shared x) " 【共有】")))
+
+(defn report [{:keys [result reason targets mismatch parent-policy-changed unused-allow recheck stamp]}]
+  (let [out (StringBuilder.)
+        ln (fn [& xs] (.append out (str (apply str xs) "\n")))]
+    (ln "## ArgoCD 削除チェック（prune guard, BOXP-864）")
+    (ln)
+    (ln "**結果: " (case result :pass "✅ 合格" :block "❌ 失敗（マージしない）" :unknown "❌ 接続失敗・結果不明（マージしない）") "**")
+    (when reason (ln) (ln "- 理由: " reason))
+    (when stamp
+      (ln)
+      (ln "- 判定の前提: head `" (:head-sha stamp) "` / base `" (:base-sha stamp) "` / 本番の親の同期 revision `"
+          (:live-revision stamp) "`（" (:sync-status stamp) "）/ 本番の親の追跡 " (:tracked-count stamp)
+          " 件（うち prune 待ち " (:pending-count stamp) " 件, hash " (:tracked-hash stamp) "）")
+      (ln "- 本番の親の automated.prune: `" (pr-str (:live-prune stamp)) "`"
+          (if (true? (:live-prune stamp)) "（**merge 後の同期で実際に消える**）" "（merge しても消えず、prune 待ちとして残る）"))
+      (when recheck
+        (ln "- ⚠️ 要再確認: base と本番の同期 revision が違う。親の同期が終わってから再実行する。")))
+    (when parent-policy-changed
+      (ln) (ln "### ❌ 親の設定変更") (ln "`argoproj/argocd-apps/application.yaml` の syncPolicy が変わる。本番 prune の有効化は別の Owner 判断。"))
+    (ln) (ln "### prune 対象（本番が追跡していて、merge 後の定義にないもの）: " (count targets) " 件")
+    (doseq [t targets]
+      (ln "- " (if (:allowed t) "✅ 許可" "❌ 予定外") " `" (:key t) "` — " (origin-label (:origin t)) (marks t))
+      (when-let [c (:cascade t)]
+        (ln "  - 影響: " (mode-label (:mode c)))
+        (when (seq (:apps c)) (ln "  - Application: " (str/join ", " (:apps c))))
+        (when (seq (:shared-namespaces t)) (ln "  - 共有 namespace: " (str/join ", " (:shared-namespaces t))))
+        (when (seq (:resources c))
+          (ln "  - 資源 " (count (:resources c)) " 件"
+              (let [imp (filter :important (:resources c))]
+                (when (seq imp) (str "、うち重要 " (count imp) " 件: " (str/join ", " (map #(str "`" (:key %) "`") imp))))))))
+      (when (:missing-live t) (ln "  - 本番に Application がない（照合不能）")))
+    (when (seq mismatch)
+      (ln) (ln "### ❌ 照合不能: " (count mismatch) " 件")
+      (doseq [m mismatch] (ln "- `" (:key m) "` — " (:reason m))))
+    (when (seq unused-allow)
+      (ln) (ln "### ⚠️ 使われない許可")
+      (doseq [k unused-allow] (ln "- `" k "`")))
+    (ln)
+    (ln "<details><summary>許可の書き方・再確認の条件</summary>")
+    (ln)
+    (ln "- 意図した削除は PR 本文に 1 行ずつ `argocd-prune-allow: <Kind>/<namespace>/<name>` と書く（cluster 単位は `Namespace//name`）。本文を直すと再実行される。")
+    (ln "- main が進んだ・親が別 revision に同期した・本番の追跡が変わった時は自動では再実行されない。merge 前に Re-run する。")
+    (ln "- このチェックは必須チェックではない（ruleset 509073 の必須は gitleaks と status-check）。")
+    (ln)
+    (ln "</details>")
+    (str out)))
+
+;; ---- CLI ----
+(defn- parse-args [args]
+  (loop [m {} [a b & more :as xs] args]
+    (if (empty? xs) m
+        (recur (assoc m (keyword (str/replace a #"^--" "")) b) more))))
+
+(defn- read-file [path parse]
+  (when (and path (fs/exists? path))
+    (try (parse (slurp path)) (catch Exception _ nil))))
+
+(defn -main [& args]
+  (let [o (parse-args args)
+        live (read-file (:live o) parse-live)
+        live-error (or (:live-error o) (when-not (and (:live o) (fs/exists? (:live o))) "live のファイルがない"))
+        r (judge {:parent (or (:parent o) "argocd-apps")
+                  :before (read-file (:before o) parse-yaml-docs)
+                  :after (read-file (:after o) parse-yaml-docs)
+                  :live live :live-error live-error
+                  :allow-text (when-let [f (:allow-file o)] (when (fs/exists? f) (slurp f)))
+                  :parent-before (read-file (:parent-before o) parse-yaml-docs)
+                  :parent-after (read-file (:parent-after o) parse-yaml-docs)
+                  :base-sha (:base-sha o) :head-sha (:head-sha o)})]
+    (println (report r))
+    (System/exit (:exit r))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))

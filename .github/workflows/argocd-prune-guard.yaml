@@ -1,0 +1,133 @@
+name: ArgoCD Prune Guard
+
+# BOXP-864: 親 Application argocd-apps の削除チェック（現行仕様: vault Projects/argocd-prune-guard/spec.md）。
+# PR 前後の `kustomize build argoproj` と、本番 Argo CD が追跡している実態（`argocd app list -o json`、
+# role:readonly の既存アカウントで読むだけ）を照らし、予定外の削除・既存の prune 待ち・照合不能・
+# 接続失敗・結果不明で失敗する。本番には書き込まない。
+# 注意: このチェックは main の ruleset 509073 の必須チェックではない（必須化は Owner 判断）。
+on:
+  pull_request:
+    branches: [main]
+    # edited: PR 本文の argocd-prune-allow 行を直した時に再判定する。
+    types: [opened, synchronize, reopened, edited]
+    paths:
+      - 'argoproj/**'
+      - 'scripts/argocd-prune-guard/**'
+      - '.github/workflows/argocd-prune-guard.yaml'
+
+concurrency:
+  group: argocd-prune-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  argocd-prune-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # Tailscale WIF
+    env:
+      KUSTOMIZE_VERSION: v5.7.1
+      KUSTOMIZE_SHA256: ea375e7372f9aa029129d4b2d16c66b7750b7f1213c4f66f910d981c895818d8
+      # 本番の Argo CD (quay.io/argoproj/argocd:v3.6.3) と同じ版の CLI。
+      ARGOCD_VERSION: v3.6.3
+      ARGOCD_SHA256: 3750cd7ed2a2ef05c640344b86f29aa99c9783e847c8f326c81e3900ad39412b
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # merge commit (HEAD) とその 1 番目の親 (PR 前の main)
+          persist-credentials: false
+
+      - name: Install kustomize and argocd CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o kustomize.tar.gz \
+            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
+          echo "${KUSTOMIZE_SHA256}  kustomize.tar.gz" | sha256sum -c -
+          tar -xzf kustomize.tar.gz kustomize
+          sudo install -m 555 kustomize /usr/local/bin/kustomize
+          rm kustomize kustomize.tar.gz
+          curl -fsSL --retry 3 -o argocd-linux-amd64 \
+            "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-amd64"
+          echo "${ARGOCD_SHA256}  argocd-linux-amd64" | sha256sum -c -
+          sudo install -m 555 argocd-linux-amd64 /usr/local/bin/argocd
+          rm argocd-linux-amd64
+
+      - name: Install Babashka
+        uses: DeLaGuardo/setup-clojure@13.7.0
+        with:
+          bb: 1.13.229
+
+      - name: Render parent before and after the PR
+        run: |
+          set -euo pipefail
+          if ! git rev-parse -q --verify HEAD^2 >/dev/null; then
+            echo "::error::HEAD is not a merge commit"
+            exit 2
+          fi
+          mkdir -p "$RUNNER_TEMP/pg"
+          git worktree add --detach "$RUNNER_TEMP/pg/base" HEAD^1
+          # 失敗したらファイルを作らない → 判定は「結果不明」で失敗する。
+          kustomize build "$RUNNER_TEMP/pg/base/argoproj" > "$RUNNER_TEMP/pg/before.yaml" || rm -f "$RUNNER_TEMP/pg/before.yaml"
+          kustomize build argoproj > "$RUNNER_TEMP/pg/after.yaml" || rm -f "$RUNNER_TEMP/pg/after.yaml"
+          cp "$RUNNER_TEMP/pg/base/argoproj/argocd-apps/application.yaml" "$RUNNER_TEMP/pg/parent-before.yaml" || true
+          cp argoproj/argocd-apps/application.yaml "$RUNNER_TEMP/pg/parent-after.yaml" || true
+          echo "BASE_SHA=$(git rev-parse HEAD^1)" >> "$GITHUB_ENV"
+          echo "PR_HEAD_SHA=$(git rev-parse HEAD^2)" >> "$GITHUB_ENV"
+
+      - name: Connect to Tailscale (WIF keyless)
+        id: tailscale
+        continue-on-error: true
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci
+          hostname: gha-argocd-prune-guard-${{ github.run_id }}
+
+      - name: Read production Argo CD applications (read-only)
+        env:
+          ARGOCD_SERVER_TAILSCALE: "lolice-argocd"
+          ARGOCD_SERVER_CF: "${{ vars.ARGOCD_SERVER_URL }}"
+          ARGOCD_AUTH_TOKEN: "${{ secrets.ARGOCD_AUTH_TOKEN }}"
+          CF_ACCESS_CLIENT_ID: "${{ secrets.ARGOCD_API_TOKEN_ID }}"
+          CF_ACCESS_CLIENT_SECRET: "${{ secrets.ARGOCD_API_TOKEN_SECRET }}"
+          TS_OUTCOME: "${{ steps.tailscale.outcome }}"
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/pg/live.json"
+          ERR="$RUNNER_TEMP/pg/live-error.txt"
+          : > "$ERR"
+          # Tailscale を先に試し、だめなら Cloudflare Access 経由（ArgoCD Diff Check と同じ経路）。
+          if [ "$TS_OUTCOME" = "success" ] && \
+             ARGOCD_SERVER="$ARGOCD_SERVER_TAILSCALE" timeout 120 argocd app list -o json --grpc-web --plaintext > "$OUT" 2>>"$ERR"; then
+            echo "::notice::read via tailscale"
+          elif ARGOCD_SERVER="$ARGOCD_SERVER_CF" timeout 120 argocd app list -o json --grpc-web --insecure \
+                 --header "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID,CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" > "$OUT" 2>>"$ERR"; then
+            echo "::notice::read via cloudflare"
+          else
+            echo "::warning::production Argo CD unreachable"
+            rm -f "$OUT"
+          fi
+          # 応答の中身は CI のログに出さない（件数だけ）。
+          if [ -f "$OUT" ]; then jq 'length' "$OUT" || true; fi
+
+      - name: Judge deletions
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -uo pipefail
+          D="$RUNNER_TEMP/pg"
+          printf '%s\n' "$PR_BODY" > "$D/pr-body.txt"
+          LIVE_ERROR="$(head -c 300 "$D/live-error.txt" 2>/dev/null | tr '\n' ' ')"
+          bb scripts/argocd-prune-guard/prune_guard.bb \
+            --parent argocd-apps \
+            --before "$D/before.yaml" --after "$D/after.yaml" \
+            --live "$D/live.json" --live-error "${LIVE_ERROR:-unknown}" \
+            --allow-file "$D/pr-body.txt" \
+            --parent-before "$D/parent-before.yaml" --parent-after "$D/parent-after.yaml" \
+            --base-sha "$BASE_SHA" --head-sha "$PR_HEAD_SHA" > "$D/report.md"
+          rc=$?
+          cat "$D/report.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $rc
