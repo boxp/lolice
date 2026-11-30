@@ -317,7 +317,7 @@
     (ln "- main が進んだ・親が別 revision に同期した・本番の追跡が変わった時は自動では再実行されない。merge 前に Re-run する。")
     (ln "- 合格できるのは、削除なし、または許可された削除が全部「本番で finalizer が 1 つもない Application」の時だけ。finalizer 付きの Application・Namespace・CRD・AppProject・その他の資源の削除は許可があっても照合不能で失敗する。中身を先に空にする段階撤去と管理者の個別削除で行う。")
     (ln "- 連鎖先・共有の表示は止めた時の参考で、完全さは保証しない。")
-    (ln "- このチェックは必須チェックではない（ruleset 509073 の必須は gitleaks と status-check）。")
+    (ln "- このチェックは main の ruleset 509073 の必須チェック（BOXP-871）。失敗している間は merge できない。")
     (ln)
     (ln "</details>")
     (str out)))
