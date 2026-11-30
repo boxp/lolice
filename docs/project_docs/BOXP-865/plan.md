@@ -7,7 +7,8 @@
 
 - boxp/arch
   - `docker/vrchat-unity/`: `unityci/editor:ubuntu-2022.3.22f1-windows-mono-3.2.2`（digest 固定）に
-    Xvfb / openbox / x11vnc / noVNC と Unity Hub 4.0.2（公式 deb、sha256 固定）を足したイメージ。非 root。
+    Xvfb / openbox / x11vnc / noVNC と Unity Hub 3.22.6（Electron 版、公式 deb、sha256 固定）と gnome-keyring を足したイメージ。非 root。
+    Hub 4.0.x（GPUI ネイティブ版）は Xvfb + llvmpipe で窓が黒いまま描画されなかったので使わない（ローカル検証）。
     プロジェクト・素材・認証情報は入れない（workflow で COPY/ADD を検査）。
   - `.github/workflows/build-vrchat-unity-image.yml`: `ghcr.io/boxp/arch/vrchat-unity`（main のみ push）。
   - `terraform/cloudflare/b0xp.io/vrchat-unity/`: 専用 tunnel・DNS・本人限定 Access（session 4h）・
