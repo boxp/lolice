@@ -8,7 +8,7 @@
 ;;
 ;; 使い方:
 ;;   bb prune_guard.bb --parent argocd-apps --before before.yaml --after after.yaml \
-;;      --live live.json [--live-error TEXT] [--allow-file pr-body.txt] \
+;;      --live live.json [--live-error TEXT] [--allow-file commit-messages.txt] \
 ;;      --parent-before parent-before.yaml --parent-after parent-after.yaml \
 ;;      [--base-sha SHA] [--head-sha SHA]
 ;; 終了コード: 0 合格 / 1 予定外の削除・照合不能・親の設定変更 / 2 接続失敗・結果不明
@@ -88,13 +88,48 @@
   (into (set (keep #(not-empty (:namespace %)) (get-in a [:status :resources])))
         (keep not-empty [(get-in a [:spec :destination :namespace])])))
 
+(defn- find-app [live-apps ns name]
+  (first (filter #(= [ns name] (app-id %)) live-apps)))
+
+(defn- cascade-closure
+  "規則 7 の連鎖の閉包。連鎖削除で消える Application a の status.resources を消える資源にし、その中の Application が
+   finalizer 付きならその先もたどる（何段でも、同じ Application は 1 度だけ）。連鎖で消える Application が本番にない・
+   status.resources がない時は、その先が分からないので :unknown に入れる（規則 4 連鎖の閉包、fail-closed）。"
+  [a live-apps]
+  (loop [queue [a] seen #{(app-id a)} resources [] unknown [] apps #{}]
+    (if-let [x (first queue)]
+      (let [via (get-in x [:metadata :name])
+            rs (get-in x [:status :resources])
+            children (for [r rs :when (= "Application" (:kind r))]
+                       [r (find-app live-apps (or (not-empty (:namespace r)) "argocd") (:name r))])
+            unknown' (into unknown
+                           (for [[r c] children
+                                 :when (or (nil? c) (not (resources-known? c)))]
+                             {:key (status-key r)
+                              :reason (str "連鎖で消える Application（via " via "）が"
+                                           (if (nil? c) "本番にない" "本番で status.resources を持たない")
+                                           "（その先の連鎖が分からない）")}))
+            next-apps (for [[_ c] children
+                            :when (and c (resources-known? c) (cascade-finalizer? c) (not (seen (app-id c))))]
+                        c)]
+        (recur (into (vec (rest queue)) next-apps)
+               (into seen (map app-id next-apps))
+               (into resources (map #(assoc (resource-entry %) :via via) rs))
+               unknown'
+               (into apps (keep (fn [[_ c]] (when c (app-id c))) children))))
+      {:resources (vec (distinct resources)) :unknown (vec (distinct unknown)) :apps apps})))
+
 (defn- describe-target
   [{:keys [kind ns name] :as t} live-apps pruned-app-ids]
   (let [survivors (remove #(pruned-app-ids (app-id %)) live-apps)]
     (case kind
       "Application"
-      (if-let [a (first (filter #(= [ns name] (app-id %)) live-apps))]
-        (let [resources (mapv resource-entry (get-in a [:status :resources]))
+      (if-let [a (find-app live-apps ns name)]
+        (let [closure (when (cascade-finalizer? a) (cascade-closure a live-apps))
+              survivors (remove #(contains? (:apps closure #{}) (app-id %)) survivors)
+              resources (if closure
+                          (:resources closure)
+                          (mapv #(assoc (resource-entry %) :via name) (get-in a [:status :resources])))
               res-ns (set (keep #(not-empty (:namespace %)) resources))
               shared-ns (set (filter (fn [n] (some #(contains? (namespaces-used-by %) n) survivors)) res-ns))]
           (assoc t
@@ -102,7 +137,8 @@
                  :important true
                  :shared (and (cascade-finalizer? a) (boolean (seq shared-ns)))
                  :shared-namespaces (sort shared-ns)
-                 :resources-unknown (not (resources-known? a))))
+                 :resources-unknown (not (resources-known? a))
+                 :cascade-unknown (:unknown closure [])))
         (assoc t :missing-live true :important true))
 
       "Namespace"
@@ -225,6 +261,7 @@
                              {:key k :reason "本番が通常どおり追跡しているが PR 前の定義にない"})
                            (for [t targets :when (:missing-live t)]
                              {:key (:key t) :reason "prune 対象の Application が本番にない（連鎖が分からない）"})
+                           (for [t targets u (:cascade-unknown t)] u)
                            (for [t targets :when (:resources-unknown t)]
                              {:key (:key t) :reason "連鎖先の status.resources が本番にない（連鎖が分からない）"})))
             mismatch (vec (distinct mismatch))
@@ -279,7 +316,8 @@
         (when (seq (:resources c))
           (ln "  - 連鎖先の資源 " (count (:resources c)) " 件（うち重要 " (count (filter :important (:resources c))) " 件）:")
           (doseq [x (sort-by :key (:resources c))]
-            (ln "    - `" (:key x) "`" (marks x)))))
+            (ln "    - `" (:key x) "`" (marks x)
+                (when (and (:via x) (not= (:via x) (:name t))) (str "（via " (:via x) "）"))))))
       (when (:resources-unknown t) (ln "  - 連鎖先の status.resources が本番にない（照合不能）"))
       (when (:missing-live t) (ln "  - 本番に Application がない（照合不能）")))
     (when (seq mismatch)
@@ -291,7 +329,7 @@
     (ln)
     (ln "<details><summary>許可の書き方・再確認の条件</summary>")
     (ln)
-    (ln "- 意図した削除は PR 本文に 1 行ずつ `argocd-prune-allow: <Kind>/<namespace>/<name>` と書く（cluster 単位は `Namespace//name`）。本文を直すと再実行される。")
+    (ln "- 意図した削除は PR のコミットメッセージに 1 行ずつ `argocd-prune-allow: <Kind>/<namespace>/<name>` と書く（cluster 単位は `Namespace//name`。PR 本文は読まない）。許可を変える時は新しいコミット（`git commit --allow-empty` でよい）を積む。")
     (ln "- main が進んだ・親が別 revision に同期した・本番の追跡が変わった時は自動では再実行されない。merge 前に Re-run する。")
     (ln "- Namespace・CRD の削除（連鎖で消える場合も）は追跡外の中身も消えるので、許可があっても照合不能で失敗する。中身を先に空にする段階撤去と管理者の個別削除で行う。")
     (ln "- このチェックは必須チェックではない（ruleset 509073 の必須は gitleaks と status-check）。")

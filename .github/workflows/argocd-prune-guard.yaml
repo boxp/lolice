@@ -8,16 +8,16 @@ name: ArgoCD Prune Guard
 on:
   pull_request:
     branches: [main]
-    # edited: PR 本文の argocd-prune-allow 行を直した時に再判定する。
-    types: [opened, synchronize, reopened, edited]
+    # PR 本文は読まない（許可は PR のコミットメッセージから読む）ので edited では走らせない。
+    types: [opened, synchronize, reopened]
     paths:
       - 'argoproj/**'
       - 'scripts/argocd-prune-guard/**'
       - '.github/workflows/argocd-prune-guard.yaml'
 
-# concurrency で取り消さない: push 直後の本文編集で先の実行が cancelled になると、その head の
-# チェックが失敗扱いになる。各実行は main を実行時に取り直し、PR 本文は判定後にも読み直して変われば
-# 判定し直すので、並走しても古い条件の成功を残さない（仕様 規則 10 / E19・E26）。
+# concurrency で取り消さない: 先の実行が cancelled になると、その head のチェックが失敗扱いになる。
+# 許可は main..head のコミットメッセージから読むので、同じ head の実行は並走しても同じ許可で判定する
+# （許可を変えるには新しいコミット＝新しい head が要る。仕様 規則 10 / E19・E26）。
 
 jobs:
   argocd-prune-guard:
@@ -25,7 +25,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      pull-requests: read # PR 本文を実行時に読む
       id-token: write # Tailscale WIF
     env:
       KUSTOMIZE_VERSION: v5.7.1
@@ -123,20 +122,21 @@ jobs:
           if [ -f "$OUT" ]; then jq 'length' "$OUT" || true; fi
 
       - name: Judge deletions
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -uo pipefail
           D="$RUNNER_TEMP/pg"
           LIVE_ERROR="$(head -c 300 "$D/live-error.txt" 2>/dev/null | tr '\n' ' ')"
-          # PR 本文はイベント payload ではなく実行時に API で読み、判定後にもう一度読んで変わっていたら
-          # 最新の本文で判定し直す。並走した古い実行が古い本文の許可で成功を残さない（仕様 規則 10 / E26）。
-          bash scripts/argocd-prune-guard/judge-current-body.sh "$D/body" \
+          # 許可は PR 本文ではなく、この実行の main..PR head のコミットメッセージから読む（仕様 1 章 allow / E26）。
+          if ! bash scripts/argocd-prune-guard/commit-allow.sh "$BASE_SHA" "$PR_HEAD_SHA" > "$D/allow.txt"; then
+            echo "::error::PR のコミットメッセージを読めない（結果不明）"
+            exit 2
+          fi
+          bb scripts/argocd-prune-guard/prune_guard.bb \
             --parent argocd-apps \
             --before "$D/before.yaml" --after "$D/after.yaml" \
             --live "$D/live.json" --live-error "${LIVE_ERROR:-unknown}" \
             --parent-before "$D/parent-before.yaml" --parent-after "$D/parent-after.yaml" \
+            --allow-file "$D/allow.txt" \
             --base-sha "$BASE_SHA" --head-sha "$PR_HEAD_SHA" > "$D/report.md"
           rc=$?
           cat "$D/report.md" | tee -a "$GITHUB_STEP_SUMMARY"

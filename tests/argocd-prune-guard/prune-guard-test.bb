@@ -1,6 +1,6 @@
 #!/usr/bin/env bb
 ;; BOXP-864: 削除チェック（prune guard）の判定テスト。
-;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E26 から取る（実装から写さない）。
+;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E28 から取る（実装から写さない）。
 ;; 実行: bb tests/argocd-prune-guard/prune-guard-test.bb
 (require '[clojure.test :refer [deftest is testing run-tests]]
          '[babashka.fs :as fs]
@@ -286,44 +286,91 @@
     (is (:allowed (target r "CustomResourceDefinition//widgets.example.com")))
     (is (some #(= "CustomResourceDefinition//widgets.example.com" (:key %)) (:mismatch r)))))
 
-;; E26: CI の判定ラッパー（判定後に本文を読み直し、変わっていたら最新の本文で判定し直す）。偽の gh で本文の変化を再現する。
-(defn run-wrapper [bodies]
-  (let [dir (str (fs/create-temp-dir))
-        bin (str dir "/bin")
-        yaml (fn [docs] (apply str (map #(str "---\n" (json/generate-string %) "\n") docs)))
-        w (fn [n s] (spit (str dir "/" n) s) (str dir "/" n))]
-    (fs/create-dirs bin)
-    (doseq [[i b] (map-indexed vector bodies)] (w (str "body-" (inc i)) b))
-    ;; 呼ばれるたびに次の本文を返し、最後の本文で止まる。
-    (spit (str bin "/gh") (str "#!/usr/bin/env bash\nset -eu\nc=$(cat " dir "/count 2>/dev/null || echo 0); c=$((c+1)); echo $c > " dir "/count\n"
-                               "n=" (count bodies) "; [ $c -gt $n ] && c=$n\ncat " dir "/body-$c\n"))
-    (fs/set-posix-file-permissions (str bin "/gh") "rwxr-xr-x")
-    (let [r (p/shell {:out :string :err :string :continue true
-                      :extra-env {"PATH" (str bin ":" (System/getenv "PATH")) "GITHUB_REPOSITORY" "boxp/lolice" "PR_NUMBER" "1"}}
-                     "bash" (str root "/scripts/argocd-prune-guard/judge-current-body.sh") (str dir "/work")
-                     "--parent" "argocd-apps"
-                     "--before" (w "before.yaml" (yaml base-defs))
-                     "--after" (w "after.yaml" (yaml without-a))
-                     "--live" (w "live.json" (json/generate-string (live-world)))
-                     "--parent-before" (w "pb.yaml" (yaml [parent-def]))
-                     "--parent-after" (w "pa.yaml" (yaml [parent-def]))
-                     "--base-sha" "base111" "--head-sha" "head222")]
-      (assoc r :calls (parse-long (str/trim (slurp (str dir "/count"))))))))
+;; E26: 許可は PR 本文ではなく main..head のコミットメッセージから読む（合成 git で確かめる）。
+(defn git! [dir & args]
+  (let [r (apply p/shell {:dir dir :out :string :err :string :continue true
+                          :extra-env {"GIT_AUTHOR_NAME" "t" "GIT_AUTHOR_EMAIL" "t@invalid"
+                                      "GIT_COMMITTER_NAME" "t" "GIT_COMMITTER_EMAIL" "t@invalid"}}
+                 "git" args)]
+    (when-not (zero? (:exit r)) (throw (ex-info "git failed" r)))
+    (str/trim (:out r))))
 
-(deftest e26-body-changes-during-judgement
-  (let [allow "argocd-prune-allow: Application/argocd/app-a\n"]
-    (testing "判定の間に許可あり→許可なしに変わったら、許可なしの本文で判定し直して失敗"
-      (let [r (run-wrapper [allow ""])]
+(defn commit-allow [dir base head]
+  (let [r (p/shell {:dir dir :out :string :err :string :continue true}
+                   "bash" (str root "/scripts/argocd-prune-guard/commit-allow.sh") base head)]
+    (when-not (zero? (:exit r)) (throw (ex-info "commit-allow failed" r)))
+    (:out r)))
+
+(deftest e26-allow-from-pr-commits
+  (let [dir (str (fs/create-temp-dir))
+        _ (git! dir "init" "-q" "-b" "main")
+        _ (git! dir "commit" "-q" "--allow-empty" "-m" "init")
+        _ (git! dir "checkout" "-q" "-b" "pr")
+        c1 (do (git! dir "commit" "-q" "--allow-empty" "-m" "feat: app-a を消す") (git! dir "rev-parse" "HEAD"))
+        c2 (do (git! dir "commit" "-q" "--allow-empty" "-m" "allow\n\nargocd-prune-allow: Application/argocd/app-a")
+               (git! dir "rev-parse" "HEAD"))
+        _ (git! dir "checkout" "-q" "main")
+        m (do (git! dir "commit" "-q" "--allow-empty" "-m" "other\n\nargocd-prune-allow: Application/argocd/app-b")
+              (git! dir "rev-parse" "HEAD"))
+        allow-c2 (commit-allow dir m c2)
+        allow-c1 (commit-allow dir m c1)
+        b-defs (remove #(#{"app-a" "app-b"} (get-in % [:metadata :name])) base-defs)]
+    (testing "M..c2 の許可だけを使い、main 側の許可は使わない"
+      (is (= #{"Application/argocd/app-a"} (pg/parse-allow allow-c2)))
+      (let [r (run :after b-defs :allow allow-c2)]
         (is (= 1 (:exit r)))
-        (is (re-find #"❌ 予定外" (:out r)))
-        (is (not (re-find #"✅ 合格" (:out r))))))
-    (testing "変わらなければ 1 回の判定の結果"
-      (let [r (run-wrapper [allow])]
-        (is (= 0 (:exit r)))
-        (is (= 2 (:calls r)))))
-    (testing "3 回続けて変わったら結果不明"
-      (let [r (run-wrapper [allow "" allow "" allow "" allow])]
-        (is (= 2 (:exit r)))))))
+        (is (:allowed (target r "Application/argocd/app-a")))
+        (is (not (:allowed (target r "Application/argocd/app-b"))))))
+    (testing "許可行のない c1 だけの head では app-a も許可されない"
+      (is (empty? (pg/parse-allow allow-c1)))
+      (is (= 1 (:exit (run :after without-a :allow allow-c1)))))
+    (testing "PR の枝に main を merge しても main の許可は入らない"
+      (git! dir "checkout" "-q" "pr")
+      (git! dir "merge" "-q" "--no-edit" m)
+      (is (= #{"Application/argocd/app-a"} (pg/parse-allow (commit-allow dir m (git! dir "rev-parse" "HEAD"))))))))
+
+;; E27/E28: 連鎖は何段でもたどる（閉包）。
+(def app-g-live (live-app (app "app-g" :ns "team-g" :finalizer true) [(res "ConfigMap" "team-g" "g-conf")]))
+
+(defn world-with-g [& {:keys [g g-finalizer] :or {g app-g-live g-finalizer true}}]
+  (let [live (with-app (live-world) "app-a"
+               #(update-in % [:status :resources] conj (res "Application" "argocd" "app-g" :group "argoproj.io")))
+        g (cond-> g (and g (not g-finalizer)) (update :metadata dissoc :finalizers))]
+    (cond-> live g (conj g))))
+
+(def allow-a "argocd-prune-allow: Application/argocd/app-a")
+
+(deftest e27-recursive-cascade
+  (let [r (run :after without-a :allow allow-a :live (world-with-g))
+        t (target r "Application/argocd/app-a")
+        ks (set (map :key (get-in t [:cascade :resources])))]
+    (is (= 0 (:exit r)))
+    (is (ks "Application/argocd/app-g"))
+    (is (ks "ConfigMap/team-g/g-conf"))
+    (is (re-find #"`ConfigMap/team-g/g-conf`.*app-g" (pg/report r))))
+  (testing "孫段の Namespace は列挙できない削除で失敗"
+    (let [g (update-in app-g-live [:status :resources] conj (res "Namespace" "" "team-g"))
+          r (run :after without-a :allow allow-a :live (world-with-g :g g))]
+      (is (= 1 (:exit r)))
+      (is (some #(re-find #"Namespace//team-g" (:reason %)) (:mismatch r)))))
+  (testing "app-g が finalizer なしなら g-conf は消える資源に入らず、Namespace を追跡していても合格"
+    (let [g (update-in app-g-live [:status :resources] conj (res "Namespace" "" "team-g"))
+          r (run :after without-a :allow allow-a :live (world-with-g :g g :g-finalizer false))
+          ks (set (map :key (get-in (target r "Application/argocd/app-a") [:cascade :resources])))]
+      (is (= 0 (:exit r)))
+      (is (ks "Application/argocd/app-g"))
+      (is (not (ks "ConfigMap/team-g/g-conf"))))))
+
+(deftest e28-recursive-cascade-unknown
+  (testing "本番に app-g がない"
+    (let [r (run :after without-a :allow allow-a :live (world-with-g :g nil))]
+      (is (= 1 (:exit r)))
+      (is (some #(= "Application/argocd/app-g" (:key %)) (:mismatch r)))))
+  (testing "app-g に status.resources の項目がない"
+    (let [r (run :after without-a :allow allow-a
+                 :live (world-with-g :g (update app-g-live :status dissoc :resources)))]
+      (is (= 1 (:exit r)))
+      (is (some #(= "Application/argocd/app-g" (:key %)) (:mismatch r))))))
 
 (deftest cli-end-to-end
   (testing "CLI はファイルを読み、報告を書き、exit code を返す"

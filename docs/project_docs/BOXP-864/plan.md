@@ -12,7 +12,7 @@
 
 1. `scripts/argocd-prune-guard/prune_guard.bb`: 判定（純関数 `judge`）と報告。終了コード 0 合格 / 1 予定外の削除・照合不能・親の設定変更 / 2 接続失敗・結果不明。
 2. `tests/argocd-prune-guard/prune-guard-test.bb`: 仕様 4 章の例 E1〜E12 と CLI のテスト。`chainsaw.yaml` の static-policy で毎回走る（status-check に集約、本番には接続しない）。
-3. `.github/workflows/argocd-prune-guard.yaml`: HEAD^1 と HEAD（merge commit）で `kustomize build argoproj`、Tailscale → Cloudflare の順で本番を読み、判定を job summary に出す。PR 本文の `argocd-prune-allow: <Kind>/<namespace>/<name>` で意図した削除を許可（本文を直すと再実行）。
+3. `.github/workflows/argocd-prune-guard.yaml`: HEAD^1 と HEAD（merge commit）で `kustomize build argoproj`、Tailscale → Cloudflare の順で本番を読み、判定を job summary に出す。PR のコミットメッセージ（main..head）の `argocd-prune-allow: <Kind>/<namespace>/<name>` で意図した削除を許可（許可を変える時は新しいコミットを積む）。
 4. CLAUDE.md・docs/project-structure.md に記載。
 
 ## 検証
