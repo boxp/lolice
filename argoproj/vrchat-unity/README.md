@@ -36,6 +36,9 @@ Editor は `/opt/unity/Editor/Unity`（Hub の「Locate」で指定できる）�
 
 ## 段階 1.5: 空プロジェクトでのビルド試験
 
+> BOXP-865 CD-01: Unity 規約（2026-06-30 版 §17.2）の AI エージェント利用制限に、runner が `request-id` で
+> Editor を起動するこの方式が触れないかを Owner が確認するまで、`request-id` は `none` のままにする。
+
 `ops/request-id` を `none` 以外（例 `smoke-20261201-1`）にして replicas 1 で起動すると、`ops/run.sh` が
 ライセンスを待ってから次を 1 回行う。
 

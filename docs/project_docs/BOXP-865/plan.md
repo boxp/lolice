@@ -35,7 +35,7 @@
 2. lolice の PR でイメージタグを固定して merge（replicas 0 のまま）。
 3. replicas 1 の PR → noVNC で Hub が出ることを確認 → Owner に Hub サインインと Personal 取得を依頼。
 4. Pod 作り直しでライセンスが残ることを確認。
-5. `ops/request-id` を変える PR → 空プロジェクト作成・SDK 3.10.1・Robot Avatar を `Build`（アップロードなし）。
+5. **CD-01（Unity 規約 §17.2 と AI からの自動ビルドの関係）を Owner が確認するまでは行わない。** 確認後に `ops/request-id` を変える PR → 空プロジェクト作成・SDK 3.10.1・Robot Avatar を `Build`（アップロードなし）。
 6. 結果を Notes に記録し、replicas 0 に戻して報告。段階 2 以降へは自動で進まない。
 
 ## 仕様先行・Lean / TLA+ の判断
