@@ -1,6 +1,6 @@
 #!/usr/bin/env bb
 ;; BOXP-864: 削除チェック（prune guard）の判定テスト。
-;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E12 から取る（実装から写さない）。
+;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E18 から取る（実装から写さない）。
 ;; 実行: bb tests/argocd-prune-guard/prune-guard-test.bb
 (require '[clojure.test :refer [deftest is testing run-tests]]
          '[babashka.fs :as fs]
@@ -36,7 +36,8 @@
 
 (def parent-def {:apiVersion "argoproj.io/v1alpha1" :kind "Application"
                  :metadata {:name "argocd-apps" :namespace "argocd"}
-                 :spec {:destination {:namespace "argocd"}
+                 :spec {:source {:repoURL "https://github.com/boxp/lolice.git" :path "argoproj" :targetRevision "main"}
+                        :destination {:namespace "argocd"}
                         :syncPolicy {:automated {:prune false :selfHeal true}
                                      :syncOptions ["CreateNamespace=false"]}}})
 
@@ -157,6 +158,23 @@
   (let [r (run :parent-after (assoc-in parent-def [:spec :syncPolicy :automated :prune] true))]
     (is (= 1 (:exit r)))
     (is (:parent-policy-changed r))))
+
+(deftest e17-parent-source-change
+  (testing "path を変える"
+    (let [r (run :parent-after (assoc-in parent-def [:spec :source :path] "argoproj-other"))]
+      (is (= 1 (:exit r)))
+      (is (:parent-policy-changed r))))
+  (testing "repoURL を変える"
+    (let [r (run :parent-after (assoc-in parent-def [:spec :source :repoURL] "https://github.com/boxp/other.git"))]
+      (is (= 1 (:exit r)))
+      (is (:parent-policy-changed r)))))
+
+(deftest e18-live-parent-source-differs
+  (let [live (mapv #(if (= "argocd-apps" (get-in % [:metadata :name])) (assoc-in % [:spec :source :path] "other") %)
+                   (live-world))
+        r (run :live live)]
+    (is (= 1 (:exit r)))
+    (is (some #(= "Application/argocd/argocd-apps" (:key %)) (:mismatch r)))))
 
 (deftest e10-unused-allow
   (let [r (run :allow "argocd-prune-allow: Application/argocd/app-c")]

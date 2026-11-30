@@ -159,7 +159,18 @@
                                              :origin (cond (P k) :existing (B k) :this-pr :else :untracked-def)
                                              :allowed (contains? allow k)}
                                             live-apps pruned-app-ids)))
+            pb (one-doc parent-before) pa (one-doc parent-after)
+            ;; 規則 6: 親の spec 全体（source/sources・destination・project・syncPolicy など）と finalizers。
+            policy-changed (or (not= (:spec pb) (:spec pa))
+                               (not= (get-in pb [:metadata :finalizers]) (get-in pa [:metadata :finalizers])))
+            source-keys [:repoURL :path :targetRevision]
+            source-differs (or (some? (get-in parent-app [:spec :sources])) (some? (get-in pb [:spec :sources]))
+                               (not= (select-keys (get-in parent-app [:spec :source]) source-keys)
+                                     (select-keys (get-in pb [:spec :source]) source-keys)))
             mismatch (vec (concat
+                           (when source-differs
+                             [{:key (rkey "Application" dest-ns parent)
+                               :reason "本番の親の同期対象（spec.source）が PR 前の親の定義と違う"}])
                            (when (nil? status-resources)
                              [{:key (rkey "Application" dest-ns parent) :reason "親の status.resources がない"}])
                            (when (= "Unknown" sync-status)
@@ -172,8 +183,6 @@
                              {:key (:key t) :reason "prune 対象の Application が本番にない（連鎖が分からない）"})
                            (for [t targets :when (:resources-unknown t)]
                              {:key (:key t) :reason "連鎖先の status.resources が本番にない（連鎖が分からない）"})))
-            policy-changed (not= (get-in (one-doc parent-before) [:spec :syncPolicy])
-                                 (get-in (one-doc parent-after) [:spec :syncPolicy]))
             blocked (or (some (complement :allowed) targets) (seq mismatch) policy-changed)]
         {:exit (if blocked 1 0)
          :result (if blocked :block :pass)
@@ -214,7 +223,7 @@
       (when recheck
         (ln "- ⚠️ 要再確認: base と本番の同期 revision が違う。親の同期が終わってから再実行する。")))
     (when parent-policy-changed
-      (ln) (ln "### ❌ 親の設定変更") (ln "`argoproj/argocd-apps/application.yaml` の syncPolicy が変わる。本番 prune の有効化は別の Owner 判断。"))
+      (ln) (ln "### ❌ 親の設定変更") (ln "`argoproj/argocd-apps/application.yaml` の spec（source・destination・syncPolicy など）か finalizers が変わる。同期対象が変わると描画した argoproj と実際の対象がずれ、本番 prune の有効化も別の Owner 判断のため。"))
     (ln) (ln "### prune 対象（本番が追跡していて、merge 後の定義にないもの）: " (count targets) " 件")
     (doseq [t targets]
       (ln "- " (if (:allowed t) "✅ 許可" "❌ 予定外") " `" (:key t) "` — " (origin-label (:origin t)) (marks t))
