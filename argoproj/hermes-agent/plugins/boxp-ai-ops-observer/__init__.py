@@ -838,9 +838,10 @@ def _kohako_hikae_text():
         lines += ["# HELP kohako_hikae_log_lines_total kohako_hikae records in agent.log by level (counts only).",
                   "# TYPE kohako_hikae_log_lines_total counter"]
         lines += [f'kohako_hikae_log_lines_total{{level="{lv}"}} {_hikae_state["log_levels"][lv]}' for lv in _LOG_LEVELS]
-    lines += ["# HELP kohako_hikae_ready_total Plugin start self-checks (ok = every check ok).",
-              "# TYPE kohako_hikae_ready_total counter"]
-    lines += [f'kohako_hikae_ready_total{{state="{k}"}} {_hikae_state["ready"][k]}' for k in ("ok", "degraded")]
+        # the start self-check is counted from agent.log as well, so it is missing with the log
+        lines += ["# HELP kohako_hikae_ready_total Plugin start self-checks (ok = every check ok).",
+                  "# TYPE kohako_hikae_ready_total counter"]
+        lines += [f'kohako_hikae_ready_total{{state="{k}"}} {_hikae_state["ready"][k]}' for k in ("ok", "degraded")]
     return "\n".join(lines) + "\n"
 
 

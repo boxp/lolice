@@ -274,6 +274,9 @@ class HikaeLogTests(unittest.TestCase):
         # unreadable log: the counter is absent (missing), never a 0 that reads as "no anomalies"
         for lv in ("INFO", "WARNING", "ERROR", "CRITICAL"):
             self.assertIsNone(metric(t, "kohako_hikae_log_lines_total", level=lv))
+        # the start self-check is counted from agent.log too: absent as well, not "0 degraded"
+        for st in ("ok", "degraded"):
+            self.assertIsNone(metric(t, "kohako_hikae_ready_total", state=st))
 
 
 def ev(kind, at, task="conv-1", run=None, status=None):
