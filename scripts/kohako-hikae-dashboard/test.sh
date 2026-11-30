@@ -31,18 +31,28 @@ jq -e '[.. | objects | select(.datasource.type? == "loki" and has("expr")) | .ex
 jq -e '[.links[] | .keepTime == true and (.url | startswith("/d/"))] | (length >= 3 and all)' "$d" > /dev/null
 # Grafana 側でアラートを定義しない
 jq -e '[.. | objects | select(has("alert"))] | length == 0' "$d" > /dev/null
-# ログ由来の件数は、窓のどこかでログを読めなかったら欠測にする（increase() が過去の sample から 0 を返さない）
-if jq -r '.. | objects | .expr? // empty' "$d" | grep -E 'kohako_hikae_(log_lines|ready)_total' \
-    | grep -vE 'and on\(\) \(min\(min_over_time\(kohako_hikae_log_read_ok\{job="hermes-agent-ai-ops-metrics"\}\[[^]]+\]\)\) == 1\)$' | grep -q .; then
-  echo 'log-derived counts must be guarded by min_over_time(kohako_hikae_log_read_ok[window]) == 1' >&2; exit 1
-fi
+# 期間内の件数（increase）は、窓の始めから終わりまで observer が動き counter が来ていた時だけ出す。
+# min_over_time は sample の無い区間を見ないので、書いた時刻（generated_timestamp）で始めと終わりを確かめる（O3）。
+g='ai_ops_hermes_metrics_generated_timestamp_seconds{job="hermes-agent-ai-ops-metrics"}'
+jq -r '.. | objects | .expr? // empty' "$d" | grep -E 'increase\(kohako_hikae_[a-z_]+_total' > "$tmp/inc.txt" || true
+[ "$(wc -l < "$tmp/inc.txt")" -ge 6 ] || { echo 'expected the hikae increase() queries' >&2; exit 1; }
+while IFS= read -r e; do
+  c=$(printf '%s\n' "$e" | grep -oE 'kohako_hikae_[a-z_]+_total' | head -1)
+  for need in "time() - max($g) <= 180" "min(min_over_time($g[" "time() - max(timestamp($c{job=\"hermes-agent-ai-ops-metrics\"})) <= 180"; do
+    case "$e" in *"$need"*) ;; *) echo "increase of $c must be guarded by: $need" >&2; exit 1 ;; esac
+  done
+  case "$c" in kohako_hikae_log_lines_total|kohako_hikae_ready_total)
+    case "$e" in *'min(min_over_time(kohako_hikae_log_read_ok{job="hermes-agent-ai-ops-metrics"}['*'])) == 1'*) ;;
+      *) echo "log-derived $c must be guarded by min_over_time(kohako_hikae_log_read_ok[window]) == 1" >&2; exit 1 ;; esac ;;
+  esac
+done < "$tmp/inc.txt"
 # 系列名は observer が出す名前と一致する（打ち間違いで常に欠測になるのを防ぐ）
 obs=argoproj/hermes-agent/plugins/boxp-ai-ops-observer/__init__.py
 for m in $(jq -r '.. | objects | .expr? // empty' "$d" | grep -oE '(kohako_hikae|ai_ops_hermes)_[a-z_]+' | sed -E 's/_(bucket|sum|count)$//' | sort -u); do
   grep -q "$m" "$obs" || { echo "metric $m is not exported by the observer" >&2; exit 1; }
 done
 if command -v promtool > /dev/null; then
-  jq -r '.. | objects | select(.datasource.type? != "loki") | .expr? // empty' "$d" | sed 's/\$__[a-z]*/5m/g' | while read -r e; do
+  jq -r '.. | objects | select(.datasource.type? != "loki") | .expr? // empty' "$d" | sed -e 's/\$__range_s/86400/g' -e 's/\$__interval_ms/300000/g' -e 's/\$__[a-z]*/5m/g' | while read -r e; do
     printf 'groups: [{name: t, rules: [{record: t, expr: %s}]}]\n' "$(jq -Rn --arg e "$e" '$e')" > "$tmp/r.yaml"
     promtool check rules "$tmp/r.yaml" > /dev/null
   done

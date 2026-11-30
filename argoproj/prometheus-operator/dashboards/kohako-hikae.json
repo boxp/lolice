@@ -428,7 +428,7 @@
       "justifyMode" : "center"
     }
   }, {
-    "description" : "選んだ期間に起きた圧縮と、その後に控えを添えた回数。添付が圧縮より少なく、未処理も 0 なら、添える控えが無かった会話",
+    "description" : "選んだ期間に起きた圧縮と、その後に控えを添えた回数。添付が圧縮より少なく、未処理も 0 なら、添える控えが無かった会話。期間の始めか終わりに集計が止まっていたら欠測",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -446,7 +446,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum(increase(kohako_hikae_compactions_total{job=\"hermes-agent-ai-ops-metrics\"}[$__range]))",
+      "expr" : "sum(increase(kohako_hikae_compactions_total{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(kohako_hikae_compactions_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180)",
       "legendFormat" : "圧縮",
       "instant" : true,
       "range" : false
@@ -456,7 +456,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum(increase(kohako_hikae_injections_total{job=\"hermes-agent-ai-ops-metrics\"}[$__range]))",
+      "expr" : "sum(increase(kohako_hikae_injections_total{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(kohako_hikae_injections_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180)",
       "legendFormat" : "添付",
       "instant" : true,
       "range" : false
@@ -490,7 +490,7 @@
       "justifyMode" : "center"
     }
   }, {
-    "description" : "agent.log の kohako_hikae の行のうち WARNING・ERROR・CRITICAL の数（本文は集めない）。期間のどこかでログを読めなかったら欠測",
+    "description" : "agent.log の kohako_hikae の行のうち WARNING・ERROR・CRITICAL の数（本文は集めない）。期間のどこかでログを読めなかった・期間の始めか終わりに集計が止まっていたら欠測",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -508,7 +508,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum(increase(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\",level=~\"WARNING|ERROR|CRITICAL\"}[$__range])) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) == 1)",
+      "expr" : "sum(increase(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\",level=~\"WARNING|ERROR|CRITICAL\"}[$__range])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) == 1)",
       "legendFormat" : "行",
       "instant" : true,
       "range" : false
@@ -545,7 +545,7 @@
       "justifyMode" : "center"
     }
   }, {
-    "description" : "plugin の起動の記録 ready (...) の数。ok = 点検が全部 ok、degraded = どれかが ok でない（1 回の起動で 2 行出る）。期間のどこかでログを読めなかったら欠測",
+    "description" : "plugin の起動の記録 ready (...) の数。ok = 点検が全部 ok、degraded = どれかが ok でない（1 回の起動で 2 行出る）。期間のどこかでログを読めなかった・期間の始めか終わりに集計が止まっていたら欠測",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -563,7 +563,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum by (state) (increase(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) == 1)",
+      "expr" : "sum by (state) (increase(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) == 1)",
       "legendFormat" : "{{state}}",
       "instant" : true,
       "range" : false
@@ -908,7 +908,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum(increase(kohako_hikae_compactions_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval]))",
+      "expr" : "sum(increase(kohako_hikae_compactions_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) <= time() - ($__interval_ms / 1000) + 180) and on() (time() - max(timestamp(kohako_hikae_compactions_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180)",
       "legendFormat" : "圧縮"
     }, {
       "refId" : "B",
@@ -916,7 +916,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum(increase(kohako_hikae_injections_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval]))",
+      "expr" : "sum(increase(kohako_hikae_injections_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) <= time() - ($__interval_ms / 1000) + 180) and on() (time() - max(timestamp(kohako_hikae_injections_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180)",
       "legendFormat" : "添付"
     }, {
       "refId" : "C",
@@ -974,7 +974,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum by (level) (increase(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\",level=~\"WARNING|ERROR|CRITICAL\"}[$__interval])) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) == 1)",
+      "expr" : "sum by (level) (increase(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\",level=~\"WARNING|ERROR|CRITICAL\"}[$__interval])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) <= time() - ($__interval_ms / 1000) + 180) and on() (time() - max(timestamp(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) == 1)",
       "legendFormat" : "{{level}}"
     }, {
       "refId" : "B",
@@ -982,7 +982,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum by (state) (increase(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) == 1)",
+      "expr" : "sum by (state) (increase(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) <= time() - ($__interval_ms / 1000) + 180) and on() (time() - max(timestamp(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) == 1)",
       "legendFormat" : "ready {{state}}"
     } ],
     "title" : "plugin のログ（水準別、bin ごと）",

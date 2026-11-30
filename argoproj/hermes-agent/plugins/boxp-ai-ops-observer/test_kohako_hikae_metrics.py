@@ -168,6 +168,30 @@ class HikaeStoreTests(unittest.TestCase):
         plugin._hikae_state_loaded = False
         self.assertEqual(metric(self.text(), "kohako_hikae_compactions_total"), 4)
 
+    def test_eviction_and_new_work_in_one_pass_do_not_cancel(self):  # O4 example
+        conn = make_db()
+        fill(conn)  # SECRET_CONV c=2 i=1, conv-b c=1 i=1 -> 3 / 2
+        self.assertEqual(metric(self.text(), "kohako_hikae_compactions_total"), 3)
+        # between two passes: conv-b is evicted and the other conversation is compacted and given notes
+        conn.execute("DELETE FROM mark WHERE conversation_id='conv-b'")
+        conn.execute("UPDATE mark SET compactions=compactions+1, injections=injections+1")
+        t = self.text()
+        self.assertEqual(metric(t, "kohako_hikae_compactions_total"), 4)
+        self.assertEqual(metric(t, "kohako_hikae_injections_total"), 3)
+        # a conversation that appears anew counts all of its value; the evicted one subtracts nothing
+        conn.execute("INSERT INTO mark VALUES('conv-c',0,2,2)")
+        conn.execute("DELETE FROM mark WHERE conversation_id=?", (SECRET_CONV,))
+        t = self.text()
+        self.assertEqual(metric(t, "kohako_hikae_compactions_total"), 6)
+        self.assertEqual(metric(t, "kohako_hikae_injections_total"), 5)
+        conn.close()
+        # the per-conversation values stay in memory: nothing about a conversation is in the state file
+        saved = Path(TMP, "kohako-hikae-state.json").read_text()
+        for word in (SECRET_CONV, "conv-b", "conv-c"):
+            self.assertNotIn(word, saved)
+        self.assertNotIn(hashlib.sha256(SECRET_CONV.encode()).hexdigest()[:12], saved)
+        self.assertLess(len(saved), 400)
+
     def test_busy_store_is_missing_and_bounded(self):  # O2, O3
         conn = make_db()
         fill(conn)

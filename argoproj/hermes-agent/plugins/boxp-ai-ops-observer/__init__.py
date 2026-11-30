@@ -519,6 +519,10 @@ _DUR_PENDING_MAX = 2048
 
 _hikae_state = {}
 _hikae_state_loaded = False
+# O4: per-conversation compactions/injections from the previous pass, in memory only. Keys are
+# salted hashes; the salt lives only in this process, and neither is written to the state file (O1).
+_hikae_marks = None
+_HIKAE_SALT = os.urandom(16)
 _dur_state = {}
 _dur_state_loaded = False
 
@@ -690,9 +694,10 @@ def _turn_duration_text():
 
 
 def _load_hikae_state():
-    global _hikae_state_loaded
+    global _hikae_state_loaded, _hikae_marks
     if _hikae_state_loaded:
         return
+    _hikae_marks = None  # resuming from the file: no per-conversation memory yet
     state = _load_json_state("kohako-hikae-state.json")
     _hikae_state.clear()
     _hikae_state.update(last_compactions=None, last_injections=None, compactions_total=0, injections_total=0,
@@ -734,9 +739,13 @@ def _hikae_store(path):
             return "layout", None
         counts = {f"rows_{t}": conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in _HIKAE_TABLES}
         counts["conversations"] = conn.execute("SELECT count(DISTINCT conversation_id) FROM obs").fetchone()[0]
-        c, i, p = conn.execute("SELECT coalesce(sum(compactions),0), coalesce(sum(injections),0), "
-                               "coalesce(sum(pending<>0),0) FROM mark").fetchone()
-        counts.update(compactions=int(c), injections=int(i), pending=int(p))
+        marks, p = {}, 0
+        for conv, pending, c, i in conn.execute("SELECT conversation_id, pending, compactions, injections FROM mark"):
+            key = hashlib.blake2b(str(conv).encode(), key=_HIKAE_SALT, digest_size=16).digest()
+            marks[key] = (int(c), int(i))
+            p += int(pending != 0)
+        counts.update(marks=marks, pending=p, compactions=sum(c for c, _ in marks.values()),
+                      injections=sum(i for _, i in marks.values()))
         counts["repack"] = conn.execute("SELECT count(*) FROM todo WHERE n > done").fetchone()[0]
         conn.execute("COMMIT")
         return "ok", counts
@@ -753,14 +762,23 @@ def _hikae_store(path):
                 pass
 
 
-def _advance(total_key, last_key, value):
-    """Monotonic total from a sum that can drop when old conversations are evicted (O4)."""
-    last = _hikae_state[last_key]
-    if last is not None and value > last:
-        _hikae_state[total_key] += value - last
-    elif last is None:
-        _hikae_state[total_key] += value
-    _hikae_state[last_key] = value
+def _advance(marks):
+    """Monotonic totals from per-conversation values (O4): add what each conversation gained since the
+    previous pass, all of a new conversation's value, nothing for an evicted one. Without the previous
+    pass in memory (first pass of a process) fall back to the saved sum's growth, never negative."""
+    global _hikae_marks
+    for n, (total_key, last_key) in enumerate((("compactions_total", "last_compactions"),
+                                               ("injections_total", "last_injections"))):
+        value = sum(v[n] for v in marks.values())
+        last = _hikae_state[last_key]
+        if _hikae_marks is not None:
+            _hikae_state[total_key] += sum(max(0, v[n] - _hikae_marks.get(k, (0, 0))[n]) for k, v in marks.items())
+        elif last is None:
+            _hikae_state[total_key] += value
+        elif value > last:
+            _hikae_state[total_key] += value - last
+        _hikae_state[last_key] = value
+    _hikae_marks = marks
 
 
 def _count_log_bytes(data):
@@ -822,8 +840,7 @@ def _kohako_hikae_text():
     except OSError:
         stat, present = None, 0
     if counts is not None:
-        _advance("compactions_total", "last_compactions", counts["compactions"])
-        _advance("injections_total", "last_injections", counts["injections"])
+        _advance(counts.pop("marks"))
     try:
         _read_agent_log()
         log_ok = 1

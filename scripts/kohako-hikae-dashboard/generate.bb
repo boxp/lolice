@@ -82,11 +82,25 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
 
 (def sum-inc (fn [m sel w] (str "sum(increase(" m "{" job sel "}[" w "]))")))
 
+(def gen (str "ai_ops_hermes_metrics_generated_timestamp_seconds{" job "}"))
+(def window-seconds {"$__range" "$__range_s" "$__interval" "($__interval_ms / 1000)"})
+
+(defn covered
+  "期間内の件数 (increase) は、counter が途絶えても窓内に残った sample から 0 などを返し、min_over_time は
+  sample の無い区間を見ない。だから observer が窓の始めから終わりまで動き (書いた時刻で見る。古いファイルが
+  scrape され続けても分かる)、その counter が窓の終わりに来ている時だけ値を出す。途中の空白は counter が
+  状態ファイルから続けて数えて追いつくので欠測にしない (O3)。"
+  [expr counter w]
+  (str expr
+       " and on() (time() - max(" gen ") <= 180)"
+       " and on() (min(min_over_time(" gen "[" w "])) <= time() - " (window-seconds w) " + 180)"
+       " and on() (time() - max(timestamp(" counter "{" job "})) <= 180)"))
+
 (defn log-ok
-  "ログ由来の件数は、窓 w のどこかで agent.log を読めなかったら欠測にする。counter が途絶えても
-  increase() は窓内の過去の sample から値（0 など）を返すので、読めたかの印で落とす (O3)。"
-  [expr w]
-  (str expr " and on() (min(min_over_time(kohako_hikae_log_read_ok{" job "}[" w "])) == 1)"))
+  "ログ由来の件数は、さらに窓の中で agent.log を読めなかった回があれば欠測にする (O3)。"
+  [expr counter w]
+  (str (covered expr counter w)
+       " and on() (min(min_over_time(kohako_hikae_log_read_ok{" job "}[" w "])) == 1)"))
 
 (def pod-start
   "kube_pod_start_time{namespace=\"hermes-agent\", pod=~\"hermes-agent-[0-9a-f]+-[a-z0-9]+\"}")
@@ -111,14 +125,14 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
    [(stat "控えが最後に書かれてから" "hikae.db が最後に書き換わってからの時間（使われているかの目安。会話が無い時間は伸びる）"
           [[(str "time() - max(kohako_hikae_store_modified_timestamp_seconds{" job "})") "経過"]]
           (steps "blue" nil) :unit "s") 4 4]
-   [(stat "圧縮 / 添付（期間内）" "選んだ期間に起きた圧縮と、その後に控えを添えた回数。添付が圧縮より少なく、未処理も 0 なら、添える控えが無かった会話"
-          [[(sum-inc "kohako_hikae_compactions_total" "" "$__range") "圧縮"]
-           [(sum-inc "kohako_hikae_injections_total" "" "$__range") "添付"]] (steps "blue" nil) :decimals 0) 4 4]
-   [(stat "plugin の WARNING 以上（期間内）" "agent.log の kohako_hikae の行のうち WARNING・ERROR・CRITICAL の数（本文は集めない）。期間のどこかでログを読めなかったら欠測"
-          [[(log-ok (sum-inc "kohako_hikae_log_lines_total" ",level=~\"WARNING|ERROR|CRITICAL\"" "$__range") "$__range") "行"]]
+   [(stat "圧縮 / 添付（期間内）" "選んだ期間に起きた圧縮と、その後に控えを添えた回数。添付が圧縮より少なく、未処理も 0 なら、添える控えが無かった会話。期間の始めか終わりに集計が止まっていたら欠測"
+          [[(covered (sum-inc "kohako_hikae_compactions_total" "" "$__range") "kohako_hikae_compactions_total" "$__range") "圧縮"]
+           [(covered (sum-inc "kohako_hikae_injections_total" "" "$__range") "kohako_hikae_injections_total" "$__range") "添付"]] (steps "blue" nil) :decimals 0) 4 4]
+   [(stat "plugin の WARNING 以上（期間内）" "agent.log の kohako_hikae の行のうち WARNING・ERROR・CRITICAL の数（本文は集めない）。期間のどこかでログを読めなかった・期間の始めか終わりに集計が止まっていたら欠測"
+          [[(log-ok (sum-inc "kohako_hikae_log_lines_total" ",level=~\"WARNING|ERROR|CRITICAL\"" "$__range") "kohako_hikae_log_lines_total" "$__range") "行"]]
           (steps "green" nil "orange" 1) :decimals 0) 4 4]
-   [(stat "起動の自己点検（期間内）" "plugin の起動の記録 ready (...) の数。ok = 点検が全部 ok、degraded = どれかが ok でない（1 回の起動で 2 行出る）。期間のどこかでログを読めなかったら欠測"
-          [[(log-ok (str "sum by (state) (increase(kohako_hikae_ready_total{" job "}[$__range]))") "$__range") "{{state}}"]]
+   [(stat "起動の自己点検（期間内）" "plugin の起動の記録 ready (...) の数。ok = 点検が全部 ok、degraded = どれかが ok でない（1 回の起動で 2 行出る）。期間のどこかでログを読めなかった・期間の始めか終わりに集計が止まっていたら欠測"
+          [[(log-ok (str "sum by (state) (increase(kohako_hikae_ready_total{" job "}[$__range]))") "kohako_hikae_ready_total" "$__range") "{{state}}"]]
           (steps "blue" nil) :decimals 0) 4 4]
    [(stat "ターンの失敗 / 中断（期間内）" "Hermes の全ターン（hikae に限らない）。失敗が出たら止める目安"
           [[(sum-inc "ai_ops_hermes_turns_finished_total" ",status=\"failed\"" "$__range") "失敗"]
@@ -139,12 +153,12 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
                [(str "max(kohako_hikae_store_read_ok{" job "})") "控えの保存"]
                [(str "max(kohako_hikae_log_read_ok{" job "})") "plugin のログ"]]) 24 5]
    [(series "圧縮と添付（bin ごと）・未処理" "棒 = その bin で増えた回数、線 = 未処理の添付（会話の数）"
-            [[(sum-inc "kohako_hikae_compactions_total" "" "$__interval") "圧縮"]
-             [(sum-inc "kohako_hikae_injections_total" "" "$__interval") "添付"]
+            [[(covered (sum-inc "kohako_hikae_compactions_total" "" "$__interval") "kohako_hikae_compactions_total" "$__interval") "圧縮"]
+             [(covered (sum-inc "kohako_hikae_injections_total" "" "$__interval") "kohako_hikae_injections_total" "$__interval") "添付"]
              [(str "max(kohako_hikae_injections_pending{" job "})") "未処理"]] :min-interval "5m") 12 8]
    [(series "plugin のログ（水準別、bin ごと）" "agent.log の kohako_hikae の行の数。ready は起動の自己点検。ログを読めなかった bin は欠測（棒が出ない）"
-            [[(log-ok (str "sum by (level) (increase(kohako_hikae_log_lines_total{" job ",level=~\"WARNING|ERROR|CRITICAL\"}[$__interval]))") "$__interval") "{{level}}"]
-             [(log-ok (str "sum by (state) (increase(kohako_hikae_ready_total{" job "}[$__interval]))") "$__interval") "ready {{state}}"]]
+            [[(log-ok (str "sum by (level) (increase(kohako_hikae_log_lines_total{" job ",level=~\"WARNING|ERROR|CRITICAL\"}[$__interval]))") "kohako_hikae_log_lines_total" "$__interval") "{{level}}"]
+             [(log-ok (str "sum by (state) (increase(kohako_hikae_ready_total{" job "}[$__interval]))") "kohako_hikae_ready_total" "$__interval") "ready {{state}}"]]
             :bars true :min-interval "5m") 12 8]
    [(series "Hermes のターン（結果別、bin ごと）・API の誤り" "全ターン。失敗・中断が hikae のログや再起動と同じ時間帯かを見る"
             [[(str "sum by (status) (increase(ai_ops_hermes_turns_finished_total{" job "}[$__interval]))") "{{status}}"]
