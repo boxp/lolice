@@ -324,6 +324,16 @@
   (check "例23 先の行は covered" (contains? st ["k8s/c.yaml" 2 "covered"]))
   (check "例23 後の行は uncovered" (contains? st ["k8s/c.yaml" 4 "uncovered"])))
 
+;; 例 24: 同じ行の別の固定は、片方の replaceString で covered にならない
+(let [dir (make-repo {"scripts/e.sh" "export FOO_VERSION=1.2.3 BAR_VERSION=2.3.4\n"}
+                     {:regex [(regex-dep "scripts/e.sh" "FOO_VERSION=1.2.3" "1.2.3" "foo")]}
+                     nil)
+      res (run-check dir)
+      r (set (map (juxt :value :status) (:results res)))]
+  (check "例24 exit 1" (= 1 (:exit res)))
+  (check "例24 FOO は covered" (contains? r ["1.2.3" "covered"]))
+  (check "例24 BAR は uncovered" (contains? r ["2.3.4" "uncovered"])))
+
 (println)
 (if (zero? @failures)
   (println "all passed")

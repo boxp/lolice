@@ -180,13 +180,15 @@
 (def harmless-skip #{"github-token-required"})
 
 (defn line-hit?
-  "replaceString を持つ依存: その行が候補の行に含まれる (または逆)。"
-  [text dep]
+  "replaceString を持つ依存: その行が候補の行に含まれる (または逆) うえで、候補の値が
+  replaceString の中にある (同じ行の別の固定を巻き込まない)。"
+  [text value dep]
   (let [t (str/trim text)
         rs-lines (->> (str/split-lines (str (:replaceString dep)))
                       (map str/trim) (remove str/blank?)
                       (remove #(str/starts-with? % "#")))]
-    (boolean (some #(or (str/includes? t %) (str/includes? % t)) rs-lines))))
+    (boolean (and (str/includes? (str (:replaceString dep)) (str value))
+                  (some #(or (str/includes? t %) (str/includes? % t)) rs-lines)))))
 
 (defn value-hit?
   "replaceString を持たない依存: 値が一致する。"
@@ -199,7 +201,7 @@
   [deps-by-file exceptions claimed {:keys [file text value] :as cand}]
   (let [exc (first (filter #(and (glob-match? (str (:path %)) file) (:re %) (re-find (:re %) text)) exceptions))
         deps (map-indexed (fn [i d] (assoc d ::id [file i])) (get deps-by-file file))
-        rs-hits (filter #(and (:replaceString %) (line-hit? text %)) deps)
+        rs-hits (filter #(and (:replaceString %) (line-hit? text value %)) deps)
         val-hits (filter #(and (not (:replaceString %)) (not (claimed (::id %))) (value-hit? value %)) deps)
         hits (concat rs-hits val-hits)
         usable? #(not (and (:skipReason %) (not (harmless-skip (:skipReason %)))))
