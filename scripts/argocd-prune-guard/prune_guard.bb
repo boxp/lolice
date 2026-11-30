@@ -171,7 +171,7 @@
        {:key parent-key :reason (str "親の status.resources に kind か name のない要素がある: " (pr-str r))}))))
 
 (defn- shape-2-gap
-  "形 2（規則 3）: 許可された prune 対象は、本番にあり finalizer が 1 つもない Application（group argoproj.io）だけ合格できる。
+  "形 2（規則 3）: 許可された prune 対象は、本番と PR 前の定義の両方にあり、どちらにも finalizer が 1 つもない Application（group argoproj.io）だけ合格できる。
    それ以外は許可があっても照合不能（手動の段階撤去・個別削除の経路）。nil なら形 2 を満たす。"
   [t live-group before-def live-app]
   (cond
@@ -184,6 +184,8 @@
     (seq (get-in live-app [:metadata :finalizers]))
     (str "本番の Application に finalizer " (pr-str (get-in live-app [:metadata :finalizers]))
          " がある（削除で管理資源やフックが動くため、許可があっても合格させない）")
+    (nil? before-def)
+    "PR 前の定義にこの Application がない（既存の prune 待ちなど。finalizer なしを定義で確かめられない）"
     (seq (get-in before-def [:metadata :finalizers]))
     (str "PR 前の定義の Application に finalizer " (pr-str (get-in before-def [:metadata :finalizers])) " がある")))
 

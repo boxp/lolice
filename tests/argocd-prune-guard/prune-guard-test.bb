@@ -1,6 +1,6 @@
 #!/usr/bin/env bb
 ;; BOXP-864: 削除チェック（prune guard）の判定テスト。
-;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E35 から取る（実装から写さない）。
+;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E36 から取る（実装から写さない）。
 ;; 合格は形 1（prune 対象 0 件）と形 2（許可された finalizer なしの Application だけ）に限る（BOXP-867）。
 ;; 実行: bb tests/argocd-prune-guard/prune-guard-test.bb
 (require '[clojure.test :refer [deftest is testing run-tests]]
@@ -99,9 +99,9 @@
     (is (= 1 (:exit r)))
     (is (= :existing (:origin t)))
     (is (not (:allowed t)))
-    (testing "E3' 許可すれば合格"
+    (testing "E3' 許可しても PR 前の定義にないので失敗（E36）"
       (let [r2 (run :live live :allow "argocd-prune-allow: Application/argocd/old-x")]
-        (is (= 0 (:exit r2)))
+        (is (= 1 (:exit r2)))
         (is (:allowed (target r2 "Application/argocd/old-x")))))))
 
 (deftest e4-unallowed-mixed-in
@@ -436,6 +436,16 @@
     (is (:shared x))
     (is (re-find #"`ClusterRole//shared-role`[^\n]*【共有】" (pg/report r)))))
 
+
+;; E36: 既存の prune 待ちで PR 前の定義にない Application は、finalizer なし・許可ありでも形 2 でないので失敗。
+(deftest e36-existing-pending-not-in-definition
+  (let [k "Application/argocd/old-x"
+        live (live-world :parent-resources (conj parent-tracked (res "Application" "argocd" "old-x" :group "argoproj.io" :prune true)))
+        r (run :live live :allow (str "argocd-prune-allow: " k))]
+    (is (= :existing (:origin (target r k))))
+    (is (:allowed (target r k)))
+    (is (= 1 (:exit r)))
+    (is (some #(= k (:key %)) (:mismatch r)))))
 
 (deftest cli-end-to-end
   (testing "CLI はファイルを読み、報告を書き、exit code を返す"
