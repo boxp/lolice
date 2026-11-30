@@ -1,0 +1,9 @@
+# BOXP-861: mf-dashboard 試行の namespace は親 argocd-apps（project: default）で作る。
+# AppProject mf-dashboard-trial には cluster-scoped resource を許可しないため。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mf-dashboard-trial
+  labels:
+    boxp.tk/purpose: trial
+    boxp.tk/ticket: BOXP-861
