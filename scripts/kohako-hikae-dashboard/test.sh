@@ -40,7 +40,10 @@ jq -r '.. | objects | .expr? // empty' "$d" | grep -E 'increase\((kohako_hikae_[
 [ "$(grep -c 'increase(ai_ops_hermes_' "$tmp/inc.txt")" -ge 6 ] || { echo 'expected the Hermes increase() queries' >&2; exit 1; }
 while IFS= read -r e; do
   c=$(printf '%s\n' "$e" | grep -oE '(kohako_hikae_[a-z_]+_total|ai_ops_hermes_[a-z_]+_(total|bucket))' | head -1)
-  for need in "time() - max($g) <= 180" "min(min_over_time($g[" "time() - max(timestamp($c{job=\"hermes-agent-ai-ops-metrics\"})) <= 180"; do
+  # 窓の途中で止まって再開すると、止まっていた間の分が再開の時刻にまとめて出て、異常の時刻を誤らせる。
+  # だから窓の中の毎分で集計が 3 分以内に書かれていて（古いファイル）、毎分 sample がある（scrape の空白）ことも確かめる（O3 (e)）。
+  for need in "time() - max($g) <= 180" "min(min_over_time($g[" "time() - max(timestamp($c{job=\"hermes-agent-ai-ops-metrics\"})) <= 180" \
+      "max_over_time((time() - max($g))[" "count_over_time((max($g))["; do
     case "$e" in *"$need"*) ;; *) echo "increase of $c must be guarded by: $need" >&2; exit 1 ;; esac
   done
   case "$c" in kohako_hikae_compactions_total|kohako_hikae_injections_total)

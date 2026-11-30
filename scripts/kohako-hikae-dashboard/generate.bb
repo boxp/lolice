@@ -101,13 +101,16 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
 (defn covered
   "期間内の件数 (increase) は、counter が途絶えても窓内に残った sample から 0 などを返し、min_over_time は
   sample の無い区間を見ない。だから observer が窓の始めから終わりまで動き (書いた時刻で見る。古いファイルが
-  scrape され続けても分かる)、その counter が窓の終わりに来ている時だけ値を出す。途中の空白は counter が
-  状態ファイルから続けて数えて追いつくので欠測にしない (O3)。"
+  scrape され続けても分かる)、その counter が窓の終わりに来ている時だけ値を出す。窓の途中で止まって再開すると、
+  止まっていた間の分が再開の時刻にまとめて出て異常の時刻を誤らせるので、窓の中の毎分で集計が 3 分以内に
+  書かれていて (古いファイル)、毎分 sample がある (scrape の空白) 時だけにする (O3 (e))。"
   [expr counter w]
   (str expr
        " and on() (" fresh-guard ")"
        " and on() (min(min_over_time(" gen "[" w "])) <= time() - " (window-seconds w) " + 180)"
-       " and on() (time() - max(timestamp(" counter "{" job "})) <= 180)"))
+       " and on() (time() - max(timestamp(" counter "{" job "})) <= 180)"
+       " and on() (max_over_time((time() - max(" gen "))[" w ":1m]) <= 180)"
+       " and on() (count_over_time((max(" gen "))[" w ":1m]) >= " (window-seconds w) " / 60 - 1)"))
 
 (defn counted
   "圧縮・添付は会話ごとの差で数えるが、observer が止まっていた間の差は会話の削除と相殺されうるので推測しない。
@@ -145,20 +148,20 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
    [(stat "控えが最後に書かれてから" "hikae.db が最後に書き換わってからの時間（使われているかの目安。会話が無い時間は伸びる）"
           [[(str "time() - max(kohako_hikae_store_modified_timestamp_seconds{" job "})") "経過"]]
           (steps "blue" nil) :unit "s") 4 4]
-   [(stat "圧縮 / 添付（期間内）" "選んだ期間に起きた圧縮と、その後に控えを添えた回数。添付が圧縮より少なく、未処理も 0 なら、添える控えが無かった会話。期間の始めか終わりに集計が止まっていたら欠測"
+   [(stat "圧縮 / 添付（期間内）" "選んだ期間に起きた圧縮と、その後に控えを添えた回数。添付が圧縮より少なく、未処理も 0 なら、添える控えが無かった会話。期間のどこかで集計が 3 分以上止まっていたら欠測（再開時にまとめて出た分を発生時刻と誤らせない）"
           [[(counted (sum-inc "kohako_hikae_compactions_total" "" "$__range") "kohako_hikae_compactions_total" "$__range") "圧縮"]
            [(counted (sum-inc "kohako_hikae_injections_total" "" "$__range") "kohako_hikae_injections_total" "$__range") "添付"]] (steps "blue" nil) :decimals 0) 4 4]
-   [(stat "plugin の WARNING 以上（期間内）" "agent.log の kohako_hikae の行のうち WARNING・ERROR・CRITICAL の数（本文は集めない）。期間のどこかでログを読めなかった・期間の始めか終わりに集計が止まっていたら欠測"
+   [(stat "plugin の WARNING 以上（期間内）" "agent.log の kohako_hikae の行のうち WARNING・ERROR・CRITICAL の数（本文は集めない）。期間のどこかでログを読めなかった・期間のどこかで集計が 3 分以上止まっていたら欠測（再開時にまとめて出た分を発生時刻と誤らせない）"
           [[(log-ok (sum-inc "kohako_hikae_log_lines_total" ",level=~\"WARNING|ERROR|CRITICAL\"" "$__range") "kohako_hikae_log_lines_total" "$__range") "行"]]
           (steps "green" nil "orange" 1) :decimals 0) 4 4]
-   [(stat "起動の自己点検（期間内）" "plugin の起動の記録 ready (...) の数。ok = 点検が全部 ok、degraded = どれかが ok でない（1 回の起動で 2 行出る）。期間のどこかでログを読めなかった・期間の始めか終わりに集計が止まっていたら欠測"
+   [(stat "起動の自己点検（期間内）" "plugin の起動の記録 ready (...) の数。ok = 点検が全部 ok、degraded = どれかが ok でない（1 回の起動で 2 行出る）。期間のどこかでログを読めなかった・期間のどこかで集計が 3 分以上止まっていたら欠測（再開時にまとめて出た分を発生時刻と誤らせない）"
           [[(log-ok (str "sum by (state) (increase(kohako_hikae_ready_total{" job "}[$__range]))") "kohako_hikae_ready_total" "$__range") "{{state}}"]]
           (steps "blue" nil) :decimals 0) 4 4]
-   [(stat "ターンの失敗 / 中断（期間内）" "Hermes の全ターン（hikae に限らない）。失敗が出たら止める目安。期間の始めか終わりに集計が止まっていたら欠測"
+   [(stat "ターンの失敗 / 中断（期間内）" "Hermes の全ターン（hikae に限らない）。失敗が出たら止める目安。期間のどこかで集計が 3 分以上止まっていたら欠測（再開時にまとめて出た分を発生時刻と誤らせない）"
           [[(covered (sum-inc "ai_ops_hermes_turns_finished_total" ",status=\"failed\"" "$__range") "ai_ops_hermes_turns_finished_total" "$__range") "失敗"]
            [(covered (sum-inc "ai_ops_hermes_turns_finished_total" ",status=\"interrupted\"" "$__range") "ai_ops_hermes_turns_finished_total" "$__range") "中断"]]
           (steps "green" nil "orange" 1) :decimals 0) 4 4]
-   [(stat "1 ターンの所要時間 中央（期間内・成功）" "開始と終了の記録の組から。導入前の 7 日は中央 39 秒。2 割以上長い（47 秒超）が続けば止める目安。期間の始めか終わりに集計が止まっていたら欠測"
+   [(stat "1 ターンの所要時間 中央（期間内・成功）" "開始と終了の記録の組から。導入前の 7 日は中央 39 秒。2 割以上長い（47 秒超）が続けば止める目安。期間のどこかで集計が 3 分以上止まっていたら欠測（再開時にまとめて出た分を発生時刻と誤らせない）"
           [[(covered (str "histogram_quantile(0.5, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{" job ",status=\"succeeded\"}[$__range])))") "ai_ops_hermes_turn_duration_seconds_bucket" "$__range") "中央"]]
           (steps "green" nil "orange" 47) :unit "s" :decimals 1) 4 4]
    [(stat "Hermes の作り直し / 再起動（期間内）" "作り直し = 期間内に見えた Hermes の Pod の数 − 1（設定の変更などで起きる）。再起動 = 同じ Pod の中で hermes-agent が落ちて立ち上がった回数"
