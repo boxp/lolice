@@ -34,10 +34,12 @@ jq -e '[.. | objects | select(has("alert"))] | length == 0' "$d" > /dev/null
 # 期間内の件数（increase）は、窓の始めから終わりまで observer が動き counter が来ていた時だけ出す。
 # min_over_time は sample の無い区間を見ないので、書いた時刻（generated_timestamp）で始めと終わりを確かめる（O3）。
 g='ai_ops_hermes_metrics_generated_timestamp_seconds{job="hermes-agent-ai-ops-metrics"}'
-jq -r '.. | objects | .expr? // empty' "$d" | grep -E 'increase\(kohako_hikae_[a-z_]+_total' > "$tmp/inc.txt" || true
-[ "$(wc -l < "$tmp/inc.txt")" -ge 6 ] || { echo 'expected the hikae increase() queries' >&2; exit 1; }
+jq -r '.. | objects | .expr? // empty' "$d" | grep -E 'increase\((kohako_hikae_[a-z_]+_total|ai_ops_hermes_[a-z_]+_(total|bucket))' > "$tmp/inc.txt" || true
+[ "$(grep -c 'increase(kohako_hikae_' "$tmp/inc.txt")" -ge 6 ] || { echo 'expected the hikae increase() queries' >&2; exit 1; }
+# Hermes のターン・所要時間・API の誤りも同じ observer が書くので、止まった窓は 0 ではなく欠測（O3）
+[ "$(grep -c 'increase(ai_ops_hermes_' "$tmp/inc.txt")" -ge 6 ] || { echo 'expected the Hermes increase() queries' >&2; exit 1; }
 while IFS= read -r e; do
-  c=$(printf '%s\n' "$e" | grep -oE 'kohako_hikae_[a-z_]+_total' | head -1)
+  c=$(printf '%s\n' "$e" | grep -oE '(kohako_hikae_[a-z_]+_total|ai_ops_hermes_[a-z_]+_(total|bucket))' | head -1)
   for need in "time() - max($g) <= 180" "min(min_over_time($g[" "time() - max(timestamp($c{job=\"hermes-agent-ai-ops-metrics\"})) <= 180"; do
     case "$e" in *"$need"*) ;; *) echo "increase of $c must be guarded by: $need" >&2; exit 1 ;; esac
   done
@@ -52,10 +54,11 @@ while IFS= read -r e; do
   esac
 done < "$tmp/inc.txt"
 # observer が止まり古い metrics.prom が scrape され続けても、hikae の状態を正常のまま出さない。
-# hikae の系列を読む式はすべて、集計が 3 分以内に書かれた時だけ値を出す（それ以外は欠測、O3）。
+# observer の系列（hikae と Hermes のターン・所要時間など）を読む式はすべて、集計が 3 分以内に書かれた時だけ値を出す
+# （それ以外は欠測、O3）。集計の経過秒そのもの（generated_timestamp・file_age）だけは止まったことを見せるので除く。
 while IFS= read -r e; do
-  case "$e" in *"time() - max($g) <= 180"*) ;; *) echo "hikae query must be guarded by freshness: $e" >&2; exit 1 ;; esac
-done < <(jq -r '.. | objects | .expr? // empty' "$d" | grep -E 'kohako_hikae_')
+  case "$e" in *"time() - max($g) <= 180"*) ;; *) echo "observer query must be guarded by freshness: $e" >&2; exit 1 ;; esac
+done < <(jq -r '.. | objects | .expr? // empty' "$d" | grep -E 'kohako_hikae_|ai_ops_hermes_(turn|api)')
 # 「数えられたか」の帯は、集計そのものの更新を 赤 / 緑 で出す（古いファイルは赤）
 jq -e --arg g "$g" '[.panels[] | select(.type == "state-timeline") | .targets[].expr | select(. == "(time() - max(\($g))) <= bool 180")] | length == 1' "$d" > /dev/null \
   || { echo 'state timeline must show metrics freshness as a 0/1 row' >&2; exit 1; }

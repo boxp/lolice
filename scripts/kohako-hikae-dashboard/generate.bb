@@ -19,9 +19,11 @@
 
 (defn fresh
   "observer が止まっても古い metrics.prom は scrape され続け、最後の値（導入・数えた・0 件など）が正常に見える。
-  hikae の系列は、集計が 3 分以内に書かれた時だけ出し、それ以外は欠測にする (O3)。"
+  observer が出す系列（hikae の系列と Hermes のターン・所要時間・API の誤り）は、集計が 3 分以内に書かれた時だけ出し、
+  それ以外は欠測にする (O3)。集計の経過秒そのもの（generated_timestamp・file_age）は止まったことを見せるので絞らない。"
   [expr]
-  (if (and (str/includes? expr "kohako_hikae_") (not (str/includes? expr fresh-guard)))
+  (if (and (re-find #"kohako_hikae_|ai_ops_hermes_(?!metrics_generated_timestamp)" expr)
+           (not (str/includes? expr fresh-guard)))
     (str expr " and on() (" fresh-guard ")")
     expr))
 
@@ -94,7 +96,7 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
 
 (def sum-inc (fn [m sel w] (str "sum(increase(" m "{" job sel "}[" w "]))")))
 
-(def window-seconds {"$__range" "$__range_s" "$__interval" "($__interval_ms / 1000)"})
+(def window-seconds {"$__range" "$__range_s" "$__interval" "($__interval_ms / 1000)" "1h" "3600"})
 
 (defn covered
   "期間内の件数 (increase) は、counter が途絶えても窓内に残った sample から 0 などを返し、min_over_time は
@@ -152,12 +154,12 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
    [(stat "起動の自己点検（期間内）" "plugin の起動の記録 ready (...) の数。ok = 点検が全部 ok、degraded = どれかが ok でない（1 回の起動で 2 行出る）。期間のどこかでログを読めなかった・期間の始めか終わりに集計が止まっていたら欠測"
           [[(log-ok (str "sum by (state) (increase(kohako_hikae_ready_total{" job "}[$__range]))") "kohako_hikae_ready_total" "$__range") "{{state}}"]]
           (steps "blue" nil) :decimals 0) 4 4]
-   [(stat "ターンの失敗 / 中断（期間内）" "Hermes の全ターン（hikae に限らない）。失敗が出たら止める目安"
-          [[(sum-inc "ai_ops_hermes_turns_finished_total" ",status=\"failed\"" "$__range") "失敗"]
-           [(sum-inc "ai_ops_hermes_turns_finished_total" ",status=\"interrupted\"" "$__range") "中断"]]
+   [(stat "ターンの失敗 / 中断（期間内）" "Hermes の全ターン（hikae に限らない）。失敗が出たら止める目安。期間の始めか終わりに集計が止まっていたら欠測"
+          [[(covered (sum-inc "ai_ops_hermes_turns_finished_total" ",status=\"failed\"" "$__range") "ai_ops_hermes_turns_finished_total" "$__range") "失敗"]
+           [(covered (sum-inc "ai_ops_hermes_turns_finished_total" ",status=\"interrupted\"" "$__range") "ai_ops_hermes_turns_finished_total" "$__range") "中断"]]
           (steps "green" nil "orange" 1) :decimals 0) 4 4]
-   [(stat "1 ターンの所要時間 中央（期間内・成功）" "開始と終了の記録の組から。導入前の 7 日は中央 39 秒。2 割以上長い（47 秒超）が続けば止める目安"
-          [[(str "histogram_quantile(0.5, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{" job ",status=\"succeeded\"}[$__range])))") "中央"]]
+   [(stat "1 ターンの所要時間 中央（期間内・成功）" "開始と終了の記録の組から。導入前の 7 日は中央 39 秒。2 割以上長い（47 秒超）が続けば止める目安。期間の始めか終わりに集計が止まっていたら欠測"
+          [[(covered (str "histogram_quantile(0.5, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{" job ",status=\"succeeded\"}[$__range])))") "ai_ops_hermes_turn_duration_seconds_bucket" "$__range") "中央"]]
           (steps "green" nil "orange" 47) :unit "s" :decimals 1) 4 4]
    [(stat "Hermes の作り直し / 再起動（期間内）" "作り直し = 期間内に見えた Hermes の Pod の数 − 1（設定の変更などで起きる）。再起動 = 同じ Pod の中で hermes-agent が落ちて立ち上がった回数"
           [[(str "count(max_over_time(" pod-start "[$__range])) - 1") "作り直し"]
@@ -178,13 +180,13 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
             [[(log-ok (str "sum by (level) (increase(kohako_hikae_log_lines_total{" job ",level=~\"WARNING|ERROR|CRITICAL\"}[$__interval]))") "kohako_hikae_log_lines_total" "$__interval") "{{level}}"]
              [(log-ok (str "sum by (state) (increase(kohako_hikae_ready_total{" job "}[$__interval]))") "kohako_hikae_ready_total" "$__interval") "ready {{state}}"]]
             :bars true :min-interval "5m") 12 8]
-   [(series "Hermes のターン（結果別、bin ごと）・API の誤り" "全ターン。失敗・中断が hikae のログや再起動と同じ時間帯かを見る"
-            [[(str "sum by (status) (increase(ai_ops_hermes_turns_finished_total{" job "}[$__interval]))") "{{status}}"]
-             [(sum-inc "ai_ops_hermes_api_request_errors_total" "" "$__interval") "API の誤り"]]
+   [(series "Hermes のターン（結果別、bin ごと）・API の誤り" "全ターン。失敗・中断が hikae のログや再起動と同じ時間帯かを見る。集計が止まっていた bin は欠測（棒が出ない）"
+            [[(covered (str "sum by (status) (increase(ai_ops_hermes_turns_finished_total{" job "}[$__interval]))") "ai_ops_hermes_turns_finished_total" "$__interval") "{{status}}"]
+             [(covered (sum-inc "ai_ops_hermes_api_request_errors_total" "" "$__interval") "ai_ops_hermes_api_request_errors_total" "$__interval") "API の誤り"]]
             :bars true :stack true :min-interval "5m") 12 8]
-   [(series "1 ターンの所要時間（成功、直前 1 時間の中央・90%）" "開始と終了の記録の組から。導入前の 7 日は中央 39 秒・90% 93 秒"
-            [[(str "histogram_quantile(0.5, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{" job ",status=\"succeeded\"}[1h])))") "中央"]
-             [(str "histogram_quantile(0.9, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{" job ",status=\"succeeded\"}[1h])))") "90%"]]
+   [(series "1 ターンの所要時間（成功、直前 1 時間の中央・90%）" "開始と終了の記録の組から。導入前の 7 日は中央 39 秒・90% 93 秒。直前 1 時間のどこかで集計が止まっていた時刻は欠測"
+            [[(covered (str "histogram_quantile(0.5, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{" job ",status=\"succeeded\"}[1h])))") "ai_ops_hermes_turn_duration_seconds_bucket" "1h") "中央"]
+             [(covered (str "histogram_quantile(0.9, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{" job ",status=\"succeeded\"}[1h])))") "ai_ops_hermes_turn_duration_seconds_bucket" "1h") "90%"]]
             :unit "s" :min-interval "5m") 12 8]
    [(series "控えの保存（表ごとの行数）・会話の数" "obs = 控えの記録（全体の上限あり）、seen = 見た発言・taint = 秘密の印（捨てない）、mark = 圧縮のあった会話"
             [[(str "max by (table) (kohako_hikae_store_rows{" job "})") "{{table}}"]

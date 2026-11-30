@@ -597,7 +597,7 @@
       "justifyMode" : "center"
     }
   }, {
-    "description" : "Hermes の全ターン（hikae に限らない）。失敗が出たら止める目安",
+    "description" : "Hermes の全ターン（hikae に限らない）。失敗が出たら止める目安。期間の始めか終わりに集計が止まっていたら欠測",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -615,7 +615,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum(increase(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\",status=\"failed\"}[$__range]))",
+      "expr" : "sum(increase(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\",status=\"failed\"}[$__range])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180)",
       "legendFormat" : "失敗",
       "instant" : true,
       "range" : false
@@ -625,7 +625,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum(increase(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\",status=\"interrupted\"}[$__range]))",
+      "expr" : "sum(increase(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\",status=\"interrupted\"}[$__range])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180)",
       "legendFormat" : "中断",
       "instant" : true,
       "range" : false
@@ -662,7 +662,7 @@
       "justifyMode" : "center"
     }
   }, {
-    "description" : "開始と終了の記録の組から。導入前の 7 日は中央 39 秒。2 割以上長い（47 秒超）が続けば止める目安",
+    "description" : "開始と終了の記録の組から。導入前の 7 日は中央 39 秒。2 割以上長い（47 秒超）が続けば止める目安。期間の始めか終わりに集計が止まっていたら欠測",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -680,7 +680,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "histogram_quantile(0.5, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\",status=\"succeeded\"}[$__range])))",
+      "expr" : "histogram_quantile(0.5, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\",status=\"succeeded\"}[$__range]))) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\"})) <= 180)",
       "legendFormat" : "中央",
       "instant" : true,
       "range" : false
@@ -1014,7 +1014,7 @@
     },
     "interval" : "5m"
   }, {
-    "description" : "全ターン。失敗・中断が hikae のログや再起動と同じ時間帯かを見る",
+    "description" : "全ターン。失敗・中断が hikae のログや再起動と同じ時間帯かを見る。集計が止まっていた bin は欠測（棒が出ない）",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -1032,7 +1032,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum by (status) (increase(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval]))",
+      "expr" : "sum by (status) (increase(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) <= time() - ($__interval_ms / 1000) + 180) and on() (time() - max(timestamp(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180)",
       "legendFormat" : "{{status}}"
     }, {
       "refId" : "B",
@@ -1040,7 +1040,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "sum(increase(ai_ops_hermes_api_request_errors_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval]))",
+      "expr" : "sum(increase(ai_ops_hermes_api_request_errors_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) <= time() - ($__interval_ms / 1000) + 180) and on() (time() - max(timestamp(ai_ops_hermes_api_request_errors_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180)",
       "legendFormat" : "API の誤り"
     } ],
     "title" : "Hermes のターン（結果別、bin ごと）・API の誤り",
@@ -1076,7 +1076,7 @@
     },
     "interval" : "5m"
   }, {
-    "description" : "開始と終了の記録の組から。導入前の 7 日は中央 39 秒・90% 93 秒",
+    "description" : "開始と終了の記録の組から。導入前の 7 日は中央 39 秒・90% 93 秒。直前 1 時間のどこかで集計が止まっていた時刻は欠測",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -1094,7 +1094,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "histogram_quantile(0.5, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\",status=\"succeeded\"}[1h])))",
+      "expr" : "histogram_quantile(0.5, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\",status=\"succeeded\"}[1h]))) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[1h])) <= time() - 3600 + 180) and on() (time() - max(timestamp(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\"})) <= 180)",
       "legendFormat" : "中央"
     }, {
       "refId" : "B",
@@ -1102,7 +1102,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "histogram_quantile(0.9, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\",status=\"succeeded\"}[1h])))",
+      "expr" : "histogram_quantile(0.9, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\",status=\"succeeded\"}[1h]))) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[1h])) <= time() - 3600 + 180) and on() (time() - max(timestamp(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\"})) <= 180)",
       "legendFormat" : "90%"
     } ],
     "title" : "1 ターンの所要時間（成功、直前 1 時間の中央・90%）",
