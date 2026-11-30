@@ -85,3 +85,4 @@ conftest で評価する Rego policy です。`scripts/static-manifest-check.sh`
 
 ### LICENSE
 プロジェクトのライセンス情報を記載したファイルです。
+<!-- BOXP-871 fixture -->
