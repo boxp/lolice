@@ -181,9 +181,13 @@
        [{:key parent-key :reason "親の同期 revision（status.sync.revision）がない"}])
      (when-not (sequential? resources)
        [{:key parent-key :reason "親の status.resources がない"}])
-     (when (sequential? resources)
-       (for [r resources :when (or (str/blank? (:kind r)) (str/blank? (:name r)))]
-         {:key parent-key :reason (str "親の status.resources に kind か name のない要素がある: " (pr-str r))}))
+     ;; 親に限らず本番の全 Application の status.resources 要素を検証する（使う箇所ごとに拾わない）。
+     (for [a live-apps
+           :let [[ns name] (app-id a) rs (get-in a [:status :resources])]
+           :when (sequential? rs)
+           r rs :when (or (not (map? r)) (str/blank? (:kind r)) (str/blank? (:name r)))]
+       {:key (if (= a parent-app) parent-key (rkey "Application" ns name))
+        :reason (str "status.resources に kind か name のない要素がある: " (pr-str r))})
      (for [a live-apps :when (str/blank? (get-in a [:metadata :name]))]
        {:key "Application/?/?" :reason "本番に metadata.name のない Application がある"})
      (when needs-all-resources
@@ -204,6 +208,31 @@
          :let [ks (sort (keep #(when (unenumerable-kinds (:kind %)) (:key %)) (get-in t [:cascade :resources])))]
          :when (seq ks)]
      {:key (:key t) :reason (str "連鎖削除で " (str/join ", " ks) " が消え、追跡外の中身も消えるため列挙できない（許可があっても照合不能）")})))
+
+(defn- doc-group "描画した文書の API group（apiVersion の / の前。なければ core＝空）。" [doc]
+  (let [v (str (:apiVersion doc))] (if (str/includes? v "/") (first (str/split v #"/")) "")))
+
+(defn- group-conflicts
+  "規則 4 同一性: 同じ鍵に B・A・L のどこかで 2 つ以上の group が現れたもの。"
+  [keyed-groups]
+  (for [[k gs] (reduce (fn [m [k g]] (update m k (fnil conj #{}) g)) (sorted-map) keyed-groups)
+        :when (< 1 (count gs))]
+    {:key k :reason (str "同じ鍵に別の API group の資源がある " (pr-str (sort gs)) "（鍵だけでは削除を見分けられない）")}))
+
+(defn- finalizer-mismatches
+  "規則 4 本番の状態と base の対応: prune 対象の Application の連鎖 finalizer の有無が本番と before の定義で違うもの。"
+  [targets live-apps before]
+  (for [t targets
+        :when (= "Application" (:kind t))
+        :let [d (first (filter #(and (= "Application" (:kind %))
+                                     (= (:name t) (get-in % [:metadata :name]))
+                                     (= (:ns t) (or (get-in % [:metadata :namespace]) "argocd")))
+                               before))
+              a (find-app live-apps (:ns t) (:name t))]
+        :when (and d a (not= (cascade-finalizer? d) (cascade-finalizer? a)))]
+    {:key (:key t)
+     :reason (str "本番の連鎖 finalizer（" (if (cascade-finalizer? a) "あり" "なし") "）が PR 前の定義（"
+                  (if (cascade-finalizer? d) "あり" "なし") "）と違う（本番が base に同期していない）")}))
 
 (defn- one-doc "1 文書（map）か文書の並びの先頭。" [x] (if (map? x) x (first x)))
 
@@ -253,7 +282,14 @@
                            (when source-differs
                              [{:key (rkey "Application" dest-ns parent)
                                :reason "本番の親の同期対象（spec.source）が PR 前の親の定義と違う"}])
+                           (when (not= base-sha live-revision)
+                             [{:key (rkey "Application" dest-ns parent)
+                               :reason (str "本番の親の同期 revision " (pr-str live-revision) " が base " (pr-str base-sha)
+                                            " と違う（本番が base に同期していない。同期後に Re-run する）")}])
                            (observation-gaps parent-app (rkey "Application" dest-ns parent) live-apps targets)
+                           (group-conflicts (concat (map (fn [d] [(doc-key d dest-ns L) (doc-group d)]) (concat before after))
+                                                    (map (fn [r] [(status-key r) (or (:group r) "")]) status-resources)))
+                           (finalizer-mismatches targets live-apps before)
                            (unenumerable-deletions targets)
                            (for [k (sort (remove L B))]
                              {:key k :reason "PR 前の定義にあるが本番が追跡していない"})
@@ -303,7 +339,7 @@
       (ln "- 本番の親の automated.prune: `" (pr-str (:live-prune stamp)) "`"
           (if (true? (:live-prune stamp)) "（**merge 後の同期で実際に消える**）" "（merge しても消えず、prune 待ちとして残る）"))
       (when recheck
-        (ln "- ⚠️ 要再確認: base と本番の同期 revision が違う。親の同期が終わってから再実行する。")))
+        (ln "- ⚠️ 要再確認: base と本番の同期 revision が違う（照合不能で失敗）。親の同期が終わってから再実行する。")))
     (when parent-policy-changed
       (ln) (ln "### ❌ 親の設定変更") (ln "`argoproj/argocd-apps/application.yaml` の spec（source・destination・syncPolicy など）か finalizers が変わる。同期対象が変わると描画した argoproj と実際の対象がずれ、本番 prune の有効化も別の Owner 判断のため。"))
     (ln) (ln "### prune 対象（本番が追跡していて、merge 後の定義にないもの）: " (count targets) " 件")

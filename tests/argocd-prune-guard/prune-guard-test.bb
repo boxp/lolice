@@ -1,6 +1,6 @@
 #!/usr/bin/env bb
 ;; BOXP-864: 削除チェック（prune guard）の判定テスト。
-;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E28 から取る（実装から写さない）。
+;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E31 から取る（実装から写さない）。
 ;; 実行: bb tests/argocd-prune-guard/prune-guard-test.bb
 (require '[clojure.test :refer [deftest is testing run-tests]]
          '[babashka.fs :as fs]
@@ -191,7 +191,8 @@
 
 (deftest e12-revision-differs
   (let [r (run :base-sha "newer999")]
-    (is (= 0 (:exit r)))
+    (is (= 1 (:exit r)))
+    (is (seq (:mismatch r)))
     (is (:recheck r))))
 
 (defn without-status-resources [live app-name]
@@ -371,6 +372,57 @@
                  :live (world-with-g :g (update app-g-live :status dissoc :resources)))]
       (is (= 1 (:exit r)))
       (is (some #(= "Application/argocd/app-g" (:key %)) (:mismatch r))))))
+
+;; E29: どの Application の status.resources 要素も kind/name を検証する。
+(deftest e29-any-app-resource-entry-missing-kind-or-name
+  (testing "連鎖先 app-g の要素に kind がない"
+    (let [g (update-in app-g-live [:status :resources] conj {:group "" :namespace "team-g" :name "mystery"})
+          r (run :after without-a :allow allow-a :live (world-with-g :g g))]
+      (is (= 1 (:exit r)))
+      (is (seq (:mismatch r)))))
+  (testing "連鎖先 app-g の要素に name がない"
+    (let [g (update-in app-g-live [:status :resources] conj {:group "" :kind "Secret" :namespace "team-g"})
+          r (run :after without-a :allow allow-a :live (world-with-g :g g))]
+      (is (= 1 (:exit r)))))
+  (testing "消さない app-c の要素に name がない（削除なし）"
+    (let [r (run :live (with-app (live-world) "app-c"
+                         #(update-in % [:status :resources] conj {:kind "Service" :namespace "shared"})))]
+      (is (= 1 (:exit r)))
+      (is (some #(= "Application/argocd/app-c" (:key %)) (:mismatch r))))))
+
+;; E30: 資源の同一性に API group を含める。
+(defn deploy-doc [api] {:apiVersion api :kind "Deployment" :metadata {:name "web" :namespace "team-a"}})
+
+(deftest e30-api-group-identity
+  (testing "同じ鍵の apps と extensions の 2 つがあり、apps の方だけ消す"
+    (let [before (conj base-defs (deploy-doc "apps/v1") (deploy-doc "extensions/v1beta1"))
+          after (conj base-defs (deploy-doc "extensions/v1beta1"))
+          live (with-app (live-world) "argocd-apps"
+                 #(update-in % [:status :resources] conj
+                             (res "Deployment" "team-a" "web" :group "apps")
+                             (res "Deployment" "team-a" "web" :group "extensions")))
+          r (run :before before :after after :live live)]
+      (is (= 1 (:exit r)))
+      (is (some #(= "Deployment/team-a/web" (:key %)) (:mismatch r)))))
+  (testing "本番は apps、定義は extensions"
+    (let [defs (conj base-defs (deploy-doc "extensions/v1beta1"))
+          live (with-app (live-world) "argocd-apps"
+                 #(update-in % [:status :resources] conj (res "Deployment" "team-a" "web" :group "apps")))
+          r (run :before defs :after defs :live live)]
+      (is (= 1 (:exit r)))
+      (is (some #(= "Deployment/team-a/web" (:key %)) (:mismatch r)))))
+  (testing "group が一致すれば合格"
+    (let [defs (conj base-defs (deploy-doc "apps/v1"))
+          live (with-app (live-world) "argocd-apps"
+                 #(update-in % [:status :resources] conj (res "Deployment" "team-a" "web" :group "apps")))]
+      (is (= 0 (:exit (run :before defs :after defs :live live)))))))
+
+;; E31: 本番の finalizer が before の定義と違う（本番が base に未同期）。
+(deftest e31-live-finalizer-differs-from-base
+  (let [live (with-app (live-world) "app-a" #(update % :metadata dissoc :finalizers))
+        r (run :after without-a :allow allow-a :live live)]
+    (is (= 1 (:exit r)))
+    (is (some #(= "Application/argocd/app-a" (:key %)) (:mismatch r)))))
 
 (deftest cli-end-to-end
   (testing "CLI はファイルを読み、報告を書き、exit code を返す"
