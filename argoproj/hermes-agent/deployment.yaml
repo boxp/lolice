@@ -29,6 +29,12 @@ spec:
         boxp.io/nature-remo-token-revision: "2026-11-25-owner-token"
     spec:
       automountServiceAccountToken: false
+      # BOXP-857: 配備（Recreate）で止めるとき、実行中の定期ジョブを最後まで待つ。
+      # Hermes の停止処理が最大 370+60=430 秒（watchdog）+ cron ticker 終了待ち 65 秒
+      # + housekeeping 35 秒かかり得るため、それを上回る 600 秒にする。仕事が無ければ即停止。
+      # 緊急時は kubectl delete pod --grace-period=0 --force で待たずに止められる。
+      # 仕様: vault Projects/BOXP-857/spec.md（hermes-shutdown-drain）
+      terminationGracePeriodSeconds: 600
       # BOXP-721: DNS を agent 専用 resolver（観測専用、記録のみ）経由にする。resolver が
       # 応答しないときは kube-dns へ退避する（その間は記録の欠測。Go 製など短い deadline の
       # client は退避前に失敗しうる: 2026-11-27 resolver 停止中に cloudflared が CrashLoop）。
@@ -903,6 +909,14 @@ spec:
               value: ornith-35b
             - name: HERMES_STREAM_READ_TIMEOUT
               value: "1800"
+            # BOXP-857: 停止時に実行中の cron を最大 420 秒待つ（11 月の完了実績の最大所要 370 秒 + 余裕）。
+            # Hermes v0.23.4 は cron の待ちを min(cron_drain_timeout, restart_drain_timeout+60-10)
+            # に制限するため、会話の待ち（restart_drain_timeout）も 370 秒へ上げないと約 50 秒で頭打ちになる。
+            # config.yaml は PVC 上にあり bootstrap で書き換えないので env で指定する（env が優先）。
+            - name: HERMES_CRON_DRAIN_TIMEOUT
+              value: "420"
+            - name: HERMES_RESTART_DRAIN_TIMEOUT
+              value: "370"
             # BOXP-270: webhook platform (internal Service hermes-agent-webhook:8644).
             - name: WEBHOOK_ENABLED
               value: "true"
