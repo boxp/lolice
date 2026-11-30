@@ -131,13 +131,14 @@ jobs:
             echo "::error::PR のコミットメッセージを読めない（結果不明）"
             exit 2
           fi
+          # run: の既定の bash -e だと失敗時にここで止まり報告が出ないので、終了コードを拾ってから報告を出す。
+          rc=0
           bb scripts/argocd-prune-guard/prune_guard.bb \
             --parent argocd-apps \
             --before "$D/before.yaml" --after "$D/after.yaml" \
             --live "$D/live.json" --live-error "${LIVE_ERROR:-unknown}" \
             --parent-before "$D/parent-before.yaml" --parent-after "$D/parent-after.yaml" \
             --allow-file "$D/allow.txt" \
-            --base-sha "$BASE_SHA" --head-sha "$PR_HEAD_SHA" > "$D/report.md"
-          rc=$?
+            --base-sha "$BASE_SHA" --head-sha "$PR_HEAD_SHA" > "$D/report.md" || rc=$?
           cat "$D/report.md" | tee -a "$GITHUB_STEP_SUMMARY"
           exit $rc
