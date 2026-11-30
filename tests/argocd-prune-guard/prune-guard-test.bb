@@ -1,6 +1,7 @@
 #!/usr/bin/env bb
 ;; BOXP-864: 削除チェック（prune guard）の判定テスト。
-;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E31 から取る（実装から写さない）。
+;; 期待値は vault の現行仕様 Projects/argocd-prune-guard/spec.md 4 章の例 E1〜E35 から取る（実装から写さない）。
+;; 合格は形 1（prune 対象 0 件）と形 2（許可された finalizer なしの Application だけ）に限る（BOXP-867）。
 ;; 実行: bb tests/argocd-prune-guard/prune-guard-test.bb
 (require '[clojure.test :refer [deftest is testing run-tests]]
          '[babashka.fs :as fs]
@@ -51,7 +52,7 @@
                                      (res "PersistentVolumeClaim" "team-a" "data")])
                   "app-b" (live-app (app "app-b" :ns "shared") [(res "ConfigMap" "shared" "b-conf")])
                   "app-c" (live-app (app "app-c" :ns "shared") [(res "Service" "shared" "c-svc")])
-                  "old-x" (live-app (app "old-x" :ns "old-x" :finalizer true)
+                  "old-x" (live-app (app "old-x" :ns "old-x")
                                     [(res "ConfigMap" "old-x" "x-conf")])}]
     (into [(live-app parent-def parent-resources :revision revision :sync sync)]
           (vals (apply dissoc children drop-apps)))))
@@ -77,15 +78,18 @@
 (deftest e2-allowed-deletion-with-cascade
   (let [r (run :after without-a :allow "説明\nargocd-prune-allow: Application/argocd/app-a\n")
         t (target r "Application/argocd/app-a")]
-    (is (= 0 (:exit r)))
-    (is (= #{"Application/argocd/app-a"} (target-keys r)))
-    (is (:allowed t))
-    (is (= :this-pr (:origin t)))
-    (is (= :cascade (get-in t [:cascade :mode])))
-    (is (= #{"Deployment/team-a/web" "PersistentVolumeClaim/team-a/data"}
-           (set (map :key (get-in t [:cascade :resources])))))
-    (is (:important (first (filter #(= "PersistentVolumeClaim/team-a/data" (:key %))
-                                   (get-in t [:cascade :resources])))))))
+    (testing "finalizer 付き（連鎖削除）は許可があっても照合不能で失敗（形 2 でない）"
+      (is (= 1 (:exit r)))
+      (is (:allowed t))
+      (is (some #(= "Application/argocd/app-a" (:key %)) (:mismatch r))))
+    (testing "止めた時の参考表示に連鎖先を出す"
+      (is (= #{"Application/argocd/app-a"} (target-keys r)))
+      (is (= :this-pr (:origin t)))
+      (is (= :cascade (get-in t [:cascade :mode])))
+      (is (= #{"Deployment/team-a/web" "PersistentVolumeClaim/team-a/data"}
+             (set (map :key (get-in t [:cascade :resources])))))
+      (is (:important (first (filter #(= "PersistentVolumeClaim/team-a/data" (:key %))
+                                     (get-in t [:cascade :resources]))))))))
 
 (deftest e3-existing-pending
   (let [live (live-world :parent-resources (conj parent-tracked
@@ -199,15 +203,15 @@
   (mapv #(if (= app-name (get-in % [:metadata :name])) (update % :status dissoc :resources) %) live))
 
 (deftest e13-cascade-resources-missing
-  (let [allow "argocd-prune-allow: Application/argocd/app-a"
-        r (run :after without-a :allow allow :live (without-status-resources (live-world) "app-a"))]
-    (is (= 1 (:exit r)))
-    (is (some #(= "Application/argocd/app-a" (:key %)) (:mismatch r))))
-  (testing "空配列なら連鎖 0 件で合格"
+  (testing "finalizer 付きは status.resources が [] でも失敗"
     (let [live (mapv #(if (= "app-a" (get-in % [:metadata :name])) (assoc-in % [:status :resources] []) %) (live-world))
           r (run :after without-a :allow "argocd-prune-allow: Application/argocd/app-a" :live live)]
-      (is (= 0 (:exit r)))
-      (is (empty? (get-in (target r "Application/argocd/app-a") [:cascade :resources]))))))
+      (is (= 1 (:exit r)))))
+  (testing "finalizer なしの app-b は status.resources の項目がなくても合格（消えるのは Application だけ）"
+    (let [r (run :after (remove #(= "app-b" (get-in % [:metadata :name])) base-defs)
+                 :allow "argocd-prune-allow: Application/argocd/app-b"
+                 :live (without-status-resources (live-world) "app-b"))]
+      (is (= 0 (:exit r))))))
 
 (deftest e14-namespace-app-resources-missing
   (let [after (remove #(= "Namespace" (:kind %)) base-defs)
@@ -233,24 +237,8 @@
         (is (= 1 (:exit r)))
         (is (some #(= "Application/argocd/argocd-apps" (:key %)) (:mismatch r)))))))
 
-(deftest e21-namespace-other-destination-app-resources-missing
-  (let [after (remove #(= "Namespace" (:kind %)) base-defs)
-        allow "argocd-prune-allow: Namespace//shared"
-        r (run :after after :allow allow :live (without-status-resources (live-world) "app-a"))]
-    (is (= 1 (:exit r)))
-    (is (some #(= "Application/argocd/app-a" (:key %)) (:mismatch r))))
-  (testing "app-a が [] でも列挙できない削除で失敗"
-    (let [live (mapv #(if (= "app-a" (get-in % [:metadata :name])) (assoc-in % [:status :resources] []) %) (live-world))
-          r (run :after (remove #(= "Namespace" (:kind %)) base-defs) :allow "argocd-prune-allow: Namespace//shared" :live live)]
-      (is (= 1 (:exit r)))
-      (is (some #(= "Namespace//shared" (:key %)) (:mismatch r))))))
-
-(deftest e22-survivor-resources-missing
-  (let [r (run :after without-a :allow "argocd-prune-allow: Application/argocd/app-a"
-               :live (without-status-resources (live-world) "app-b"))]
-    (is (= 1 (:exit r)))
-    (is (some #(= "Application/argocd/app-b" (:key %)) (:mismatch r))))
-  (testing "非連鎖の削除なら合格"
+(deftest e22-survivor-resources-irrelevant
+  (testing "非連鎖の削除なら、消えない app-c の status.resources の欠けに関係なく合格"
     (let [r (run :after (remove #(= "app-b" (get-in % [:metadata :name])) base-defs)
                  :allow "argocd-prune-allow: Application/argocd/app-b"
                  :live (without-status-resources (live-world) "app-c"))]
@@ -269,7 +257,6 @@
         r (run :after without-a :allow "argocd-prune-allow: Application/argocd/app-a" :live live)
         t (target r "Application/argocd/app-a")]
     (is (= 1 (:exit r)))
-    (is (some #(= "Application/argocd/app-a" (:key %)) (:mismatch r)))
     (is (some #(= "Namespace//team-a" (:key %)) (get-in t [:cascade :resources])))
     (is (re-find #"`Namespace//team-a`" (pg/report r))))
   (testing "非連鎖の Application が Namespace を追跡していても合格"
@@ -330,65 +317,18 @@
       (git! dir "merge" "-q" "--no-edit" m)
       (is (= #{"Application/argocd/app-a"} (pg/parse-allow (commit-allow dir m (git! dir "rev-parse" "HEAD"))))))))
 
-;; E27/E28: 連鎖は何段でもたどる（閉包）。
+;; E27: 連鎖削除の合格経路はない（何段先でも）。
 (def app-g-live (live-app (app "app-g" :ns "team-g" :finalizer true) [(res "ConfigMap" "team-g" "g-conf")]))
-
-(defn world-with-g [& {:keys [g g-finalizer] :or {g app-g-live g-finalizer true}}]
-  (let [live (with-app (live-world) "app-a"
-               #(update-in % [:status :resources] conj (res "Application" "argocd" "app-g" :group "argoproj.io")))
-        g (cond-> g (and g (not g-finalizer)) (update :metadata dissoc :finalizers))]
-    (cond-> live g (conj g))))
 
 (def allow-a "argocd-prune-allow: Application/argocd/app-a")
 
-(deftest e27-recursive-cascade
-  (let [r (run :after without-a :allow allow-a :live (world-with-g))
-        t (target r "Application/argocd/app-a")
-        ks (set (map :key (get-in t [:cascade :resources])))]
-    (is (= 0 (:exit r)))
-    (is (ks "Application/argocd/app-g"))
-    (is (ks "ConfigMap/team-g/g-conf"))
-    (is (re-find #"`ConfigMap/team-g/g-conf`.*app-g" (pg/report r))))
-  (testing "孫段の Namespace は列挙できない削除で失敗"
-    (let [g (update-in app-g-live [:status :resources] conj (res "Namespace" "" "team-g"))
-          r (run :after without-a :allow allow-a :live (world-with-g :g g))]
-      (is (= 1 (:exit r)))
-      (is (some #(re-find #"Namespace//team-g" (:reason %)) (:mismatch r)))))
-  (testing "app-g が finalizer なしなら g-conf は消える資源に入らず、Namespace を追跡していても合格"
-    (let [g (update-in app-g-live [:status :resources] conj (res "Namespace" "" "team-g"))
-          r (run :after without-a :allow allow-a :live (world-with-g :g g :g-finalizer false))
-          ks (set (map :key (get-in (target r "Application/argocd/app-a") [:cascade :resources])))]
-      (is (= 0 (:exit r)))
-      (is (ks "Application/argocd/app-g"))
-      (is (not (ks "ConfigMap/team-g/g-conf"))))))
-
-(deftest e28-recursive-cascade-unknown
-  (testing "本番に app-g がない"
-    (let [r (run :after without-a :allow allow-a :live (world-with-g :g nil))]
-      (is (= 1 (:exit r)))
-      (is (some #(= "Application/argocd/app-g" (:key %)) (:mismatch r)))))
-  (testing "app-g に status.resources の項目がない"
-    (let [r (run :after without-a :allow allow-a
-                 :live (world-with-g :g (update app-g-live :status dissoc :resources)))]
-      (is (= 1 (:exit r)))
-      (is (some #(= "Application/argocd/app-g" (:key %)) (:mismatch r))))))
-
-;; E29: どの Application の status.resources 要素も kind/name を検証する。
-(deftest e29-any-app-resource-entry-missing-kind-or-name
-  (testing "連鎖先 app-g の要素に kind がない"
-    (let [g (update-in app-g-live [:status :resources] conj {:group "" :namespace "team-g" :name "mystery"})
-          r (run :after without-a :allow allow-a :live (world-with-g :g g))]
-      (is (= 1 (:exit r)))
-      (is (seq (:mismatch r)))))
-  (testing "連鎖先 app-g の要素に name がない"
-    (let [g (update-in app-g-live [:status :resources] conj {:group "" :kind "Secret" :namespace "team-g"})
-          r (run :after without-a :allow allow-a :live (world-with-g :g g))]
-      (is (= 1 (:exit r)))))
-  (testing "消さない app-c の要素に name がない（削除なし）"
-    (let [r (run :live (with-app (live-world) "app-c"
-                         #(update-in % [:status :resources] conj {:kind "Service" :namespace "shared"})))]
-      (is (= 1 (:exit r)))
-      (is (some #(= "Application/argocd/app-c" (:key %)) (:mismatch r))))))
+(deftest e27-nested-cascade-blocked
+  (let [live (conj (with-app (live-world) "app-a"
+                     #(update-in % [:status :resources] conj (res "Application" "argocd" "app-g" :group "argoproj.io")))
+                   app-g-live)
+        r (run :after without-a :allow allow-a :live live)]
+    (is (= 1 (:exit r)))
+    (is (some #(= "Application/argocd/app-g" (:key %)) (get-in (target r "Application/argocd/app-a") [:cascade :resources])))))
 
 ;; E30: 資源の同一性に API group を含める。
 (defn deploy-doc [api] {:apiVersion api :kind "Deployment" :metadata {:name "web" :namespace "team-a"}})
@@ -424,6 +364,79 @@
     (is (= 1 (:exit r)))
     (is (some #(= "Application/argocd/app-a" (:key %)) (:mismatch r)))))
 
+;; E32: 本番の親の spec・finalizers・namespace は PR 前の定義と完全一致が前提。全部の末端の項目を機械的に変える。
+(defn leaf-paths [m prefix]
+  (mapcat (fn [[k v]] (if (and (map? v) (seq v)) (leaf-paths v (conj prefix k)) [(conj prefix k)])) m))
+
+(defn map-paths [m prefix]
+  (cons prefix (mapcat (fn [[k v]] (when (map? v) (map-paths v (conj prefix k)))) m)))
+
+(defn dissoc-in* [m path]
+  (if (= 1 (count path)) (dissoc m (first path)) (update-in m (butlast path) dissoc (last path))))
+
+(deftest e32-live-parent-must-equal-definition
+  (let [mutations (concat
+                   (for [p (leaf-paths (:spec parent-def) [:spec])]
+                     [(str "変える " p) #(assoc-in % p "mutated")])
+                   (for [p (leaf-paths (:spec parent-def) [:spec])]
+                     [(str "消す " p) #(dissoc-in* % p)])
+                   (for [p (map-paths (:spec parent-def) [:spec])]
+                     [(str "足す " p) #(assoc-in % (conj p :extraField) "x")])
+                   [["finalizers を足す" #(assoc-in % [:metadata :finalizers] ["resources-finalizer.argocd.argoproj.io"])]
+                    ["namespace を変える" #(assoc-in % [:metadata :namespace] "other")]
+                    ["sources を足す" #(assoc-in % [:spec :sources] [{:repoURL "x" :path "y"}])]])]
+    (is (< 15 (count mutations)))
+    (doseq [[label f] mutations]
+      (testing label
+        (let [r (run :live (with-parent (live-world) f))]
+          (is (= 1 (:exit r)))
+          (is (some #(= "Application/argocd/argocd-apps" (:key %)) (:mismatch r)))))))
+  (testing "一致していれば合格（E1）"
+    (is (= 0 (:exit (run))))))
+
+;; E33: 形 2 は本番の finalizer が 1 つもない時だけ（名前を問わない）。
+(deftest e33-finalizer-kinds
+  (let [after (remove #(= "app-b" (get-in % [:metadata :name])) base-defs)
+        allow "argocd-prune-allow: Application/argocd/app-b"]
+    (doseq [[label fs expected] [["なし" nil 0]
+                                 ["空配列" [] 0]
+                                 ["resources-finalizer" ["resources-finalizer.argocd.argoproj.io"] 1]
+                                 ["resources-finalizer/background" ["resources-finalizer.argocd.argoproj.io/background"] 1]
+                                 ["pre-delete-finalizer" ["pre-delete-finalizer.argocd.argoproj.io"] 1]
+                                 ["post-delete-finalizer" ["post-delete-finalizer.argocd.argoproj.io"] 1]
+                                 ["知らない文字列" ["example.com/whatever"] 1]]]
+      (testing label
+        (let [live (with-app (live-world) "app-b" #(if (nil? fs) (update % :metadata dissoc :finalizers)
+                                                      (assoc-in % [:metadata :finalizers] fs)))
+              r (run :after after :allow allow :live live)]
+          (is (= expected (:exit r))))))))
+
+;; E34: 許可があっても Application 以外（AppProject・ConfigMap など）は形 2 でないので失敗。
+(deftest e34-non-application-allowed-blocked
+  (let [proj {:apiVersion "argoproj.io/v1alpha1" :kind "AppProject" :metadata {:name "proj-z" :namespace "argocd"}}
+        cm {:apiVersion "v1" :kind "ConfigMap" :metadata {:name "cm-z" :namespace "argocd"}}]
+    (doseq [[label doc k grp] [["AppProject" proj "AppProject/argocd/proj-z" "argoproj.io"]
+                               ["ConfigMap" cm "ConfigMap/argocd/cm-z" ""]]]
+      (testing label
+        (let [live (live-world :parent-resources (conj parent-tracked (res (:kind doc) "argocd" (get-in doc [:metadata :name]) :group grp)))
+              r (run :before (conj (vec base-defs) doc) :live live :allow (str "argocd-prune-allow: " k))]
+          (is (= 1 (:exit r)))
+          (is (:allowed (target r k)))
+          (is (some #(= k (:key %)) (:mismatch r))))))))
+
+;; E35: 止めた時の参考表示で、消える Application の資源を別の Application も追跡していれば（cluster 単位も）共有印を付ける。
+(deftest e35-shared-cluster-scoped-display
+  (let [cr (res "ClusterRole" "" "shared-role" :group "rbac.authorization.k8s.io")
+        live (-> (live-world)
+                 (with-app "app-a" #(update-in % [:status :resources] conj cr))
+                 (with-app "app-c" #(update-in % [:status :resources] conj cr)))
+        r (run :after without-a :allow allow-a :live live)
+        x (first (filter #(= "ClusterRole//shared-role" (:key %)) (get-in (target r "Application/argocd/app-a") [:cascade :resources])))]
+    (is (= 1 (:exit r)))
+    (is (:shared x))
+    (is (re-find #"`ClusterRole//shared-role`[^\n]*【共有】" (pg/report r)))))
+
+
 (deftest cli-end-to-end
   (testing "CLI はファイルを読み、報告を書き、exit code を返す"
     (let [dir (str (fs/create-temp-dir))
@@ -431,7 +444,7 @@
           w (fn [n s] (spit (str dir "/" n) s) (str dir "/" n))
           args ["--parent" "argocd-apps"
                 "--before" (w "before.yaml" (yaml base-defs))
-                "--after" (w "after.yaml" (yaml without-a))
+                "--after" (w "after.yaml" (yaml (remove #(= "app-b" (get-in % [:metadata :name])) base-defs)))
                 "--live" (w "live.json" (json/generate-string (live-world)))
                 "--parent-before" (w "pb.yaml" (yaml [parent-def]))
                 "--parent-after" (w "pa.yaml" (yaml [parent-def]))
@@ -439,11 +452,11 @@
           script (str root "/scripts/argocd-prune-guard/prune_guard.bb")
           r1 (apply p/shell {:out :string :continue true} "bb" script args)
           r2 (apply p/shell {:out :string :continue true} "bb" script
-                    (concat args ["--allow-file" (w "body.txt" "argocd-prune-allow: Application/argocd/app-a\n")]))
+                    (concat args ["--allow-file" (w "body.txt" "argocd-prune-allow: Application/argocd/app-b\n")]))
           r3 (apply p/shell {:out :string :continue true} "bb" script
                     (assoc (vec args) 5 (str dir "/missing.json")))]
       (is (= 1 (:exit r1)))
-      (is (re-find #"Application/argocd/app-a" (:out r1)))
+      (is (re-find #"Application/argocd/app-b" (:out r1)))
       (is (= 0 (:exit r2)))
       (is (= 2 (:exit r3))))))
 
