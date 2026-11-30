@@ -364,15 +364,15 @@ class HikaeLogTests(unittest.TestCase):
         saved = plugin._LOG_READ_MAX
         plugin._LOG_READ_MAX = 2 * one  # the old file's rest is larger than one pass may read
         try:
-            seen = []
+            oks = []
             for _ in range(5):
                 t = plugin._kohako_hikae_text()
-                self.assertEqual(metric(t, "kohako_hikae_log_read_ok"), 1)  # nothing lost, only later
-                seen.append(metric(t, "kohako_hikae_log_lines_total", level="WARNING"))
+                oks.append(metric(t, "kohako_hikae_log_read_ok"))
         finally:
             plugin._LOG_READ_MAX = saved
-        self.assertEqual(seen[-1], 6)  # every line of the old file, not just its first chunk
-        self.assertEqual(seen, sorted(seen))
+        # O5: while behind (and on the pass that counts the late rest) the pass is a gap, not "ok"
+        self.assertEqual(oks, [0, 0, 0, 1, 1])
+        self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="WARNING"), 6)
         self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="ERROR"), 1)
 
     def test_two_rotations_read_the_middle_file_too(self):  # O5: no rotated file is skipped
@@ -406,14 +406,39 @@ class HikaeLogTests(unittest.TestCase):
         saved = plugin._LOG_READ_MAX
         plugin._LOG_READ_MAX = 2 * one
         try:
+            oks = []
             for _ in range(8):
                 t = plugin._kohako_hikae_text()
-                self.assertEqual(metric(t, "kohako_hikae_log_read_ok"), 1)
+                oks.append(metric(t, "kohako_hikae_log_read_ok"))
         finally:
             plugin._LOG_READ_MAX = saved
+        self.assertEqual(oks[-1], 1)
+        self.assertIn(0, oks[:-1])  # behind passes are gaps
         self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="WARNING"), 4)
         self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="ERROR"), 3)
         self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="CRITICAL"), 1)
+
+    def test_current_log_larger_than_one_pass_is_a_gap_until_caught_up(self):  # O3, O5
+        LOG.write_text(log_line("WARNING", "kohako_hikae", "a"))
+        plugin._kohako_hikae_text()
+        one = len(log_line("ERROR", "kohako_hikae", "b").encode())
+        with open(LOG, "a") as fh:
+            fh.write(log_line("ERROR", "kohako_hikae", "b") * 5)
+        saved = plugin._LOG_READ_MAX
+        plugin._LOG_READ_MAX = 2 * one
+        try:
+            oks = []
+            for _ in range(5):
+                t = plugin._kohako_hikae_text()
+                oks.append(metric(t, "kohako_hikae_log_read_ok"))
+                if oks[-1] == 0:  # unread errors remain: absent, never a 0 that reads as "none"
+                    self.assertIsNone(metric(t, "kohako_hikae_log_lines_total", level="ERROR"))
+                plugin._hikae_state.clear()  # a new owner resumes "behind" from the state file
+                plugin._hikae_state_loaded = False
+        finally:
+            plugin._LOG_READ_MAX = saved
+        self.assertEqual(oks, [0, 0, 0, 1, 1])
+        self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="ERROR"), 5)
 
     def test_rotated_file_gone_is_a_gap(self):  # O3, O5: lost lines are not "read ok"
         LOG.write_text(log_line("WARNING", "kohako_hikae", "a"))

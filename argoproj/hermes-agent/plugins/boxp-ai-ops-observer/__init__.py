@@ -702,13 +702,14 @@ def _load_hikae_state():
     state = _load_json_state("kohako-hikae-state.json")
     _hikae_state.clear()
     _hikae_state.update(last_compactions=None, last_injections=None, compactions_total=0, injections_total=0,
-                        log_inode=None, log_offset=0, log_levels={lv: 0 for lv in _LOG_LEVELS},
+                        log_inode=None, log_offset=0, log_behind=False, log_levels={lv: 0 for lv in _LOG_LEVELS},
                         ready={"ok": 0, "degraded": 0})
     if state is not None:
         for key in ("last_compactions", "last_injections", "log_inode"):
             _hikae_state[key] = None if state.get(key) is None else int(state[key])
         for key in ("compactions_total", "injections_total", "log_offset"):
             _hikae_state[key] = int(state[key])
+        _hikae_state["log_behind"] = bool(state.get("log_behind", False))
         _hikae_state["log_levels"].update({lv: int(state["log_levels"].get(lv, 0)) for lv in _LOG_LEVELS})
         _hikae_state["ready"].update({k: int(state["ready"].get(k, 0)) for k in ("ok", "degraded")})
     _hikae_state_loaded = True
@@ -825,7 +826,10 @@ def _read_agent_log():
     file (from its start), then the current file, so a file rotated twice between passes is
     not skipped. Returns False when records were lost (the file we were reading is gone, or
     the log was truncated below the offset): that pass is a gap, not "read ok" (O3). A rotated
-    file whose rest is larger than one pass is finished over the next passes before moving on."""
+    file whose rest is larger than one pass is finished over the next passes before moving on.
+    A pass that leaves records unread (more than _LOG_READ_MAX behind), and the pass that counts
+    the last of such a backlog, are gaps too: the records would otherwise read as "none" now and
+    be counted at a later time than they were written."""
     st = os.stat(_AGENT_LOG)
     inode, offset = _hikae_state["log_inode"], _hikae_state["log_offset"]
     complete = True
@@ -841,7 +845,8 @@ def _read_agent_log():
                 break
             if not done:  # stay on this file; newer ones are read once it is finished
                 _hikae_state["log_inode"], _hikae_state["log_offset"] = inode, offset
-                return True
+                _hikae_state["log_behind"] = True
+                return False
             if n == 1:
                 break
             try:  # the next newer rotated file, read from its start
@@ -857,9 +862,12 @@ def _read_agent_log():
         offset = 0
     elif inode is None:
         offset = 0
-    _hikae_state["log_offset"] = _read_from(_AGENT_LOG, offset)[0]
+    _hikae_state["log_offset"], done = _read_from(_AGENT_LOG, offset)
     _hikae_state["log_inode"] = st.st_ino
-    return complete
+    behind = bool(_hikae_state.get("log_behind"))
+    _hikae_state["log_behind"] = not done
+    # ok only when nothing is left unread and nothing counted now was due on an earlier pass
+    return complete and done and not behind
 
 
 def _kohako_hikae_text():
