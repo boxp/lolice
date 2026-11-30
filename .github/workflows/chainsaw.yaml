@@ -224,6 +224,9 @@ jobs:
       - name: Alert entry dashboard tests
         run: bash scripts/alert-entry-dashboard/test.sh
 
+      - name: kohako-hikae dashboard (BOXP-853)
+        run: bash scripts/kohako-hikae-dashboard/test.sh
+
       - name: Workflow unit tests (tests/workflows)
         run: python3 -B -m unittest discover -s tests/workflows -v
 

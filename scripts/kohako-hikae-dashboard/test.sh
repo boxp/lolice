@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# BOXP-853: kohako-hikae ダッシュボードの生成と不変条件（本文・会話 ID に触れない、欠測とゼロを分ける）を確かめる。
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+d=argoproj/prometheus-operator/dashboards/kohako-hikae.json
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cp "$d" "$tmp/before.json"
+bb scripts/kohako-hikae-dashboard/generate.bb > /dev/null
+cmp "$tmp/before.json" "$d"   # 生成物が手で編集されていない
+jq -e '.uid == "kohako-hikae" and .timezone == "Asia/Tokyo" and (.tags | index("ai-ops"))' "$d" > /dev/null
+jq -e '[.. | objects | select(has("id") and (.id | type == "number")) | .id] | length == (unique | length)' "$d" > /dev/null
+jq -e '[.panels[] | .gridPos as $g | range($g.x; $g.x + $g.w) as $x | range($g.y; $g.y + $g.h) as $y | "\($x),\($y)"] | length == (unique | length)' "$d" > /dev/null
+# 欠測は 0 と見分ける: 値の panel はすべて noValue を持ち、時系列は欠測を線でつながない
+jq -e '[.panels[] | select(.type == "stat" or .type == "timeseries" or .type == "state-timeline") | .fieldConfig.defaults.noValue | test("欠測")] | all' "$d" > /dev/null
+jq -e '[.panels[] | select(.type == "timeseries") | .fieldConfig.defaults.custom.spanNulls == false] | all' "$d" > /dev/null
+# hikae の系列は observer の job からだけ読む
+jq -e '[.. | objects | .expr? // empty | select(test("kohako_hikae_")) | test("job=\\\"hermes-agent-ai-ops-metrics\\\"")] | all' "$d" > /dev/null
+# 会話・セッション・trace の ID や本文につながるラベル・データソースを使わない
+! jq -r '.. | strings' "$d" | grep -Eiq 'conversation_id|session_id|trace_id|langfuse|clickhouse|rawSql'
+# Loki は bootstrap の記録（切替の記録）だけ。Hermes 本体のログは出さない
+jq -e '[.. | objects | select(.datasource.type? == "loki" and has("expr")) | .expr | startswith("{namespace=\"hermes-agent\", container=\"bootstrap-config\"}")] | (length > 0 and all)' "$d" > /dev/null
+# 上部のリンクは時間を引き継ぎ、ダッシュボード内のパスだけ（外部・Explore に出ない）
+jq -e '[.links[] | .keepTime == true and (.url | startswith("/d/"))] | (length >= 3 and all)' "$d" > /dev/null
+# Grafana 側でアラートを定義しない
+jq -e '[.. | objects | select(has("alert"))] | length == 0' "$d" > /dev/null
+# 系列名は observer が出す名前と一致する（打ち間違いで常に欠測になるのを防ぐ）
+obs=argoproj/hermes-agent/plugins/boxp-ai-ops-observer/__init__.py
+for m in $(jq -r '.. | objects | .expr? // empty' "$d" | grep -oE '(kohako_hikae|ai_ops_hermes)_[a-z_]+' | sed -E 's/_(bucket|sum|count)$//' | sort -u); do
+  grep -q "$m" "$obs" || { echo "metric $m is not exported by the observer" >&2; exit 1; }
+done
+if command -v promtool > /dev/null; then
+  jq -r '.. | objects | select(.datasource.type? != "loki") | .expr? // empty' "$d" | sed 's/\$__[a-z]*/5m/g' | while read -r e; do
+    printf 'groups: [{name: t, rules: [{record: t, expr: %s}]}]\n' "$(jq -Rn --arg e "$e" '$e')" > "$tmp/r.yaml"
+    promtool check rules "$tmp/r.yaml" > /dev/null
+  done
+fi
+echo 'kohako-hikae dashboard tests passed'
