@@ -1,0 +1,1468 @@
+{
+  "description" : "BOXP-853。kohako-hikae（控えと戻り道）の稼働・使用量・異常を、Hermes の成否・所要時間・再起動と同じ時間軸で見る。件数・大きさ・時刻だけ（本文・会話 ID なし）。",
+  "templating" : {
+    "list" : [ {
+      "name" : "datasource",
+      "label" : "Prometheus",
+      "type" : "datasource",
+      "query" : "prometheus",
+      "current" : {
+        "text" : "prometheus",
+        "value" : "prometheus"
+      },
+      "hide" : 2
+    }, {
+      "name" : "loki",
+      "label" : "Loki",
+      "type" : "datasource",
+      "query" : "loki",
+      "current" : {
+        "text" : "Loki",
+        "value" : "Loki"
+      },
+      "hide" : 2
+    } ]
+  },
+  "tags" : [ "ai-ops", "kohako-hikae", "boxp-853" ],
+  "timezone" : "Asia/Tokyo",
+  "refresh" : "1m",
+  "editable" : false,
+  "graphTooltip" : 1,
+  "uid" : "kohako-hikae",
+  "time" : {
+    "from" : "now-24h",
+    "to" : "now"
+  },
+  "title" : "kohako-hikae 使用状況と異常（BOXP-853）",
+  "annotations" : {
+    "list" : [ {
+      "iconColor" : "purple",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "enable" : true,
+      "textFormat" : "",
+      "name" : "Hermes の Pod 起動",
+      "titleFormat" : "Hermes の Pod 起動",
+      "useValueForTime" : true,
+      "expr" : "kube_pod_start_time{namespace=\"hermes-agent\", pod=~\"hermes-agent-[0-9a-f]+-[a-z0-9]+\"} * 1000",
+      "step" : "60s"
+    } ]
+  },
+  "panels" : [ {
+    "id" : 1,
+    "type" : "text",
+    "title" : "この画面の読み方",
+    "options" : {
+      "mode" : "markdown",
+      "content" : "**kohako-hikae（控えと戻り道）の使用状況と異常を見る画面です。** 上の概要で「いま」を、下の時系列で同じ時間帯のターンの成否・所要時間・再起動・memory と並べて見ます。範囲を drag で狭めると全部の panel が同じ時間帯に揃います。縦の線は Hermes の Pod が起動した時刻です。\n\n- **欠測とゼロは別です。** 値が来ない・数えられなかった時は「欠測」と出て、線が切れます。0 は「数えた結果が 0」です。どちらかは「数えられたか」の帯で確かめます（できない = 赤、欠測 = 空白）。\n- **出しているのは件数・大きさ・時刻だけ**です（会話 ID・本文・控えの値・秘密の語は集めていません）。数え方は Obsidian `Projects/kohako-hikae/observability-spec.md`。\n- 止める目安（BOXP-786）: plugin の ERROR が続く・ターンの失敗が出る・所要時間の中央が導入前（39 秒）より 2 割以上長い・控えの保存が 100MB を超える。止め方は `Projects/kohako-hikae/production-rollout.md`。"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 0,
+      "w" : 24,
+      "h" : 6
+    }
+  }, {
+    "id" : 2,
+    "type" : "row",
+    "title" : "1. 概要（いま・選んだ期間）",
+    "collapsed" : false,
+    "panels" : [ ],
+    "gridPos" : {
+      "x" : 0,
+      "y" : 6,
+      "w" : 24,
+      "h" : 1
+    }
+  }, {
+    "description" : "Hermes の plugin 置き場に kohako-hikae の 3 ファイルがあるか（切替 KOHAKO_HIKAE_ENABLED が true の時だけある）",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 7,
+      "w" : 4,
+      "h" : 4
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(kohako_hikae_installed{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "導入",
+      "instant" : true,
+      "range" : false
+    } ],
+    "title" : "導入（本体 3 ファイル）",
+    "fieldConfig" : {
+      "defaults" : {
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "orange",
+            "value" : null
+          }, {
+            "color" : "green",
+            "value" : 1
+          } ]
+        },
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "0" : {
+              "text" : "外れている"
+            },
+            "1" : {
+              "text" : "入っている"
+            }
+          }
+        } ]
+      },
+      "overrides" : [ ]
+    },
+    "id" : 3,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "colorMode" : "background",
+      "graphMode" : "none",
+      "textMode" : "value_and_name",
+      "justifyMode" : "center"
+    }
+  }, {
+    "description" : "observer が最後に集計を書いてからの時間。60 秒ごとに書く。3 分を超えたら集計が止まっている（数字を信じない）",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 4,
+      "y" : 7,
+      "w" : 4,
+      "h" : 4
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"})",
+      "legendFormat" : "経過",
+      "instant" : true,
+      "range" : false
+    } ],
+    "title" : "集計の鮮度",
+    "fieldConfig" : {
+      "defaults" : {
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "green",
+            "value" : null
+          }, {
+            "color" : "orange",
+            "value" : 180
+          }, {
+            "color" : "red",
+            "value" : 600
+          } ]
+        },
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ ],
+        "unit" : "s"
+      },
+      "overrides" : [ ]
+    },
+    "id" : 4,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "colorMode" : "background",
+      "graphMode" : "none",
+      "textMode" : "value_and_name",
+      "justifyMode" : "center"
+    }
+  }, {
+    "description" : "1 = 今回数えられた。0 の時の理由: busy = 書き込み中で待ち切れない（次の回に数える）、wal / layout = 形が違うので開かない、absent = ファイルが無い、error = そのほかの失敗",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 8,
+      "y" : 7,
+      "w" : 4,
+      "h" : 4
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (reason) (kohako_hikae_store_read_ok{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "{{reason}}",
+      "instant" : true,
+      "range" : false
+    } ],
+    "title" : "控えの保存を数えられたか",
+    "fieldConfig" : {
+      "defaults" : {
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "red",
+            "value" : null
+          }, {
+            "color" : "green",
+            "value" : 1
+          } ]
+        },
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "0" : {
+              "text" : "数えられない"
+            },
+            "1" : {
+              "text" : "数えた"
+            }
+          }
+        } ]
+      },
+      "overrides" : [ ]
+    },
+    "id" : 5,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "colorMode" : "background",
+      "graphMode" : "none",
+      "textMode" : "value_and_name",
+      "justifyMode" : "center"
+    }
+  }, {
+    "description" : "hikae.db の大きさ。止める目安は 100MB（BOXP-786）。見た発言と秘密の印は捨てない決まりなので増え続ける（BOXP-838）",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 12,
+      "y" : 7,
+      "w" : 4,
+      "h" : 4
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(kohako_hikae_store_bytes{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "hikae.db",
+      "instant" : true,
+      "range" : false
+    } ],
+    "title" : "控えの保存の大きさ",
+    "fieldConfig" : {
+      "defaults" : {
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "green",
+            "value" : null
+          }, {
+            "color" : "orange",
+            "value" : 50000000
+          }, {
+            "color" : "red",
+            "value" : 100000000
+          } ]
+        },
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ ],
+        "unit" : "bytes",
+        "decimals" : 2
+      },
+      "overrides" : [ ]
+    },
+    "id" : 6,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "colorMode" : "background",
+      "graphMode" : "none",
+      "textMode" : "value_and_name",
+      "justifyMode" : "center"
+    }
+  }, {
+    "description" : "圧縮の後、まだ控えを添えていない会話の数。次の AI の呼び出しで添える。残り続けたら調べる",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 16,
+      "y" : 7,
+      "w" : 4,
+      "h" : 4
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(kohako_hikae_injections_pending{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "会話",
+      "instant" : true,
+      "range" : false
+    } ],
+    "title" : "未処理の添付",
+    "fieldConfig" : {
+      "defaults" : {
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "green",
+            "value" : null
+          }, {
+            "color" : "orange",
+            "value" : 1
+          } ]
+        },
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ ]
+      },
+      "overrides" : [ ]
+    },
+    "id" : 7,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "colorMode" : "background",
+      "graphMode" : "none",
+      "textMode" : "value_and_name",
+      "justifyMode" : "center"
+    }
+  }, {
+    "description" : "hikae.db が最後に書き換わってからの時間（使われているかの目安。会話が無い時間は伸びる）",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 20,
+      "y" : 7,
+      "w" : 4,
+      "h" : 4
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "time() - max(kohako_hikae_store_modified_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "経過",
+      "instant" : true,
+      "range" : false
+    } ],
+    "title" : "控えが最後に書かれてから",
+    "fieldConfig" : {
+      "defaults" : {
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "blue",
+            "value" : null
+          } ]
+        },
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ ],
+        "unit" : "s"
+      },
+      "overrides" : [ ]
+    },
+    "id" : 8,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "colorMode" : "background",
+      "graphMode" : "none",
+      "textMode" : "value_and_name",
+      "justifyMode" : "center"
+    }
+  }, {
+    "description" : "選んだ期間に起きた圧縮と、その後に控えを添えた回数。添付が圧縮より少なく、未処理も 0 なら、添える控えが無かった会話。期間のどこかで集計が 3 分以上止まっていたら欠測（再開時にまとめて出た分を発生時刻と誤らせない）",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 11,
+      "w" : 4,
+      "h" : 4
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(increase(kohako_hikae_compactions_total{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(kohako_hikae_compactions_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) >= $__range_s / 60 - 1) and on() (max(kohako_hikae_counted_since_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= time() - $__range_s)",
+      "legendFormat" : "圧縮",
+      "instant" : true,
+      "range" : false
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(increase(kohako_hikae_injections_total{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(kohako_hikae_injections_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) >= $__range_s / 60 - 1) and on() (max(kohako_hikae_counted_since_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= time() - $__range_s)",
+      "legendFormat" : "添付",
+      "instant" : true,
+      "range" : false
+    } ],
+    "title" : "圧縮 / 添付（期間内）",
+    "fieldConfig" : {
+      "defaults" : {
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "blue",
+            "value" : null
+          } ]
+        },
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ ],
+        "decimals" : 0
+      },
+      "overrides" : [ ]
+    },
+    "id" : 9,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "colorMode" : "background",
+      "graphMode" : "none",
+      "textMode" : "value_and_name",
+      "justifyMode" : "center"
+    }
+  }, {
+    "description" : "agent.log の kohako_hikae の行のうち WARNING・ERROR・CRITICAL の数（本文は集めない）。期間のどこかでログを読めなかった・期間のどこかで集計が 3 分以上止まっていたら欠測（再開時にまとめて出た分を発生時刻と誤らせない）",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 4,
+      "y" : 11,
+      "w" : 4,
+      "h" : 4
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(increase(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\",level=~\"WARNING|ERROR|CRITICAL\"}[$__range])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) >= $__range_s / 60 - 1) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) == 1)",
+      "legendFormat" : "行",
+      "instant" : true,
+      "range" : false
+    } ],
+    "title" : "plugin の WARNING 以上（期間内）",
+    "fieldConfig" : {
+      "defaults" : {
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "green",
+            "value" : null
+          }, {
+            "color" : "orange",
+            "value" : 1
+          } ]
+        },
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ ],
+        "decimals" : 0
+      },
+      "overrides" : [ ]
+    },
+    "id" : 10,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "colorMode" : "background",
+      "graphMode" : "none",
+      "textMode" : "value_and_name",
+      "justifyMode" : "center"
+    }
+  }, {
+    "description" : "plugin の起動の記録 ready (...) の数。ok = 点検が全部 ok、degraded = どれかが ok でない（1 回の起動で 2 行出る）。期間のどこかでログを読めなかった・期間のどこかで集計が 3 分以上止まっていたら欠測（再開時にまとめて出た分を発生時刻と誤らせない）",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 8,
+      "y" : 11,
+      "w" : 4,
+      "h" : 4
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum by (state) (increase(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) >= $__range_s / 60 - 1) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) == 1)",
+      "legendFormat" : "{{state}}",
+      "instant" : true,
+      "range" : false
+    } ],
+    "title" : "起動の自己点検（期間内）",
+    "fieldConfig" : {
+      "defaults" : {
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "blue",
+            "value" : null
+          } ]
+        },
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ ],
+        "decimals" : 0
+      },
+      "overrides" : [ ]
+    },
+    "id" : 11,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "colorMode" : "background",
+      "graphMode" : "none",
+      "textMode" : "value_and_name",
+      "justifyMode" : "center"
+    }
+  }, {
+    "description" : "Hermes の全ターン（hikae に限らない）。失敗が出たら止める目安。期間のどこかで集計が 3 分以上止まっていたら欠測（再開時にまとめて出た分を発生時刻と誤らせない）",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 12,
+      "y" : 11,
+      "w" : 4,
+      "h" : 4
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(increase(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\",status=\"failed\"}[$__range])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) >= $__range_s / 60 - 1)",
+      "legendFormat" : "失敗",
+      "instant" : true,
+      "range" : false
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(increase(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\",status=\"interrupted\"}[$__range])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) >= $__range_s / 60 - 1)",
+      "legendFormat" : "中断",
+      "instant" : true,
+      "range" : false
+    } ],
+    "title" : "ターンの失敗 / 中断（期間内）",
+    "fieldConfig" : {
+      "defaults" : {
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "green",
+            "value" : null
+          }, {
+            "color" : "orange",
+            "value" : 1
+          } ]
+        },
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ ],
+        "decimals" : 0
+      },
+      "overrides" : [ ]
+    },
+    "id" : 12,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "colorMode" : "background",
+      "graphMode" : "none",
+      "textMode" : "value_and_name",
+      "justifyMode" : "center"
+    }
+  }, {
+    "description" : "開始と終了の記録の組から。導入前の 7 日は中央 39 秒。2 割以上長い（47 秒超）が続けば止める目安。期間のどこかで集計が 3 分以上止まっていたら欠測（再開時にまとめて出た分を発生時刻と誤らせない）",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 16,
+      "y" : 11,
+      "w" : 4,
+      "h" : 4
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "histogram_quantile(0.5, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\",status=\"succeeded\"}[$__range]))) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__range])) <= time() - $__range_s + 180) and on() (time() - max(timestamp(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__range:1m]) >= $__range_s / 60 - 1)",
+      "legendFormat" : "中央",
+      "instant" : true,
+      "range" : false
+    } ],
+    "title" : "1 ターンの所要時間 中央（期間内・成功）",
+    "fieldConfig" : {
+      "defaults" : {
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "green",
+            "value" : null
+          }, {
+            "color" : "orange",
+            "value" : 47
+          } ]
+        },
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ ],
+        "unit" : "s",
+        "decimals" : 1
+      },
+      "overrides" : [ ]
+    },
+    "id" : 13,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "colorMode" : "background",
+      "graphMode" : "none",
+      "textMode" : "value_and_name",
+      "justifyMode" : "center"
+    }
+  }, {
+    "description" : "作り直し = 期間内に見えた Hermes の Pod の数 − 1（設定の変更などで起きる）。再起動 = 同じ Pod の中で hermes-agent が落ちて立ち上がった回数",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 20,
+      "y" : 11,
+      "w" : 4,
+      "h" : 4
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "count(max_over_time(kube_pod_start_time{namespace=\"hermes-agent\", pod=~\"hermes-agent-[0-9a-f]+-[a-z0-9]+\"}[$__range])) - 1",
+      "legendFormat" : "作り直し",
+      "instant" : true,
+      "range" : false
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(increase(kube_pod_container_status_restarts_total{namespace=\"hermes-agent\", container=\"hermes-agent\"}[$__range]))",
+      "legendFormat" : "再起動",
+      "instant" : true,
+      "range" : false
+    } ],
+    "title" : "Hermes の作り直し / 再起動（期間内）",
+    "fieldConfig" : {
+      "defaults" : {
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "green",
+            "value" : null
+          }, {
+            "color" : "orange",
+            "value" : 1
+          } ]
+        },
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ ],
+        "decimals" : 0
+      },
+      "overrides" : [ ]
+    },
+    "id" : 14,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "colorMode" : "background",
+      "graphMode" : "none",
+      "textMode" : "value_and_name",
+      "justifyMode" : "center"
+    }
+  }, {
+    "id" : 15,
+    "type" : "row",
+    "title" : "2. 時系列（同じ時間帯で切り分ける）",
+    "collapsed" : false,
+    "panels" : [ ],
+    "gridPos" : {
+      "x" : 0,
+      "y" : 15,
+      "w" : 24,
+      "h" : 1
+    }
+  }, {
+    "description" : "集計そのものが動いているか。集計が 3 分以上書かれていない時間帯は「集計の更新」が赤になり、ほかの帯は空白（欠測）になる。空白の時間帯の数字は 0 ではなく「分からない」",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 16,
+      "w" : 24,
+      "h" : 5
+    },
+    "type" : "state-timeline",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "(time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"})) <= bool 180",
+      "legendFormat" : "集計の更新（3 分以内）"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(kohako_hikae_installed{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "導入"
+    }, {
+      "refId" : "C",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(kohako_hikae_store_read_ok{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "控えの保存"
+    }, {
+      "refId" : "D",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "plugin のログ"
+    } ],
+    "title" : "数えられたか（赤 = できない、空白 = 欠測）",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測（値が来ていない）",
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "0" : {
+              "text" : "できない",
+              "color" : "red"
+            },
+            "1" : {
+              "text" : "できた",
+              "color" : "green"
+            }
+          }
+        } ],
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "red",
+            "value" : null
+          }, {
+            "color" : "green",
+            "value" : 1
+          } ]
+        },
+        "custom" : {
+          "fillOpacity" : 80,
+          "lineWidth" : 0,
+          "spanNulls" : false,
+          "insertNulls" : 180000
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 16,
+    "options" : {
+      "showValue" : "never",
+      "mergeValues" : true,
+      "rowHeight" : 0.8,
+      "alignValue" : "left",
+      "legend" : {
+        "displayMode" : "list",
+        "placement" : "bottom",
+        "showLegend" : true
+      }
+    },
+    "interval" : "1m"
+  }, {
+    "description" : "棒 = その bin で増えた回数、線 = 未処理の添付（会話の数）",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 21,
+      "w" : 12,
+      "h" : 8
+    },
+    "type" : "timeseries",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(increase(kohako_hikae_compactions_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) <= time() - ($__interval_ms / 1000) + 180) and on() (time() - max(timestamp(kohako_hikae_compactions_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__interval:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__interval:1m]) >= ($__interval_ms / 1000) / 60 - 1) and on() (max(kohako_hikae_counted_since_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= time() - ($__interval_ms / 1000))",
+      "legendFormat" : "圧縮"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(increase(kohako_hikae_injections_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) <= time() - ($__interval_ms / 1000) + 180) and on() (time() - max(timestamp(kohako_hikae_injections_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__interval:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__interval:1m]) >= ($__interval_ms / 1000) / 60 - 1) and on() (max(kohako_hikae_counted_since_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= time() - ($__interval_ms / 1000))",
+      "legendFormat" : "添付"
+    }, {
+      "refId" : "C",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(kohako_hikae_injections_pending{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "未処理"
+    } ],
+    "title" : "圧縮と添付（bin ごと）・未処理",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測（値が来ていない）",
+        "custom" : {
+          "drawStyle" : "line",
+          "lineWidth" : 1,
+          "fillOpacity" : 10,
+          "showPoints" : "never",
+          "spanNulls" : false,
+          "insertNulls" : false
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 17,
+    "options" : {
+      "legend" : {
+        "displayMode" : "list",
+        "placement" : "bottom",
+        "showLegend" : true
+      },
+      "tooltip" : {
+        "mode" : "multi",
+        "sort" : "none"
+      }
+    },
+    "interval" : "5m"
+  }, {
+    "description" : "agent.log の kohako_hikae の行の数。ready は起動の自己点検。ログを読めなかった bin は欠測（棒が出ない）",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 12,
+      "y" : 21,
+      "w" : 12,
+      "h" : 8
+    },
+    "type" : "timeseries",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum by (level) (increase(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\",level=~\"WARNING|ERROR|CRITICAL\"}[$__interval])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) <= time() - ($__interval_ms / 1000) + 180) and on() (time() - max(timestamp(kohako_hikae_log_lines_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__interval:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__interval:1m]) >= ($__interval_ms / 1000) / 60 - 1) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) == 1)",
+      "legendFormat" : "{{level}}"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum by (state) (increase(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) <= time() - ($__interval_ms / 1000) + 180) and on() (time() - max(timestamp(kohako_hikae_ready_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__interval:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__interval:1m]) >= ($__interval_ms / 1000) / 60 - 1) and on() (min(min_over_time(kohako_hikae_log_read_ok{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) == 1)",
+      "legendFormat" : "ready {{state}}"
+    } ],
+    "title" : "plugin のログ（水準別、bin ごと）",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測（値が来ていない）",
+        "custom" : {
+          "drawStyle" : "bars",
+          "lineWidth" : 1,
+          "fillOpacity" : 70,
+          "showPoints" : "never",
+          "spanNulls" : false,
+          "insertNulls" : false
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 18,
+    "options" : {
+      "legend" : {
+        "displayMode" : "list",
+        "placement" : "bottom",
+        "showLegend" : true
+      },
+      "tooltip" : {
+        "mode" : "multi",
+        "sort" : "none"
+      }
+    },
+    "interval" : "5m"
+  }, {
+    "description" : "全ターン。失敗・中断が hikae のログや再起動と同じ時間帯かを見る。集計が止まっていた bin は欠測（棒が出ない）",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 29,
+      "w" : 12,
+      "h" : 8
+    },
+    "type" : "timeseries",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum by (status) (increase(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) <= time() - ($__interval_ms / 1000) + 180) and on() (time() - max(timestamp(ai_ops_hermes_turns_finished_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__interval:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__interval:1m]) >= ($__interval_ms / 1000) / 60 - 1)",
+      "legendFormat" : "{{status}}"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(increase(ai_ops_hermes_api_request_errors_total{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[$__interval])) <= time() - ($__interval_ms / 1000) + 180) and on() (time() - max(timestamp(ai_ops_hermes_api_request_errors_total{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__interval:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[$__interval:1m]) >= ($__interval_ms / 1000) / 60 - 1)",
+      "legendFormat" : "API の誤り"
+    } ],
+    "title" : "Hermes のターン（結果別、bin ごと）・API の誤り",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測（値が来ていない）",
+        "custom" : {
+          "drawStyle" : "bars",
+          "lineWidth" : 1,
+          "fillOpacity" : 70,
+          "showPoints" : "never",
+          "spanNulls" : false,
+          "insertNulls" : false,
+          "stacking" : {
+            "mode" : "normal",
+            "group" : "A"
+          }
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 19,
+    "options" : {
+      "legend" : {
+        "displayMode" : "list",
+        "placement" : "bottom",
+        "showLegend" : true
+      },
+      "tooltip" : {
+        "mode" : "multi",
+        "sort" : "none"
+      }
+    },
+    "interval" : "5m"
+  }, {
+    "description" : "開始と終了の記録の組から。導入前の 7 日は中央 39 秒・90% 93 秒。直前 1 時間のどこかで集計が止まっていた時刻は欠測",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 12,
+      "y" : 29,
+      "w" : 12,
+      "h" : 8
+    },
+    "type" : "timeseries",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "histogram_quantile(0.5, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\",status=\"succeeded\"}[1h]))) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[1h])) <= time() - 3600 + 180) and on() (time() - max(timestamp(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[1h:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[1h:1m]) >= 3600 / 60 - 1)",
+      "legendFormat" : "中央"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "histogram_quantile(0.9, sum by (le) (increase(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\",status=\"succeeded\"}[1h]))) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180) and on() (min(min_over_time(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}[1h])) <= time() - 3600 + 180) and on() (time() - max(timestamp(ai_ops_hermes_turn_duration_seconds_bucket{job=\"hermes-agent-ai-ops-metrics\"})) <= 180) and on() (max_over_time((time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[1h:1m]) <= 180) and on() (count_over_time((max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}))[1h:1m]) >= 3600 / 60 - 1)",
+      "legendFormat" : "90%"
+    } ],
+    "title" : "1 ターンの所要時間（成功、直前 1 時間の中央・90%）",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測（値が来ていない）",
+        "custom" : {
+          "drawStyle" : "line",
+          "lineWidth" : 1,
+          "fillOpacity" : 10,
+          "showPoints" : "never",
+          "spanNulls" : false,
+          "insertNulls" : false
+        },
+        "unit" : "s"
+      },
+      "overrides" : [ ]
+    },
+    "id" : 20,
+    "options" : {
+      "legend" : {
+        "displayMode" : "list",
+        "placement" : "bottom",
+        "showLegend" : true
+      },
+      "tooltip" : {
+        "mode" : "multi",
+        "sort" : "none"
+      }
+    },
+    "interval" : "5m"
+  }, {
+    "description" : "obs = 控えの記録（全体の上限あり）、seen = 見た発言・taint = 秘密の印（捨てない）、mark = 圧縮のあった会話",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 37,
+      "w" : 12,
+      "h" : 8
+    },
+    "type" : "timeseries",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (table) (kohako_hikae_store_rows{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "{{table}}"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(kohako_hikae_conversations{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "会話"
+    } ],
+    "title" : "控えの保存（表ごとの行数）・会話の数",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測（値が来ていない）",
+        "custom" : {
+          "drawStyle" : "line",
+          "lineWidth" : 1,
+          "fillOpacity" : 10,
+          "showPoints" : "never",
+          "spanNulls" : false,
+          "insertNulls" : false
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 21,
+    "options" : {
+      "legend" : {
+        "displayMode" : "list",
+        "placement" : "bottom",
+        "showLegend" : true
+      },
+      "tooltip" : {
+        "mode" : "multi",
+        "sort" : "none"
+      }
+    },
+    "interval" : "1m"
+  }, {
+    "description" : "hikae.db と、Hermes のデータの PVC 全体の使用量",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 12,
+      "y" : 37,
+      "w" : 12,
+      "h" : 8
+    },
+    "type" : "timeseries",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(kohako_hikae_store_bytes{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "hikae.db"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(kubelet_volume_stats_used_bytes{namespace=\"hermes-agent\", persistentvolumeclaim=\"hermes-agent-data\"})",
+      "legendFormat" : "PVC 使用量"
+    } ],
+    "title" : "保存の大きさ（hikae.db・PVC）",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測（値が来ていない）",
+        "custom" : {
+          "drawStyle" : "line",
+          "lineWidth" : 1,
+          "fillOpacity" : 10,
+          "showPoints" : "never",
+          "spanNulls" : false,
+          "insertNulls" : false
+        },
+        "unit" : "bytes"
+      },
+      "overrides" : [ ]
+    },
+    "id" : 22,
+    "options" : {
+      "legend" : {
+        "displayMode" : "list",
+        "placement" : "bottom",
+        "showLegend" : true
+      },
+      "tooltip" : {
+        "mode" : "multi",
+        "sort" : "none"
+      }
+    },
+    "interval" : "1m"
+  }, {
+    "description" : "hermes-agent コンテナの memory（上限 4GB）と、コンテナの再起動回数",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 45,
+      "w" : 12,
+      "h" : 8
+    },
+    "type" : "timeseries",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(container_memory_working_set_bytes{namespace=\"hermes-agent\", container=\"hermes-agent\"})",
+      "legendFormat" : "memory"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(increase(kube_pod_container_status_restarts_total{namespace=\"hermes-agent\", container=\"hermes-agent\"}[$__interval]))",
+      "legendFormat" : "再起動"
+    } ],
+    "title" : "Hermes の memory と再起動",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測（値が来ていない）",
+        "custom" : {
+          "drawStyle" : "line",
+          "lineWidth" : 1,
+          "fillOpacity" : 10,
+          "showPoints" : "never",
+          "spanNulls" : false,
+          "insertNulls" : false
+        },
+        "unit" : "bytes"
+      },
+      "overrides" : [ ]
+    },
+    "id" : 23,
+    "options" : {
+      "legend" : {
+        "displayMode" : "list",
+        "placement" : "bottom",
+        "showLegend" : true
+      },
+      "tooltip" : {
+        "mode" : "multi",
+        "sort" : "none"
+      }
+    },
+    "interval" : "1m"
+  }, {
+    "description" : "hikae.db を数えるのにかかった秒（O7）と、集計ファイルの経過秒",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 12,
+      "y" : 45,
+      "w" : 12,
+      "h" : 8
+    },
+    "type" : "timeseries",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(kohako_hikae_store_read_seconds{job=\"hermes-agent-ai-ops-metrics\"}) and on() (time() - max(ai_ops_hermes_metrics_generated_timestamp_seconds{job=\"hermes-agent-ai-ops-metrics\"}) <= 180)",
+      "legendFormat" : "数えた秒"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(ai_ops_metrics_file_age_seconds{job=\"hermes-agent-ai-ops-metrics\"})",
+      "legendFormat" : "集計ファイルの経過秒"
+    } ],
+    "title" : "集計の負荷と鮮度",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測（値が来ていない）",
+        "custom" : {
+          "drawStyle" : "line",
+          "lineWidth" : 1,
+          "fillOpacity" : 10,
+          "showPoints" : "never",
+          "spanNulls" : false,
+          "insertNulls" : false
+        },
+        "unit" : "s"
+      },
+      "overrides" : [ ]
+    },
+    "id" : 24,
+    "options" : {
+      "legend" : {
+        "displayMode" : "list",
+        "placement" : "bottom",
+        "showLegend" : true
+      },
+      "tooltip" : {
+        "mode" : "multi",
+        "sort" : "none"
+      }
+    },
+    "interval" : "1m"
+  }, {
+    "id" : 25,
+    "type" : "row",
+    "title" : "3. 詳細へ",
+    "collapsed" : false,
+    "panels" : [ ],
+    "gridPos" : {
+      "x" : 0,
+      "y" : 53,
+      "w" : 24,
+      "h" : 1
+    }
+  }, {
+    "id" : 26,
+    "type" : "logs",
+    "title" : "bootstrap の記録（kohako-hikae の切替・導入。起動時の設定の記録だけ）",
+    "description" : "bootstrap-config コンテナの kohako-hikae の行（files installed / disabled / already enabled）。会話の記録は含まない",
+    "datasource" : {
+      "type" : "loki",
+      "uid" : "${loki}"
+    },
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "loki",
+        "uid" : "${loki}"
+      },
+      "expr" : "{namespace=\"hermes-agent\", container=\"bootstrap-config\"} |= \"kohako-hikae\""
+    } ],
+    "options" : {
+      "showTime" : true,
+      "wrapLogMessage" : true,
+      "sortOrder" : "Descending",
+      "enableLogDetails" : false,
+      "dedupStrategy" : "none",
+      "prettifyLogMessage" : false
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 54,
+      "w" : 12,
+      "h" : 8
+    }
+  }, {
+    "id" : 27,
+    "type" : "text",
+    "title" : "関連する画面（時間を引き継ぐ）",
+    "options" : {
+      "mode" : "markdown",
+      "content" : "画面上部のリンクは、いま見ている時間帯を引き継いで開きます。\n\n| 見たいもの | 入口 |\n|---|---|\n| Hermes 全体の成果・利用枠・token | 上部リンク「AI Ops 運用品質」 |\n| アラートと監視の健全性 | 上部リンク「監視の入口」 |\n| Pod の CPU・memory・再起動 | 上部リンク「Pod の資源（hermes-agent）」 |\n| 保存容量（PVC） | 上部リンク「保存容量（PVC）」 |\n| 切替（KOHAKO_HIKAE_ENABLED）の反映の記録 | すぐ上の「bootstrap の記録」（起動時の設定の記録だけ。会話のログは出さない） |\n\nHermes 本体のログ・Langfuse の trace・会話へのリンクは、本文を含みうるので置いていません。"
+    },
+    "gridPos" : {
+      "x" : 12,
+      "y" : 54,
+      "w" : 12,
+      "h" : 8
+    }
+  } ],
+  "links" : [ {
+    "type" : "link",
+    "title" : "AI Ops 運用品質",
+    "url" : "/d/ai-ops-quality/",
+    "keepTime" : true,
+    "includeVars" : false,
+    "targetBlank" : false,
+    "asDropdown" : false,
+    "icon" : "dashboard"
+  }, {
+    "type" : "link",
+    "title" : "監視の入口",
+    "url" : "/d/alert-entry/",
+    "keepTime" : true,
+    "includeVars" : false,
+    "targetBlank" : false,
+    "asDropdown" : false,
+    "icon" : "dashboard"
+  }, {
+    "type" : "link",
+    "title" : "Pod の資源（hermes-agent）",
+    "url" : "/d/85a562078cdf77779eaa1add43ccec1e/?var-namespace=hermes-agent",
+    "keepTime" : true,
+    "includeVars" : false,
+    "targetBlank" : false,
+    "asDropdown" : false,
+    "icon" : "dashboard"
+  }, {
+    "type" : "link",
+    "title" : "保存容量（PVC）",
+    "url" : "/d/919b92a8e8041bd567af9edab12c840c/?var-namespace=hermes-agent&var-volume=hermes-agent-data",
+    "keepTime" : true,
+    "includeVars" : false,
+    "targetBlank" : false,
+    "asDropdown" : false,
+    "icon" : "dashboard"
+  } ],
+  "schemaVersion" : 39
+}

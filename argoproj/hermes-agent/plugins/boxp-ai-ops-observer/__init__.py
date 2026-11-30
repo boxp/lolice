@@ -29,10 +29,12 @@ import os
 import queue
 import re
 import signal
+import sqlite3
 import threading
 import time
 from collections import OrderedDict
 from datetime import datetime, timezone, timedelta
+from urllib.parse import quote
 
 _log = logging.getLogger(__name__)
 
@@ -485,6 +487,463 @@ def _metrics_text():
                   f"ai_ops_hermes_last_emit_timestamp_seconds {int(ledger['last_emit'])}"]
     lines += ["# TYPE ai_ops_hermes_metrics_generated_timestamp_seconds gauge",
               f"ai_ops_hermes_metrics_generated_timestamp_seconds {int(time.time())}"]
+    text = "\n".join(lines) + "\n"
+    # BOXP-853: extra sections never break the existing series (spec O8).
+    for section in (_turn_duration_text, _kohako_hikae_text):
+        try:
+            text += section()
+        except Exception:
+            _log.debug("ai ops metrics section failed", exc_info=True)
+    return text
+
+
+# ---------------------------------------------------------------------------
+# BOXP-853: turn durations and kohako-hikae usage (vault Projects/kohako-hikae/observability-spec.md).
+# Everything below exports counts, sums, sizes, times and fixed short labels only (O1).
+
+_HOME = os.environ.get("HERMES_HOME", "/opt/data")
+_HIKAE_DB = os.path.join(_HOME, "plugin-data", "kohako-hikae", "hikae.db")
+_HIKAE_PLUGIN_DIR = os.path.join(_HOME, "plugins", "kohako-hikae")
+_AGENT_LOG = os.path.join(_HOME, "logs", "agent.log")
+_HIKAE_TABLES = ("obs", "taint", "seen", "alias", "mark")
+_HIKAE_NEEDED = set(_HIKAE_TABLES) | {"todo"}
+_HIKAE_BUSY_SECONDS = 0.2
+_LOG_LEVELS = ("INFO", "WARNING", "ERROR", "CRITICAL")
+# Hermes agent.log format: "%(asctime)s %(levelname)s%(session_tag)s %(name)s: %(message)s"
+_HIKAE_LOG_LINE = re.compile(rb"^\S+ \S+ (INFO|WARNING|ERROR|CRITICAL|DEBUG)(?: \[[^\]\n]*\])? kohako_hikae: ")
+_HIKAE_READY = re.compile(rb"kohako_hikae: kohako-hikae: ready \(([^)\n]*)\)")
+_LOG_READ_MAX = 16 * 1024 * 1024  # per pass; the rest is read on the next pass
+_DUR_BUCKETS = (5, 10, 20, 30, 45, 60, 90, 120, 180, 300, 600, 1200)
+_DUR_MAX_SECONDS = 86400
+_DUR_PENDING_MAX = 2048
+
+_hikae_state = {}
+_hikae_state_loaded = False
+# O4: per-conversation compactions/injections from the previous pass, in memory only. Keys are
+# salted hashes; the salt lives only in this process, and neither is written to the state file (O1).
+_hikae_marks = None
+_hikae_counted_since = None  # wall time of this process's first per-conversation pass (memory only)
+_HIKAE_SALT = os.urandom(16)
+_dur_state = {}
+_dur_state_loaded = False
+
+
+def _dur_state_reset():
+    global _dur_state_loaded
+    _dur_state.clear()
+    # pending: in-memory only, key -> (start time, ledger file, byte offset of the start line).
+    # The state file keeps byte offsets and numbers only, never task/run IDs (O1).
+    _dur_state.update(offsets={}, pending=OrderedDict(),
+                      hist={st: {"buckets": [0] * len(_DUR_BUCKETS), "count": 0, "sum": 0.0} for st in _STATUSES})
+    _dur_state_loaded = False
+
+
+_dur_state_reset()
+
+
+def _load_json_state(name):
+    """None when the file does not exist yet. Other errors propagate so nothing restarts from zero."""
+    try:
+        with open(os.path.join(_DIR, name)) as fh:
+            state = json.load(fh)
+    except FileNotFoundError:
+        return None
+    if not isinstance(state, dict):
+        raise ValueError(f"{name} is not an object")
+    return state
+
+
+def _parse_ts(value):
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _load_dur_state():
+    global _dur_state_loaded
+    if _dur_state_loaded:
+        return
+    state = _load_json_state("turn-duration-state.json")
+    _dur_state_reset()
+    if state is not None:
+        _dur_state["offsets"] = {str(k): (int(v[0]), int(v[1])) for k, v in state["offsets"].items()}
+        for st in _STATUSES:
+            h = state["hist"][st]
+            _dur_state["hist"][st] = {"buckets": [int(x) for x in h["buckets"]][:len(_DUR_BUCKETS)],
+                                      "count": int(h["count"]), "sum": float(h["sum"])}
+        replay = state.get("replay_from")
+        if replay:
+            _replay_pending(str(replay[0]), int(replay[1]))
+    # No state yet (histogram just started): offsets start at 0, so the retained ledger is backfilled (O6).
+    _dur_state_loaded = True
+
+
+def _ledger_lines(fh, offset, limit=None):
+    """(line start, line end, event dict) for complete lines from offset (up to limit)."""
+    fh.seek(offset)
+    while limit is None or offset < limit:
+        line = fh.readline()
+        if not line or not line.endswith(b"\n"):
+            break
+        start, offset = offset, fh.tell()
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(event, dict):
+            yield start, offset, event
+
+
+def _replay_pending(first, offset):
+    """Rebuild the in-memory pending starts after a restart or owner change by re-reading the
+    already counted part of the ledger from the oldest open start; nothing is counted again (O6)."""
+    directory = os.path.join(_DIR, "ledger")
+    for name in sorted(_dur_state["offsets"]):
+        if name < first:
+            continue
+        done = _dur_state["offsets"][name][1]
+        try:
+            with open(os.path.join(directory, name), "rb") as fh:
+                for start, _, event in _ledger_lines(fh, offset if name == first else 0, done):
+                    _observe_duration(event, name, start, count=False)
+        except FileNotFoundError:
+            continue
+
+
+def _observe_duration(event, name="", line_offset=0, count=True):
+    kind = event.get("event_type")
+    run_id = event.get("run_id")
+    if kind not in ("run.started", "run.finished") or not run_id:
+        return
+    key = f"{event.get('task_id')}/{run_id}"
+    at = _parse_ts(event.get("occurred_at"))
+    pending = _dur_state["pending"]
+    if kind == "run.started":
+        if at is not None:
+            pending[key] = (at, name, line_offset)
+            pending.move_to_end(key)
+            while len(pending) > _DUR_PENDING_MAX:
+                pending.popitem(last=False)
+        return
+    entry = pending.pop(key, None)
+    if entry is None or at is None or not count:
+        return
+    start = entry[0]
+    seconds = at - start
+    if seconds < 0 or seconds > _DUR_MAX_SECONDS:
+        return
+    status = event.get("status")
+    h = _dur_state["hist"]["unknown" if status not in _STATUSES else status]
+    for i, bound in enumerate(_DUR_BUCKETS):
+        if seconds <= bound:
+            h["buckets"][i] += 1
+    h["count"] += 1
+    h["sum"] += seconds
+
+
+def _replay_from(offsets):
+    """Oldest ledger position of a start that can still be paired (over a day old never pairs)."""
+    pending = list(_dur_state["pending"].values())
+    newest = max((at for at, _, _ in pending), default=0)
+    return min(([n, o] for at, n, o in pending if n in offsets and newest - at <= _DUR_MAX_SECONDS), default=None)
+
+
+def _read_durations():
+    _load_dur_state()
+    directory = os.path.join(_DIR, "ledger")
+    names = sorted(os.listdir(directory) if os.path.isdir(directory) else [])
+    offsets = _dur_state["offsets"]
+    for name in names:
+        if not (name.startswith("events-") and name.endswith(".jsonl")
+                and len(name) == len("events-YYYY-MM-DD.jsonl")):
+            continue
+        try:
+            with open(os.path.join(directory, name), "rb") as fh:
+                stat = os.fstat(fh.fileno())
+                previous = offsets.get(name)
+                offset = previous[1] if previous and previous[0] == stat.st_ino and stat.st_size >= previous[1] else 0
+                for start, offset, event in _ledger_lines(fh, offset):
+                    _observe_duration(event, name, start)
+                offsets[name] = (stat.st_ino, offset)
+        except FileNotFoundError:
+            continue
+    for name in [n for n in offsets if n not in names]:
+        del offsets[name]
+    _atomic_json(os.path.join(_DIR, "turn-duration-state.json"), {
+        "offsets": {k: list(v) for k, v in offsets.items()},
+        "replay_from": _replay_from(offsets),
+        "hist": _dur_state["hist"]})
+
+
+def _num(value):
+    return repr(round(value, 3)) if isinstance(value, float) else str(value)
+
+
+def _turn_duration_text():
+    _read_durations()
+    lines = ["# HELP ai_ops_hermes_turn_duration_seconds Turn duration from paired run.started/run.finished ledger events.",
+             "# TYPE ai_ops_hermes_turn_duration_seconds histogram"]
+    for st in _STATUSES:
+        h = _dur_state["hist"][st]
+        for bound, n in zip(_DUR_BUCKETS, h["buckets"]):
+            lines.append(f'ai_ops_hermes_turn_duration_seconds_bucket{{status="{st}",le="{bound}"}} {n}')
+        lines.append(f'ai_ops_hermes_turn_duration_seconds_bucket{{status="{st}",le="+Inf"}} {h["count"]}')
+        lines.append(f'ai_ops_hermes_turn_duration_seconds_sum{{status="{st}"}} {_num(h["sum"])}')
+        lines.append(f'ai_ops_hermes_turn_duration_seconds_count{{status="{st}"}} {h["count"]}')
+    return "\n".join(lines) + "\n"
+
+
+def _load_hikae_state():
+    global _hikae_state_loaded, _hikae_marks, _hikae_counted_since
+    if _hikae_state_loaded:
+        return
+    _hikae_marks = _hikae_counted_since = None  # resuming from the file: no per-conversation memory yet
+    state = _load_json_state("kohako-hikae-state.json")
+    _hikae_state.clear()
+    _hikae_state.update(last_compactions=None, last_injections=None, compactions_total=0, injections_total=0,
+                        log_inode=None, log_offset=0, log_behind=False, log_levels={lv: 0 for lv in _LOG_LEVELS},
+                        ready={"ok": 0, "degraded": 0})
+    if state is not None:
+        for key in ("last_compactions", "last_injections", "log_inode"):
+            _hikae_state[key] = None if state.get(key) is None else int(state[key])
+        for key in ("compactions_total", "injections_total", "log_offset"):
+            _hikae_state[key] = int(state[key])
+        _hikae_state["log_behind"] = bool(state.get("log_behind", False))
+        _hikae_state["log_levels"].update({lv: int(state["log_levels"].get(lv, 0)) for lv in _LOG_LEVELS})
+        _hikae_state["ready"].update({k: int(state["ready"].get(k, 0)) for k in ("ok", "degraded")})
+    _hikae_state_loaded = True
+
+
+def _hikae_wal(path):
+    """Same decision as the plugin (S6b/F3) before SQLite touches the file: a WAL-mode file or a
+    leftover -wal sibling would make even a read-only open create or replay files."""
+    if os.path.exists(path + "-wal"):
+        return True
+    with open(path, "rb") as fh:
+        head = fh.read(20)
+    return head[:16] == b"SQLite format 3\x00" and len(head) >= 20 and (head[18] == 2 or head[19] == 2)
+
+
+def _hikae_store(path):
+    """(reason, counts or None). Read-only aggregate queries only (O2, O7)."""
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return "absent", None
+    if _hikae_wal(path):
+        return "wal", None
+    conn = None
+    try:
+        conn = sqlite3.connect("file:" + quote(os.path.abspath(path)) + "?mode=ro", uri=True,
+                               timeout=_HIKAE_BUSY_SECONDS, isolation_level=None)
+        conn.execute("BEGIN")  # one snapshot for every count
+        names = {n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not _HIKAE_NEEDED <= names:
+            return "layout", None
+        counts = {f"rows_{t}": conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in _HIKAE_TABLES}
+        counts["conversations"] = conn.execute("SELECT count(DISTINCT conversation_id) FROM obs").fetchone()[0]
+        marks, p = {}, 0
+        for conv, pending, c, i in conn.execute("SELECT conversation_id, pending, compactions, injections FROM mark"):
+            key = hashlib.blake2b(str(conv).encode(), key=_HIKAE_SALT, digest_size=16).digest()
+            marks[key] = (int(c), int(i))
+            p += int(pending != 0)
+        counts.update(marks=marks, pending=p, compactions=sum(c for c, _ in marks.values()),
+                      injections=sum(i for _, i in marks.values()))
+        counts["repack"] = conn.execute("SELECT count(*) FROM todo WHERE n > done").fetchone()[0]
+        conn.execute("COMMIT")
+        return "ok", counts
+    except sqlite3.OperationalError as e:
+        msg = str(e).lower()
+        return ("busy" if "locked" in msg or "busy" in msg else "error"), None
+    except sqlite3.Error:
+        return "error", None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _advance(marks):
+    """Monotonic totals from per-conversation values (O4): add what each conversation gained since the
+    previous pass, all of a new conversation's value, nothing for an evicted one. Without the previous
+    pass in memory (first pass of a process) the gap since the saved state cannot be told apart from
+    "nothing happened" (an eviction can cancel new work in the sum), so nothing is guessed: the totals
+    stay where they were and counting restarts from this pass (kohako_hikae_counted_since).
+    The same holds after a pass that could not read the store: the previous pass is forgotten."""
+    global _hikae_marks, _hikae_counted_since
+    for n, (total_key, last_key) in enumerate((("compactions_total", "last_compactions"),
+                                               ("injections_total", "last_injections"))):
+        value = sum(v[n] for v in marks.values())
+        if _hikae_marks is not None:
+            _hikae_state[total_key] += sum(max(0, v[n] - _hikae_marks.get(k, (0, 0))[n]) for k, v in marks.items())
+        elif _hikae_state[last_key] is None:  # never counted before: the store's whole history so far
+            _hikae_state[total_key] += value
+        _hikae_state[last_key] = value
+    if _hikae_marks is None:
+        _hikae_counted_since = int(time.time())
+    _hikae_marks = marks
+
+
+def _count_log_bytes(data):
+    """Count complete kohako_hikae records in data; returns bytes consumed (up to the last newline)."""
+    end = data.rfind(b"\n") + 1
+    for line in data[:end].split(b"\n"):
+        m = _HIKAE_LOG_LINE.match(line)
+        if not m or m.group(1) == b"DEBUG":
+            continue
+        _hikae_state["log_levels"][m.group(1).decode()] += 1
+        r = _HIKAE_READY.search(line)
+        if r and m.group(1) == b"INFO":
+            parts = r.group(1).split()
+            ok = bool(parts) and all(p.endswith(b"=ok") for p in parts)
+            _hikae_state["ready"]["ok" if ok else "degraded"] += 1
+    return end
+
+
+def _read_from(path, offset):
+    """Count up to _LOG_READ_MAX bytes from offset; returns (next offset, whether the end was reached)."""
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        data = fh.read(_LOG_READ_MAX)
+    return offset + _count_log_bytes(data), len(data) < _LOG_READ_MAX
+
+
+def _rotated_index(inode):
+    """Index n of the rotated file agent.log.n that keeps this inode, or None."""
+    for n in range(1, 4):
+        try:
+            if os.stat(f"{_AGENT_LOG}.{n}").st_ino == inode:
+                return n
+        except OSError:
+            continue
+    return None
+
+
+def _read_agent_log():
+    """Count kohako_hikae records appended since the last pass; follows rotations (O5).
+    Rotated files are read oldest first: the one we were reading, then every newer rotated
+    file (from its start), then the current file, so a file rotated twice between passes is
+    not skipped. Returns False when records were lost (the file we were reading is gone, or
+    the log was truncated below the offset): that pass is a gap, not "read ok" (O3). A rotated
+    file whose rest is larger than one pass is finished over the next passes before moving on.
+    A pass that leaves records unread (more than _LOG_READ_MAX behind), and the pass that counts
+    the last of such a backlog, are gaps too: the records would otherwise read as "none" now and
+    be counted at a later time than they were written."""
+    st = os.stat(_AGENT_LOG)
+    inode, offset = _hikae_state["log_inode"], _hikae_state["log_offset"]
+    complete = True
+    if inode is not None and inode != st.st_ino:
+        n = _rotated_index(inode)
+        if n is None:
+            complete = False
+        while n is not None:
+            try:
+                offset, done = _read_from(f"{_AGENT_LOG}.{n}", offset)
+            except OSError:
+                complete = False
+                break
+            if not done:  # stay on this file; newer ones are read once it is finished
+                _hikae_state["log_inode"], _hikae_state["log_offset"] = inode, offset
+                _hikae_state["log_behind"] = True
+                return False
+            if n == 1:
+                break
+            try:  # the next newer rotated file, read from its start
+                inode, offset, n = os.stat(f"{_AGENT_LOG}.{n - 1}").st_ino, 0, n - 1
+            except OSError:
+                complete = False
+                break
+            if inode == st.st_ino:  # rotated again meanwhile: the current file is read below
+                break
+        offset = 0
+    elif inode is not None and st.st_size < offset:
+        complete = False
+        offset = 0
+    elif inode is None:
+        offset = 0
+    _hikae_state["log_offset"], done = _read_from(_AGENT_LOG, offset)
+    _hikae_state["log_inode"] = st.st_ino
+    behind = bool(_hikae_state.get("log_behind"))
+    _hikae_state["log_behind"] = not done
+    # ok only when nothing is left unread and nothing counted now was due on an earlier pass
+    return complete and done and not behind
+
+
+def _kohako_hikae_text():
+    global _hikae_marks
+    _load_hikae_state()
+    installed = int(all(os.path.isfile(os.path.join(_HIKAE_PLUGIN_DIR, n))
+                        for n in ("plugin.yaml", "__init__.py", "core.py")))
+    started = time.monotonic()
+    try:
+        reason, counts = _hikae_store(_HIKAE_DB)
+    except OSError:
+        reason, counts = "error", None
+    elapsed = time.monotonic() - started
+    try:
+        stat = os.stat(_HIKAE_DB)
+        present = int(stat.st_size > 0)
+    except OSError:
+        stat, present = None, 0
+    if counts is not None:
+        _advance(counts.pop("marks"))
+    else:  # gains made while unread cannot be recovered per conversation: restart at the next read (O4)
+        _hikae_marks = None
+    try:
+        log_ok = int(_read_agent_log())
+    except OSError:
+        log_ok = 0
+    _atomic_json(os.path.join(_DIR, "kohako-hikae-state.json"), _hikae_state)
+    lines = ["# HELP kohako_hikae_installed Whether the three kohako-hikae plugin files are installed.",
+             "# TYPE kohako_hikae_installed gauge",
+             f"kohako_hikae_installed {installed}",
+             "# HELP kohako_hikae_store_present Whether hikae.db exists and is not empty.",
+             "# TYPE kohako_hikae_store_present gauge",
+             f"kohako_hikae_store_present {present}",
+             "# HELP kohako_hikae_store_read_ok Whether this pass could count hikae.db (reason: ok absent busy wal layout error).",
+             "# TYPE kohako_hikae_store_read_ok gauge",
+             f'kohako_hikae_store_read_ok{{reason="{reason}"}} {int(counts is not None)}',
+             "# TYPE kohako_hikae_store_read_seconds gauge",
+             f"kohako_hikae_store_read_seconds {elapsed:.4f}"]
+    if present:
+        lines += ["# TYPE kohako_hikae_store_bytes gauge",
+                  f"kohako_hikae_store_bytes {stat.st_size}",
+                  "# TYPE kohako_hikae_store_modified_timestamp_seconds gauge",
+                  f"kohako_hikae_store_modified_timestamp_seconds {int(stat.st_mtime)}"]
+    if counts is not None:  # absent when not counted: missing, not zero (O3)
+        lines += ["# HELP kohako_hikae_store_rows Rows per hikae.db table.",
+                  "# TYPE kohako_hikae_store_rows gauge"]
+        lines += [f'kohako_hikae_store_rows{{table="{t}"}} {counts["rows_" + t]}' for t in _HIKAE_TABLES]
+        lines += ["# HELP kohako_hikae_conversations Conversations with kept notes.",
+                  "# TYPE kohako_hikae_conversations gauge",
+                  f"kohako_hikae_conversations {counts['conversations']}",
+                  "# HELP kohako_hikae_injections_pending Conversations compacted but not yet given their notes.",
+                  "# TYPE kohako_hikae_injections_pending gauge",
+                  f"kohako_hikae_injections_pending {counts['pending']}",
+                  "# HELP kohako_hikae_repack_pending Repack records still to be done (todo n > done).",
+                  "# TYPE kohako_hikae_repack_pending gauge",
+                  f"kohako_hikae_repack_pending {counts['repack']}",
+                  "# HELP kohako_hikae_compactions_total Compactions seen by kohako-hikae (monotonic across evictions).",
+                  "# TYPE kohako_hikae_compactions_total counter",
+                  f"kohako_hikae_compactions_total {_hikae_state['compactions_total']}",
+                  "# HELP kohako_hikae_injections_total Notes attached after a compaction (monotonic across evictions).",
+                  "# TYPE kohako_hikae_injections_total counter",
+                  f"kohako_hikae_injections_total {_hikae_state['injections_total']}",
+                  "# HELP kohako_hikae_counted_since_timestamp_seconds Since when the totals count every gain exactly (gaps before it are unknown, not zero).",
+                  "# TYPE kohako_hikae_counted_since_timestamp_seconds gauge",
+                  f"kohako_hikae_counted_since_timestamp_seconds {_hikae_counted_since}"]
+    lines += ["# HELP kohako_hikae_log_read_ok Whether agent.log could be read in this pass.",
+              "# TYPE kohako_hikae_log_read_ok gauge",
+              f"kohako_hikae_log_read_ok {log_ok}"]
+    if log_ok:  # unreadable log: absent (missing), not a 0 that reads as "no anomalies" (O3)
+        lines += ["# HELP kohako_hikae_log_lines_total kohako_hikae records in agent.log by level (counts only).",
+                  "# TYPE kohako_hikae_log_lines_total counter"]
+        lines += [f'kohako_hikae_log_lines_total{{level="{lv}"}} {_hikae_state["log_levels"][lv]}' for lv in _LOG_LEVELS]
+        # the start self-check is counted from agent.log as well, so it is missing with the log
+        lines += ["# HELP kohako_hikae_ready_total Plugin start self-checks (ok = every check ok).",
+                  "# TYPE kohako_hikae_ready_total counter"]
+        lines += [f'kohako_hikae_ready_total{{state="{k}"}} {_hikae_state["ready"][k]}' for k in ("ok", "degraded")]
     return "\n".join(lines) + "\n"
 
 
