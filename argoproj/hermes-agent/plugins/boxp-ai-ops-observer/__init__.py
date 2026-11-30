@@ -768,7 +768,8 @@ def _advance(marks):
     previous pass, all of a new conversation's value, nothing for an evicted one. Without the previous
     pass in memory (first pass of a process) the gap since the saved state cannot be told apart from
     "nothing happened" (an eviction can cancel new work in the sum), so nothing is guessed: the totals
-    stay where they were and counting restarts from this pass (kohako_hikae_counted_since)."""
+    stay where they were and counting restarts from this pass (kohako_hikae_counted_since).
+    The same holds after a pass that could not read the store: the previous pass is forgotten."""
     global _hikae_marks, _hikae_counted_since
     for n, (total_key, last_key) in enumerate((("compactions_total", "last_compactions"),
                                                ("injections_total", "last_injections"))):
@@ -842,6 +843,7 @@ def _read_agent_log():
 
 
 def _kohako_hikae_text():
+    global _hikae_marks
     _load_hikae_state()
     installed = int(all(os.path.isfile(os.path.join(_HIKAE_PLUGIN_DIR, n))
                         for n in ("plugin.yaml", "__init__.py", "core.py")))
@@ -858,6 +860,8 @@ def _kohako_hikae_text():
         stat, present = None, 0
     if counts is not None:
         _advance(counts.pop("marks"))
+    else:  # gains made while unread cannot be recovered per conversation: restart at the next read (O4)
+        _hikae_marks = None
     try:
         log_ok = int(_read_agent_log())
     except OSError:

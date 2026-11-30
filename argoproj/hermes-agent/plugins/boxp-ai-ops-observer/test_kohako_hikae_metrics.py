@@ -227,6 +227,29 @@ class HikaeStoreTests(unittest.TestCase):
         conn.close()
         self.assertNotIn("counted_since", Path(TMP, "kohako-hikae-state.json").read_text())
 
+    def test_failed_read_restarts_counting(self):  # O4 read-failure example
+        conn = make_db()
+        fill(conn)  # 3 / 2
+        t = self.text()
+        since = metric(t, "kohako_hikae_counted_since_timestamp_seconds")
+        # a pass that cannot read the store (here: a leftover -wal sibling)
+        wal = Path(str(DB) + "-wal")
+        wal.write_bytes(b"")
+        t = self.text()
+        self.assertEqual(metric(t, "kohako_hikae_store_read_ok", reason="wal"), 0)
+        # meanwhile conv-b gains and is evicted, and the other conversation gains: conv-b's gain is lost
+        conn.execute("UPDATE mark SET compactions=compactions+1, injections=injections+1")
+        conn.execute("DELETE FROM mark WHERE conversation_id='conv-b'")
+        conn.close()
+        wal.unlink()
+        time.sleep(1.1)
+        t = self.text()
+        # not an under-count presented as exact: nothing is guessed and counting restarts here,
+        # so windows reaching back over the failed pass are missing on the dashboard
+        self.assertEqual(metric(t, "kohako_hikae_compactions_total"), 3)
+        self.assertEqual(metric(t, "kohako_hikae_injections_total"), 2)
+        self.assertGreater(metric(t, "kohako_hikae_counted_since_timestamp_seconds"), since)
+
     def test_unread_store_has_no_counted_since(self):  # O3
         self.assertIsNone(metric(self.text(), "kohako_hikae_counted_since_timestamp_seconds"))
 
