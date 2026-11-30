@@ -959,7 +959,7 @@ spec:
               mountPath: /etc/nature-remo/allowlist.edn
               subPath: allowlist.edn
               readOnly: true
-            # BOXP-797: 起床前の空調予約の設定（:enabled false のまま）。読み取り専用。
+            # BOXP-797: 起床前の空調予約の設定（BOXP-835 で :enabled true）。読み取り専用。
             - name: nature-remo
               mountPath: /etc/nature-remo/wakeup.edn
               subPath: wakeup.edn

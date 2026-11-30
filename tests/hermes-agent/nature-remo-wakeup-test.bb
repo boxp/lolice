@@ -263,7 +263,7 @@
                  {"NATURE_REMO_API_BASE" (str "http://127.0.0.1:" port) "NATURE_REMO_ALLOWLIST" (path "allow.edn")
                   "NATURE_REMO_WAKEUP_CONFIG" (path "wakeup.edn") "NATURE_REMO_STATE_DIR" (path @cur-state)
                   "NATURE_REMO_CLI" cli "NATURE_REMO_TOKEN" token})
-      r (p/shell {:out :string :err :string :continue true :env env} "bb" script "run" "--now" dec1)]
+      r (p/shell {:out :string :err :string :continue true :env env} "bb" script "run" "--dry-run" "--now" dec1)]
   (check (and (= 1 (:exit r)) (empty? (posts)) (= "config-error" (:result (last-run)))) "設定が読めない: 何も送らず終了1"))
 
 ;; ---- plan / status ----
@@ -278,11 +278,18 @@
 (let [r (run ["status"] :config (assoc base-config :enabled false))]
   (check (and (= 0 (:exit r)) (str/includes? (:out r) "無効")) "status: 無効を表示"))
 
-;; ---- 配備する設定そのもの: 無効のまま・検査を通る・許可リストの id と一致 ----
+;; ---- 配備する設定そのもの: BOXP-835 で本人承認済みの値で有効・検査を通る・許可リストの id と一致 ----
 (let [cfg (edn/read-string (slurp "argoproj/hermes-agent/scripts/nature-remo/wakeup.edn"))
       real-allow (edn/read-string (slurp "argoproj/hermes-agent/scripts/nature-remo/allowlist.edn"))
       fan (get-in real-allow [:appliances (get-in cfg [:fan :appliance]) :signals])]
-  (check (false? (:enabled cfg)) "配備する wakeup.edn は :enabled false（本番予約は無効）")
+  (check (true? (:enabled cfg)) "配備する wakeup.edn は :enabled true（BOXP-835 で本人承認）")
+  (check (= {:wake-time "09:00" :lead-minutes 30 :days ["mon" "tue" "wed" "thu" "fri" "sat" "sun"]
+             :season {:by "month" :heat [11 12 1 2 3] :cool [6 7 8 9]}
+             :heat {:power "on" :mode "warm" :temp "22" :vol "auto"}
+             :cool {:power "on" :mode "cool" :temp "26" :vol "auto"} :fan-on-delay-seconds 65}
+            (assoc (select-keys cfg [:wake-time :lead-minutes :days :season :fan-on-delay-seconds])
+                   :heat (get-in cfg [:aircon :heat]) :cool (get-in cfg [:aircon :cool])))
+         "配備設定の値は本人承認どおり（毎日 08:30/09:00・月方式・暖房22℃/冷房26℃ 風量auto・風向なし・65秒）")
   (check (some? (get-in real-allow [:appliances (get-in cfg [:aircon :appliance]) :aircon])) "配備設定のエアコン id は許可リストのエアコン")
   (check (= ["off" "暖房用on" "冷房用on"] (mapv #(get-in fan [(get-in cfg [:fan %]) :label]) [:off :heat-on :cool-on]))
          "配備設定の Fan 信号は許可リストの off / 暖房用on / 冷房用on"))
@@ -292,10 +299,10 @@
                   "NATURE_REMO_ALLOWLIST" "argoproj/hermes-agent/scripts/nature-remo/allowlist.edn"
                   "NATURE_REMO_WAKEUP_CONFIG" "argoproj/hermes-agent/scripts/nature-remo/wakeup.edn"
                   "NATURE_REMO_STATE_DIR" (path @cur-state) "NATURE_REMO_CLI" cli "NATURE_REMO_TOKEN" token})
-      r (p/shell {:out :string :err :string :continue true :env env} "bb" script "run" "--now" dec1)
+      r (p/shell {:out :string :err :string :continue true :env env} "bb" script "run" "--dry-run" "--now" dec1)
       lr (last-run)]
   (check (and (= 0 (:exit r)) (= "dry-run" (:result lr)) (= [0 0 0] (mapv :exit (:steps lr))))
-         "配備設定+実許可リスト: 12/1 は dry-run で 3 手順とも許可リストを通る（送信なし）"))
+         "配備設定+実許可リスト: 12/1 は --dry-run で 3 手順とも許可リストを通る（送信なし）"))
 
 ;; ---- schedule（register-job.sh が使う）----
 (let [r (run ["schedule"] :config (assoc base-config :enabled false))]
