@@ -271,7 +271,9 @@ class HikaeLogTests(unittest.TestCase):
         LOG.parent.rmdir()
         t = plugin._kohako_hikae_text()
         self.assertEqual(metric(t, "kohako_hikae_log_read_ok"), 0)
-        self.assertEqual(metric(t, "kohako_hikae_log_lines_total", level="INFO"), 0)  # retained totals stay
+        # unreadable log: the counter is absent (missing), never a 0 that reads as "no anomalies"
+        for lv in ("INFO", "WARNING", "ERROR", "CRITICAL"):
+            self.assertIsNone(metric(t, "kohako_hikae_log_lines_total", level=lv))
 
 
 def ev(kind, at, task="conv-1", run=None, status=None):

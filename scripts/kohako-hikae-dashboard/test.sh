@@ -16,7 +16,15 @@ jq -e '[.panels[] | select(.type == "timeseries") | .fieldConfig.defaults.custom
 # hikae の系列は observer の job からだけ読む
 jq -e '[.. | objects | .expr? // empty | select(test("kohako_hikae_")) | test("job=\\\"hermes-agent-ai-ops-metrics\\\"")] | all' "$d" > /dev/null
 # 会話・セッション・trace の ID や本文につながるラベル・データソースを使わない
-! jq -r '.. | strings' "$d" | grep -Eiq 'conversation_id|session_id|trace_id|langfuse|clickhouse|rawSql'
+# 説明文（description / text panel）は「置いていない」ことの説明に名前を出すので対象外にし、
+# 問い合わせ・凡例・リンク・データソースだけを見る。`! pipeline` は set -e で止まらないので if で落とす。
+if jq -r '.. | objects | (.expr?, .rawSql?, .query?, .legendFormat?, .url?, .datasource?.type?, .datasource?.uid?) // empty | strings' "$d" \
+    | grep -Eiq 'conversation_id|session_id|trace_id|langfuse|clickhouse'; then
+  echo 'dashboard queries/links must not touch conversation/session/trace IDs or Langfuse/ClickHouse' >&2; exit 1
+fi
+if jq -e '[.. | objects | select(has("rawSql"))] | length > 0' "$d" > /dev/null; then
+  echo 'dashboard must not use rawSql' >&2; exit 1
+fi
 # Loki は bootstrap の記録（切替の記録）だけ。Hermes 本体のログは出さない
 jq -e '[.. | objects | select(.datasource.type? == "loki" and has("expr")) | .expr | startswith("{namespace=\"hermes-agent\", container=\"bootstrap-config\"}")] | (length > 0 and all)' "$d" > /dev/null
 # 上部のリンクは時間を引き継ぎ、ダッシュボード内のパスだけ（外部・Explore に出ない）

@@ -833,10 +833,11 @@ def _kohako_hikae_text():
                   f"kohako_hikae_injections_total {_hikae_state['injections_total']}"]
     lines += ["# HELP kohako_hikae_log_read_ok Whether agent.log could be read in this pass.",
               "# TYPE kohako_hikae_log_read_ok gauge",
-              f"kohako_hikae_log_read_ok {log_ok}",
-              "# HELP kohako_hikae_log_lines_total kohako_hikae records in agent.log by level (counts only).",
-              "# TYPE kohako_hikae_log_lines_total counter"]
-    lines += [f'kohako_hikae_log_lines_total{{level="{lv}"}} {_hikae_state["log_levels"][lv]}' for lv in _LOG_LEVELS]
+              f"kohako_hikae_log_read_ok {log_ok}"]
+    if log_ok:  # unreadable log: absent (missing), not a 0 that reads as "no anomalies" (O3)
+        lines += ["# HELP kohako_hikae_log_lines_total kohako_hikae records in agent.log by level (counts only).",
+                  "# TYPE kohako_hikae_log_lines_total counter"]
+        lines += [f'kohako_hikae_log_lines_total{{level="{lv}"}} {_hikae_state["log_levels"][lv]}' for lv in _LOG_LEVELS]
     lines += ["# HELP kohako_hikae_ready_total Plugin start self-checks (ok = every check ok).",
               "# TYPE kohako_hikae_ready_total counter"]
     lines += [f'kohako_hikae_ready_total{{state="{k}"}} {_hikae_state["ready"][k]}' for k in ("ok", "degraded")]
