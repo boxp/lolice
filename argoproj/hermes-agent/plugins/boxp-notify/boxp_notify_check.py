@@ -230,6 +230,39 @@ async def stage2():
     check("digest claim: a late report is held (home copy only, no reminder mark)",
           receipt(e) == ("quiet-held", "notified") and home_copy(e).get("text") and "primary" not in home_copy(e))
 
+    # BOXP-844 rule B10/C12: an id the dispatcher redelivered under a derived id (or reported lost)
+    # is held and not copied home either: the derived id delivers it, so a copy would be a second one.
+    for n, owner in ((16, "redelivery"), (17, "lost")):
+        e = ev(n)
+        note("BOXP-9002", e, "notified")
+        (root / TBE / "delivery-claims" / f"{e}.md").write_text(json.dumps({"event": e, "owner": owner}))
+        sent = len(telegram["sent"])
+        await tb(e, f"遅れた報告 event={e}")
+        check(f"{owner} claim: a late reply of a superseded id is held, not sent, not copied home",
+              receipt(e) == ("quiet-held", "notified") and not home_copy(e) and len(telegram["sent"]) == sent)
+
+    # BOXP-844 rule B4/B9: the derived id `<root>-rd<N>` is the same Task Board event, not an unknown one.
+    for derived in (ev(18) + "-rd1", digest + "-rd2", "BOXP-9002-lane-done-20261114T000600Z-abcdef01-rd1"):
+        check(f"derived id: {derived} is a Task Board event of its ticket",
+              plugin.parse_target(f"tb:{derived}")["ticket"] == "BOXP-9002")
+    check("derived id: a malformed suffix is not accepted",
+          plugin.parse_target(f"tb:{ev(18)}-rd")["ticket"] is None
+          and plugin.parse_target(f"tb:{ev(18)}-rdx")["ticket"] is None)
+    e = ev(18) + "-rd1"
+    note("BOXP-9002", e, "notified")
+    sent = len(telegram["sent"])
+    await tb(e, f"【Task Board 通知】BOXP-9002 **完了** event={e}")
+    check("derived id: the redelivered report arrives as the report, not as an unknown_event notice",
+          receipt(e) == ("sent", "notified") and home_copy(e).get("text", "").startswith("【Task Board 通知】")
+          and not home_copy(e, ".notice") and all("unknown_event" not in t for t in telegram["sent"][sent:]))
+    e = ev(19) + "-rd1"
+    note("BOXP-9002", e, "notified")
+    (root / TBE / "delivery-claims" / f"{e}.md").write_text("{}")
+    sent = len(telegram["sent"])
+    await tb(e, f"報告 event={e}")
+    check("derived id: a digest claim on a derived id still holds it",
+          receipt(e) == ("quiet-held", "notified") and len(telegram["sent"]) == sent)
+
     e = ev(7)  # home requested but the reminder is not ready: Telegram stays primary
     note("BOXP-9002", e, "question")
     home_ready(True, age=7200)

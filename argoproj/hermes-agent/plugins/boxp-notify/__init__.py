@@ -55,7 +55,9 @@ NAME = "boxp_notify"
 NOTICE = "【Task Board 配送要確認】"
 EVENT = re.compile(
     r"(BOXP-\d+)-(?:\d{8}T\d{6}Z-[a-f0-9-]+-(?:review|blocked|done)"
-    r"|lane-(?:review|blocked|done)-\d{8}T\d{6}Z-[a-f0-9]+|digest-\d{8}T\d{6}Z-[a-f0-9]+)")
+    r"|lane-(?:review|blocked|done)-\d{8}T\d{6}Z-[a-f0-9]+|digest-\d{8}T\d{6}Z-[a-f0-9]+)"
+    # BOXP-844 rule B4: the dispatcher redelivers an event without a handled marker as `<root>-rd<N>`.
+    r"(?:-rd[1-9]\d*)?")
 SILENT_RESULTS = {"silent", "deferred", "continued"}
 REPORT_RESULTS = {"notified", "question"}
 TB = "Projects/task-board-events"
@@ -233,6 +235,12 @@ def held_copy(cfg: dict, target: dict, decision: dict, key: str) -> bool:
     ``quiet-held`` receipt stay as they were, so the morning digest still collects what the Owner has not
     read. A digest is not copied: a held digest is reissued in the morning and copied then."""
     if "-digest-" in target["event"]:
+        return False
+    # BOXP-844: the dispatcher redelivered this id under a derived id, or reported it lost. The derived
+    # id (or the loss notice) is what the Owner gets; a copy of this late reply would be a second one.
+    claim = read_json(cfg["vault"] / TB / "delivery-claims" / f"{target['event']}.md") or {}
+    if claim.get("owner") in {"redelivery", "lost"}:
+        journal(cfg, "held_copy_superseded", key=key)
         return False
     written = write_home(cfg, target, decision, key, None, primary=False)
     if not written:

@@ -51,6 +51,10 @@ class BootstrapTest(unittest.TestCase):
         self.assertIn('最終応答は通知用 channel が家', channel['prompt'])
         for gone in ('mirror_to_session）', 'Telegram セッションで受ける', '[Webhook delivery: task-board]'):
             self.assertNotIn(gone, channel['prompt'])
+        # BOXP-844 A3: a resend of one id must render the same text (Hermes compares it), so the
+        # prompt carries no per-send counter.
+        for counter in ('{attempt}', '{redelivery}'):
+            self.assertNotIn(counter, channel['prompt'])
         # A PVC written by the previous bootstrap: the old route, the derived channel route, a dynamic one.
         old = {'task-board': {'deliver': 'telegram', 'mirror_to_session': True, 'enabled': True},
                'task-board-channel': {'deliver': 'boxp_notify', 'enabled': False, 'prompt': 'stale'},
