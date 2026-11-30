@@ -61,3 +61,11 @@
 - レビュー P2（定期取り込みと手動検証の重なり）: `flock -n` で取り込みを 1 つに限り、後から始めた方は何も触らず `busy` で終わる。
 - 確認方法（受入条件との対応の更新）: Loki の reader 行で `missing(no-database)` → `fresh` → `stale(last-attempt-failed, total=present)` → `fresh` の順に並ぶこと、`summary`/`ingest`/`reader` のログに金額がないこと、codex-workspace から `mf-trial-summary:8080` に届かないこと。
 - レビュー P1（reader が初回取り込み後に起動すると missing を記録できない）: 失敗訓練の最初に「起動後 300 秒は取り込まない欠測の時間」を置く。reader の間隔 60 秒より十分長く、reader が動いていれば missing を 4 回以上記録する。reader は別 Deployment で mf-trial の再起動では止まらず、prepare（数分）の間に起動済みになる。reader だけ後から起動した場合は mf-trial を rollout し直す。テスト: 起動 1 秒後（N=2）に summary が `missing/no-database` で取り込みがまだないことを確認してから ok → failed → ok を見る。
+
+## 撤去（2026-11-30、Owner 選択 A: 実アカウントで試さない）
+
+vault `Projects/mf-dashboard-trial/spec.md` 4 章の 3 段階で撤去する。codex-workspace SA は Application・AppProject・Namespace を消せないため、Git で消せる中身を先に消す。
+
+1. 段階1（この PR）: `manifests/kustomization.yaml` を `resources: []` にする。Application の `prune: true` で Deployment 2・Service・ConfigMap・Calico NP 2 が消える。scripts と tests は段階2 まで残す（CI の test step を壊さないため）。
+2. 段階2: `argoproj/mf-dashboard-trial/`・`argoproj/kustomization.yaml` の 3 行・`tests/mf-dashboard-trial/`・CI の test step を削除。
+3. 段階3（管理者）: Application・AppProject・Namespace `mf-dashboard-trial` を削除。
