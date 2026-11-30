@@ -4,16 +4,15 @@ name: ArgoCD Prune Guard
 # PR 前後の `kustomize build argoproj` と、本番 Argo CD が追跡している実態（`argocd app list -o json`、
 # role:readonly の既存アカウントで読むだけ）を照らし、予定外の削除・既存の prune 待ち・照合不能・
 # 接続失敗・結果不明で失敗する。本番には書き込まない。
-# 注意: このチェックは main の ruleset 509073 の必須チェックではない（必須化は Owner 判断）。
+# BOXP-871: main の ruleset 509073 の必須チェック。必須チェックは報告されないと永遠に待つので paths で絞らず全 PR で走らせ、
+# 対象外（argoproj/・scripts/argocd-prune-guard/・この workflow に触れない）の PR は本番に接続せず合格を報告する（仕様 7 章）。
+# 判定と照合は 1 つの job に置く: job を分けると判定の job が落ちた時に照合の job が skipped になり、
+# skipped の必須チェックは合格扱いになるため。
 on:
   pull_request:
     branches: [main]
     # PR 本文は読まない（許可は PR のコミットメッセージから読む）ので edited では走らせない。
     types: [opened, synchronize, reopened]
-    paths:
-      - 'argoproj/**'
-      - 'scripts/argocd-prune-guard/**'
-      - '.github/workflows/argocd-prune-guard.yaml'
 
 # concurrency で取り消さない: 先の実行が cancelled になると、その head のチェックが失敗扱いになる。
 # 許可は main..head のコミットメッセージから読むので、同じ head の実行は並走しても同じ許可で判定する
@@ -42,7 +41,40 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Merge current main and decide scope
+        id: scope
+        run: |
+          set -euo pipefail
+          PR_HEAD_SHA="$(git rev-parse HEAD)"
+          # この実行の時点の main（Re-run でも取り直した値）。
+          BASE_SHA="$(git rev-parse --verify origin/main)"
+          if ! git -c user.name=argocd-prune-guard -c user.email=argocd-prune-guard@invalid \
+               merge --no-ff --no-edit "$BASE_SHA" >/dev/null; then
+            echo "::error::PR head と現在の main が merge できない（結果不明）"
+            exit 2
+          fi
+          echo "::notice::base(main)=$BASE_SHA head=$PR_HEAD_SHA"
+          echo "BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
+          echo "PR_HEAD_SHA=$PR_HEAD_SHA" >> "$GITHUB_ENV"
+          # 判定できなければ set -e でここで失敗する（skip を出した時だけ照合を飛ばす）。
+          SCOPE="$(bash scripts/argocd-prune-guard/scope.sh "$BASE_SHA" HEAD)"
+          echo "scope=$SCOPE" >> "$GITHUB_OUTPUT"
+          echo "::notice::scope=$SCOPE"
+
+      - name: Report out of scope (no production access)
+        if: steps.scope.outputs.scope == 'skip'
+        run: |
+          set -euo pipefail
+          N="$(git diff --no-renames --name-only -z "$BASE_SHA" HEAD | tr -cd '\0' | wc -c)"
+          {
+            echo "## ArgoCD Prune Guard: 対象外（合格）"
+            echo
+            echo "argoproj/・scripts/argocd-prune-guard/・.github/workflows/argocd-prune-guard.yaml に触れない PR なので、本番の Argo CD に接続せず合格にした。"
+            echo "base(main)=$BASE_SHA head=$PR_HEAD_SHA 変更ファイル $N 件"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Install kustomize and argocd CLI
+        if: steps.scope.outputs.scope != 'skip'
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 -o kustomize.tar.gz \
@@ -58,22 +90,15 @@ jobs:
           rm argocd-linux-amd64
 
       - name: Install Babashka
+        if: steps.scope.outputs.scope != 'skip'
         uses: DeLaGuardo/setup-clojure@13.7.0
         with:
           bb: 1.13.229
 
       - name: Render parent before and after the PR
+        if: steps.scope.outputs.scope != 'skip'
         run: |
           set -euo pipefail
-          PR_HEAD_SHA="$(git rev-parse HEAD)"
-          # この実行の時点の main（Re-run でも取り直した値）。
-          BASE_SHA="$(git rev-parse --verify origin/main)"
-          if ! git -c user.name=argocd-prune-guard -c user.email=argocd-prune-guard@invalid \
-               merge --no-ff --no-edit "$BASE_SHA" >/dev/null; then
-            echo "::error::PR head と現在の main が merge できない（結果不明）"
-            exit 2
-          fi
-          echo "::notice::base(main)=$BASE_SHA head=$PR_HEAD_SHA"
           mkdir -p "$RUNNER_TEMP/pg"
           git worktree add --detach "$RUNNER_TEMP/pg/base" "$BASE_SHA"
           # 失敗したらファイルを作らない → 判定は「結果不明」で失敗する。
@@ -81,11 +106,10 @@ jobs:
           kustomize build argoproj > "$RUNNER_TEMP/pg/after.yaml" || rm -f "$RUNNER_TEMP/pg/after.yaml"
           cp "$RUNNER_TEMP/pg/base/argoproj/argocd-apps/application.yaml" "$RUNNER_TEMP/pg/parent-before.yaml" || true
           cp argoproj/argocd-apps/application.yaml "$RUNNER_TEMP/pg/parent-after.yaml" || true
-          echo "BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
-          echo "PR_HEAD_SHA=$PR_HEAD_SHA" >> "$GITHUB_ENV"
 
       - name: Connect to Tailscale (WIF keyless)
         id: tailscale
+        if: steps.scope.outputs.scope != 'skip'
         continue-on-error: true
         uses: tailscale/github-action@v4
         with:
@@ -95,6 +119,7 @@ jobs:
           hostname: gha-argocd-prune-guard-${{ github.run_id }}
 
       - name: Read production Argo CD applications (read-only)
+        if: steps.scope.outputs.scope != 'skip'
         env:
           ARGOCD_SERVER_TAILSCALE: "lolice-argocd"
           ARGOCD_SERVER_CF: "${{ vars.ARGOCD_SERVER_URL }}"
@@ -122,6 +147,7 @@ jobs:
           if [ -f "$OUT" ]; then jq 'length' "$OUT" || true; fi
 
       - name: Judge deletions
+        if: steps.scope.outputs.scope != 'skip'
         run: |
           set -uo pipefail
           D="$RUNNER_TEMP/pg"

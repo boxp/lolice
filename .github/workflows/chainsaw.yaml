@@ -159,9 +159,13 @@ jobs:
         run: bash scripts/kohako-hikae-source.sh verify
 
       # BOXP-864: 親 argocd-apps の削除チェックの判定（vault Projects/argocd-prune-guard/spec.md 4 章の例）。
-      # 本番には接続しない。本番を読む判定そのものは argocd-prune-guard.yaml（必須ではない）。
+      # 本番には接続しない。本番を読む判定そのものは argocd-prune-guard.yaml（BOXP-871 で main の必須チェック）。
       - name: ArgoCD prune guard tests
         run: bb tests/argocd-prune-guard/prune-guard-test.bb
+
+      # BOXP-871: 削除チェックの対象の判定（仕様 7.2 の例 S1-S12）と、必須チェックとして使える workflow の形（7.1）。
+      - name: ArgoCD prune guard scope tests
+        run: bash tests/argocd-prune-guard/scope-test.sh
 
       - name: Task Board webhook filter unit tests
         run: bb tests/hermes-agent/task-board-webhook-filter-test.bb
