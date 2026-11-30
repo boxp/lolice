@@ -522,6 +522,7 @@ _hikae_state_loaded = False
 # O4: per-conversation compactions/injections from the previous pass, in memory only. Keys are
 # salted hashes; the salt lives only in this process, and neither is written to the state file (O1).
 _hikae_marks = None
+_hikae_counted_since = None  # wall time of this process's first per-conversation pass (memory only)
 _HIKAE_SALT = os.urandom(16)
 _dur_state = {}
 _dur_state_loaded = False
@@ -694,10 +695,10 @@ def _turn_duration_text():
 
 
 def _load_hikae_state():
-    global _hikae_state_loaded, _hikae_marks
+    global _hikae_state_loaded, _hikae_marks, _hikae_counted_since
     if _hikae_state_loaded:
         return
-    _hikae_marks = None  # resuming from the file: no per-conversation memory yet
+    _hikae_marks = _hikae_counted_since = None  # resuming from the file: no per-conversation memory yet
     state = _load_json_state("kohako-hikae-state.json")
     _hikae_state.clear()
     _hikae_state.update(last_compactions=None, last_injections=None, compactions_total=0, injections_total=0,
@@ -765,19 +766,20 @@ def _hikae_store(path):
 def _advance(marks):
     """Monotonic totals from per-conversation values (O4): add what each conversation gained since the
     previous pass, all of a new conversation's value, nothing for an evicted one. Without the previous
-    pass in memory (first pass of a process) fall back to the saved sum's growth, never negative."""
-    global _hikae_marks
+    pass in memory (first pass of a process) the gap since the saved state cannot be told apart from
+    "nothing happened" (an eviction can cancel new work in the sum), so nothing is guessed: the totals
+    stay where they were and counting restarts from this pass (kohako_hikae_counted_since)."""
+    global _hikae_marks, _hikae_counted_since
     for n, (total_key, last_key) in enumerate((("compactions_total", "last_compactions"),
                                                ("injections_total", "last_injections"))):
         value = sum(v[n] for v in marks.values())
-        last = _hikae_state[last_key]
         if _hikae_marks is not None:
             _hikae_state[total_key] += sum(max(0, v[n] - _hikae_marks.get(k, (0, 0))[n]) for k, v in marks.items())
-        elif last is None:
+        elif _hikae_state[last_key] is None:  # never counted before: the store's whole history so far
             _hikae_state[total_key] += value
-        elif value > last:
-            _hikae_state[total_key] += value - last
         _hikae_state[last_key] = value
+    if _hikae_marks is None:
+        _hikae_counted_since = int(time.time())
     _hikae_marks = marks
 
 
@@ -881,7 +883,10 @@ def _kohako_hikae_text():
                   f"kohako_hikae_compactions_total {_hikae_state['compactions_total']}",
                   "# HELP kohako_hikae_injections_total Notes attached after a compaction (monotonic across evictions).",
                   "# TYPE kohako_hikae_injections_total counter",
-                  f"kohako_hikae_injections_total {_hikae_state['injections_total']}"]
+                  f"kohako_hikae_injections_total {_hikae_state['injections_total']}",
+                  "# HELP kohako_hikae_counted_since_timestamp_seconds Since when the totals count every gain exactly (gaps before it are unknown, not zero).",
+                  "# TYPE kohako_hikae_counted_since_timestamp_seconds gauge",
+                  f"kohako_hikae_counted_since_timestamp_seconds {_hikae_counted_since}"]
     lines += ["# HELP kohako_hikae_log_read_ok Whether agent.log could be read in this pass.",
               "# TYPE kohako_hikae_log_read_ok gauge",
               f"kohako_hikae_log_read_ok {log_ok}"]

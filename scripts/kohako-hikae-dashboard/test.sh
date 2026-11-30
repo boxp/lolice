@@ -41,6 +41,11 @@ while IFS= read -r e; do
   for need in "time() - max($g) <= 180" "min(min_over_time($g[" "time() - max(timestamp($c{job=\"hermes-agent-ai-ops-metrics\"})) <= 180"; do
     case "$e" in *"$need"*) ;; *) echo "increase of $c must be guarded by: $need" >&2; exit 1 ;; esac
   done
+  case "$c" in kohako_hikae_compactions_total|kohako_hikae_injections_total)
+    # observer が再起動した窓は、停止中の削除と処理が合計で相殺されうるので欠測（O4）
+    case "$e" in *'max(kohako_hikae_counted_since_timestamp_seconds{job="hermes-agent-ai-ops-metrics"}) <= time() - '*) ;;
+      *) echo "$c must be guarded by counted_since <= window start" >&2; exit 1 ;; esac ;;
+  esac
   case "$c" in kohako_hikae_log_lines_total|kohako_hikae_ready_total)
     case "$e" in *'min(min_over_time(kohako_hikae_log_read_ok{job="hermes-agent-ai-ops-metrics"}['*'])) == 1'*) ;;
       *) echo "log-derived $c must be guarded by min_over_time(kohako_hikae_log_read_ok[window]) == 1" >&2; exit 1 ;; esac ;;

@@ -192,6 +192,44 @@ class HikaeStoreTests(unittest.TestCase):
         self.assertNotIn(hashlib.sha256(SECRET_CONV.encode()).hexdigest()[:12], saved)
         self.assertLess(len(saved), 400)
 
+    def test_restart_does_not_guess_from_the_saved_sum(self):  # O4 restart example
+        conn = make_db()
+        fill(conn)  # 3 / 2
+        before = time.time()
+        t = self.text()
+        self.assertEqual(metric(t, "kohako_hikae_compactions_total"), 3)
+        since = metric(t, "kohako_hikae_counted_since_timestamp_seconds")
+        self.assertIsNotNone(since)
+        self.assertGreaterEqual(since, int(before))
+        self.assertEqual(metric(self.text(), "kohako_hikae_counted_since_timestamp_seconds"), since)
+        # while the observer is down: conv-b (c=1 i=1) is evicted and the other gains c+1 i+1.
+        # The saved sum does not move (3 -> 3), so the gap cannot be told from "nothing happened".
+        conn.execute("DELETE FROM mark WHERE conversation_id='conv-b'")
+        conn.execute("UPDATE mark SET compactions=compactions+1, injections=injections+1")
+        plugin._hikae_state.clear()
+        plugin._hikae_state_loaded = False
+        plugin._hikae_marks = None
+        time.sleep(1.1)
+        t = self.text()
+        # the gap is not added as a guess; the counter does not go back either
+        self.assertEqual(metric(t, "kohako_hikae_compactions_total"), 3)
+        self.assertEqual(metric(t, "kohako_hikae_injections_total"), 2)
+        # counting restarts here: windows from before this moment are missing on the dashboard
+        restarted = metric(t, "kohako_hikae_counted_since_timestamp_seconds")
+        self.assertGreater(restarted, since)
+        # from the new baseline on, each conversation's gain is exact again
+        conn.execute("INSERT INTO mark VALUES('conv-c',0,2,2)")
+        conn.execute("DELETE FROM mark WHERE conversation_id=?", (SECRET_CONV,))
+        t = self.text()
+        self.assertEqual(metric(t, "kohako_hikae_compactions_total"), 5)
+        self.assertEqual(metric(t, "kohako_hikae_injections_total"), 4)
+        self.assertEqual(metric(t, "kohako_hikae_counted_since_timestamp_seconds"), restarted)
+        conn.close()
+        self.assertNotIn("counted_since", Path(TMP, "kohako-hikae-state.json").read_text())
+
+    def test_unread_store_has_no_counted_since(self):  # O3
+        self.assertIsNone(metric(self.text(), "kohako_hikae_counted_since_timestamp_seconds"))
+
     def test_busy_store_is_missing_and_bounded(self):  # O2, O3
         conn = make_db()
         fill(conn)

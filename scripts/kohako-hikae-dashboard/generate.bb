@@ -96,6 +96,13 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
        " and on() (min(min_over_time(" gen "[" w "])) <= time() - " (window-seconds w) " + 180)"
        " and on() (time() - max(timestamp(" counter "{" job "})) <= 180)"))
 
+(defn counted
+  "圧縮・添付は会話ごとの差で数えるが、observer が止まっていた間の差は会話の削除と相殺されうるので推測しない。
+  数え直しを始めた時刻 (counted_since) が窓の始めより後なら欠測にする (O4)。"
+  [expr counter w]
+  (str (covered expr counter w)
+       " and on() (max(kohako_hikae_counted_since_timestamp_seconds{" job "}) <= time() - " (window-seconds w) ")"))
+
 (defn log-ok
   "ログ由来の件数は、さらに窓の中で agent.log を読めなかった回があれば欠測にする (O3)。"
   [expr counter w]
@@ -126,8 +133,8 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
           [[(str "time() - max(kohako_hikae_store_modified_timestamp_seconds{" job "})") "経過"]]
           (steps "blue" nil) :unit "s") 4 4]
    [(stat "圧縮 / 添付（期間内）" "選んだ期間に起きた圧縮と、その後に控えを添えた回数。添付が圧縮より少なく、未処理も 0 なら、添える控えが無かった会話。期間の始めか終わりに集計が止まっていたら欠測"
-          [[(covered (sum-inc "kohako_hikae_compactions_total" "" "$__range") "kohako_hikae_compactions_total" "$__range") "圧縮"]
-           [(covered (sum-inc "kohako_hikae_injections_total" "" "$__range") "kohako_hikae_injections_total" "$__range") "添付"]] (steps "blue" nil) :decimals 0) 4 4]
+          [[(counted (sum-inc "kohako_hikae_compactions_total" "" "$__range") "kohako_hikae_compactions_total" "$__range") "圧縮"]
+           [(counted (sum-inc "kohako_hikae_injections_total" "" "$__range") "kohako_hikae_injections_total" "$__range") "添付"]] (steps "blue" nil) :decimals 0) 4 4]
    [(stat "plugin の WARNING 以上（期間内）" "agent.log の kohako_hikae の行のうち WARNING・ERROR・CRITICAL の数（本文は集めない）。期間のどこかでログを読めなかった・期間の始めか終わりに集計が止まっていたら欠測"
           [[(log-ok (sum-inc "kohako_hikae_log_lines_total" ",level=~\"WARNING|ERROR|CRITICAL\"" "$__range") "kohako_hikae_log_lines_total" "$__range") "行"]]
           (steps "green" nil "orange" 1) :decimals 0) 4 4]
@@ -153,8 +160,8 @@ Hermes 本体のログ・Langfuse の trace・会話へのリンクは、本文�
                [(str "max(kohako_hikae_store_read_ok{" job "})") "控えの保存"]
                [(str "max(kohako_hikae_log_read_ok{" job "})") "plugin のログ"]]) 24 5]
    [(series "圧縮と添付（bin ごと）・未処理" "棒 = その bin で増えた回数、線 = 未処理の添付（会話の数）"
-            [[(covered (sum-inc "kohako_hikae_compactions_total" "" "$__interval") "kohako_hikae_compactions_total" "$__interval") "圧縮"]
-             [(covered (sum-inc "kohako_hikae_injections_total" "" "$__interval") "kohako_hikae_injections_total" "$__interval") "添付"]
+            [[(counted (sum-inc "kohako_hikae_compactions_total" "" "$__interval") "kohako_hikae_compactions_total" "$__interval") "圧縮"]
+             [(counted (sum-inc "kohako_hikae_injections_total" "" "$__interval") "kohako_hikae_injections_total" "$__interval") "添付"]
              [(str "max(kohako_hikae_injections_pending{" job "})") "未処理"]] :min-interval "5m") 12 8]
    [(series "plugin のログ（水準別、bin ごと）" "agent.log の kohako_hikae の行の数。ready は起動の自己点検。ログを読めなかった bin は欠測（棒が出ない）"
             [[(log-ok (str "sum by (level) (increase(kohako_hikae_log_lines_total{" job ",level=~\"WARNING|ERROR|CRITICAL\"}[$__interval]))") "kohako_hikae_log_lines_total" "$__interval") "{{level}}"]
