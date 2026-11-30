@@ -76,6 +76,10 @@
   {:key (status-key r) :kind (:kind r) :namespace (or (:namespace r) "")
    :important (important? (:kind r) (:namespace r))})
 
+(defn- resources-known?
+  "status.resources の項目があるか（空配列 [] は「資源 0 件」と分かっている、項目なしは不明）。"
+  [a] (sequential? (get-in a [:status :resources])))
+
 (defn- namespaces-used-by [a]
   (into (set (keep #(not-empty (:namespace %)) (get-in a [:status :resources])))
         (keep not-empty [(get-in a [:spec :destination :namespace])])))
@@ -93,19 +97,21 @@
                  :cascade {:mode (if (cascade-finalizer? a) :cascade :orphan) :resources resources}
                  :important true
                  :shared (and (cascade-finalizer? a) (boolean (seq shared-ns)))
-                 :shared-namespaces (sort shared-ns)))
+                 :shared-namespaces (sort shared-ns)
+                 :resources-unknown (not (resources-known? a))))
         (assoc t :missing-live true :important true))
 
       "Namespace"
       (let [resources (vec (for [a live-apps r (get-in a [:status :resources])
                                  :when (= name (:namespace r))]
                              (resource-entry r)))
-            apps (sort (for [a live-apps :when (= name (get-in a [:spec :destination :namespace]))]
-                         (get-in a [:metadata :name])))]
+            dest-apps (filter #(= name (get-in % [:spec :destination :namespace])) live-apps)
+            apps (sort (map #(get-in % [:metadata :name]) dest-apps))]
         (assoc t
                :cascade {:mode :namespace :resources resources :apps (vec apps)}
                :important true
-               :shared (boolean (some #(contains? (namespaces-used-by %) name) survivors))))
+               :shared (boolean (some #(contains? (namespaces-used-by %) name) survivors))
+               :resources-unknown (boolean (some (complement resources-known?) dest-apps))))
 
       "AppProject"
       (let [users (sort (for [a live-apps :when (= name (get-in a [:spec :project]))]
@@ -163,7 +169,9 @@
                            (for [k (sort (remove B (remove P L)))]
                              {:key k :reason "本番が通常どおり追跡しているが PR 前の定義にない"})
                            (for [t targets :when (:missing-live t)]
-                             {:key (:key t) :reason "prune 対象の Application が本番にない（連鎖が分からない）"})))
+                             {:key (:key t) :reason "prune 対象の Application が本番にない（連鎖が分からない）"})
+                           (for [t targets :when (:resources-unknown t)]
+                             {:key (:key t) :reason "連鎖先の status.resources が本番にない（連鎖が分からない）"})))
             policy-changed (not= (get-in (one-doc parent-before) [:spec :syncPolicy])
                                  (get-in (one-doc parent-after) [:spec :syncPolicy]))
             blocked (or (some (complement :allowed) targets) (seq mismatch) policy-changed)]
@@ -215,9 +223,10 @@
         (when (seq (:apps c)) (ln "  - Application: " (str/join ", " (:apps c))))
         (when (seq (:shared-namespaces t)) (ln "  - 共有 namespace: " (str/join ", " (:shared-namespaces t))))
         (when (seq (:resources c))
-          (ln "  - 資源 " (count (:resources c)) " 件"
-              (let [imp (filter :important (:resources c))]
-                (when (seq imp) (str "、うち重要 " (count imp) " 件: " (str/join ", " (map #(str "`" (:key %) "`") imp))))))))
+          (ln "  - 連鎖先の資源 " (count (:resources c)) " 件（うち重要 " (count (filter :important (:resources c))) " 件）:")
+          (doseq [x (sort-by :key (:resources c))]
+            (ln "    - `" (:key x) "`" (marks x)))))
+      (when (:resources-unknown t) (ln "  - 連鎖先の status.resources が本番にない（照合不能）"))
       (when (:missing-live t) (ln "  - 本番に Application がない（照合不能）")))
     (when (seq mismatch)
       (ln) (ln "### ❌ 照合不能: " (count mismatch) " 件")

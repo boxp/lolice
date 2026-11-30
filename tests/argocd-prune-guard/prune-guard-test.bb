@@ -174,6 +174,32 @@
     (is (= 0 (:exit r)))
     (is (:recheck r))))
 
+(defn without-status-resources [live app-name]
+  (mapv #(if (= app-name (get-in % [:metadata :name])) (update % :status dissoc :resources) %) live))
+
+(deftest e13-cascade-resources-missing
+  (let [allow "argocd-prune-allow: Application/argocd/app-a"
+        r (run :after without-a :allow allow :live (without-status-resources (live-world) "app-a"))]
+    (is (= 1 (:exit r)))
+    (is (some #(= "Application/argocd/app-a" (:key %)) (:mismatch r))))
+  (testing "空配列なら連鎖 0 件で合格"
+    (let [live (mapv #(if (= "app-a" (get-in % [:metadata :name])) (assoc-in % [:status :resources] []) %) (live-world))
+          r (run :after without-a :allow "argocd-prune-allow: Application/argocd/app-a" :live live)]
+      (is (= 0 (:exit r)))
+      (is (empty? (get-in (target r "Application/argocd/app-a") [:cascade :resources]))))))
+
+(deftest e14-namespace-app-resources-missing
+  (let [after (remove #(= "Namespace" (:kind %)) base-defs)
+        r (run :after after :allow "argocd-prune-allow: Namespace//shared"
+               :live (without-status-resources (live-world) "app-b"))]
+    (is (= 1 (:exit r)))
+    (is (seq (:mismatch r)))))
+
+(deftest e15-report-lists-every-cascade-resource
+  (let [out (pg/report (run :after without-a :allow "argocd-prune-allow: Application/argocd/app-a"))]
+    (is (re-find #"`Deployment/team-a/web`" out))
+    (is (re-find #"`PersistentVolumeClaim/team-a/data`[^\n]*【重要】" out))))
+
 (deftest cli-end-to-end
   (testing "CLI はファイルを読み、報告を書き、exit code を返す"
     (let [dir (str (fs/create-temp-dir))
