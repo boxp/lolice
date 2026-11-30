@@ -1,0 +1,26 @@
+# BOXP-861: mf-dashboard 試行（合成データだけ）専用の AppProject。
+# lolice から mf-dashboard-trial namespace へ ConfigMap / Deployment / Service / Calico NetworkPolicy
+# だけを配備できる。Secret・ExternalSecret・PVC・Ingress・RBAC・cluster-scoped resource は許可しない
+# （認証情報・永続データ・公開入口・広い権限を持たせないため）。
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: mf-dashboard-trial
+  namespace: argocd
+spec:
+  description: BOXP-861 mf-dashboard trial with synthetic data (temporary, no public entry)
+  sourceRepos:
+    - https://github.com/boxp/lolice
+  destinations:
+    - namespace: mf-dashboard-trial
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: ConfigMap
+    - group: ""
+      kind: Service
+    - group: apps
+      kind: Deployment
+    - group: projectcalico.org
+      kind: NetworkPolicy
