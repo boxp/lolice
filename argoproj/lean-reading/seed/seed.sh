@@ -110,3 +110,4 @@ if [ "${SKIP_BOOK_BUILD:-0}" != "1" ] && [ ! -d "$WS/lean-verified-compiler/.lak
   (cd "$WS/lean-verified-compiler" && lake build) || log "book build failed (continue)"
 fi
 log "done"
+PROBE_CLI_VERSION=2.3.4
