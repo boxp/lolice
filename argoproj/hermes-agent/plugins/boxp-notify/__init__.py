@@ -234,6 +234,12 @@ def held_copy(cfg: dict, target: dict, decision: dict, key: str) -> bool:
     read. A digest is not copied: a held digest is reissued in the morning and copied then."""
     if "-digest-" in target["event"]:
         return False
+    # BOXP-844: the dispatcher redelivered this id under a derived id, or reported it lost. The derived
+    # id (or the loss notice) is what the Owner gets; a copy of this late reply would be a second one.
+    claim = read_json(cfg["vault"] / TB / "delivery-claims" / f"{target['event']}.md") or {}
+    if claim.get("owner") in {"redelivery", "lost"}:
+        journal(cfg, "held_copy_superseded", key=key)
+        return False
     written = write_home(cfg, target, decision, key, None, primary=False)
     if not written:
         journal(cfg, "held_copy_unavailable", key=key)

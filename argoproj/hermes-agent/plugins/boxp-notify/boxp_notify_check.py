@@ -230,6 +230,17 @@ async def stage2():
     check("digest claim: a late report is held (home copy only, no reminder mark)",
           receipt(e) == ("quiet-held", "notified") and home_copy(e).get("text") and "primary" not in home_copy(e))
 
+    # BOXP-844 rule B10/C12: an id the dispatcher redelivered under a derived id (or reported lost)
+    # is held and not copied home either: the derived id delivers it, so a copy would be a second one.
+    for n, owner in ((16, "redelivery"), (17, "lost")):
+        e = ev(n)
+        note("BOXP-9002", e, "notified")
+        (root / TBE / "delivery-claims" / f"{e}.md").write_text(json.dumps({"event": e, "owner": owner}))
+        sent = len(telegram["sent"])
+        await tb(e, f"遅れた報告 event={e}")
+        check(f"{owner} claim: a late reply of a superseded id is held, not sent, not copied home",
+              receipt(e) == ("quiet-held", "notified") and not home_copy(e) and len(telegram["sent"]) == sent)
+
     e = ev(7)  # home requested but the reminder is not ready: Telegram stays primary
     note("BOXP-9002", e, "question")
     home_ready(True, age=7200)
