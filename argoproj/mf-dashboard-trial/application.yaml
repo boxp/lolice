@@ -20,3 +20,5 @@ spec:
     automated:
       prune: true
       selfHeal: true
+      # BOXP-861 撤去 段階1: manifests を空にしたので、全資源の prune を許す（無いと自動同期が止まる）。
+      allowEmpty: true

@@ -66,6 +66,6 @@
 
 vault `Projects/mf-dashboard-trial/spec.md` 4 章の 3 段階で撤去する。codex-workspace SA は Application・AppProject・Namespace を消せないため、Git で消せる中身を先に消す。
 
-1. 段階1（この PR）: `manifests/kustomization.yaml` を `resources: []` にする。Application の `prune: true` で Deployment 2・Service・ConfigMap・Calico NP 2 が消える。scripts と tests は段階2 まで残す（CI の test step を壊さないため）。
+1. 段階1（この PR）: `manifests/kustomization.yaml` を `resources: []` にし、Application に `allowEmpty: true` を足す（無いと自動同期は全資源の prune を拒む）。Application の `prune: true` で Deployment 2・Service・ConfigMap・Calico NP 2 が消える。scripts と tests は段階2 まで残す（CI の test step を壊さないため）。
 2. 段階2: `argoproj/mf-dashboard-trial/`・`argoproj/kustomization.yaml` の 3 行・`tests/mf-dashboard-trial/`・CI の test step を削除。
 3. 段階3（管理者）: Application・AppProject・Namespace `mf-dashboard-trial` を削除。
