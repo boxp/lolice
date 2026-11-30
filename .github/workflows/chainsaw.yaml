@@ -907,7 +907,9 @@ jobs:
           sudo install -m 0755 "$(find "${tmp}" -type f -name bb | head -n 1)" /usr/local/bin/bb
 
       - name: Unit tests of the checker
-        run: bb tests/renovate-coverage/check_test.bb
+        run: |
+          bb tests/renovate-coverage/check_test.bb
+          bb tests/renovate-coverage/lookup_test.bb
 
       - name: Check Renovate coverage of pinned dependencies
         env:

@@ -29,7 +29,7 @@ exceptions:
   - path: argoproj/even-g2-lab/deployment-kohako-stt.yaml
     match: 'huggingface\.co/'
     reason: Hugging Face 上の model file を commit と sha256 で固定している。Renovate に Hugging Face の datasource が無い。
-    alternative: model の更新は kohako-stt の精度確認を伴う票で手動で行う。BOXP-314 の定期棚卸しが例外を見直す。
+    alternative: model の更新は kohako-stt の精度確認を伴う票で手動で行う。Renovate に datasource が無く自動の上流監視は無い (BOXP-314 の定期棚卸しは未稼働で、有効化は Owner 判断)。
     review: Renovate が Hugging Face を扱えるようになったとき、または model を image に焼き込むとき。
 
   - path: argoproj/hermes-agent/configmap.yaml
@@ -47,7 +47,7 @@ exceptions:
   - path: argoproj/kohako-studio/configmap-tts-launcher.yaml
     match: 'latest_version='
     reason: AivisSpeech の音声 model の版を launcher に渡す値で、model の配布元は Renovate の datasource で追えない。
-    alternative: model の更新は kohako-studio の音声確認を伴う票で手動で行う。BOXP-314 の定期棚卸しが例外を見直す。
+    alternative: model の更新は kohako-studio の音声確認を伴う票で手動で行う。Renovate に datasource が無く自動の上流監視は無い (BOXP-314 の定期棚卸しは未稼働で、有効化は Owner 判断)。
     review: model の取得方法を変えるとき。
 
   - path: argoproj/prometheus-operator/lolice-dora/collector.bb
@@ -68,3 +68,40 @@ exclude-paths:
     reason: 監視漏れ検査そのもののテストで、検出させるための架空の版・commit・URL を書いている。
     alternative: 不要 (検査の動作はこのテストと CI の実抽出で確かめる)。
     review: テストを別の場所へ移すとき。
+
+# lookup-exceptions: 週次 lookup 検査 (scripts/renovate-coverage/lookup.sh、仕様 9 章) で、Renovate が
+# 抽出はしているが lookup に失敗する (warnings が付く) 依存のうち、既知で理由のあるもの。
+# dep (depName の正規表現) + path (packageFile の glob) に当たる lookup 失敗は known として一覧に出すが通す。
+# 4 欄 (reason / alternative / review) 必須。当たらなくなった項目は stale として失敗する。
+lookup-exceptions:
+  - dep: '\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/ark-discord-bot$'
+    path: argoproj/ark-discord-bot/deployment.yaml
+    reason: 自前の ECR image。Renovate に ECR の認証が無く lookup できない (BOXP-314 A9)。
+    alternative: argocd-image-updater (argoproj/argocd-image-updater/imageupdaters/ark-discord-bot.yaml) が newest-build で追従している。
+    review: ImageUpdater の対象から外すとき、または Renovate に ECR の読み取り認証を渡すとき。
+
+  - dep: '^docker\.io/envoyproxy/envoy$'
+    path: 'argoproj/{codex-workspace,local-llm,stable-diffusion}/*.yaml'
+    reason: >-
+      tag の無い digest だけの固定 (image: …envoy@sha256:…) で、Renovate はどの tag の新 digest を
+      追うか決められない (Could not determine new digest)。tag を付ける変更は pod の image 文字列を変え
+      再配備になるため、本票 (監視設定のみ) では行わない。
+    alternative: >-
+      自動の上流監視は無い (取得失敗の残件として Obsidian Projects/renovate-coverage-audit/inventory.md に記録)。
+      この週次 lookup 検査が known として毎週 job summary に出す。
+    review: image を tag + digest 形式 (envoy:vX.Y.Z@sha256:…) に直すとき (直せば lookup が通り stale になる)。
+
+  - dep: '^ghcr\.io/onedr0p/intel-gpu-exporter$'
+    path: argoproj/intel-gpu-device-plugin/exporter-daemonset.yaml
+    reason: tag の無い digest だけの固定で、Renovate が新 digest を決められない (envoy と同じ。BOXP-314 A8)。
+    alternative: >-
+      自動の上流監視は無い (取得失敗の残件として inventory.md に記録)。この週次 lookup 検査が known として毎週 job summary に出す。
+    review: image を tag + digest 形式に直すとき。
+
+  - dep: '^tigera/operator$'
+    path: argoproj/calico/values.yaml
+    reason: >-
+      helm-values manager が image (tigera/operator) を docker.io で引くが、registry は別キー (registry: quay.io) で
+      Renovate が結び付けられない (BOXP-314 A7)。operator 版は tigera-operator chart の組む版に合わせる (BOXP-619)。
+    alternative: tigera-operator chart (argoproj/calico/application.yaml) を Renovate の argocd manager が追い、その更新票で operator 版も合わせて上げる。
+    review: values の image を quay.io を含む完全な参照に直すとき、または chart と operator 版を独立に追うと決めたとき。
