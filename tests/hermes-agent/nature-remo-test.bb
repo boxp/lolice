@@ -206,6 +206,38 @@
 (Thread/sleep 1300)
 (check (= 0 (:exit (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state3"))) "待ち時間1秒: 経過後は受付")
 (check (= 2 (count (posts))) "待ち時間1秒: POST は合計2回")
+;; BOXP-863: 待ち時間はミリ秒で測る（spec.md 3 の例から）。
+;; 秒に切り捨てる実装は、前回記録が秒の境目の直前だと直後の命令を通してしまう。
+;; 境目を必ずまたぐ記録を置いて決定的に確かめる: 今の秒の先頭 100ms 以内まで待ち、
+;; 前回記録 = 4 秒前の秒の最後の 1ms（経過 4.001〜4.1 秒 + 起動時間、秒単位では差 5）とする。
+(defn wait-early-in-second! []
+  (loop [] (when (>= (mod (System/currentTimeMillis) 1000) 100) (Thread/sleep 5) (recur))))
+(defn last-send-file [state id] (io/file (path state) (str "last-send-" id ".edn")))
+(write-allow! (assoc allow-full :cooldown-seconds 5))
+(reset-reqs!)
+(.mkdirs (io/file (path "state5")))
+(wait-early-in-second!)
+(let [sec-start (* 1000 (quot (System/currentTimeMillis) 1000))]
+  (spit (last-send-file "state5" "f1") (pr-str {:at-ms (- sec-start 4001)}))
+  (let [r (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state5")]
+    (check (= 5 (:exit r)) "待ち時間5秒: 4.0x秒前の記録は秒の境目をまたいでも拒否")
+    (check (str/includes? (:all r) "あと1秒") "待ち時間5秒: 残り0.9x秒は「あと1秒」（切り上げ）")))
+(check (empty? (posts)) "待ち時間5秒: 境目をまたいでも POST しない")
+;; 以前の形 {:at <epoch 秒>} は秒×1000 として読み、待ち時間を外さない
+(reset-reqs!)
+(.mkdirs (io/file (path "state6")))
+(spit (last-send-file "state6" "f1") (pr-str {:at (quot (System/currentTimeMillis) 1000)}))
+(let [r (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state6")]
+  (check (= 5 (:exit r)) "以前の形の記録（秒）でも待ち時間内は拒否"))
+(check (empty? (posts)) "以前の形の記録: POST しない")
+;; 受付時はミリ秒で記録する
+(write-allow! (assoc allow-full :cooldown-seconds 0))
+(reset-reqs!)
+(let [before (System/currentTimeMillis)
+      _ (run ["send" "--appliance" "f1" "--signal" "s1" "--execute"] :state "state7")
+      after (System/currentTimeMillis)
+      at-ms (try (:at-ms (clojure.edn/read-string (slurp (last-send-file "state7" "f1")))) (catch Exception _ nil))]
+  (check (and (int? at-ms) (<= before at-ms after)) "受付時の記録はミリ秒 {:at-ms}"))
 ;; 送信ロック: 他の送信中は拒否
 (reset-reqs!)
 (.mkdirs (io/file (path "state4")))

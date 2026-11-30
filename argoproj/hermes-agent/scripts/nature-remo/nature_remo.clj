@@ -133,12 +133,19 @@
       (let [allow (load-allowlist)
               cooldown (long (or (:cooldown-seconds allow) 60))
               f-state (io/file state-dir (str "last-send-" (str/replace appliance-id #"[^A-Za-z0-9_-]" "_") ".edn"))
-              last-at (try (:at (edn/read-string (slurp f-state))) (catch Exception _ nil))
-              now (quot (System/currentTimeMillis) 1000)]
-          (when (and last-at (< (- now last-at) cooldown))
-            (die 5 (str "拒否: " label " は前回の送信から待ち時間内（連打・重複防止）。あと" (- cooldown (- now last-at)) "秒。")))
+              ;; BOXP-863: ミリ秒で記録・比較する。秒に切り捨てると境目をまたぐだけで待ち時間が最大1秒短くなる。
+              ;; 以前の形 {:at <epoch 秒>} は秒×1000 として読む。
+              last-ms (try (let [m (edn/read-string (slurp f-state))]
+                             (cond (int? (:at-ms m)) (:at-ms m)
+                                   (int? (:at m)) (* 1000 (:at m))))
+                           (catch Exception _ nil))
+              now-ms (System/currentTimeMillis)
+              cooldown-ms (* 1000 cooldown)]
+          (when (and last-ms (< (- now-ms last-ms) cooldown-ms))
+            (let [remain-ms (- cooldown-ms (- now-ms last-ms))]
+              (die 5 (str "拒否: " label " は前回の送信から待ち時間内（連打・重複防止）。あと" (quot (+ remain-ms 999) 1000) "秒。"))))
           ;; 結果不明でも次の待ち時間を効かせるため、POST の前に記録する
-          (spit f-state (pr-str {:at now}))
+          (spit f-state (pr-str {:at-ms now-ms}))
           (f)))))
 
 (def toggle-note "トグル信号: 今の状態によって逆になる。送る前に本人が今の状態を確認すること。")
