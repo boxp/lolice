@@ -118,9 +118,9 @@ Pod間通信を制限するNetworkPolicyリソースを通じてセキュリテ�
 ## CI/CDパイプライン
 
 リポジトリはCI/CDにGitHub Actionsを使用：
-- **chainsaw.yaml（Manifest Validation）**: 全PRで実行。`static-policy`（kustomize render + `policy/` のRego）は常に走り、`chainsaw`（kind統合）は `tests/chainsaw/<component>` を持つcomponentの変更時だけ走る。`status-check` jobが結果を集約し、mainのruleset（509073）のrequired status checkになっている（gitleaksも必須）。新しいjobを足したら `status-check.needs` にも足すこと
+- **chainsaw.yaml（Manifest Validation）**: 全PRで実行。`static-policy`（kustomize render + `policy/` のRego）は常に走り、`chainsaw`（kind統合）は `tests/chainsaw/<component>` を持つcomponentの変更時だけ走る。`status-check` jobが結果を集約し、mainのruleset（509073）のrequired status checkになっている（gitleaks と argocd-prune-guard も必須）。新しいjobを足したら `status-check.needs` にも足すこと
 - **argocd-diff.yaml**: `/argoproj/`に影響するPRで実行され、ArgoCD diffを表示（情報用、必須チェックではない）
-- **argocd-prune-guard.yaml**（BOXP-864）: 親 `argocd-apps` の PR 前後の `kustomize build argoproj` と本番 Argo CD の追跡（読み取りのみ）を照らし、予定外の削除・既存の prune 待ち・照合不能・接続失敗で失敗する。意図した削除は PR のコミットメッセージに `argocd-prune-allow: <Kind>/<namespace>/<name>` と書く（PR 本文は読まない）（合格できるのは削除なしか、許可された finalizer なしの Application の削除だけ。それ以外は許可があっても失敗）。必須チェックではない（必須化は Owner 判断）。仕様は vault `Projects/argocd-prune-guard/spec.md`
+- **argocd-prune-guard.yaml**（BOXP-864）: 親 `argocd-apps` の PR 前後の `kustomize build argoproj` と本番 Argo CD の追跡（読み取りのみ）を照らし、予定外の削除・既存の prune 待ち・照合不能・接続失敗で失敗する。意図した削除は PR のコミットメッセージに `argocd-prune-allow: <Kind>/<namespace>/<name>` と書く（PR 本文は読まない）（合格できるのは削除なしか、許可された finalizer なしの Application の削除だけ。それ以外は許可があっても失敗）。全 PR で走り、main の ruleset 509073 の必須チェック（BOXP-871）。argoproj/・scripts/argocd-prune-guard/・この workflow に触れない PR は本番に接続せず合格を報告する（判定は main 側の `scripts/argocd-prune-guard/scope.sh`）。仕様は vault `Projects/argocd-prune-guard/spec.md`
 - ArgoCDへの安全なAPIアクセスにCloudflare Accessを使用
 - diff出力を自動的にPRにコメント
 - 手元で静的ゲートを再現: `scripts/static-manifest-check.sh`（kustomize / yq / conftest が必要）
