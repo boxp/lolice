@@ -222,6 +222,15 @@
        (filter #(and (string? %) (str/starts-with? % prefix)))
        sort vec))
 
+(defn pod-list-items
+  "Spec §4-5-1 step 1: only a 200 response whose items is an array is a pod list.
+  Anything else (403/500/unparsable) is failed/pod_list, never an empty list."
+  [resp]
+  (let [items (get-in resp [:body :items])]
+    (if (and (= 200 (:status resp)) (sequential? items))
+      (vec items)
+      (fail! "pod_list" {:http (:status resp)}))))
+
 (defn remote-empty? [bvs target] (not-any? #(= target (:backupTargetName %)) bvs))
 
 (defn- inst [s] (try (java.time.Instant/parse s) (catch Exception _ nil)))
@@ -400,7 +409,7 @@
   (let [st (atom {})
         target (:target config)]
     (try
-      (let [pods (cleanup-pods (:items (:body (k8s :get (ns-path "/pods?labelSelector=app%3Dboxp869-data")))))]
+      (let [pods (cleanup-pods (pod-list-items (k8s :get (ns-path "/pods?labelSelector=app%3Dboxp869-data"))))]
         (doseq [p pods] (log "delete pod" p) (delete-pod! p))
         (swap! st assoc :pods pods))
       (let [bvs (cleanup-backup-volumes (lh-list "backup_volume_list" "/v1/backupvolumes") target)]

@@ -194,6 +194,21 @@
                              {:metadata {:name "consent-abc" :labels {:app "longhorn-gdrive-consent"}}}
                              {:metadata {:name "rclone-s3-x" :labels {:app "boxp869-rclone-s3"}}}])))))
 
+(deftest cleanup-pod-list-response
+  (testing "spec §4-5-1 step 1: only a 200 with an items array is a pod list"
+    (let [pods [{:metadata {:name "boxp869-write-1" :labels {:app "boxp869-data"}}}]]
+      (is (= pods (br/pod-list-items {:status 200 :body {:items pods}})))
+      (is (= [] (br/pod-list-items {:status 200 :body {:items []}}))))
+    (doseq [[resp http] [[{:status 403 :body {:message "forbidden"}} 403]
+                         [{:status 500 :body nil} 500]
+                         [{:status 200 :body nil} 200]
+                         [{:status 200 :body {:items nil}} 200]
+                         [{:status 200 :body {:items "x"}} 200]]]
+      (is (= {:step "pod_list" :http http}
+             (try (br/pod-list-items resp) nil
+                  (catch clojure.lang.ExceptionInfo e (select-keys (ex-data e) [:step :http]))))
+          (pr-str resp)))))
+
 (deftest cleanup-summary
   (testing "counts and booleans only"
     (is (= {:result "ok" :step "done" :pods 2 :backup_volumes 1 :volumes 3 :remote_empty true}
