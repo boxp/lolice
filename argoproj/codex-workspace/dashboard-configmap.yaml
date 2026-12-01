@@ -136,6 +136,9 @@ data:
       exit_code = summary.get("exit-code")
       if status == "blocked" or result == "blocked":
         return "blocked"
+      # BOXP-883: the run handed the ticket to the Waiting lane (automatic wait, no Owner input).
+      if status == "waiting" or result == "waiting":
+        return "waiting"
       if status in ("failed", "error") or result in ("failed", "error"):
         return "failed"
       if isinstance(exit_code, int) and exit_code != 0:
@@ -396,8 +399,9 @@ data:
     from pathlib import Path
 
     SCHEMA = "kohako-board/v1"
-    LANE_ORDER = ("In Progress", "Blocked", "Ready", "Done")
-    LANE_STATUS = {"Ready": "ready", "In Progress": "in-progress", "Blocked": "blocked", "Done": "done"}
+    # BOXP-883: Waiting (automatic wait for a time or another ticket) ranks below Ready.
+    LANE_ORDER = ("In Progress", "Blocked", "Ready", "Waiting", "Done")
+    LANE_STATUS = {"Ready": "ready", "In Progress": "in-progress", "Waiting": "waiting", "Blocked": "blocked", "Done": "done"}
     ITEM_LIMIT = 30
     EXCERPT_CHARS = 80
     TITLE_CHARS = 120
@@ -930,6 +934,7 @@ data:
     .running { color: var(--ok); }
     .failed { color: var(--danger); }
     .blocked { color: var(--warn); }
+    .waiting { color: var(--muted); }
     .finished { color: var(--blue); }
     .detail {
       display: flex;
@@ -1012,7 +1017,7 @@ data:
       "\"": "&quot;",
       "'": "&#39;",
     })[char]);
-    const statusClass = (status) => ["running", "finished", "failed", "blocked"].includes(status) ? status : "unknown";
+    const statusClass = (status) => ["running", "finished", "failed", "blocked", "waiting"].includes(status) ? status : "unknown";
 
     function sprite(status) {
       const color = status === "failed" ? "p4" : status === "running" ? "p2" : status === "blocked" ? "p1" : "p3";
