@@ -1,6 +1,7 @@
 #!/bin/bash
-# BOXP-884 TD-03（Owner 承認 CD-02「通知の選択1」）: home PVC の ~/Unity/Hub/Editor にある Editor 2022.3.22f1 の
-# 重複（公式 unity-cli の既定で入ったもの、約 17GB）だけを、未使用を確かめてから 1 回だけ消す。
+# BOXP-884 TD-03/TD-04: home PVC の ~/Unity/Hub/Editor にある撤去版（PRUNE_VERSION）だけを、未使用を確かめてから
+# id ごとに 1 回だけ消す。1 回目（CD-02）は 2022.3.22f1 と見込んだが実物は別版で refused。2 回目は Owner 承認 CD-04
+# （選択1）で 6000.6.11f1（本人の projects create 時に公式 CLI 既定で入った版、約 17GB）だけ。
 # 仕様: vault Projects/vrchat-avatar-on-lolice/home-editor-prune-spec.md
 #
 # - init container `cli-build` の先頭から呼ばれる（本体コンテナの Hub・Editor が起動する前）。
@@ -13,7 +14,8 @@ set -uo pipefail
 OPS_DIR="${VRCHAT_UNITY_OPS_DIR:-/etc/vrchat-unity/ops}"
 WORK="${VRCHAT_UNITY_WORK:-/work}"
 OPT_UNITY="${OPT_UNITY:-/opt/unity}"
-VERSION=2022.3.22f1
+PRUNE_VERSION=6000.6.11f1    # 消す版（CD-04）
+CURRENT_VERSION=2022.3.22f1  # 現用版（/opt/unity）。消さない
 ID="$(tr -d '[:space:]' < "$OPS_DIR/home-editor-prune-id" 2>/dev/null || echo none)"
 [ -z "$ID" ] || [ "$ID" = none ] && exit 0
 printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$' || exit 0
@@ -38,7 +40,8 @@ license_list() {
 }
 
 TARGET="$HOME/Unity/Hub/Editor"
-say "home-editor-prune[$ID]: start $(date -u +%FT%TZ) target=~/Unity/Hub/Editor version=$VERSION phase=init"
+say "home-editor-prune[$ID]: start $(date -u +%FT%TZ) target=~/Unity/Hub/Editor version=$PRUNE_VERSION current=$CURRENT_VERSION phase=init"
+[ "$PRUNE_VERSION" = "$CURRENT_VERSION" ] && finish "refused: target is current version"
 say "home-avail-before: $(avail_m)M"
 
 # 1. 対象が HOME の PVC 上の実在ディレクトリであること。
@@ -54,8 +57,8 @@ real_opt=$(realpath -e "$OPT_UNITY") || finish "refused: current editor missing"
 case "$real_opt/" in "$real_target"/*) finish "refused: current editor inside target" ;; esac
 say "opt-unity-before: ok"
 
-# 3. ops が使う Editor のリンク（~/.vrchat-unity/editors/<版>）が /opt/unity を指すか、無いこと。
-LINK="$HOME/.vrchat-unity/editors/$VERSION"
+# 3. ops が使う現用版の Editor のリンク（~/.vrchat-unity/editors/<現用版>）が /opt/unity を指すか、無いこと。
+LINK="$HOME/.vrchat-unity/editors/$CURRENT_VERSION"
 if [ -e "$LINK" ] || [ -L "$LINK" ]; then
   real_link=$(realpath -m "$LINK")
   case "$real_link/" in "$real_target"/*) finish "refused: editor link points into target" ;; esac
@@ -69,14 +72,14 @@ while IFS= read -r -d '' l; do
 done < <(find "$HOME" -xdev -maxdepth 6 -path "$real_target" -prune -o -type l -print0 2>/dev/null)
 
 # 5. 消す候補: 対象直下の <版>/Editor/Unity。それ以外は残して名前と大きさを出す。
-CAND="$real_target/$VERSION"
+CAND="$real_target/$PRUNE_VERSION"
 for e in "$real_target"/* "$real_target"/.[!.]*; do
   [ -e "$e" ] || [ -L "$e" ] || continue
   [ "$e" = "$CAND" ] && continue
   say "kept: $(basename "$e") $(du -sm "$e" 2>/dev/null | cut -f1)M"
 done
-{ [ -d "$CAND" ] && [ ! -L "$CAND" ] && [ -f "$CAND/Editor/Unity" ]; } || finish "refused: no duplicate editor"
-say "candidate: $VERSION $(du -sm "$CAND" 2>/dev/null | cut -f1)M files=$(find "$CAND" -type f | wc -l)"
+{ [ -d "$CAND" ] && [ ! -L "$CAND" ] && [ -f "$CAND/Editor/Unity" ]; } || finish "refused: target version missing"
+say "candidate: $PRUNE_VERSION $(du -sm "$CAND" 2>/dev/null | cut -f1)M files=$(find "$CAND" -type f | wc -l)"
 
 # 6. 候補の中にライセンスらしいファイルが無いこと。
 [ -z "$(find "$CAND" \( -iname '*.ulf' -o -iname 'Unity_lic*' \) -print -quit 2>/dev/null)" ] \
@@ -97,7 +100,7 @@ rm -rf --one-file-system -- "$CAND"
 rc=$?
 rmdir "$real_target" 2>/dev/null && say "target-dir: removed (empty)"
 after=$(avail_m)
-say "removed: $VERSION rc=$rc"
+say "removed: $PRUNE_VERSION rc=$rc"
 say "freed: $((after - before))M"
 say "home-avail: ${after}M"
 [ "$after" -ge 2048 ] && say "cd01: met" || say "cd01: not-met"
