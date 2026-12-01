@@ -32,6 +32,8 @@
 (def ssm-fail (atom false))
 (def visible-files (atom []))  ;; drive.file で既に見えるファイル（2-9）
 (def files-fail (atom false))
+(def files-incomplete (atom false)) ;; incompleteSearch（2-9）
+(def files-next (atom nil))         ;; nextPageToken（2-9）
 (def files-queries (atom []))
 (def param (atom nil))       ;; {:value :version}
 (def puts (atom 0))
@@ -66,7 +68,9 @@
       (= uri "/drive/v3/files")
       (do (swap! files-queries conj [(get-in req [:headers "authorization"]) (parse-form (:query-string req))])
           (if @files-fail (jresp 500 {:error "backendError"})
-              (jresp 200 {:files (vec (take (Integer/parseInt (get (parse-form (:query-string req)) "pageSize" "100")) @visible-files))})))
+              (jresp 200 (cond-> {:files (vec (take (Integer/parseInt (get (parse-form (:query-string req)) "pageSize" "100")) @visible-files))
+                                  :incompleteSearch @files-incomplete}
+                           @files-next (assoc :nextPageToken @files-next)))))
       (= uri "/drive/v3/about") (jresp 200 {:user {:emailAddress "owner@example.com"}})
       (= uri "/") ;; SSM
       (let [target (get-in req [:headers "x-amz-target"]) b (json/parse-string body true)
@@ -163,9 +167,9 @@
 ;; 2-5 scope 違い
 (reset! token-scope "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive")
 (let [{:keys [q]} (start!) before @puts r (finish! (redirect-url q "CODE-WIDE"))]
-  (check "2-5 drive を含むと 400 scope_not_drive_file・取り消し・保存なし"
+  (check "2-5/2-10 drive を含むと 400 scope_not_drive_file・取り消さない・保存なし"
          (and (= 400 (:status r)) (str/includes? (:body r) "drive.file 以外") (= before @puts)
-              (= (:refresh (last @issued)) (last @revoked))) @revoked))
+              (empty? @revoked) (not (str/includes? (:body r) "取り消して保存"))) @revoked))
 (reset! token-scope "https://www.googleapis.com/auth/drive.file")
 
 ;; 2-4 state 違い / 前の待ちを捨てる
@@ -199,12 +203,23 @@
   (check "2-9 確認できなければ 400 visibility_check_failed・保存なし・取り消さない"
          (and (= 400 (:status r)) (str/includes? (:body r) "確認できなかった") (= before @puts) (= rv (count @revoked)))))
 (reset! files-fail false)
+(reset! files-incomplete true)
+(let [{:keys [q]} (start!) before @puts r (finish! (redirect-url q "CODE-INCOMPLETE"))]
+  (check "2-9 files=[] でも incompleteSearch=true なら 400 visibility_check_failed・保存なし"
+         (and (= 400 (:status r)) (str/includes? (:body r) "確認できなかった") (= before @puts)) (:status r)))
+(reset! files-incomplete false)
+(reset! files-next "NEXT")
+(let [{:keys [q]} (start!) before @puts r (finish! (redirect-url q "CODE-NEXTPAGE"))]
+  (check "2-9 files=[] でも nextPageToken があれば 400 visibility_check_failed・保存なし"
+         (and (= 400 (:status r)) (str/includes? (:body r) "確認できなかった") (= before @puts)) (:status r)))
+(reset! files-next nil)
 
 ;; 2-6 SSM 失敗
 (reset! ssm-fail true)
 (let [{:keys [q]} (start!) r (finish! (redirect-url q "CODE-SSMFAIL"))]
-  (check "2-6 SSM 失敗は 400 ssm_failed・取り消し"
-         (and (= 400 (:status r)) (str/includes? (:body r) "SSM への保存に失敗") (= (:refresh (last @issued)) (last @revoked)))))
+  (check "2-6/2-10 SSM 失敗は 400 ssm_failed・取り消さない"
+         (and (= 400 (:status r)) (str/includes? (:body r) "SSM への保存に失敗") (empty? @revoked)
+              (not (str/includes? (:body r) "取り消しました"))) @revoked))
 (reset! ssm-fail false)
 (check "SSM は version 1 のまま（失敗した保存は残らない）" (= 1 (:version @param)))
 
@@ -213,14 +228,14 @@
   (check "2-7 ログにトークン・コード・AWS 鍵を出さない" (not (re-find #"RT-SECRET|AT-SECRET|CODE-|aws-secret-xyz|state=" logs)) logs))
 
 ;; cleanup
-(let [rt (:refresh_token (json/parse-string (:value @param) true))
-      c @(p/process ["bb" script] {:extra-env (assoc env "MODE" "cleanup") :out :string :err :string})]
-  (check "cleanup: 保存済みトークンを取り消してパラメータを消す（exit 0）"
-         (and (zero? (:exit c)) (= rt (last @revoked)) (nil? @param)) (str (:exit c) (:out c) (:err c)))
+(let [c @(p/process ["bb" script] {:extra-env (assoc env "MODE" "cleanup") :out :string :err :string})]
+  (check "cleanup/2-10: Google の取り消しは呼ばず、パラメータだけ消す（exit 0）"
+         (and (zero? (:exit c)) (empty? @revoked) (nil? @param)) (str (:exit c) (:out c) (:err c) @revoked))
   (check "cleanup: ログにトークンを出さない" (not (re-find #"RT-SECRET|AT-SECRET" (str (:out c) (:err c))))))
 (let [c @(p/process ["bb" script] {:extra-env (assoc env "MODE" "cleanup") :out :string :err :string})]
   (check "cleanup: パラメータが無ければ何もせず exit 0" (zero? (:exit c))))
 
+(check "2-10 どの経路でも Google の revoke を一度も呼ばない" (empty? @revoked) @revoked)
 (srv/server-stop! mock)
 (println (if (zero? @failures) "ALL OK" (str @failures " FAILED")))
 (System/exit (if (zero? @failures) 0 1))

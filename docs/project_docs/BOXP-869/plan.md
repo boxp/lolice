@@ -16,7 +16,7 @@
 
 ## 段階 3: 後片付け
 
-- `MODE=cleanup` の Job で Google 側の許可取り消し → SSM パラメータ削除。
+- `MODE=cleanup` の Job で SSM パラメータだけ削除（Google での取り消しはしない）。
 - lolice の試験資源、arch の IAM user・DNS・Access を削除。本番の保存先は切り替えない。
 
 ## 検証方針

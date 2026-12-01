@@ -11,10 +11,12 @@
 ;;   codes, the client secret and the AWS keys are never logged or rendered.
 ;; - rclone's shared client means drive.file also covers files that rclone
 ;;   created earlier for the same Google account. Before saving, the token must
-;;   see zero files (spec 2-9); otherwise it is discarded and not saved. It is
-;;   not revoked then, because revoking would also cut the Owner's existing
-;;   rclone grant for the same client.
-;; - MODE=cleanup: revoke the stored token at Google and delete the parameter.
+;;   see zero files in a complete search (spec 2-9); otherwise it is discarded
+;;   and not saved.
+;; - Nothing is ever revoked at Google (spec 2-10): a revoke removes the whole
+;;   grant of the account to the shared rclone client, which would also stop
+;;   the Owner's other rclone use. Unsaved tokens are just dropped.
+;; - MODE=cleanup: delete the parameter only (no revoke, spec 2-10).
 (ns longhorn-gdrive-consent
   (:require [babashka.http-client :as http]
             [cheshire.core :as json]
@@ -36,7 +38,6 @@
   {:port (parse-long (env "PORT" "8081"))
    :mode (env "MODE" "serve")
    :google-token-url (env "GOOGLE_TOKEN_URL" "https://oauth2.googleapis.com/token")
-   :google-revoke-url (env "GOOGLE_REVOKE_URL" "https://oauth2.googleapis.com/revoke")
    :google-auth-url (env "GOOGLE_AUTH_URL" "https://accounts.google.com/o/oauth2/v2/auth")
    :google-api (env "GOOGLE_API_BASE" "https://www.googleapis.com")
    :region (env "AWS_REGION" "ap-northeast-1")
@@ -154,9 +155,6 @@
     {:status (:status resp)
      :body (try (json/parse-string (:body resp) true) (catch Exception _ {}))}))
 
-(defn revoke! [token]
-  (when token (try (google-form (:google-revoke-url config) {:token token}) (catch Exception _ nil))))
-
 (defn drive-file-only?
   "spec 2-5: drive.file granted, and no other Drive scope (drive, drive.readonly, ...)."
   [scope-str]
@@ -173,16 +171,22 @@
 
 (defn visible-file-count
   "spec 2-9: how many Drive files this token can already see (0, 1 = some, or nil
-  when the check failed). Includes trashed files and shared drives."
+  when the check failed or the search was not complete). Includes trashed files
+  and shared drives. An empty page counts as 0 only when Drive says the search
+  was complete (incompleteSearch=false) and there is no further page."
   [access-token]
   (try
     (let [r (http/get (str (:google-api config) "/drive/v3/files?"
-                           (form-encode {:pageSize 1 :fields "files(id)" :corpora "allDrives"
+                           (form-encode {:pageSize 1 :fields "files(id),incompleteSearch,nextPageToken" :corpora "allDrives"
                                          :includeItemsFromAllDrives true :supportsAllDrives true}))
                       {:throw false :timeout 15000 :headers {"Authorization" (str "Bearer " access-token)}})]
       (when (= 200 (:status r))
-        (let [files (:files (json/parse-string (:body r) true))]
-          (when (sequential? files) (count files)))))
+        (let [{:keys [files incompleteSearch nextPageToken]} (json/parse-string (:body r) true)]
+          (cond
+            (not (sequential? files)) nil
+            (seq files) (count files)
+            (and (false? incompleteSearch) (str/blank? nextPageToken)) 0
+            :else nil))))
     (catch Exception _ nil)))
 
 ;; ---------------------------------------------------------------- consent
@@ -229,15 +233,15 @@
                                            (catch Exception _ {:status 0 :body {}}))]
             (cond
               (not (and (= 200 status) (:refresh_token body)))
-              (do (revoke! (or (:refresh_token body) (:access_token body))) [:error "exchange_failed"])
+              [:error "exchange_failed"]
 
               (not (drive-file-only? (:scope body)))
-              (do (revoke! (:refresh_token body)) [:error "scope_not_drive_file"])
+              [:error "scope_not_drive_file"]
 
               :else
               (let [n (visible-file-count (:access_token body))]
                 (cond
-                  ;; not revoked: see ns comment (shared rclone client).
+                  ;; never revoked: spec 2-10 (shared rclone client).
                   (nil? n) [:error "visibility_check_failed"]
                   (pos? n) [:error "existing_files_visible"]
                   :else
@@ -248,7 +252,7 @@
                   (let [saved {:version (:Version b) :at (str (Instant/now)) :account (account-email (:access_token body))}]
                     (reset! last-save saved)
                     [:ok saved])
-                  (do (revoke! (:refresh_token body)) [:error "ssm_failed"]))))))))))))
+                  [:error "ssm_failed"])))))))))))
 
 ;; ---------------------------------------------------------------- page
 
@@ -264,10 +268,10 @@
    "state_mismatch" "この URL は今の同意のものではありません。最初からやり直してください。"
    "state_expired" "同意の期限（10 分）が切れました。最初からやり直してください。"
    "exchange_failed" "Google との交換に失敗しました。保存していません。最初からやり直してください。"
-   "scope_not_drive_file" "drive.file 以外の Drive 権限が含まれていたため、取り消して保存していません。"
-   "ssm_failed" "SSM への保存に失敗しました。受け取った許可は取り消しました。"
+   "scope_not_drive_file" "drive.file 以外の Drive 権限が含まれていたため、保存していません（既存の rclone 利用を壊さないよう Google 側の許可は取り消していません）。"
+   "ssm_failed" "SSM への保存に失敗しました。受け取った許可は保存せず捨てました。"
    "existing_files_visible" "この許可では既存の Drive ファイル（以前 rclone で作ったもの等）が見えるため、試験専用にならず保存していません。既存の rclone 利用を壊さないよう Google 側の許可は取り消していません。"
-   "visibility_check_failed" "既存ファイルが見えないことを確認できなかったため、保存していません。最初からやり直してください。"})
+   "visibility_check_failed" "既存ファイルが見えないこと（Drive 全体を探し終えたこと）を確認できなかったため、保存していません。最初からやり直してください。"})
 
 (defn page [& [{:keys [msg status ok]}]]
   (let [ps (param-status)
@@ -328,22 +332,16 @@
 ;; ---------------------------------------------------------------- cleanup
 
 (defn cleanup!
-  "spec §3/§4: revoke the stored token at Google, then delete the parameter."
+  "spec §2-10/§4: delete the parameter only. Never revoke at Google (that would
+  remove the account's whole grant to the shared rclone client)."
   []
-  (let [{:keys [status body]} (ssm! "GetParameter" {:Name (:param-name config) :WithDecryption true})]
+  (let [{:keys [status body]} (try (ssm! "DeleteParameter" {:Name (:param-name config)})
+                                   (catch Exception _ {:status 0}))]
     (cond
+      (= 200 status) (do (log {:op "cleanup/delete" :status 200 :code "deleted"}) 0)
       (and (= 400 status) (str/includes? (str (:__type body)) "ParameterNotFound"))
-      (do (log {:op "cleanup" :status 200 :code "not_found"}) 0)
-      (not= 200 status) (do (log {:op "cleanup/get" :status status :code "ssm_failed"}) 1)
-      :else
-      (let [tok (try (json/parse-string (get-in body [:Parameter :Value]) true) (catch Exception _ nil))
-            r (revoke! (or (:refresh_token tok) (:access_token tok)))
-            ;; 400 invalid_token = already revoked / expired: nothing left to revoke.
-            revoked? (contains? #{200 400} (:status r))
-            d (when revoked? (ssm! "DeleteParameter" {:Name (:param-name config)}))]
-        (log {:op "cleanup/revoke" :status (:status r)})
-        (when d (log {:op "cleanup/delete" :status (:status d)}))
-        (if (and revoked? (= 200 (:status d))) 0 1)))))
+      (do (log {:op "cleanup/delete" :status 200 :code "not_found"}) 0)
+      :else (do (log {:op "cleanup/delete" :status status :code "ssm_failed"}) 1))))
 
 ;; ---------------------------------------------------------------- main
 
