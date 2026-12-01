@@ -9,6 +9,9 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
+  # BOXP-884 TD-05（CD-06・CD-07）: 初回取り込み前の短期スナップショット vrchat-unity-project-pre-import-20261201-1 は、
+  # 取り込み結果（import-20261201-1）を確かめたので git から外した（Prune=false のため Argo は消さない。
+  # Longhorn の trim/cleanup で消えたあと selfHeal が同名で撮り直さないように外す）。以後の戻し先は staging 原本。
 
 # boxp/arch の .github/workflows/build-vrchat-unity-image.yml が main で push するタグに固定する。
 images:
@@ -36,3 +39,20 @@ configMapGenerator:
       - sdk-probe.sh=ops/sdk-probe.sh
       - sdk-probe-id=ops/sdk-probe-id
       - BoxpSdkProbe.cs=ops/BoxpSdkProbe.cs
+      # BOXP-884 段階 2 の搬入: intake-id が none 以外で結果が無いときだけ、TCP 6090 で 1 接続だけ受け、
+      # staging のプロジェクトを照合（件数・バイト数・sha256 一覧）してから /work/projects/<name> に置く。
+      # 6090 の一時 ingress は intake-20261201-3 の搬入後に撤去済み。再搬入時は id と一時ルールを PR で開き直す。
+      - intake.sh=ops/intake.sh
+      - intake-id=ops/intake-id
+      # BOXP-884 TD-03/TD-04（CD-02・CD-04）: home-editor-prune-id が none 以外で結果が無いときだけ、init `cli-build` の先頭で
+      # home の ~/Unity/Hub/Editor/6000.6.11f1（公式 CLI の既定で入った別版 Editor）を未使用を確かめてから消す。
+      - home-editor-prune.sh=ops/home-editor-prune.sh
+      - home-editor-prune-id=ops/home-editor-prune-id
+      # BOXP-884 TD-05（CD-01・CD-06）: project-import-id が none 以外で結果が無いときだけ、搬入済みの実プロジェクトのコピー
+      # （/work/projects/vrchat_9-Migrated-Migrated）から unity-mcp だけを外し、初回 import・コンパイル・代表 prefab・
+      # SDK パネル（未ログイン、Build はしない）を確かめる。取り込み前のスナップショットは snapshot-pre-import.yaml。
+      - project-import.sh=ops/project-import.sh
+      - project-import-id=ops/project-import-id
+      # runner が kubectl get snapshots.longhorn.io で確かめた取り込み前スナップショットの記録（1 行。none なら取り込まない）
+      - project-import-snapshot=ops/project-import-snapshot
+      - BoxpImportProbe.cs=ops/BoxpImportProbe.cs

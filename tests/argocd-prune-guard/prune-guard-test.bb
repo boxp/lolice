@@ -160,10 +160,12 @@
 (deftest e8c-parent-unknown-sync
   (is (= 1 (:exit (run :live (live-world :sync "Unknown"))))))
 
+;; E9（BOXP-890 で改定）: prune の値だけの変更は親の設定変更ではない（E40）が、after に保護がなければ保護不足で失敗（規則 11）。
 (deftest e9-parent-policy-change
   (let [r (run :parent-after (assoc-in parent-def [:spec :syncPolicy :automated :prune] true))]
     (is (= 1 (:exit r)))
-    (is (:parent-policy-changed r))))
+    (is (not (:parent-policy-changed r)))
+    (is (some #(re-find #"保護不足" (:reason %)) (:mismatch r)))))
 
 (deftest e17-parent-source-change
   (testing "path を変える"
@@ -469,6 +471,137 @@
       (is (re-find #"Application/argocd/app-b" (:out r1)))
       (is (= 0 (:exit r2)))
       (is (= 2 (:exit r3))))))
+
+
+;; ---- BOXP-890: 9 章（形 3・親の prune の値だけの変更・規則 11 保護）。期待値は spec 9.5 E37〜E45 から取る ----
+(def ann-key :argocd.argoproj.io/sync-options)
+(defn protect [doc v] (assoc-in doc [:metadata :annotations ann-key] v))
+(def parent-def-on (assoc-in parent-def [:spec :syncPolicy :automated :prune] true))
+(defn protected-defs
+  "規則 11 を満たす after: finalizer なしの Application 以外に Prune=false。"
+  [defs]
+  (mapv #(if (and (= "Application" (:kind %)) (empty? (get-in % [:metadata :finalizers]))) % (protect % "Prune=false")) defs))
+(defn old-y [& {:keys [finalizer deleting resources]}]
+  (cond-> (live-app (app "old-y" :ns "old-y" :finalizer finalizer) resources)
+    (nil? resources) (update :status dissoc :resources)
+    deleting (assoc-in [:metadata :deletionTimestamp] "2026-12-01T00:00:00Z")))
+(defn live-with-old-y [y & opts]
+  (conj (apply live-world :parent-resources (conj parent-tracked (res "Application" "argocd" "old-y" :group "argoproj.io" :prune true)) opts) y))
+(def allow-y "argocd-prune-allow: Application/argocd/old-y\n")
+
+(deftest e37-shape-3-existing-pending-empty-app
+  (testing "status.resources なし"
+    (let [r (run :live (live-with-old-y (old-y)) :allow allow-y)]
+      (is (= 0 (:exit r)))
+      (is (= :existing (:origin (target r "Application/argocd/old-y"))))))
+  (testing "status.resources が []"
+    (is (= 0 (:exit (run :live (live-with-old-y (old-y :resources [])) :allow allow-y))))))
+
+(deftest e38-shape-3-gaps
+  (doseq [[label live allow] [["finalizer あり" (live-with-old-y (old-y :finalizer true)) allow-y]
+                              ["削除中" (live-with-old-y (old-y :deleting true)) allow-y]
+                              ["管理資源 1 件" (live-with-old-y (old-y :resources [(res "ConfigMap" "old-y" "y")])) allow-y]
+                              ["許可なし" (live-with-old-y (old-y)) ""]]]
+    (testing label (is (= 1 (:exit (run :live live :allow allow)))))))
+
+(deftest e39-shape-3-and-shape-2-mixed
+  (let [after (remove #(= "app-b" (get-in % [:metadata :name])) base-defs)
+        r (run :after after :live (live-with-old-y (old-y))
+               :allow (str allow-y "argocd-prune-allow: Application/argocd/app-b\n"))]
+    (is (= 0 (:exit r)))
+    (is (= #{"Application/argocd/old-y" "Application/argocd/app-b"} (target-keys r)))))
+
+(deftest e40-parent-prune-value-only
+  (testing "false→true"
+    (let [r (run :after (protected-defs base-defs) :parent-after parent-def-on)]
+      (is (= 0 (:exit r)))
+      (is (not (:parent-policy-changed r)))))
+  (testing "true→false"
+    (let [live (assoc-in (vec (live-world)) [0 :spec] (:spec parent-def-on))
+          r (run :live live :parent-before parent-def-on :parent-after parent-def
+                 :before (protected-defs base-defs) :after (protected-defs base-defs))]
+      (is (= 0 (:exit r)))
+      (is (not (:parent-policy-changed r))))))
+
+(deftest e41-parent-prune-and-other-change
+  (doseq [pa [(assoc-in parent-def-on [:spec :syncPolicy :automated :selfHeal] false)
+              (assoc-in parent-def-on [:spec :syncPolicy :syncOptions] ["CreateNamespace=false" "PruneLast=true"])
+              (assoc-in parent-def-on [:spec :syncPolicy :automated :prune] "true")]]
+    (let [r (run :after (protected-defs base-defs) :parent-after pa)]
+      (is (= 1 (:exit r)))
+      (is (:parent-policy-changed r)))))
+
+(deftest e42-protection-missing
+  (let [ok (protected-defs base-defs)
+        idx {"app-a" 0 "shared" 3}]
+    (doseq [[nm i] idx
+            [label f] [["注釈なし" #(update % :metadata dissoc :annotations)]
+                       ["Prune=confirm だけ" #(protect % "Prune=confirm")]
+                       ["別の値" #(protect % "ServerSideApply=true")]]]
+      (testing (str nm " " label)
+        (is (= 1 (:exit (run :after (update ok i f) :parent-after parent-def-on))))))
+    (testing "カンマで並べた中にあれば満たす"
+      (is (= 0 (:exit (run :after (assoc-in ok [0 :metadata :annotations ann-key] "ServerSideApply=true,Prune=false")
+                           :parent-after parent-def-on)))))
+    (testing "AppProject と親自身（本番の親は resources-finalizer 付き）"
+      ;; 描画された親の文書だけ finalizer 付きにする（parent-before/after のファイルと本番の親は従来の前提のまま）。
+      (let [rendered-on (assoc-in parent-def-on [:metadata :finalizers] ["resources-finalizer.argocd.argoproj.io"])
+            rendered-off (assoc-in parent-def [:metadata :finalizers] ["resources-finalizer.argocd.argoproj.io"])
+            proj {:apiVersion "argoproj.io/v1alpha1" :kind "AppProject" :metadata {:name "proj-z" :namespace "argocd"}}
+            live (live-world :parent-resources (conj parent-tracked (res "AppProject" "argocd" "proj-z" :group "argoproj.io")
+                                                     (res "Application" "argocd" "argocd-apps" :group "argoproj.io")))
+            before (conj base-defs proj rendered-off)]
+        (is (= 1 (:exit (run :live live :before before :after (conj ok proj (protect rendered-on "Prune=false"))
+                             :parent-after parent-def-on))))
+        (is (= 1 (:exit (run :live live :before before :after (conj ok (protect proj "Prune=false") rendered-on)
+                             :parent-after parent-def-on))))
+        (is (= 0 (:exit (run :live live :before before
+                             :after (conj ok (protect proj "Prune=false") (protect rendered-on "Prune=false"))
+                             :parent-after parent-def-on))))))))
+
+(deftest e43-orphan-app-needs-no-protection
+  (let [after (protected-defs base-defs)]
+    (is (nil? (get-in (nth after 1) [:metadata :annotations])))
+    (is (= 0 (:exit (run :after after :parent-after parent-def-on))))))
+
+(deftest e44-prune-false-no-protection-required
+  (is (= 0 (:exit (run :after base-defs :parent-after parent-def)))))
+
+(deftest e45-live-prune-true-report
+  (let [live (assoc-in (vec (live-world)) [0 :spec] (:spec parent-def-on))
+        after (protected-defs (remove #(= "app-b" (get-in % [:metadata :name])) base-defs))
+        r (run :live live :parent-before parent-def-on :parent-after parent-def-on
+               :before (protected-defs base-defs) :after after
+               :allow "argocd-prune-allow: Application/argocd/app-b")]
+    (is (= 0 (:exit r)))
+    (is (re-find #"実際に消える" (pg/report r)))))
+
+;; ---- BOXP-890 段 1b: 規則 11 は本番の finalizer（Argo CD が付けるフック finalizer）も見る。期待値は spec 9.5 E46〜E48 ----
+(defn hooked-world
+  "定義に finalizer のない hooked が、本番では fin を持つ。"
+  [fin]
+  (conj (live-world :parent-resources (conj parent-tracked (res "Application" "argocd" "hooked" :group "argoproj.io")))
+        (assoc-in (live-app (app "hooked" :ns "hooked") [(res "Job" "hooked" "uninstall" :group "batch")])
+                  [:metadata :finalizers] fin)))
+(def hooked-defs (conj base-defs (app "hooked" :ns "hooked")))
+
+(deftest e46-live-pre-delete-finalizer-needs-protection
+  (let [live (hooked-world ["pre-delete-finalizer.argocd.argoproj.io" "pre-delete-finalizer.argocd.argoproj.io/cleanup"])
+        ok (protected-defs hooked-defs)]
+    (is (nil? (get-in (peek ok) [:metadata :annotations])) "定義だけでは保護対象に見えない前提")
+    (let [r (run :live live :before hooked-defs :after ok :parent-after parent-def-on)]
+      (is (= 1 (:exit r)))
+      (is (some #(and (= "Application/argocd/hooked" (:key %)) (re-find #"保護不足" (:reason %))) (:mismatch r))))
+    (is (= 0 (:exit (run :live live :before hooked-defs :after (conj (pop ok) (protect (peek ok) "Prune=false"))
+                         :parent-after parent-def-on))))))
+
+(deftest e47-live-post-delete-finalizer-needs-protection
+  (let [live (hooked-world ["post-delete-finalizer.argocd.argoproj.io" "post-delete-finalizer.argocd.argoproj.io/cleanup"])]
+    (is (= 1 (:exit (run :live live :before hooked-defs :after (protected-defs hooked-defs) :parent-after parent-def-on))))))
+
+(deftest e48-live-finalizer-prune-false-parent
+  (let [live (hooked-world ["pre-delete-finalizer.argocd.argoproj.io"])]
+    (is (= 0 (:exit (run :live live :before hooked-defs :after hooked-defs :parent-after parent-def))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

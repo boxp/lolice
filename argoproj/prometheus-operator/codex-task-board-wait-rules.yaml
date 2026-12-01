@@ -1,0 +1,40 @@
+# BOXP-883: Task Board の Waiting レーン（機械で判定できる条件待ち）の観測。
+# 系列は runner が ai-ops/wait.prom に書き、codex-workspace の ai-ops-metrics が配信する。
+# 本人への個別通知ではなく、既存の監視経路で sweep の停止・失敗の継続を見せるだけ。
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: codex-task-board-wait-rules
+  namespace: monitoring
+  labels:
+    prometheus: k8s
+    role: alert-rules
+    release: prometheus
+spec:
+  groups:
+    - name: codex-task-board-wait.rules
+      rules:
+        - alert: CodexTaskBoardWaitOverdue
+          # 条件が成立した（または期限を過ぎた）待機記録を sweep が 30 分処理していない。
+          expr: |
+            max(codex_task_board_wait_due_unprocessed{job="codex-workspace-ai-ops-metrics"}) > 0
+          for: 30m
+          labels:
+            severity: info
+            component: task-board
+          annotations:
+            summary: Task Board の Waiting 票が条件成立後も再開・Blocked 化されていない
+            description: "条件成立または期限超過の待機記録が {{ $value }} 件、30 分以上残っている。runner の sweep が止まっているか、特定の票で失敗し続けている。wait-audit と runner のログを確認する。"
+            runbook_next_actions: 許可された次 action = wait-audit・runner ログの確認と Notes への記録。禁止 = 記録や lock の手での削除、強制 dispatch。
+        - alert: CodexTaskBoardWaitMetricsMissing
+          expr: |
+            max(codex_task_board_wait_metrics_file_present{job="codex-workspace-ai-ops-metrics"}) == 0
+            or max(codex_task_board_wait_metrics_file_age_seconds{job="codex-workspace-ai-ops-metrics"}) > 1800
+          for: 30m
+          labels:
+            severity: info
+            component: task-board
+          annotations:
+            summary: Task Board の Waiting 観測が読めない
+            description: ai-ops/wait.prom が無いか 30 分以上更新されていない。CodexTaskBoardWaitOverdue は評価できない。
+            runbook_next_actions: 許可された次 action = runner の metrics 書き出しログの確認。禁止 = Pod の再起動。

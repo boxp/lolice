@@ -102,6 +102,32 @@ ops（`ops/sdk-probe.sh`）が Pod の起動ごとに 1 回だけ次を行う（
 結果は `/work/.ops/sdk-probe/<id>/summary.txt`（成果物は `artifact/`、PVC の外へ出さない）。次に Pod が起動したとき
 init container `cli-build` の termination message（`initContainerStatuses[1]`）に要約が出る。
 
+## 段階 2: 実プロジェクトの搬入（BOXP-884）
+
+staging（codex-workspace PVC の原本。読むだけ）を project PVC へ **クラスタ内だけ** で写す。仕様は vault
+`Projects/vrchat-avatar-on-lolice/intake-spec.md`、試験は `tests/vrchat-unity/intake-test.sh`。
+
+1. `ops/intake-id` を `none` 以外にすると、本体コンテナの ops（`ops/intake.sh`）が TCP 6090 で接続を 1 本だけ待つ
+   （既定 7200 秒。届くのは一時 NetworkPolicy で codex-workspace の Pod からだけ）。
+2. runner が `scripts/vrchat-unity/intake-send.sh send <staging のディレクトリ> <unity-editor の Pod IP>` で送る。
+   送り手が数えた件数・総バイト数・sha256 一覧のハッシュ（`BOXP-INTAKE-EXPECTED`）を同じ tar に入れる。
+3. 受け手が同じ 4 値を数え、すべて一致したときだけ `/work/projects/<name>` に置く。一致しない・余計なものがある・
+   置き先が既にあるときは置かない（`/work/.ops/intake/<id>/incoming` に残す）。結果の行は同じ接続で送り手へ返し、
+   次の Pod 起動時に init `cli-build` の termination message にも出る。同じ id は再実行しない。
+4. 終わったら次の PR で `intake-id` を `none` に戻し、6090 の一時ルール（このディレクトリと codex-workspace の
+   `networkpolicy.yaml`）を消す。
+
+## home の Editor 撤去（BOXP-884 TD-03/TD-04、Owner 承認 CD-02・CD-04）
+
+公式 unity-cli の既定（`$HOME/Unity/Hub/Editor`）に、本人の `projects create` 時に別版 Editor 6000.6.11f1 が入り、
+home PVC（20Gi）の約 17GB を使っていた（1 回目 `prune-20261201-1` は 2022.3.22f1 の重複と見込んで refused）。
+ops は常に `--editor-path` でイメージの `/opt/unity`（2022.3.22f1）を使う。`ops/home-editor-prune-id` を `none` 以外にすると、
+init `cli-build` の先頭（本体コンテナの起動前）で、未使用（リンク・プロセス・ライセンスらしいファイルが無いこと）を
+確かめてから `~/Unity/Hub/Editor/6000.6.11f1`（`PRUNE_VERSION`）だけを id ごとに 1 回消す。`/work/cli-owner-test.smt83d` の
+EmptyProject はこの版で開けなくなる（Owner 了承済み）（`ops/home-editor-prune.sh`）。キャッシュ・`~/My project`・
+ライセンス・`/work` には触れない。結果（回収量・残り・`cd01: met`・ライセンス不変）は termination message の先頭に出る。
+以後 Hub GUI で Editor を足すときも `/opt/unity` を使い、home には入れないこと。
+
 ## 守ること
 
 - プロジェクト・購入素材・ビルド成果物・認証情報をイメージ・git・vault に入れない。

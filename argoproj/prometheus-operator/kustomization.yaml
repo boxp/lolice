@@ -20,6 +20,7 @@ resources:
 - log-ingestion-gap-rules.yaml
 - local-llm-gpu-observability-rules.yaml
 - ai-ops-outcome-rules.yaml
+- codex-task-board-wait-rules.yaml
 - ai-provider-quota-rules.yaml
 - ai-subscription-forecast-rules.yaml
 - agent-auth-expiry-rules.yaml

@@ -113,6 +113,26 @@ class KohakoBoardProjectionTest(unittest.TestCase):
         self.write_ticket('BOXP-17', ticket('ready', 'codex', []))
         self.assertEqual([item['id'] for item in self.project()['items']], ['BOXP-17'])
 
+    def test_waiting_lane_is_projected_after_ready_and_before_done(self):
+        # BOXP-883: Waiting is an automatic wait (no Owner input). It must be visible,
+        # match status waiting, and rank below the lanes that need attention.
+        self.write_board({
+            'Waiting': [self.card(18, 'Auto wait', 'waiting', 'claude-opus')],
+            'Done': [self.card(19, 'Finished', 'done')],
+            'Ready': [self.card(20, 'Queued', 'ready')],
+            'Blocked': [self.card(21, 'Owner', 'blocked', 'boxp')],
+        })
+        self.write_ticket('BOXP-18', ticket('waiting', 'claude-opus', []), age=timedelta(minutes=1))
+        self.write_ticket('BOXP-19', ticket('done', 'codex', []), age=timedelta(minutes=2))
+        self.write_ticket('BOXP-20', ticket('ready', 'codex', []), age=timedelta(minutes=3))
+        self.write_ticket('BOXP-21', ticket('blocked', 'boxp', []), age=timedelta(minutes=4))
+        items = self.project()['items']
+        self.assertEqual([item['id'] for item in items], ['BOXP-21', 'BOXP-20', 'BOXP-18', 'BOXP-19'])
+        waiting = items[2]
+        self.assertEqual((waiting['lane'], waiting['status']), ('Waiting', 'waiting'))
+        self.assertFalse(waiting['laneStatusMismatch'])
+        self.assertEqual(waiting['assignee'], 'claude-opus')
+
     def test_blocker_and_decision_come_from_recent_notes(self):
         self.write_board({'Blocked': [self.card(12, 'Blocked one', 'blocked')]})
         self.write_ticket('BOXP-12', ticket('blocked', 'codex', [
@@ -351,6 +371,23 @@ class KohakoBoardListenerTest(unittest.TestCase):
             handler.send_error = errors.append
             handler.do_POST()
             self.assertEqual(errors, [405])
+
+    def test_run_status_reports_waiting_runs(self):
+        # BOXP-883: a run that ended in Waiting is neither finished nor failed.
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load_module(tmp)
+            path = Path(tmp) / 'server.py'
+            path.write_text(configmap_value('server.py'))
+            spec = importlib.util.spec_from_file_location('dashboard_server_status', path)
+            server = importlib.util.module_from_spec(spec)
+            from unittest.mock import patch
+            with patch.dict('sys.modules', {'kohako_board': module}):
+                spec.loader.exec_module(server)
+            self.assertEqual(server.run_status({'status': 'waiting', 'result': 'waiting', 'exit-code': 0}, False), 'waiting')
+            self.assertEqual(server.run_status({'status': 'waiting', 'result': 'waiting', 'exit-code': 0}, True), 'running')
+            self.assertEqual(server.run_status({'status': 'blocked', 'result': 'blocked', 'exit-code': 0}, False), 'blocked')
+        app = configmap_value('app.js')
+        self.assertIn('"waiting"', app[app.index('const statusClass'):app.index('const statusClass') + 200])
 
     def test_server_serves_only_projection_on_the_kohako_port(self):
         server = configmap_value('server.py')

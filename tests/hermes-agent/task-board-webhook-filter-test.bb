@@ -64,7 +64,11 @@
 (spit (path "bin" "bb") "#!/bin/sh\nexit 1\n")
 (.setExecutable (io/file (path "bin" "bb")) true)
 (check (= raw (:out (p/shell {:in raw :out :string :env (assoc env "PATH" (str (path "bin") ":" (System/getenv "PATH")))} "sh" (path "filter.sh")))) "wrapper fallback")
+;; BOXP-883: a lane change to Waiting keeps its to_status in the decision log.
+(let [data (json/generate-string (assoc payload "event_type" "task-board.lane-changed" "to_status" "waiting" "event_id" "BOXP-491-lane-waiting" "run_id" nil))]
+  (run data))
 (def logs (map json/parse-string (str/split-lines (slurp (path "log.jsonl")))))
+(check (some #(and (= "BOXP-491-lane-waiting" (get % "event_id")) (= "waiting" (get % "to_status"))) logs) "waiting to_status is logged")
 (check (every? #(contains? #{"pass" "silent-already-handled"} (get % "decision")) logs) "decision logs")
 (check (some #(= "unregistered-report-only" (get % "reason")) logs) "report-only reason logged")
 ;; Route prompt contract (BOXP-667): delivery for every ticket, continuation only when registered.

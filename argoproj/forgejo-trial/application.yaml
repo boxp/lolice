@@ -2,6 +2,9 @@ apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: forgejo-trial
+  annotations:
+    # BOXP-890: 親 argocd-apps の自動 prune で消さない保護（finalizer なしの Application 以外は必須。prune guard 規則 11）。
+    argocd.argoproj.io/sync-options: Prune=false
   namespace: argocd
   # 片付け時に Application を消すと namespace・PVC・PV まで連鎖削除する。
   finalizers:

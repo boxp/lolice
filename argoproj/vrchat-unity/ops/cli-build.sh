@@ -22,6 +22,20 @@ EDITOR_LINK="$HOME/.vrchat-unity/editors/$EDITOR_VERSION"
 EDITOR_BIN="$EDITOR_LINK/Editor/Unity"
 TERM_LOG="${TERM_LOG:-/dev/termination-log}"
 
+# BOXP-884 TD-03（CD-02）: 本体コンテナ（Hub・Editor）が起動する前に、home の重複 Editor の撤去を 1 回だけ試す
+# （ops/home-editor-prune.sh。home-editor-prune-id が none なら何もしない）。要約は下の termination message の先頭に出す。
+if [ -f "$OPS_DIR/home-editor-prune.sh" ]; then
+  /bin/bash "$OPS_DIR/home-editor-prune.sh" >/dev/null 2>&1 || true
+fi
+prune_summary() {
+  local s key
+  s=$(ls -t "$WORK"/.ops/home-editor-prune/*/summary.txt 2>/dev/null | head -n1)
+  [ -n "$s" ] || return 0
+  # 成否・回収量・空きの行を先に出す（kept 等が長くても切れないように）。
+  key='^(result|freed|home-avail|cd01|opt-unity|editor-link|license|removed): '
+  { head -n1 "$s"; tail -n +2 "$s" | grep -E "$key"; tail -n +2 "$s" | grep -vE "$key"; } | cut -c1-160 | head -c 800
+}
+
 
 # 終わった回の原因を読むための要点（読むだけ。CLI・Editor の起動やビルドはしない）。runner は pods/log と
 # PVC を読めないので、残っているログの末尾を termination message に出す。token・password・cookie などを
@@ -31,6 +45,14 @@ redact() {
     | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g; s#[A-Za-z]+://[^ "]*#<url>#g; s/[A-Za-z0-9_+/=-]{32,}/<long>/g' \
     | cut -c1-"${2:-160}" | tail -n "$1"
 }
+disk_usage() {
+  local d
+  for d in "$HOME" "$WORK"; do
+    echo "disk: $d $(df -B1M --output=size,used,avail "$d" | tail -n1 | awk '{print "size="$1"M used="$2"M avail="$3"M"}')"
+    du -x -B1M -d 3 "$d" 2>/dev/null | awk '$1 >= 200' | sort -rn | head -n 10 \
+      | sed -E "s#\t$HOME#\t~#; s#\t$WORK#\t/work#" | awk -F'\t' '{print "  du: " $2 " " $1 "M"}' | cut -c1-110
+  done
+}
 if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   # BOXP-865 TD-08: 本体コンテナの ops（ops/owner-build.sh）が前回の Pod で書いた要約を出す（読むだけ）。
   # runner は pods/log と PVC を読めないので、Pod の作り直しのたびに最新の回をここで確かめる。
@@ -39,7 +61,25 @@ if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   # 行単位で 4000 バイトに収まるところまで出す。要約の行は sdk-probe.sh が伏せ字にしたものだけ。
   probe=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/sdk-probe/*/summary.txt 2>/dev/null | head -n1)
   last=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/owner-build/*/summary.txt 2>/dev/null | head -n1)
-  if [ -n "$probe" ] && { [ -z "$last" ] || [ "$probe" -nt "$last" ]; }; then
+  # BOXP-884: 搬入（ops/intake.sh）の要約が sdk-probe・owner-build より新しければ、そちらを出す（読むだけ）。
+  intake=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/intake/*/summary.txt 2>/dev/null | head -n1)
+  # BOXP-884 TD-05: 初回取り込み（ops/project-import.sh）の要約がほかのどれより新しければ、そちらを出す（読むだけ）。
+  # 成否を決める行（result・total・memory・library・batch・gui・prefabs・manifest）を先に出し、残りは行単位で切る。
+  import=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/project-import/*/summary.txt 2>/dev/null | head -n1)
+  newest=$(ls -t $import $intake $probe $last 2>/dev/null | head -n1)
+  if [ -n "$import" ] && [ "$newest" = "$import" ]; then
+    key='^(result|total|memory|library|disk|batch|gui|prefabs|manifest|home avail|probe-package): '
+    {
+      echo "project-import[$(basename "$(dirname "$import")")]: last summary"
+      grep -E "$key" "$import" | cut -c1-300
+      grep -vE "$key" "$import" | cut -c1-200 | awk '{ n += length($0) + 1; if (n > 2600) exit; print }'
+    } | head -c 4000 | tee "$TERM_LOG"
+  elif [ -n "$intake" ] && { [ -z "$probe" ] || [ "$intake" -nt "$probe" ]; } && { [ -z "$last" ] || [ "$intake" -nt "$last" ]; }; then
+    {
+      echo "intake[$(basename "$(dirname "$intake")")]: last summary"
+      cut -c1-300 "$intake" | head -n 40
+    } | head -c 4000 | tee "$TERM_LOG"
+  elif [ -n "$probe" ] && { [ -z "$last" ] || [ "$probe" -nt "$last" ]; }; then
     key='^(result|total|memory|library|batch|gui|artifact): '
     {
       echo "sdk-probe[$(basename "$(dirname "$probe")")]: last summary"
@@ -68,6 +108,16 @@ if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   else
     echo "cli-build: no request; owner-build: no summary yet" | tee "$TERM_LOG"
   fi
+  # BOXP-884 TD-02（読むだけ）: home PVC の急増の内訳。df と、200MB 以上のディレクトリの名前と大きさだけを出す
+  # （ファイルの中身は読まない。資格情報の置き場は小さいので出ない）。termination message の 4KB に収めるため
+  # 内訳を先頭 900 バイトに置き、上の要約は残りに切る。
+  # /dev には新しいファイルを作れない（1 回目は "$TERM_LOG.new" が作れず内訳が出なかった）ので、変数で組み立てて上書きする。
+  msg=$(
+    prune_summary 2>/dev/null
+    disk_usage 2>/dev/null | head -c 900
+    head -c 2300 "$TERM_LOG"
+  )
+  printf '%s\n' "$msg" > "$TERM_LOG"
   exit 0
 fi
 if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then

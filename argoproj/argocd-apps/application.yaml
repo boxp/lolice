@@ -2,6 +2,9 @@ apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: argocd-apps
+  annotations:
+    # BOXP-890: 親 argocd-apps の自動 prune で消さない保護（finalizer なしの Application 以外は必須。prune guard 規則 11）。
+    argocd.argoproj.io/sync-options: Prune=false
   namespace: argocd
   finalizers:
     - resources-finalizer.argocd.argoproj.io
@@ -25,7 +28,8 @@ spec:
     - '.metadata.annotations["argocd.argoproj.io/tracking-id"]'
   syncPolicy:
     automated:
-      prune: false  # 重要: 既存リソースを削除しない
+      # BOXP-890 段 2: Git から外した Application を自動削除する。Prune=false の資源は残り、削除できる形は prune guard（形 1〜3）が CI で止める。
+      prune: true
       selfHeal: true
     syncOptions:
     - CreateNamespace=false
