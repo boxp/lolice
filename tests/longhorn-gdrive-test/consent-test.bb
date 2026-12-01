@@ -37,6 +37,7 @@
 (def corpus (atom {"user" default-corpus "allDrives" default-corpus}))
 (defn set-corpus! [c m] (swap! corpus assoc c (merge default-corpus m)))
 (defn reset-corpus! [] (reset! corpus {"user" default-corpus "allDrives" default-corpus}))
+(def files-delay-ms (atom 0)) ;; 2-1: files.list の応答を遅らせる（保存処理中の /healthz 確認用）
 (def files-queries (atom []))
 (def param (atom nil))       ;; {:value :version}
 (def puts (atom 0))
@@ -69,7 +70,8 @@
           (jresp 400 {:error "invalid_grant"})))
       (= uri "/revoke") (do (swap! revoked conj (get (parse-form body) "token")) (jresp 200 {}))
       (= uri "/drive/v3/files")
-      (do (swap! files-queries conj [(get-in req [:headers "authorization"]) (parse-form (:query-string req))])
+      (do (when (pos? @files-delay-ms) (Thread/sleep @files-delay-ms))
+          (swap! files-queries conj [(get-in req [:headers "authorization"]) (parse-form (:query-string req))])
           (let [qs (parse-form (:query-string req)) cn (get qs "corpora" "user") c (get @corpus cn default-corpus)]
             (cond
               (seq (:script c)) (let [[st b] (first (:script c))]
@@ -310,6 +312,20 @@
 (let [{:keys [r saved?]} (try-consent "CODE-OMITFILES")]
   (check "2-9 user で files キーが無く incompleteSearch=false なら 0 件として保存する"
          (and (= 200 (:status r)) saved?) (:status r)))
+(reset-corpus!)
+
+;; 2-1 /healthz は保存処理用のロックの外（保存処理が長引いても liveness が即応答する）
+(reset! files-delay-ms 3000)
+(let [{:keys [q]} (start!)
+      fut (future (finish! (redirect-url q "CODE-SLOW-HEALTHZ")))
+      _ (Thread/sleep 500)
+      t0 (System/currentTimeMillis)
+      hz (try (http/get (str app-url "/healthz") {:throw false :timeout 1000}) (catch Exception e {:status (str "exception " (.getSimpleName (class e)))}))
+      dt (- (System/currentTimeMillis) t0)
+      r @fut]
+  (check "2-1 保存処理が Drive の確認で長引いている間も /healthz は 1 秒以内に 200" (and (= 200 (:status hz)) (< dt 1000)) [(:status hz) dt])
+  (check "2-1 遅い保存処理そのものは最後まで終わって保存する" (and (= 200 (:status r)) (str/includes? (:body r) "保存しました")) (:status r)))
+(reset! files-delay-ms 0)
 (reset-corpus!)
 
 ;; 2-6 SSM 失敗

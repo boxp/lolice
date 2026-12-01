@@ -384,7 +384,14 @@
                                         (page {:msg v :reason reason :status 400}))))
       :else {:status 404 :body "not found"})))
 
-(defn handler [req] (locking lock (handler* req)))
+(defn handler
+  "spec 2-1: /healthz is answered outside the lock, so a consent request that is
+  slow because of 2-9 retries never makes the liveness probe wait (and restart
+  the Pod mid-save). Everything else is handled one at a time."
+  [req]
+  (if (and (= :get (:request-method req)) (= "/healthz" (:uri req)))
+    {:status 200 :body "ok"}
+    (locking lock (handler* req))))
 
 ;; ---------------------------------------------------------------- cleanup
 
