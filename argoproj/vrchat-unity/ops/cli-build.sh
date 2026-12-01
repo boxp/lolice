@@ -86,10 +86,12 @@ if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   # BOXP-884 TD-02（読むだけ）: home PVC の急増の内訳。df と、200MB 以上のディレクトリの名前と大きさだけを出す
   # （ファイルの中身は読まない。資格情報の置き場は小さいので出ない）。termination message の 4KB に収めるため
   # 内訳を先頭 900 バイトに置き、上の要約は残りに切る。
-  {
+  # /dev には新しいファイルを作れない（1 回目は "$TERM_LOG.new" が作れず内訳が出なかった）ので、変数で組み立てて上書きする。
+  msg=$(
     disk_usage 2>/dev/null | head -c 900
     head -c 3100 "$TERM_LOG"
-  } > "$TERM_LOG.new" 2>/dev/null && cat "$TERM_LOG.new" > "$TERM_LOG" && rm -f "$TERM_LOG.new"
+  )
+  printf '%s\n' "$msg" > "$TERM_LOG"
   exit 0
 fi
 if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then

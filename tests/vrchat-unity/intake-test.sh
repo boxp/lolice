@@ -129,6 +129,17 @@ wait $rp
 expect "unexpected member" "mismatch" "$tmp/c9/work/.ops/intake/t9/summary.txt"
 check "extra not placed" [ ! -e "$tmp/c9/work/projects/Proj" ]
 
+# 10) 総バイト数が 2^31 を超える（1 回目の実搬入は 6.9GB で受け手の合計が 2147483647 に張り付き mismatch になった）
+#     → ok、受け手の bytes は送り手と同じ 2147483658
+mkdir -p "$tmp/src10/Big"; truncate -s 2147483648 "$tmp/src10/Big/zero.bin"; printf '0123456789' > "$tmp/src10/Big/s.txt"
+start_recv c10 t10
+INTAKE_PORT=$port bash "$SEND" send "$tmp/src10/Big" 127.0.0.1 > "$tmp/c10/send.out" 2>&1
+wait $rp
+expect "over 2^31 bytes" "ok" "$tmp/c10/work/.ops/intake/t10/summary.txt"
+check "receiver bytes exact" grep -q '^  received bytes: 2147483658$' "$tmp/c10/work/.ops/intake/t10/summary.txt"
+check "sender bytes exact" grep -q '^bytes: 2147483658$' "$tmp/c10/send.out"
+rm -rf "$tmp/src10" "$tmp/c10/work/projects"
+
 # 送り手は受け手の結果を受け取って表示し、ok 以外なら終了コード 1
 check "sender prints ok" grep -q '^result: ok' "$tmp/c1/send.out"
 check "receiver replies mismatch" grep -q "^result: mismatch" "$tmp/c3/send.out"

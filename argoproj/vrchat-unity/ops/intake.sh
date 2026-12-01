@@ -41,7 +41,8 @@ if [ "${1:-}" = "__finish" ]; then
   [ -d "$IN/$name" ] || done_ "mismatch (project dir missing; 配置しない)"
   list_of "$IN/$name" > "$OUT/received.sha256"
   files=$(cd "$IN/$name" && find . -type f | wc -l)
-  bytes=$(cd "$IN/$name" && find . -type f -printf '%s\n' | awk '{s+=$1} END{printf "%d\n", s}')
+  # %d だと古い mawk（イメージの awk）が 2^31-1 に張り付く（1 回目の実搬入 6.9GB で mismatch）。%.0f は 2^53 まで正確。
+  bytes=$(cd "$IN/$name" && find . -type f -printf '%s\n' | awk '{s+=$1} END{printf "%.0f\n", s}')
   lsha=$(sha256sum < "$OUT/received.sha256" | cut -d' ' -f1)
   say "  received name: $name"
   say "  received files: $files"
