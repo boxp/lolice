@@ -117,6 +117,42 @@ spec:
           volumeMounts:
             - name: home
               mountPath: /home/unity
+        # 段階 1.5（BOXP-865 TD-06）: ops/cli-build-id が none 以外で結果がまだ無いときだけ、公式 Unity CLI で
+        # 隔離した空プロジェクト（/work/.ops/cli-build/<id>/）を作り Windows 向けに 1 回ビルドする（ops/cli-build.sh）。
+        # Hub・noVNC より前に動くので、その間（数分〜数十分）は画面が出ない。要約は termination message に出る。
+        # ライセンス・machine-id・ホスト名は本体と同じものを使う。
+        - name: cli-build
+          image: ghcr.io/boxp/arch/vrchat-unity
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "/etc/vrchat-unity/ops/cli-build.sh"]
+          env:
+            - name: HOME
+              value: /home/unity
+            - name: VRCHAT_UNITY_WORK
+              value: /work
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: "2", memory: 8Gi}
+            limits: {cpu: "8", memory: 16Gi}
+          volumeMounts:
+            - name: home
+              mountPath: /home/unity
+            - name: home
+              mountPath: /etc/machine-id
+              subPath: .vrchat-unity/machine-id
+              readOnly: true
+            - name: project
+              mountPath: /work
+            - name: dshm
+              mountPath: /dev/shm
+            - name: tmp
+              mountPath: /tmp
+            - name: ops
+              mountPath: /etc/vrchat-unity/ops
+              readOnly: true
       containers:
         - name: unity
           image: ghcr.io/boxp/arch/vrchat-unity
