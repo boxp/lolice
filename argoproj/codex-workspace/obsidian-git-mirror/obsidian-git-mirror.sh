@@ -179,7 +179,9 @@ once() {
   C="$(GIT_AUTHOR_NAME='obsidian-git-mirror (codex-workspace)' GIT_AUTHOR_EMAIL='obsidian-git-mirror@codex-workspace.invalid' \
        GIT_COMMITTER_NAME='obsidian-git-mirror (codex-workspace)' GIT_COMMITTER_EMAIL='obsidian-git-mirror@codex-workspace.invalid' \
        git commit-tree "$tree" -p "$T" -m "$msg")" || { write_status error reason="commit failed"; return 1; }
-  if git push -q origin "$C:refs/heads/main"; then
+  # blobless clone なので thin pack にしない（remote 側の旧 blob を差分の基底に使おうとして、
+  # 手元に無い blob を要求し push が失敗する）。新しい blob と tree だけを送る。
+  if git push -q --no-thin origin "$C:refs/heads/main"; then
     git update-ref refs/remotes/origin/main "$C"
     echo "$C" >"$STATE/base"
     write_status pushed commit="$C" changed="$changed" skipped_oversize="$skipped"
