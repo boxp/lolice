@@ -65,6 +65,7 @@ runner は鍵束の解錠・サインインを一切しない。求められた�
 
 - `ops/owner-build-id` が `none` 以外で、その id の `summary.txt` に結果が無いときだけ、Pod の起動から約 90 秒後に
   `unity build /work/cli-owner-test.smt83d/EmptyProject --target StandaloneWindows64` を 1 回実行する（上限 45 分）。
+- ビルドの前に `ProjectSettings/EditorBuildSettings.asset` の有効なシーンを数え、1 つも無ければ `Assets` 配下のシーン（`*.unity`、最大 20）を登録する（元のファイルは `<id>/EditorBuildSettings.asset.orig` に控える）。2022.3 の CLI の build は従来のデスクトップ用ビルドで EditorBuildSettings のシーンを使い、空だと `'' is an incorrect path for a scene file` で失敗するため（`owner-win64-20261201-1`）。シーンが 1 つも無ければビルドせずに止める。
 - 同じ id の試行が始まったのに結果が無いまま Pod が作り直された・止められたときは、`result: interrupted` を書いて再実行しない（原因を確かめずに同じ試行を繰り返さない）。もう一度試すときは id を変える。
 - 成果物・ログ・要約は `/work/.ops/owner-build/<id>/`。進み具合は画面の xterm（閲覧専用 noVNC で見える）に出る。
 - 要約は次に Pod が起動したとき init container `cli-build` の termination message（`initContainerStatuses[1]`）に出る。
