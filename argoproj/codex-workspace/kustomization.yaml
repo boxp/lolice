@@ -37,3 +37,8 @@ configMapGenerator:
     files:
       - incident/incident.bb
       - incident/incident_watch.bb
+  # BOXP-877: vault を boxp/obsidian-vault へ定常反映する sidecar。仕様は vault Projects/BOXP-877/spec.md。
+  - name: codex-workspace-obsidian-git-mirror
+    files:
+      - obsidian-git-mirror/obsidian-git-mirror.sh
+      - obsidian-git-mirror/notify.sh

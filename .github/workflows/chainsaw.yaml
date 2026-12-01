@@ -196,6 +196,10 @@ jobs:
       - name: longhorn-gdrive-test consent page tests
         run: bb tests/longhorn-gdrive-test/consent-test.bb
 
+      # BOXP-877: vault を boxp/obsidian-vault へ反映する sidecar（一時の bare repo と一時 vault だけを使う）。
+      - name: obsidian-git-mirror tests
+        run: bash tests/obsidian-git-mirror/mirror-test.sh
+
       - name: drive-broker tests
         run: |
           bb tests/drive-broker/broker-test.bb
