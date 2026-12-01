@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # BOXP-877: obsidian-git-mirror の例テスト。期待値は仕様
-# (Obsidian vault Projects/BOXP-877/spec.md 3 章 E1-E13) から書いている。
+# (Obsidian vault Projects/BOXP-877/spec.md 3 章 E1-E14) から書いている。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -177,6 +177,13 @@ first="$(main_sha)"
 echo b >"$VAULT/b.md"
 run
 check "再実行は同じ状態から続ける（親は前回 commit）" '[ "$(git -C "$REMOTE" rev-parse main^)" = "$first" ] && [ "$(status)" = pushed ]'
+
+# E14 blobless clone のまま、repo に既にあるパスの変更を push できる（欠けた旧 blob を要求しない）
+setup
+for i in $(seq 1 40); do echo "line $i of the note n"; done >"$VAULT/n.md"
+run
+check "E14 既存パスの変更を push できる" '[ "$(status)" = pushed ] && main_blob n.md | grep -q "line 40 of the note n"'
+check "E14 repo は壊れない" 'git -C "$REMOTE" fsck --connectivity-only >/dev/null 2>&1'
 
 # vault の中に .git を作らない
 check "vault に .git を作らない" '[ ! -e "$VAULT/.git" ]'
