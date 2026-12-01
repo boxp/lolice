@@ -10,10 +10,10 @@
 ;; - The resulting rclone token JSON is written to one SSM SecureString. Tokens,
 ;;   codes, the client secret and the AWS keys are never logged or rendered.
 ;; - rclone's shared client means drive.file also covers files that rclone
-;;   created earlier for the same Google account. Before saving, the token must
-;;   see zero files in a complete corpora=user search, plus no hit in
-;;   corpora=allDrives (spec 2-9); otherwise it is discarded
-;;   and not saved.
+;;   created earlier for the same Google account. The Owner accepted that
+;;   (CD-03), so visible files do not block saving. Before saving, one
+;;   files.list (corpora=user) only confirms the token can use the Drive API
+;;   (spec 2-9); if that fails the token is discarded and not saved.
 ;; - Nothing is ever revoked at Google (spec 2-10): a revoke removes the whole
 ;;   grant of the account to the shared rclone client, which would also stop
 ;;   the Owner's other rclone use. Unsaved tokens are just dropped.
@@ -182,16 +182,15 @@
 (def rate-limit-reasons #{"rateLimitExceeded" "userRateLimitExceeded"})
 
 (defn list-visible
-  "spec 2-9: one files.list call in `corpora` (shared drives and trash
-  included, pageSize 1). Returns {:count n} for a usable answer or
-  {:fail reason :transient? bool} (reason has no secret: incomplete /
-  next_page / http_<status>[:<google reason>] / bad_body / error). An empty
-  answer counts as 0 only when Drive says the search was complete
-  (incompleteSearch is exactly false) and there is no further page."
+  "spec 2-9 (CD-03): one files.list call in `corpora` (shared drives and trash
+  included, pageSize 1). Returns {:count n} for any 200 JSON answer (files
+  absent counts as 0; incompleteSearch / nextPageToken are not used) or
+  {:fail reason :transient? bool} (reason has no secret:
+  http_<status>[:<google reason>] / bad_body / error)."
   [access-token corpora]
   (try
     (let [r (http/get (str (:google-api config) "/drive/v3/files?"
-                           (form-encode {:pageSize 1 :fields "files(id),incompleteSearch,nextPageToken" :corpora corpora
+                           (form-encode {:pageSize 1 :fields "files(id)" :corpora corpora
                                          :includeItemsFromAllDrives true :supportsAllDrives true}))
                       {:throw false :timeout 10000 :headers {"Authorization" (str "Bearer " access-token)}})
           st (:status r)]
@@ -200,14 +199,11 @@
           {:fail (str "http_" st (when gr (str ":" gr)))
            :transient? (boolean (or (= 429 st) (<= 500 st 599) (and (= 403 st) (rate-limit-reasons gr))))})
         (let [body (try (json/parse-string (:body r) true) (catch Exception _ nil))
-              {:keys [files incompleteSearch nextPageToken]} (when (map? body) body)]
+              files (when (map? body) (:files body))]
           (cond
             (not (map? body)) {:fail "bad_body"}
             (and (some? files) (not (sequential? files))) {:fail "bad_body"}
-            (seq files) {:count (count files)}
-            (not (false? incompleteSearch)) {:fail "incomplete"}
-            (not (str/blank? nextPageToken)) {:fail "next_page"}
-            :else {:count 0}))))
+            :else {:count (count files)}))))
     (catch Exception _ {:fail "error" :transient? true})))
 
 (def list-attempts 4)
@@ -225,24 +221,16 @@
             (recur (inc i)))
         res))))
 
-(defn visibility
-  "spec 2-9: :none (complete search, nothing visible), :visible, or
-  [:failed reason]. Both corpora=user and corpora=allDrives (wider: every shared
-  drive the user is a member of) must be complete empty searches; any hit
-  blocks. user is retried only on transient failures (429 / 5xx / network /
-  403 rate limit); allDrives on any failure. If either never gives a usable
-  answer, saving is refused (cannot confirm). drives.list needs a broader
-  scope than drive.file, so per-drive searches are not an option (CD-01)."
+(defn drive-check
+  "spec 2-9 (CD-03): :none or :visible (both allow saving; visible files are
+  accepted by the Owner), or [:failed reason]. Only corpora=user, retried only
+  on transient failures (429 / 5xx / network / 403 rate limit)."
   [access-token]
   (let [u (list-with-retry access-token "user" :transient?)]
     (cond
       (:fail u) [:failed (str "user:" (:fail u))]
       (pos? (:count u)) :visible
-      :else (let [a (list-with-retry access-token "allDrives" (constantly true))]
-              (cond
-                (:fail a) [:failed (str "allDrives:" (:fail a))]
-                (pos? (:count a)) :visible
-                :else :none)))))
+      :else :none)))
 
 ;; ---------------------------------------------------------------- consent
 
@@ -267,8 +255,8 @@
                          :expiry (str (.plusSeconds (Instant/now) (long (or (:expires_in body) 3600))))}))
 
 (defn finish-consent!
-  "spec 2-4..2-6, 2-9. Returns [:ok {:version :account}] or [:error code]
-  ([:error code reason] for visibility_check_failed, reason has no secret)."
+  "spec 2-4..2-6, 2-9. Returns [:ok {:version :account :existing-visible?}] or
+  [:error code] ([:error code reason] for drive_check_failed, reason has no secret)."
   [redirect-url]
   (let [params (try (some-> (URI. (str/trim (str redirect-url))) .getRawQuery parse-query) (catch Exception _ nil))]
     (if (or (nil? params) (and (nil? (get params "code")) (nil? (get params "error"))))
@@ -295,17 +283,17 @@
               [:error "scope_not_drive_file"]
 
               :else
-              (let [v (visibility (:access_token body))]
+              (let [v (drive-check (:access_token body))]
                 (cond
                   ;; never revoked: spec 2-10 (shared rclone client).
-                  (vector? v) [:error "visibility_check_failed" (second v)]
-                  (= :visible v) [:error "existing_files_visible"]
+                  (vector? v) [:error "drive_check_failed" (second v)]
                   :else
               (let [{s :status b :body} (try (ssm! "PutParameter" {:Name (:param-name config) :Type "SecureString"
                                                                     :Overwrite true :Value (rclone-token-json body)})
                                              (catch Exception _ {:status 0}))]
                 (if (= 200 s)
-                  (let [saved {:version (:Version b) :at (str (Instant/now)) :account (account-email (:access_token body))}]
+                  (let [saved {:version (:Version b) :at (str (Instant/now)) :account (account-email (:access_token body))
+                               :existing-visible? (= :visible v)}]
                     (reset! last-save saved)
                     [:ok saved])
                   [:error "ssm_failed"])))))))))))
@@ -326,8 +314,7 @@
    "exchange_failed" "Google との交換に失敗しました。保存していません。最初からやり直してください。"
    "scope_not_drive_file" "drive.file 以外の Drive 権限が含まれていたため、保存していません（既存の rclone 利用を壊さないよう Google 側の許可は取り消していません）。"
    "ssm_failed" "SSM への保存に失敗しました。受け取った許可は保存せず捨てました。"
-   "existing_files_visible" "この許可では既存の Drive ファイル（以前 rclone で作ったもの等）が見えるため、試験専用にならず保存していません。既存の rclone 利用を壊さないよう Google 側の許可は取り消していません。"
-   "visibility_check_failed" "既存ファイルが見えないこと（Drive 全体を探し終えたこと）を確認できなかったため、保存していません。最初からやり直してください。"})
+   "drive_check_failed" "この許可で Google Drive を使えることを確認できなかったため、保存していません。最初からやり直してください。"})
 
 (defn page [& [{:keys [msg reason status ok]}]]
   (let [ps (param-status)
@@ -340,7 +327,9 @@
                 "<title>Longhorn Drive 試験の同意</title><body style='font-family:sans-serif;max-width:46em;margin:1em auto;padding:0 1em'>"
                 "<h1>Longhorn → Google Drive 試験（BOXP-869）の同意</h1>"
                 (when ok (str "<p style='padding:.5em;background:#efe'>保存しました（version " (h (:version ok))
-                              "、" (h (:at ok)) (when (:account ok) (str "、" (h (:account ok)))) "）。このページは閉じてかまいません。</p>"))
+                              "、" (h (:at ok)) (when (:account ok) (str "、" (h (:account ok)))) "）。このページは閉じてかまいません。"
+                              (when (:existing-visible? ok) "<br>以前 rclone で作ったファイルが見えるため、既存ファイルが見える許可として保存しました（CD-03 で許容済み。試験は専用フォルダの合成データだけを読み書きし、既存ファイルは変更・削除しません）。")
+                              "</p>"))
                 (when msg (str "<p style='padding:.5em;background:#eef'>" (h (messages msg msg))
                                (when reason (str "（理由コード: " (h reason) "）")) "</p>"))
                 "<ul><li>保存先: SSM SecureString <code>" (h (:param-name config)) "</code> — "
@@ -349,7 +338,7 @@
                       :else "未保存")
                 (when ls (str "<li>このページで最後に保存: version " (h (:version ls)) "、" (h (:at ls))
                               (when (:account ls) (str "、" (h (:account ls))))))
-                "<li>権限: Google Drive の <b>drive.file</b> だけ（rclone が作ったファイルだけ見える）。保存前に、この許可で見えるファイルが 0 件であることを確かめます（1 件でもあれば保存しません）。"
+                "<li>権限: Google Drive の <b>drive.file</b> だけ（rclone が作ったファイルだけ見える）。共有の rclone アプリのため以前 rclone で作ったファイルも見えますが、本人承認（CD-03）により保存を止めません。保存前に Drive を使えることだけを確かめます。"
                 "<li>トークンはこの画面にもログにも出ません。</ul>"
                 "<h2>1. Google の同意画面を開く</h2>"
                 "<form method=post action=/consent/start target=_blank><input type=hidden name=csrf value=" csrf ">"
@@ -378,7 +367,8 @@
                                  {:status 303 :headers {"Location" url "Cache-Control" "no-store" "Referrer-Policy" "no-referrer"}})
       (= uri "/consent/finish") (let [[k v reason] (finish-consent! (get form "redirect"))]
                                   (if (= k :ok)
-                                    (do (log {:op "consent/finish" :status 200 :code "saved" :version (:version v)})
+                                    (do (log (cond-> {:op "consent/finish" :status 200 :code "saved" :version (:version v)}
+                                                (:existing-visible? v) (assoc :reason "existing_visible")))
                                         (page {:ok v}))
                                     (do (log (cond-> {:op "consent/finish" :status 400 :code v} reason (assoc :reason reason)))
                                         (page {:msg v :reason reason :status 400}))))

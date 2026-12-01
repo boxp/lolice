@@ -202,7 +202,8 @@
     (check "例: 期限後は 400 state_expired" (and (= 400 (:status r)) (str/includes? (:body r) "期限")))))
 
 
-;; 2-9 既存ファイルが見える許可は保存しない（共有 rclone client 対策）。期待値は spec §2-9 の規則と例の表から。
+;; 2-9 Drive で使えることの確認（CD-03 改定）。期待値は spec §2-9 の規則と例の表から。
+;; 見えるファイルの有無・検索の完全性では保存を止めない。確認失敗だけ保存しない。
 (defn try-consent [code]
   (let [{:keys [q]} (start!) before @puts rv (count @revoked) n0 (count @files-queries)
         r (finish! (redirect-url q code))]
@@ -211,79 +212,61 @@
 (defn failed-check? [{:keys [r saved? revoked?]} reason]
   (and (= 400 (:status r)) (str/includes? (:body r) "確認できなかった") (not saved?) (not revoked?)
        (str/includes? (:body r) reason)))
+(defn saved-ok? [{:keys [r saved? revoked?]}]
+  (and (= 200 (:status r)) (str/includes? (:body r) "保存しました") saved? (not revoked?)))
+(def visible-note "既存ファイルが見える許可として保存")
+(defn user-calls [qs] (count (filter (fn [[_ q]] (= "user" (get q "corpora"))) qs)))
 
 (set-corpus! "user" {:files [{:id "old-rclone-file"}]})
-(let [{:keys [r saved? revoked? queries]} (try-consent "CODE-SEES-OLD")]
-  (check "2-9 user で既存ファイルが 1 件でも見えれば 400 existing_files_visible・保存なし・取り消さない"
-         (and (= 400 (:status r)) (str/includes? (:body r) "既存の Drive ファイル") (not saved?) (not revoked?)) (:status r))
+(let [{:keys [r queries] :as res} (try-consent "CODE-SEES-OLD")]
+  (check "CD-03 既存ファイルが 1 件見えても保存する・取り消さない" (saved-ok? res) (:status r))
+  (check "CD-03 既存ファイルが見えたときは画面に許容済みの注記" (str/includes? (:body r) visible-note))
   (check "2-9 ファイル ID を画面に出さない" (not (str/includes? (:body r) "old-rclone-file")))
   (let [[auth qs] (first queries)]
-    (check "2-9 主判定はそのトークンで corpora=user・共有ドライブ込み・ゴミ箱込み"
+    (check "2-9 確認はそのトークンで corpora=user・共有ドライブ込み・ゴミ箱込み"
            (and (= (str "Bearer " (:access (last @issued))) auth) (= "user" (get qs "corpora"))
                 (= "true" (get qs "includeItemsFromAllDrives")) (= "true" (get qs "supportsAllDrives"))
-                (not (str/includes? (str (get qs "q")) "trashed"))) qs)))
+                (not (str/includes? (str (get qs "q")) "trashed"))) qs))
+  (check "CD-03 corpora=allDrives は呼ばない（user の 1 回だけ）"
+         (and (= 1 (count queries)) (= 1 (user-calls queries))) queries))
 (reset-corpus!)
-(set-corpus! "allDrives" {:files [{:id "shared-drive-file"}]})
-(let [{:keys [r saved? queries]} (try-consent "CODE-SEES-ALLDRIVES")]
-  (check "2-9 user は完全な 0 件でも allDrives で 1 件見えれば 400 existing_files_visible・保存なし"
-         (and (= 400 (:status r)) (str/includes? (:body r) "既存の Drive ファイル") (not saved?)) (:status r))
-  (check "2-9 追加確認は corpora=allDrives・共有ドライブ込み"
-         (some (fn [[_ qs]] (and (= "allDrives" (get qs "corpora")) (= "true" (get qs "includeItemsFromAllDrives")))) queries) queries))
-(reset-corpus!)
-(set-corpus! "user" {:fail true})
-(let [res (try-consent "CODE-CHECKFAIL")]
-  (check "2-9 user の確認が 500 なら 400 visibility_check_failed（理由 user:http_500）・保存なし・取り消さない"
-         (failed-check? res "user:http_500") (:status (:r res))))
+(let [{:keys [r] :as res} (try-consent "CODE-SEES-NONE")]
+  (check "2-9 見えるファイルが 0 件なら保存し、既存ファイルの注記は出さない"
+         (and (saved-ok? res) (not (str/includes? (:body r) visible-note))) (:status r)))
+(set-corpus! "allDrives" {:files [{:id "shared-drive-file"}] :fail true})
+(let [res (try-consent "CODE-ALLDRIVES-IGNORED")]
+  (check "CD-03 allDrives の状態は結果に関係しない（保存する）" (saved-ok? res) (:status (:r res))))
 (reset-corpus!)
 (set-corpus! "user" {:incomplete true})
 (let [res (try-consent "CODE-INCOMPLETE")]
-  (check "2-9 user で files=[] でも incompleteSearch=true なら 400 visibility_check_failed（理由 user:incomplete）"
-         (failed-check? res "user:incomplete") (:status (:r res))))
+  (check "CD-03 user で files=[]・incompleteSearch=true でも保存する" (saved-ok? res) (:status (:r res)))
+  (check "2-9 不完全検索は呼び直さない（1 回）" (= 1 (user-calls (:queries res))) (user-calls (:queries res))))
 (reset-corpus!)
 (set-corpus! "user" {:next "NEXT"})
 (let [res (try-consent "CODE-NEXTPAGE")]
-  (check "2-9 user で files=[] でも nextPageToken があれば 400 visibility_check_failed（理由 user:next_page）"
-         (failed-check? res "user:next_page") (:status (:r res))))
+  (check "CD-03 user で nextPageToken があっても保存する" (saved-ok? res) (:status (:r res))))
 (reset-corpus!)
-(set-corpus! "user" {:incomplete nil})
-(let [res (try-consent "CODE-NOFLAG")]
-  (check "2-9 user で incompleteSearch が明示的な false でなければ 400 visibility_check_failed"
-         (failed-check? res "user:incomplete") (:status (:r res))))
+(set-corpus! "user" {:fail true})
+(let [res (try-consent "CODE-CHECKFAIL")]
+  (check "2-9 確認が 4 回とも 500 なら 400 drive_check_failed（理由 user:http_500）・保存なし・取り消さない"
+         (failed-check? res "user:http_500") (:status (:r res)))
+  (check "2-9 500 は最大 4 回まで呼ぶ" (= 4 (user-calls (:queries res))) (user-calls (:queries res))))
 (reset-corpus!)
-(set-corpus! "allDrives" {:incomplete true})
-(let [res (try-consent "CODE-ALLDRIVES-INCOMPLETE")]
-  (check "2-9 user が完全な 0 件でも、allDrives が 4 回とも incompleteSearch=true の空なら保存しない（理由 allDrives:incomplete）"
-         (failed-check? res "allDrives:incomplete") (:status (:r res)))
-  (check "2-9 allDrives は最大 4 回まで呼び直す（TD-03 で 3→4）"
-         (= 4 (count (filter (fn [[_ qs]] (= "allDrives" (get qs "corpora"))) (:queries res)))) (:queries res)))
-(reset-corpus!)
-(set-corpus! "allDrives" {:fail true})
-(let [res (try-consent "CODE-ALLDRIVES-FAIL")]
-  (check "2-9 user が完全な 0 件でも、allDrives の呼び出しが 4 回とも 500 なら保存しない（理由 allDrives:http_500）"
-         (failed-check? res "allDrives:http_500") (:status (:r res))))
-(reset-corpus!)
-(set-corpus! "allDrives" {:next "NEXT"})
-(let [res (try-consent "CODE-ALLDRIVES-NEXT")]
-  (check "2-9 allDrives が空なのに nextPageToken ありなら保存しない（理由 allDrives:next_page）"
-         (failed-check? res "allDrives:next_page") (:status (:r res))))
-(reset-corpus!)
-(set-corpus! "allDrives" {:incomplete-times 1})
-(let [{:keys [r saved? revoked?]} (try-consent "CODE-ALLDRIVES-RETRY")]
-  (check "2-9 allDrives が 1 回目だけ不完全で 2 回目に完全な 0 件なら保存する"
-         (and (= 200 (:status r)) (str/includes? (:body r) "保存しました") saved? (not revoked?)) (:status r)))
+(set-corpus! "user" {:script [[200 "not-json"]]})
+(let [res (try-consent "CODE-BADBODY")]
+  (check "2-9 200 でも JSON でなければ 400 drive_check_failed（理由 user:bad_body）" (failed-check? res "user:bad_body") (:status (:r res))))
 (reset-corpus!)
 (defn gerr [st reason] [st {:error {:code st :message "Quota exceeded for quota metric of service drive.googleapis.com for consumer project_number:123456" :errors [{:reason reason :domain "usageLimits"}]}}])
-(defn user-calls [qs] (count (filter (fn [[_ q]] (= "user" (get q "corpora"))) qs)))
 (set-corpus! "user" {:script [(gerr 403 "rateLimitExceeded")]})
-(let [{:keys [r saved? queries]} (try-consent "CODE-USER-RATELIMIT-ONCE")]
-  (check "TD-03 user が 1 回目 403 rateLimitExceeded・2 回目で完全な 0 件なら呼び直して保存する"
-         (and (= 200 (:status r)) saved? (= 2 (user-calls queries))) [(:status r) (user-calls queries)]))
+(let [{:keys [r queries] :as res} (try-consent "CODE-USER-RATELIMIT-ONCE")]
+  (check "TD-03 1 回目 403 rateLimitExceeded・2 回目で 200 なら呼び直して保存する"
+         (and (saved-ok? res) (= 2 (user-calls queries))) [(:status r) (user-calls queries)]))
 (reset-corpus!)
 (set-corpus! "user" {:script (vec (repeat 4 (gerr 403 "userRateLimitExceeded")))})
 (let [res (try-consent "CODE-USER-RATELIMIT-ALL")]
-  (check "TD-03 user が 4 回とも 403 userRateLimitExceeded なら保存せず理由 user:http_403:userRateLimitExceeded"
+  (check "TD-03 4 回とも 403 userRateLimitExceeded なら保存せず理由 user:http_403:userRateLimitExceeded"
          (failed-check? res "user:http_403:userRateLimitExceeded") (:status (:r res)))
-  (check "TD-03 user の利用枠超過は最大 4 回まで呼ぶ" (= 4 (user-calls (:queries res))) (user-calls (:queries res)))
+  (check "TD-03 利用枠超過は最大 4 回まで呼ぶ" (= 4 (user-calls (:queries res))) (user-calls (:queries res)))
   (check "TD-03 Google のメッセージ本文（プロジェクト番号など）は画面に出さない"
          (not (re-find #"Quota exceeded|123456|usageLimits" (:body (:r res))))))
 (reset-corpus!)
@@ -300,18 +283,13 @@
               (not (str/includes? (:body (:r res)) "very long"))) (:status (:r res))))
 (reset-corpus!)
 (set-corpus! "user" {:script [[429 {:error {:code 429}}]]})
-(let [{:keys [r saved? queries]} (try-consent "CODE-USER-429")]
-  (check "TD-03 user が 429 を 1 回返したあと完全な 0 件なら呼び直して保存する"
-         (and (= 200 (:status r)) saved? (= 2 (user-calls queries))) [(:status r) (user-calls queries)]))
-(reset-corpus!)
-(set-corpus! "user" {:incomplete true})
-(let [res (try-consent "CODE-USER-INCOMPLETE-NORETRY")]
-  (check "TD-03 user の不完全検索は呼び直さない（1 回）" (= 1 (user-calls (:queries res))) (user-calls (:queries res))))
+(let [{:keys [r queries] :as res} (try-consent "CODE-USER-429")]
+  (check "TD-03 429 を 1 回返したあと 200 なら呼び直して保存する"
+         (and (saved-ok? res) (= 2 (user-calls queries))) [(:status r) (user-calls queries)]))
 (reset-corpus!)
 (set-corpus! "user" {:omit-files true})
-(let [{:keys [r saved?]} (try-consent "CODE-OMITFILES")]
-  (check "2-9 user で files キーが無く incompleteSearch=false なら 0 件として保存する"
-         (and (= 200 (:status r)) saved?) (:status r)))
+(let [res (try-consent "CODE-OMITFILES")]
+  (check "2-9 files キーが無い 200 なら保存する" (saved-ok? res) (:status (:r res))))
 (reset-corpus!)
 
 ;; 2-1 /healthz は保存処理用のロックの外（保存処理が長引いても liveness が即応答する）
