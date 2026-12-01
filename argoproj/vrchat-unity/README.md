@@ -30,6 +30,9 @@ git の値に戻すため、`kubectl scale` ではなく **`deployment.yaml` の
 2. Hub の Preferences → Licenses から Personal ライセンスを取得する。
 3. ライセンスは `/home/unity/.local/share/unity3d/`（HOME の PVC）に残る。machine-id とホスト名は
    固定しているので、Pod を作り直しても外れない想定（段階 1 で確かめる）。
+   Pod を作り直したときは、init container `machine-id` がライセンスファイルの有無（名前・大きさ・更新時刻だけ）と
+   machine-id の sha256 の先頭を termination message に書くので、`pods/log` 権限が無くても次で確かめられる:
+   `kubectl -n vrchat-unity get pod -l app=unity-editor -o jsonpath='{.items[0].status.initContainerStatuses[0].state.terminated.message}'`
 4. やめるときは Hub からサインアウトしてライセンスを返す。
 
 Editor は `/opt/unity/Editor/Unity`（Hub の「Locate」で指定できる）。

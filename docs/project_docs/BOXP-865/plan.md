@@ -51,3 +51,14 @@ kubectl dry-run / 静的ゲート / ローカルのイメージ build と起動�
   このリポジトリではイメージタグを `sha-eff83c6` に上げ、Pod を作り直す（home PVC は残る）。
 - Owner には Sign in の再試行だけを案内する（Firefox で Unity ID にログインし「Unity Hub で開く」を許可）。
   Access や認証保護の緩和、資格情報・Cookie・認証 URL の取得はしない。
+
+## 追記（2026-12-01）Pod 作り直し後のライセンス保持の確認
+
+- Owner が Unity Hub のサインインと Personal ライセンス取得を完了（Hub がサインイン済みであることを閲覧専用 noVNC で確認）。
+- runner の ServiceAccount は `vrchat-unity` の `pods/log` を読めないので、init container `machine-id` が
+  ライセンスファイルの有無（名前・大きさ・更新時刻だけ。中身は出さない）と machine-id の sha256 先頭 12 文字を
+  termination message に書くようにする（`kubectl get pod` で読める）。権限は足さない。
+- この PR の merge で Pod template が変わり Pod が作り直されるので、それを保持確認の作り直しとして使う。
+  確認: termination message に `machine-id: kept` とライセンスファイルが出ること、作り直し後の画面で Hub がサインイン済みのままであること。
+- 仕様先行の判断: 観測用の構成変更だけで状態機械として述べる規則が無いため Lean / TLA+ は使わない。
+  init container のスクリプトは手元で一時ディレクトリに置き換えて、ライセンス無し／有り／想定外の場所の 3 通りの出力を確認した。
