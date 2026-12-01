@@ -194,7 +194,9 @@ jobs:
 
       # BOXP-869: Longhorn Drive 試験の同意ページ（模擬 Google・模擬 SSM 相手、実 Google・実 AWS は呼ばない）。
       - name: longhorn-gdrive-test consent page tests
-        run: bb tests/longhorn-gdrive-test/consent-test.bb
+        run: |
+          bb tests/longhorn-gdrive-test/consent-test.bb
+          bb tests/longhorn-gdrive-test/backup-restore-test.bb
 
       # BOXP-877: vault を boxp/obsidian-vault へ反映する sidecar（一時の bare repo と一時 vault だけを使う）。
       - name: obsidian-git-mirror tests
