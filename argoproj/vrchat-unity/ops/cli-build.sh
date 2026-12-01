@@ -61,8 +61,12 @@ diagnose() {
           'fromjson? | select(type == "object" and (.time // "") >= $s and (.time // "") <= $e)
            | "\(.time[11:19]) p\(.pid) \(.moduleName // "-") \(.level // "-") \(.msg // "")\(if .context then " " + (.context | tostring) else "" end)"' 2>/dev/null)
     echo "diag: cli-log in $start..$end lines=$(printf '%s' "$lines" | grep -c .)"
-    { printf '%s\n' "$lines" | head -n 6; printf '%s\n' "$lines" | tail -n +7 | tail -n 10; } \
-      | grep . | redact 16 170 | sed 's/^/  cli: /'
+    # BOXP-865: 先頭 6 行（--version と auth status）と末尾 10 行（打ち切り後に本体コンテナの Hub が
+    # 書いた記録）は前回までに読めたので、打ち切りまでの間（editors 登録と projects create）を出す。
+    local kill_at
+    kill_at=$(date -u -d "$start + $total seconds" +%T 2>/dev/null)
+    printf '%s\n' "$lines" | tail -n +7 | awk -v k="${kill_at:-99:99:99}" '$1 < k' | head -n 22 \
+      | grep . | redact 22 130 | sed 's/^/  cli: /'
     lic_log=$(ls -t "$HOME"/.config/unity3d/Unity/Unity.Licensing.Client*.log 2>/dev/null | head -n1)
     if [ -n "$lic_log" ]; then
       echo "diag: licensing-client lines in window=$(awk -v s="${start:0:10} ${start:11:8}" -v e="${end:0:10} ${end:11:8}" 'substr($0,1,19) >= s && substr($0,1,19) <= e' "$lic_log" | wc -l)"
