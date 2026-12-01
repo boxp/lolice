@@ -31,6 +31,14 @@ redact() {
     | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g; s#[A-Za-z]+://[^ "]*#<url>#g; s/[A-Za-z0-9_+/=-]{32,}/<long>/g' \
     | cut -c1-"${2:-160}" | tail -n "$1"
 }
+disk_usage() {
+  local d
+  for d in "$HOME" "$WORK"; do
+    echo "disk: $d $(df -B1M --output=size,used,avail "$d" | tail -n1 | awk '{print "size="$1"M used="$2"M avail="$3"M"}')"
+    du -x -B1M -d 3 "$d" 2>/dev/null | awk '$1 >= 200' | sort -rn | head -n 10 \
+      | sed -E "s#\t$HOME#\t~#; s#\t$WORK#\t/work#" | awk -F'\t' '{print "  du: " $2 " " $1 "M"}' | cut -c1-110
+  done
+}
 if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   # BOXP-865 TD-08: 本体コンテナの ops（ops/owner-build.sh）が前回の Pod で書いた要約を出す（読むだけ）。
   # runner は pods/log と PVC を読めないので、Pod の作り直しのたびに最新の回をここで確かめる。
@@ -75,6 +83,13 @@ if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   else
     echo "cli-build: no request; owner-build: no summary yet" | tee "$TERM_LOG"
   fi
+  # BOXP-884 TD-02（読むだけ）: home PVC の急増の内訳。df と、200MB 以上のディレクトリの名前と大きさだけを出す
+  # （ファイルの中身は読まない。資格情報の置き場は小さいので出ない）。termination message の 4KB に収めるため
+  # 内訳を先頭 900 バイトに置き、上の要約は残りに切る。
+  {
+    disk_usage 2>/dev/null | head -c 900
+    head -c 3100 "$TERM_LOG"
+  } > "$TERM_LOG.new" 2>/dev/null && cat "$TERM_LOG.new" > "$TERM_LOG" && rm -f "$TERM_LOG.new"
   exit 0
 fi
 if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then
