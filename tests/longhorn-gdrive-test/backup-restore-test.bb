@@ -2,7 +2,7 @@
 ;; BOXP-869 spec §4-4 / §4-6: pure parts of the backup/restore test Job.
 ;; Expected values come from the spec examples, not from the implementation.
 ;; Real Longhorn / Drive behaviour is only observable from the Job result.
-(require '[clojure.test :refer [deftest is testing run-tests]])
+(require '[clojure.test :refer [deftest is testing run-tests]] '[clojure.string :as str] '[clj-yaml.core] '[clojure.data.csv])
 (load-file "argoproj/longhorn-gdrive-test/scripts/backup-restore.clj")
 (alias 'br 'backup-restore)
 
@@ -73,6 +73,22 @@
     (is (not (clojure.string/includes? out ha)) "no hash values")
     (is (not (clojure.string/includes? out "backup=")) "no URL query")
     (is (< (count out) 4096) "fits a termination message")))
+
+(defn- es-template [file k]
+  (-> (clj-yaml.core/parse-string (slurp file)) :spec :target :template :data (get k)))
+
+(deftest relay-auth-key-is-one-csv-field
+  (testing "spec §4-2: rclone reads RCLONE_AUTH_KEY as CSV, so the pair must stay one field"
+    (let [tmpl (es-template "argoproj/longhorn-gdrive-test/external-secret-relay.yaml" :RCLONE_AUTH_KEY)
+          secret-expr "{{ printf \"boxp869-relay:%s\" .writer | sha256sum }}"
+          rendered (str/replace tmpl secret-expr ha)
+          fields (first (clojure.data.csv/read-csv rendered))]
+      (is (str/includes? tmpl secret-expr) "same secret derivation as the BackupTarget side")
+      (is (= secret-expr (es-template "argoproj/longhorn-gdrive-test/target/external-secret.yaml"
+                                      :AWS_SECRET_ACCESS_KEY)))
+      (is (= [(str "boxp869," ha)] fields) "exactly one auth pair after CSV parsing")
+      (is (= "boxp869" (es-template "argoproj/longhorn-gdrive-test/target/external-secret.yaml"
+                                    :AWS_ACCESS_KEY_ID))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (if (zero? (+ fail error)) (println "ALL OK") (System/exit 1)))

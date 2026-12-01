@@ -14,7 +14,7 @@
 - 保存の確認: ExternalSecret `rclone-relay` が SSM のトークンを写せた（Ready）かで判断。値は誰も読まない。
 - rclone serve s3（`rclone-s3`、ClusterIP、longhorn-system からだけ受信、Drive は試験フォルダ `boxp869-longhorn-test` だけ）。S3 鍵は writer 秘密鍵の sha256 派生を両 namespace の ExternalSecret が別々に計算。
 - 試験用 BackupTarget `gdrive-test`（別 Application `longhorn-gdrive-test-target`、既定 `default` は不変更）。
-- 1 回限りの Job `backup-restore-1`: Longhorn API で `boxp869-*` だけを作成 → 合成データ 32MiB → 初回バックアップ → 8MiB 追記 → 差分バックアップ → 中継再起動 → 2 回目のバックアップから新 volume/PVC へ復元 → sha256 一覧一致・差分送信量 < 初回を判定し、結果 JSON を Pod の終了メッセージに出す。
+- 1 回限りの Job `backup-restore-2`（1 は中継の RCLONE_AUTH_KEY の CSV 引用漏れで relay_not_ready）: Longhorn API で `boxp869-*` だけを作成 → 合成データ 32MiB → 初回バックアップ → 8MiB 追記 → 差分バックアップ → 中継再起動 → 2 回目のバックアップから新 volume/PVC へ復元 → sha256 一覧一致・差分送信量 < 初回を判定し、結果 JSON を Pod の終了メッセージに出す。
 
 ## 段階 3: 後片付け
 
