@@ -6,6 +6,9 @@ apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
   name: strata-eval
+  annotations:
+    # BOXP-890: 親 argocd-apps の自動 prune で消さない保護（finalizer なしの Application 以外は必須。prune guard 規則 11）。
+    argocd.argoproj.io/sync-options: Prune=false
   namespace: argocd
 spec:
   description: BOXP-336 Strata evaluation on golyat-4 (temporary, local-only)

@@ -2,6 +2,9 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 resources:
+# BOXP-890: 親 argocd-apps 自身もこの親で管理する（自己管理）。Git の prune 設定を手動適用なしで反映するため。
+# 親の spec 変更は prune guard 規則 6 が止め（automated.prune の値だけ例外）、親自身は Prune=false で prune されない。
+- argocd-apps/application.yaml
 - argocd-image-updater/application.yaml
 - argocd/application.yaml
 - ark-discord-bot/application.yaml

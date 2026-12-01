@@ -2,6 +2,9 @@ apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: argocd-apps
+  annotations:
+    # BOXP-890: 親 argocd-apps の自動 prune で消さない保護（finalizer なしの Application 以外は必須。prune guard 規則 11）。
+    argocd.argoproj.io/sync-options: Prune=false
   namespace: argocd
   finalizers:
     - resources-finalizer.argocd.argoproj.io

@@ -4,3 +4,6 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: strata-eval
+  annotations:
+    # BOXP-890: 親 argocd-apps の自動 prune で消さない保護（finalizer なしの Application 以外は必須。prune guard 規則 11）。
+    argocd.argoproj.io/sync-options: Prune=false
