@@ -62,3 +62,22 @@ kubectl dry-run / 静的ゲート / ローカルのイメージ build と起動�
   確認: termination message に `machine-id: kept` とライセンスファイルが出ること、作り直し後の画面で Hub がサインイン済みのままであること。
 - 仕様先行の判断: 観測用の構成変更だけで状態機械として述べる規則が無いため Lean / TLA+ は使わない。
   init container のスクリプトは手元で一時ディレクトリに置き換えて、ライセンス無し／有り／想定外の場所の 3 通りの出力を確認した。
+
+## TD-05: 公式 Unity CLI 1.1.0 を Editor 環境に入れる（Owner 選択 A）
+
+- 範囲: イメージに CLI を入れて配備し、実環境で版と `--help` が出ること、既存 PVC・Hub のサインイン・ライセンスが
+  残ることを確かめるまで。runner は CLI のログイン・Editor 操作・ビルド・VRChat 関連の操作をしない（チケットの CD-01 / CD-02）。
+  CLI を使うのは Owner 本人（noVNC の端末）。
+- arch: `docker/vrchat-unity/Dockerfile` に公式 apt（hub.unity3d.com、suite unstable）の `unity-cli_1.1.0_amd64.deb` を
+  sha256 固定（`191c017c…497ec`。Unity の鍵 `A08C A7CD 4D00 6A41 28EC 2850 BE3E 6EA5 34E8 243F` で署名された
+  InRelease → Packages の値と一致）で入れる。postinst が足す apt の更新元（`unity-cli.sources`）は消して版を固定する。
+  `UNITY_CLI_SKIP_SETUP=1` で AI クライアント向けの自動設定をしない。
+- 送信停止: `DO_NOT_TRACK=1`・`UNITY_NO_CLI_INVOKED_TELEMETRY=1`・`UNITY_NO_CRASH_REPORT=1`・`UNITY_NO_UPDATE_CHECK=1`・
+  `UGS_CLI_TELEMETRY_DISABLED=1`・`UNITY_NO_AGENT_HINTS=1` をイメージの ENV に入れる（Pod の egress は 443 が開いているため）。
+- lolice: イメージのタグ更新（Pod 作り直し）。init container が termination message に `unity-cli: version=… help-rc=…` を書く
+  （一時 HOME・送信停止の環境変数つきで `--version` と `--help` だけ実行。home PVC の Hub の設定に CLI のログを書かない）。
+  あわせてライセンスの確認パスを実際の置き場所 `~/.config/unity3d/Unity/licenses` に直す。
+- 確認（手元、配備中イメージ sha-eff83c6 に同じ層を足したもの、`--network none`・cap-drop ALL・no-new-privileges・uid 1000）:
+  init スクリプトが `unity-cli: version=1.1.0 help-rc=0 help-lines=116 has-build=1` を出し、HOME には machine-id と
+  ライセンスしか残らない。CLI の無い旧イメージでは `unity-cli: not installed`。
+- Lean / TLA+: イメージとマニフェストの変更だけで、状態機械として述べる規則が無いので使わない。

@@ -72,9 +72,10 @@ spec:
               chmod 0444 "$f"
               {
                 echo "machine-id: $mid sha256:$(sha256sum < "$f" | cut -c1-12)"
-                lic=/home/unity/.local/share/unity3d/Unity
                 found=0
-                for p in "$lic/Unity_lic.ulf" "$lic"/licenses/*; do
+                # Hub 3.x のパーソナルライセンスは ~/.config/unity3d/Unity/licenses に置かれる（BOXP-865 で確認）。
+                # 旧来の ~/.local/share/unity3d/Unity/Unity_lic.ulf も見る。
+                for p in /home/unity/.config/unity3d/Unity/licenses/* /home/unity/.local/share/unity3d/Unity/Unity_lic.ulf; do
                   [ -f "$p" ] || continue
                   found=1
                   echo "license: ${p#/home/unity/} $(stat -c '%s bytes, mtime %y' "$p")"
@@ -85,6 +86,25 @@ spec:
                   find /home/unity/.local/share/unity3d /home/unity/.config/unity3d -maxdepth 4 \
                     -type f -iname '*lic*' -printf 'license-like: %p %s bytes\n' 2>/dev/null | head -n 10 || true
                 fi
+                # Unity CLI（イメージに入っているか）。--version と --help だけを、送信停止の環境変数つき・
+                # 一時 HOME で実行する（home PVC の Hub の設定に CLI のログを書かない）。サインイン・Editor・
+                # ビルドの操作はしない（チケットの CD-01/CD-02）。
+                if command -v unity >/dev/null 2>&1; then
+                  ch=$(mktemp -d)
+                  v=$(HOME=$ch DO_NOT_TRACK=1 UNITY_NO_CLI_INVOKED_TELEMETRY=1 UNITY_NO_CRASH_REPORT=1 \
+                    UNITY_NO_UPDATE_CHECK=1 UNITY_NO_AGENT_HINTS=1 UNITY_CLI_SKIP_SETUP=1 \
+                    timeout 20 unity --version 2>&1 | head -n 1) || true
+                  set +e
+                  HOME=$ch DO_NOT_TRACK=1 UNITY_NO_CLI_INVOKED_TELEMETRY=1 UNITY_NO_CRASH_REPORT=1 \
+                    UNITY_NO_UPDATE_CHECK=1 UNITY_NO_AGENT_HINTS=1 UNITY_CLI_SKIP_SETUP=1 COLUMNS=200 \
+                    timeout 20 unity --help > "$ch/help.txt" 2>&1
+                  hrc=$?
+                  set -e
+                  echo "unity-cli: version=${v:-unknown} help-rc=$hrc help-lines=$(wc -l < "$ch/help.txt") has-build=$(grep -cE '^ +build ' "$ch/help.txt")"
+                  rm -rf "$ch"
+                else
+                  echo "unity-cli: not installed"
+                fi
               } > /dev/termination-log 2>&1 || true
               cat /dev/termination-log 2>/dev/null || true
           securityContext:
@@ -93,7 +113,7 @@ spec:
               drop: ["ALL"]
           resources:
             requests: {cpu: 10m, memory: 16Mi}
-            limits: {memory: 64Mi}
+            limits: {memory: 256Mi}
           volumeMounts:
             - name: home
               mountPath: /home/unity
