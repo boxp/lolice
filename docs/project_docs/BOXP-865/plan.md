@@ -140,3 +140,17 @@ kubectl dry-run / 静的ゲート / ローカルのイメージ build と起動�
   Argo の prune で撤去されたこと（`kubectl auth can-i get pods --subresource=log -n vrchat-unity` = no、Role 無し）を確かめる。
   Pod は作り直されない（ConfigMap・Deployment は変えない）。
 - 仕様先行・Lean / TLA+: RBAC の撤去だけで述べられる状態規則が無いため使わない。`can-i` と Role の有無で確かめる。
+
+## 段階 1.5: Owner が作った空プロジェクトの自動ビルド（TD-08 / CD-09）
+
+- Owner が noVNC の端末で公式 CLI の `projects create` を解錠ダイアログ無しで通し、`/work/cli-owner-test.smt83d/EmptyProject`
+  ができた（2026-12-01 08:28 UTC 報告）。違いは、端末が本体コンテナの session bus（entrypoint が起動時に keyring を開いたもの）の
+  中で動くこと。init container は自分で D-Bus を起動したため鍵束が閉じたままだった。
+- この PR: 本体コンテナの supervisord `[program:ops]`（イメージに既にある口）が呼ぶ `run.sh` に `ops/owner-build.sh` を置き、
+  `owner-build-id` ごとに 1 回 `unity build ... --target StandaloneWindows64` を実行する。`cli-build-id` は `none` にし、
+  init `cli-build` は前回の owner-build の要約を termination message に出すだけにする。
+- runner は鍵束の解錠・サインイン・権限追加をしない。解錠やサインインを求められて止まったら、その結果を Owner に報告する。
+- 手元（同じイメージ sha-fb49929、uid 1000、cap-drop ALL、偽ライセンス）で、ops から CLI が Editor を起動し
+  ライセンス確認で止まる（解錠ダイアログ無し）こと、要約・画面の xterm・同じ id での再実行なしを確認した。
+- 仕様先行・Lean / TLA+: 外部（Unity CLI / Editor）の応答で決まる運用スクリプトで、述べられる状態規則は
+  「id ごとに結果が無ければ 1 回」だけなので、手元の実行で確かめ Lean / TLA+ は使わない。

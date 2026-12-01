@@ -24,3 +24,8 @@ configMapGenerator:
     files:
       - cli-build-id=ops/cli-build-id
       - cli-build.sh=ops/cli-build.sh
+      # BOXP-865 TD-08（CD-09）: 本体コンテナの supervisord [program:ops] が run.sh を起動ごとに 1 回呼ぶ。
+      # owner-build-id が none 以外で結果が無いときだけ、Owner が作った空プロジェクトを公式 CLI で
+      # Windows 向けにビルドする。要約は次の Pod 起動時に init `cli-build` の termination message に出る。
+      - run.sh=ops/owner-build.sh
+      - owner-build-id=ops/owner-build-id
