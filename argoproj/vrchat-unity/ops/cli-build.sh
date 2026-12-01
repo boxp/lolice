@@ -31,10 +31,45 @@ if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then
   exit 0
 fi
 
+# 終わった回の原因を読むための要点（読むだけ。CLI・Editor の起動やビルドはしない）。runner は pods/log と
+# PVC を読めないので、残っているログの末尾を termination message に出す。token・password・cookie などを
+# 含む行は出さず、メールアドレス・URL・長い英数字列は伏せる。
+redact() {
+  grep -viE 'token|password|passwd|cookie|bearer|secret|serial|session|credential|email|username|userid|user_id|entitlementgroup|machinebinding' \
+    | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g; s#[A-Za-z]+://[^ "]*#<url>#g; s/[A-Za-z0-9_+/=-]{32,}/<long>/g' \
+    | cut -c1-"${2:-160}" | tail -n "$1"
+}
+diagnose() {
+  local out="$1" lic_log
+  echo "diag: files: $(cd "$out" 2>/dev/null && find . -mindepth 1 -maxdepth 2 -printf '%P:%s ' | head -c 400)"
+  if [ -f "$out/02-create-editor.log" ]; then
+    echo "diag: create Editor.log lines=$(wc -l < "$out/02-create-editor.log") bytes=$(stat -c %s "$out/02-create-editor.log")"
+    redact 14 < "$out/02-create-editor.log" | sed 's/^/  ed: /'
+  else
+    echo "diag: create Editor.log: none"
+  fi
+  if [ -s "$out/02-create.err" ]; then redact 4 < "$out/02-create.err" | sed 's/^/  err: /'; fi
+  if [ -s "$out/02-create.json" ]; then
+    echo "  json: $(head -c 2000 "$out/02-create.json" | tr -d '\n' | redact 1 300)"
+  fi
+  if [ -f "$HOME/.config/unityhub/logs/cli-log.json" ]; then
+    redact 6 220 < "$HOME/.config/unityhub/logs/cli-log.json" | sed 's/^/  cli: /'
+  fi
+  lic_log=$(ls -t "$HOME"/.config/unity3d/Unity/Unity.Licensing.Client*.log 2>/dev/null | head -n1)
+  if [ -n "$lic_log" ]; then
+    grep -iE 'error|fail|denied|invalid|timeout|not ' "$lic_log" | redact 4 | sed 's/^/  lic: /'
+  fi
+}
+
 OUT="$WORK/.ops/cli-build/$ID"
 SUMMARY="$OUT/summary.txt"
 if [ -f "$SUMMARY" ] && grep -q '^result: ' "$SUMMARY"; then
-  { echo "cli-build[$ID]: already done (not rerun)"; head -c 3500 "$SUMMARY"; } | tee "$TERM_LOG"
+  {
+    echo "cli-build[$ID]: already done (not rerun)"
+    head -c 900 "$SUMMARY"
+    # 失敗した回だけ、原因を読むための要点を足す（BOXP-865: 2 回目は create が 30 分で打ち切られた）。
+    grep -q '^result: ok' "$SUMMARY" || diagnose "$OUT" 2>/dev/null | head -c 2900
+  } | head -c 3990 | tee "$TERM_LOG"
   exit 0
 fi
 mkdir -p "$OUT"

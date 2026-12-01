@@ -53,6 +53,7 @@ Editor は `/opt/unity/Editor/Unity`（Hub の「Locate」で指定できる）�
 結果は `/work/.ops/cli-build/<id>/`（`summary.txt`・CLI の json・Editor ログ）に残り、要約は次で読める:
 `kubectl -n vrchat-unity get pod -l app=unity-editor -o jsonpath={.items[0].status.initContainerStatuses[1].state.terminated.message}`
 同じ id では再実行しない。やり直すときは id を変える。
+同じ id で Pod が作り直されたときは再実行せず、失敗した回なら原因を読むための要点（ファイル一覧、create の Editor ログ・CLI ログ・Licensing Client ログの末尾。token・cookie などを含む行は出さず、メールアドレス・URL・長い英数字列は伏せる）を要約に足す。
 
 ## 守ること
 
