@@ -31,17 +31,6 @@ spec:
       destination:
         ports:
           - 6081
-    # BOXP-884（一時）: 搬入の受け口（ops/intake.sh、6090）。runner（codex-workspace）からだけ。
-    # 搬入が終わったら次の PR で消し、ops/intake-id を none に戻す。対になる egress は
-    # argoproj/codex-workspace/networkpolicy.yaml。
-    - action: Allow
-      protocol: TCP
-      source:
-        namespaceSelector: kubernetes.io/metadata.name == 'codex-workspace'
-        selector: app == 'codex-workspace'
-      destination:
-        ports:
-          - 6090
   egress:
     - action: Allow
       protocol: UDP

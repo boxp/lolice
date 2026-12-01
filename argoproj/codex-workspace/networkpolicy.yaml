@@ -124,14 +124,6 @@ spec:
         selector: app == 'unity-editor'
         namespaceSelector: kubernetes.io/metadata.name == 'vrchat-unity'
         ports: [6081]
-    # BOXP-884 (temporary): send the staged VRChat project to the vrchat-unity intake receiver
-    # (ops/intake.sh, 6090) inside the cluster only. Remove after the intake together with the paired ingress rule.
-    - action: Allow
-      protocol: TCP
-      destination:
-        selector: app == 'unity-editor'
-        namespaceSelector: kubernetes.io/metadata.name == 'vrchat-unity'
-        ports: [6090]
     - action: Allow
       protocol: UDP
       destination:
