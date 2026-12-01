@@ -576,5 +576,32 @@
     (is (= 0 (:exit r)))
     (is (re-find #"実際に消える" (pg/report r)))))
 
+;; ---- BOXP-890 段 1b: 規則 11 は本番の finalizer（Argo CD が付けるフック finalizer）も見る。期待値は spec 9.5 E46〜E48 ----
+(defn hooked-world
+  "定義に finalizer のない hooked が、本番では fin を持つ。"
+  [fin]
+  (conj (live-world :parent-resources (conj parent-tracked (res "Application" "argocd" "hooked" :group "argoproj.io")))
+        (assoc-in (live-app (app "hooked" :ns "hooked") [(res "Job" "hooked" "uninstall" :group "batch")])
+                  [:metadata :finalizers] fin)))
+(def hooked-defs (conj base-defs (app "hooked" :ns "hooked")))
+
+(deftest e46-live-pre-delete-finalizer-needs-protection
+  (let [live (hooked-world ["pre-delete-finalizer.argocd.argoproj.io" "pre-delete-finalizer.argocd.argoproj.io/cleanup"])
+        ok (protected-defs hooked-defs)]
+    (is (nil? (get-in (peek ok) [:metadata :annotations])) "定義だけでは保護対象に見えない前提")
+    (let [r (run :live live :before hooked-defs :after ok :parent-after parent-def-on)]
+      (is (= 1 (:exit r)))
+      (is (some #(and (= "Application/argocd/hooked" (:key %)) (re-find #"保護不足" (:reason %))) (:mismatch r))))
+    (is (= 0 (:exit (run :live live :before hooked-defs :after (conj (pop ok) (protect (peek ok) "Prune=false"))
+                         :parent-after parent-def-on))))))
+
+(deftest e47-live-post-delete-finalizer-needs-protection
+  (let [live (hooked-world ["post-delete-finalizer.argocd.argoproj.io" "post-delete-finalizer.argocd.argoproj.io/cleanup"])]
+    (is (= 1 (:exit (run :live live :before hooked-defs :after (protected-defs hooked-defs) :parent-after parent-def-on))))))
+
+(deftest e48-live-finalizer-prune-false-parent
+  (let [live (hooked-world ["pre-delete-finalizer.argocd.argoproj.io"])]
+    (is (= 0 (:exit (run :live live :before hooked-defs :after hooked-defs :parent-after parent-def))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

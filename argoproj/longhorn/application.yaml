@@ -3,6 +3,9 @@ kind: Application
 metadata:
   name: longhorn
   namespace: argocd
+  annotations:
+    # BOXP-890 段 1b: 親 argocd-apps の自動 prune で消さない保護。本番で Argo CD がフック finalizer を付けるため規則 11 の対象。
+    argocd.argoproj.io/sync-options: Prune=false
 spec:
   project: default
   sources:
