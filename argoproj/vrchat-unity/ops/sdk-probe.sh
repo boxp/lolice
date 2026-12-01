@@ -30,6 +30,21 @@ batch_failures() { # $1=batch-result.txt $2=rc
   grep -qE '^type [^:]+: MISSING' "$f" 2>/dev/null && echo "SDK type missing"
   grep -qE '^sample-scene: opened=True ' "$f" 2>/dev/null || echo "sample scene not opened"
   grep -qE '^sample-avatar [^:]+: descriptor=.* active=True$' "$f" 2>/dev/null || echo "no active sample avatar"
+  grep -qE '^plugin Linux/x86_64/[^:]*\.so: editor=True .*exists=True$' "$f" 2>/dev/null || echo "linux shader compiler plugin not enabled for editor or missing"
+  login_failures "$f"
+}
+# 未ログインの検証であること: logged-in 行が 1 行以上あり、すべて False（True・unknown・error は不可）。
+login_failures() { # $1=result file
+  local f="$1"
+  grep -qE '^logged-in: ' "$f" 2>/dev/null || { echo "logged-in not recorded"; return; }
+  grep -E '^logged-in: ' "$f" | grep -qvE '^logged-in: False$' && echo "not a no-login run (logged-in: $(grep -E '^logged-in: ' "$f" | grep -vE '^logged-in: False$' | head -n1 | cut -c12-60))"
+}
+# 前提（batch の前）: /work（PVC）が noexec でない、Linux 用シェーダーコンパイラプラグインの .so がある。
+pre_failures() { # $1=mount options of the project path $2=.so path
+  local opts="$1" so="$2"
+  [ -n "$opts" ] || echo "mount options unknown"
+  case ",$opts," in *,noexec,*) echo "project mount is noexec (shader compiler plugin cannot load)";; esac
+  [ -s "$so" ] || echo "shader compiler plugin .so missing"
 }
 # gui: done 行あり、例外行なし、パネルの窓が開いた。
 gui_panel_failures() { # $1=gui-result.txt
@@ -37,6 +52,7 @@ gui_panel_failures() { # $1=gui-result.txt
   grep -q '^done: ' "$f" 2>/dev/null || echo "no done line"
   grep -qE '^(exception|tick-exception[^:]*|menu-exception): ' "$f" 2>/dev/null && echo "exception recorded"
   grep -qE '^panel-window: open ' "$f" 2>/dev/null || echo "panel window not open"
+  login_failures "$f"
 }
 # build: TryGetBuilder が True、build: ok、Editor が成果物（.vrca）の実在を確かめ、PVC 上の artifact/ に
 #        空でない .vrca が写っている。
@@ -130,8 +146,6 @@ say "sdk-probe[$ID]: start $(date -u +%FT%TZ) unity-cli=$(unity --version 2>/dev
 lic=$(ls "$HOME"/.config/unity3d/Unity/licenses/*.xml "$HOME"/.local/share/unity3d/Unity/Unity_lic.ulf 2>/dev/null | head -n1)
 [ -n "$lic" ] || finish "no Unity license in HOME (Owner の Hub サインインが要る)"
 say "session bus: $([ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && echo present || echo missing)"
-# シェーダーコンパイラプラグインは PVC 上の .so を読むので、/work が noexec でないことを確かめる。
-say "mount /work: $(awk '$2=="/work"{print $3" "$4}' /proc/mounts | head -n1 | cut -c1-160)"
 
 [ -f "$BASE_PROJECT/ProjectSettings/ProjectVersion.txt" ] || finish "no base project at ${BASE_PROJECT#"$WORK"/}"
 mkdir -p "$PROJECT"
@@ -170,6 +184,16 @@ mkdir -p "$PROJECT/Assets/Editor"
 cp "$OPS_DIR/BoxpSdkProbe.cs" "$PROJECT/Assets/Editor/BoxpSdkProbe.cs" || finish "probe script missing"
 so="$PROJECT/Packages/com.vrchat.base/Editor/VRCSDK/ShaderCompilerPlugin/Plugins/Linux/x86_64/libvrc_shader_compiler_plugin.so"
 say "shader-plugin .so: $([ -f "$so" ] && echo "present $(stat -c '%s bytes mode %a' "$so")" || echo missing)"
+# シェーダーコンパイラプラグインは PVC 上の .so を読むので、確認用プロジェクトの置き場所が noexec でないこと
+# と .so の実在を合否に入れる（記録だけで先へ進まない）。
+mnt_opts=$(findmnt -no OPTIONS --target "$PROJECT" 2>/dev/null | head -n1)
+[ -n "$mnt_opts" ] || mnt_opts=$(awk -v w="$WORK" '$2==w{print $4}' /proc/mounts | tail -n1)
+say "mount $(findmnt -no TARGET --target "$PROJECT" 2>/dev/null | head -n1): $(printf %s "$mnt_opts" | cut -c1-160)"
+prf=$(pre_failures "$mnt_opts" "$so")
+if [ -n "$prf" ]; then
+  printf '%s\n' "$prf" | sed 's/^/  pre-fail: /' | tee -a "$SUMMARY" >> "$PROGRESS"
+  finish "precondition failed (noexec またはシェーダープラグイン欠落。Editor は起動しない)"
+fi
 
 mkdir -p "$(dirname "$EDITOR_LINK")"
 ln -sfn /opt/unity "$EDITOR_LINK"

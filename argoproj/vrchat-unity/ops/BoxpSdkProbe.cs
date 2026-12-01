@@ -282,6 +282,7 @@ public static class BoxpSdkProbe
                         ReportArtifact(path);
                     }
                     W("build-seconds", (int)(now - buildStart));
+                    W("logged-in", LoggedIn()); // ビルド後も未ログインのままか（sdk-probe.sh が判定する）
                     phase = 3;
                     t0 = now;
                     return;
