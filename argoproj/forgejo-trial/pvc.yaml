@@ -1,0 +1,13 @@
+# Forgejo の repo・SQLite・設定（/var/lib/gitea）をまとめて置く。再起動後も残る。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: forgejo-data
+  namespace: forgejo-trial
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 2Gi

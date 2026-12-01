@@ -1,0 +1,59 @@
+# BOXP-880: Forgejo へは同じ namespace の cloudflared（Access 付き入口）と検証 Job からだけ入れる。
+# Forgejo 自体は外へ出ない（OFFLINE_MODE、移行・webhook・mail も無効）。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: forgejo-network-policy
+  namespace: forgejo-trial
+spec:
+  selector: app == 'forgejo'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'forgejo-trial'
+        selector: app == 'cloudflared' || app == 'forgejo-smoke'
+      destination:
+        ports:
+          - 3000
+  egress: []
+---
+# 検証 Job: DNS と同じ namespace の Forgejo だけ。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: forgejo-smoke-network-policy
+  namespace: forgejo-trial
+spec:
+  selector: app == 'forgejo-smoke'
+  types:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - action: Allow
+      protocol: UDP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: app == 'forgejo'
+        ports:
+          - 3000

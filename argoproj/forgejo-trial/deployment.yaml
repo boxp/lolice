@@ -1,0 +1,111 @@
+# BOXP-880: GitHub 代替候補 Forgejo の小規模試用環境（本人のみ・試用データのみ）。
+# 入口は Cloudflare Access（Owner email AND GitHub IdP）付きの forgejo-trial.b0xp.io のみ。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forgejo
+  namespace: forgejo-trial
+spec:
+  replicas: 1
+  # SQLite + RWO volume なので同時に 2 つ動かさない。
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: forgejo
+  template:
+    metadata:
+      labels:
+        app: forgejo
+    spec:
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # DB を作り、初期管理者（boxp）が無ければ作る。既にあれば何もしない（パスワードも上書きしない）。
+        - name: init-admin
+          image: codeberg.org/forgejo/forgejo:17.0.2-rootless
+          command:
+            - /usr/local/bin/docker-entrypoint.sh
+            - bash
+            - -ec
+            - |
+              forgejo migrate
+              if forgejo admin user list --admin | awk 'NR>1 {print $2}' | grep -qx boxp; then
+                echo "admin boxp already exists"
+              else
+                forgejo admin user create --admin --username boxp \
+                  --email boxp@forgejo-trial.b0xp.io \
+                  --password "$ADMIN_PASSWORD" --must-change-password=false
+              fi
+          envFrom:
+            - configMapRef:
+                name: forgejo-config
+            - secretRef:
+                name: forgejo-trial-app-secret
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/gitea
+            - name: tmp
+              mountPath: /tmp/gitea
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: forgejo
+          image: codeberg.org/forgejo/forgejo:17.0.2-rootless
+          ports:
+            - name: http
+              containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: forgejo-config
+          env:
+            - name: FORGEJO__security__SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: forgejo-trial-app-secret
+                  key: FORGEJO__security__SECRET_KEY
+            - name: FORGEJO__security__INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: forgejo-trial-app-secret
+                  key: FORGEJO__security__INTERNAL_TOKEN
+          readinessProbe:
+            httpGet:
+              path: /api/healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/healthz
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/gitea
+            - name: tmp
+              mountPath: /tmp/gitea
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: forgejo-data
+        - name: tmp
+          emptyDir: {}
