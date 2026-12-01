@@ -80,11 +80,27 @@ diagnose() {
 # 進み具合を標準出力（kubectl logs -c cli-build）に出す。2 回目は create が auth broker への問い合わせの後、
 # Editor を起動しないまま 30 分止まったので、そのとき動いているプロセス（名前・状態・待ち箇所）、CLI ログの
 # 新しい行、Editor.log の大きさ、メモリを見る。出すものは redact を通し、環境変数・ファイルの中身は出さない。
+cli_log_lines() { cat "$HOME"/.config/unityhub/logs/cli-log*.json 2>/dev/null | wc -l; }
+# CLI ログの seen 行目より後の未読行をすべて出し（行数は切らない）、新しい行数を CLI_SEEN に入れる。
+flush_cli_log() {
+  local n
+  n=$(cli_log_lines)
+  if [ "$n" -gt "$CLI_SEEN" ]; then
+    cat "$HOME"/.config/unityhub/logs/cli-log*.json 2>/dev/null | sed -n "$((CLI_SEEN + 1)),${n}p" \
+      | jq -Rrc 'fromjson? | select(type == "object") | "\(.time[11:19]) p\(.pid) \(.moduleName // "-") \(.level // "-") \(.msg // "")\(if .context then " " + (.context | tostring) else "" end)"' 2>/dev/null \
+      | redact 100000 160 | sed 's/^/  cli: /'
+  fi
+  CLI_SEEN=$n
+}
+# $2 = create/build を始める直前に記録した CLI ログの行数（ここより後が今回の記録）。
 watch_progress() {
-  local label="$1" t0=$SECONDS seen=0 n p
-  # 止めるとき（kill）に sleep を残さない。
-  trap 'kill $! 2>/dev/null; exit 0' TERM
-  while sleep 30 & wait $!; do
+  local label="$1" t0=$SECONDS p n
+  CLI_SEEN="${2:-0}"
+  # 止めるとき（kill）は sleep を残さず、出力の途中なら書き終えてからループを抜け、最後の 30 秒に出た
+  # CLI ログも出してから終わる（trap の中では出さない。途中で割り込むと行が欠けるため）。
+  local stop=
+  trap 'stop=1; kill $! 2>/dev/null' TERM
+  while [ -z "$stop" ] && { sleep 30 & wait $!; } && [ -z "$stop" ]; do
     echo "watch[$label] +$((SECONDS - t0))s mem=$(cat /sys/fs/cgroup/memory.current 2>/dev/null) editor-log=$(stat -c %s "$TMPDIR"/unity-hub-cli-create-*/Editor.log "$OUT/03-build-editor.log" 2>/dev/null | tr '\n' ' ')"
     for p in /proc/[0-9]*; do
       [ "${p#/proc/}" = "$$" ] || [ "${p#/proc/}" = "$BASHPID" ] && continue
@@ -92,18 +108,13 @@ watch_progress() {
       case "$n" in bash|sleep|cat|stat|tr|tail|jq|grep|sed|cut|head|timeout) continue ;; esac
       echo "  ps: pid=${p#/proc/} ppid=$(awk '{print $4}' "$p/stat" 2>/dev/null) $n state=$(awk '{print $3}' "$p/stat" 2>/dev/null) wchan=$(cat "$p/wchan" 2>/dev/null) args=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null | redact 1 150)"
     done
-    n=$(cat "$HOME"/.config/unityhub/logs/cli-log*.json 2>/dev/null | wc -l)
-    if [ "$n" -gt "$seen" ]; then
-      cat "$HOME"/.config/unityhub/logs/cli-log*.json 2>/dev/null | tail -n +"$((seen + 1))" | head -n 15 \
-        | jq -Rrc 'fromjson? | select(type == "object") | "\(.time[11:19]) p\(.pid) \(.moduleName // "-") \(.level // "-") \(.msg // "")\(if .context then " " + (.context | tostring) else "" end)"' 2>/dev/null \
-        | redact 15 160 | sed 's/^/  cli: /'
-      seen=$n
-    fi
+    flush_cli_log
     # CLI 自身の外向き通信（--log-proxy）は宛先ホスト・方式・状態だけ出す。
     if [ -f "$HOME/.config/unityhub/logs/proxy-request.json" ]; then
       echo "  proxy: $(jq -Rrc 'fromjson? | "\(.method // "-") \((.url // "") | sub("^[a-z]+://"; "") | sub("/.*"; "")) \(.status // .statusCode // "-")"' "$HOME/.config/unityhub/logs/proxy-request.json" 2>/dev/null | sort | uniq -c | tr '\n' ';' | cut -c1-400)"
     fi
   done
+  flush_cli_log
 }
 
 OUT="$WORK/.ops/cli-build/$ID"
@@ -178,7 +189,9 @@ say "editors: $(jq -r '[.data.items[]? | "\(.version) modules=\(.modules // [] |
 # 2. 空プロジェクトを CLI で作る（Editor 同梱の 3D テンプレート、Unity Cloud には繋がない）。
 PROJECT="$OUT/EmptyProject"
 if [ ! -f "$PROJECT/ProjectSettings/ProjectVersion.txt" ]; then
-  watch_progress create &
+  # 行数は親で数えてから渡す（&の後の展開は子で走り、create の最初の行と競合するため）。
+  cli_start=$(cli_log_lines)
+  watch_progress create "$cli_start" &
   wp=$!
   t=$SECONDS
   timeout 1800 xvfb-run -a unity --non-interactive --verbose --log-proxy projects create EmptyProject --output-dir "$OUT" \
@@ -199,7 +212,8 @@ fi
 # 3. Windows 向けにビルドする（2022.3 は build profile が無いので、CLI の従来のデスクトップ用ビルド）。
 BUILD_DIR="$OUT/build-win64"
 t=$SECONDS
-watch_progress build &
+cli_start=$(cli_log_lines)
+watch_progress build "$cli_start" &
 wp=$!
 timeout 2700 xvfb-run -a unity --non-interactive --verbose --log-proxy build "$PROJECT" --target StandaloneWindows64 \
   --output "$BUILD_DIR/EmptyProject.exe" --editor-path "$EDITOR_BIN" --log-file "$OUT/03-build-editor.log" \
