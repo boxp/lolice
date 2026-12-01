@@ -101,3 +101,17 @@ kubectl dry-run / 静的ゲート / ローカルのイメージ build と起動�
   CLI が Editor を起動しライセンス確認で止まり `failed at create` を書くこと、再実行しないこと、`none` で何もしないことを確認した。
 - 仕様先行・Lean / TLA+: 外部（Unity CLI / Editor）の応答で決まる 1 回きりの試験手順で、述べられる状態機械の規則が
   「id ごとに 1 回」だけなので Lean・TLA+ は使わない。手元の実行で確かめる。
+
+## 段階 1.5: CLI 試験の追加 1 回のための Pod ログ読み取り（CD-07、Owner 選択 B）
+
+- 2 回目（`cli-win64-20261201-2`）は `projects create` が Editor を起動しないまま 30 分で打ち切られた。termination message
+  だけでは create 中の CLI の待ち（auth broker への問い合わせの後に止まる）までしか分からず、手元では再現しない。
+- `codex-workspace` の SA は `pods/log` の get を持たない（`kubectl auth can-i get pods --subresource=log -n vrchat-unity` = no。
+  `can-i get pods/log` は subresource として解釈されず yes になるので使わない）。
+- 手順:
+  1. この PR: `argoproj/vrchat-unity/rbac-codex-workspace-podlog.yaml` に `pods/log` の get だけの Role と RoleBinding
+     （対象は `codex-workspace/codex-workspace` の SA、vrchat-unity namespace 内だけ）を足す。exec・attach・Secret・他 namespace は含めない。
+  2. merge 後、`can-i --subresource=log` が yes になり、実際に `kubectl logs -c cli-build` が読めることを確認する。
+  3. 次の PR で `cli-build-id` を変えて CLI 試験を追加 1 回だけ行い、ログを見ながら止まる箇所または成果物・時間・メモリを記録する。
+  4. 結果を記録したら Role と RoleBinding を消す PR を出し、Argo の prune で撤去されたこと（`can-i` = no、Role 無し）を確認する。
+- 仕様先行・Lean / TLA+: RBAC の設定だけで述べられる状態機械の規則が無いため使わない。`can-i` と実際の読み取りで確かめる。

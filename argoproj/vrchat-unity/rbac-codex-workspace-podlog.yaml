@@ -1,0 +1,28 @@
+# BOXP-865 CD-07（Owner 選択 B）: 段階 1.5 の CLI 試験を追加 1 回だけ行う間、Task Board runner
+# （codex-workspace の ServiceAccount）が vrchat-unity の Pod ログを読めるようにする最小権限。
+# - 動詞は pods/log の get だけ（follow もこれで足りる）。exec・attach・Secret・他 namespace は含めない。
+#   pods の get/list は codex-workspace-read（ClusterRole）で既にある。
+# - 一時的な調査用。試験の結果を記録したらこのファイルを消す PR を出し、Argo の prune で撤去する。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: codex-workspace-podlog-read
+  namespace: vrchat-unity
+rules:
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: codex-workspace-podlog-read
+  namespace: vrchat-unity
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: codex-workspace-podlog-read
+subjects:
+  - kind: ServiceAccount
+    name: codex-workspace
+    namespace: codex-workspace
