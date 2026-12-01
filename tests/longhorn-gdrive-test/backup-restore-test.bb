@@ -2,7 +2,7 @@
 ;; BOXP-869 spec §4-4 / §4-6: pure parts of the backup/restore test Job.
 ;; Expected values come from the spec examples, not from the implementation.
 ;; Real Longhorn / Drive behaviour is only observable from the Job result.
-(require '[clojure.test :refer [deftest is testing run-tests]] '[clojure.string :as str] '[clj-yaml.core] '[clojure.data.csv])
+(require '[clojure.test :refer [deftest is testing run-tests]] '[clojure.string :as str] '[clj-yaml.core] '[clojure.data.csv] '[babashka.fs :as fs] '[babashka.process :as p] '[cheshire.core :as json])
 (load-file "argoproj/longhorn-gdrive-test/scripts/backup-restore.clj")
 (alias 'br 'backup-restore)
 
@@ -230,9 +230,9 @@
         jobs (filter #(= "Job" (:kind %)) docs)
         job (first jobs)
         spec (get-in job [:spec :template :spec])
-        init (first (:initContainers spec)) main (first (:containers spec))
+        init (second (:initContainers spec)) main (first (:containers spec))
         envmap (fn [c] (into {} (map (juxt :name :value) (:env c))))]
-    (is (= ["cleanup-1"] (map #(get-in % [:metadata :name]) jobs)) "backup-restore-3 is removed, one cleanup Job")
+    (is (= ["cleanup-2"] (map #(get-in % [:metadata :name]) jobs)) "cleanup-1 is replaced by cleanup-2, one cleanup Job")
     (is (= 0 (get-in job [:spec :backoffLimit])))
     (is (= "cleanup" (get (envmap init) "MODE")) "Longhorn/Drive cleanup runs first as initContainer")
     (is (= ["bb" "/app/backup-restore.clj"] (:command init)))
@@ -270,5 +270,88 @@
            (:rules role)) "get on gdrive-test only")
     (is (= [{:kind "ServiceAccount" :name "backup-restore" :namespace "longhorn-gdrive-test"}] (:subjects rb)))
     (is (some #{"rbac-reader.yaml"} (:resources k)))))
+
+;; ---- spec §4-5-1 cleanup-2 (2026-12-01): drive-trash initContainer + relay without trash.
+;; drive-trash.sh runs against a fake rclone that records its argv; expected results
+;; come from the spec examples.
+(defn run-drive-trash
+  "opts: :before/:after = trashed file names listed by the 1st/2nd lsf, :fail = set of
+  subcommands that exit 1. Returns {:exit :json :calls}."
+  [{:keys [before after fail]}]
+  (let [d (str (fs/create-temp-dir)) bin (str d "/bin")]
+    (fs/create-dirs bin)
+    (spit (str d "/lsf1") (str/join "\n" before)) (spit (str d "/lsf2") (str/join "\n" after))
+    (spit (str d "/fail") (str/join "\n" (map name fail)))
+    (spit (str bin "/rclone")
+          (str "#!/bin/sh\nD=" d "\necho \"$*\" >> $D/calls\n"
+               "grep -qx \"$1\" $D/fail && exit 1\n"
+               "if [ \"$1\" = lsf ]; then n=$(grep -c '^lsf' $D/calls); cat $D/lsf$n; echo; fi\nexit 0\n"))
+    (fs/set-posix-file-permissions (str bin "/rclone") "rwxr-xr-x")
+    (let [r (p/sh {:env (assoc (into {} (System/getenv)) "PATH" (str bin ":" (System/getenv "PATH"))
+                               "RESULT_FILE" (str d "/result"))}
+                  "sh" "argoproj/longhorn-gdrive-test/scripts/drive-trash.sh")]
+      {:exit (:exit r)
+       :json (json/parse-string (str/trim (slurp (str d "/result"))) true)
+       :calls (str/split-lines (slurp (str d "/calls")))})))
+
+(deftest drive-trash-ok
+  (let [{:keys [exit json calls]} (run-drive-trash {:before ["a" "b" "c"] :after []})]
+    (is (= 0 exit))
+    (is (= {:result "ok" :trashed_before 3 :trashed_after 0 :rmdirs_ok true} json))
+    (is (= ["lsf" "delete" "rmdirs" "lsf"] (map #(first (str/split % #" ")) calls)) "count, delete trashed, rmdirs, count")
+    (testing "every call stays under the test bucket and only touches trashed items permanently"
+      (is (every? #(str/includes? % "gd:boxp869-longhorn-test/boxp869") calls))
+      (is (every? #(str/includes? % "--drive-trashed-only") calls))
+      (is (str/includes? (nth calls 1) "--drive-use-trash=false"))
+      (is (str/includes? (nth calls 2) "--drive-use-trash=false"))
+      (is (str/includes? (nth calls 2) "--leave-root"))
+      (is (str/includes? (nth calls 2) "gd:boxp869-longhorn-test/boxp869/backupstore/volumes")))))
+
+(deftest drive-trash-empty
+  (let [{:keys [exit json]} (run-drive-trash {:before [] :after []})]
+    (is (= 0 exit))
+    (is (= {:result "ok" :trashed_before 0 :trashed_after 0 :rmdirs_ok true} json))))
+
+(deftest drive-trash-rmdirs-failure-is-recorded-only
+  (let [{:keys [exit json]} (run-drive-trash {:before ["a"] :after [] :fail #{:rmdirs}})]
+    (is (= 0 exit))
+    (is (= {:result "ok" :trashed_before 1 :trashed_after 0 :rmdirs_ok false} json))))
+
+(deftest drive-trash-failures-stop
+  (let [{:keys [exit json calls]} (run-drive-trash {:before ["a"] :after [] :fail #{:delete}})]
+    (is (= 1 exit))
+    (is (= "failed" (:result json)))
+    (is (= "delete" (:step json)))
+    (is (not-any? #(str/starts-with? % "rmdirs") calls) "stops at the failed delete"))
+  (let [{:keys [exit json]} (run-drive-trash {:before ["a"] :after [] :fail #{:lsf}})]
+    (is (= 1 exit))
+    (is (= {:result "failed" :step "count_before"} (select-keys json [:result :step]))))
+  (let [{:keys [exit json]} (run-drive-trash {:before ["a" "b"] :after ["b"]})]
+    (is (= 1 exit))
+    (is (= {:result "failed" :step "trash_remaining" :trashed_before 2 :trashed_after 1}
+           (select-keys json [:result :step :trashed_before :trashed_after])))))
+
+(deftest drive-trash-never-empties-the-whole-trash
+  (let [s (slurp "argoproj/longhorn-gdrive-test/scripts/drive-trash.sh")]
+    (is (not (re-find #"rclone\s+(purge|cleanup|backend)" s)) "no purge / emptyTrash / backend commands")))
+
+(deftest cleanup-2-manifest
+  (let [docs (clj-yaml.core/parse-string (slurp "argoproj/longhorn-gdrive-test/backup-restore-job.yaml") :load-all true)
+        job (first (filter #(= "Job" (:kind %)) docs))
+        inits (get-in job [:spec :template :spec :initContainers])
+        envmap (fn [c] (into {} (map (juxt :name :value) (:env c))))
+        relay (first (filter #(= "Deployment" (:kind %))
+                             (clj-yaml.core/parse-string (slurp "argoproj/longhorn-gdrive-test/relay.yaml") :load-all true)))
+        rc (first (get-in relay [:spec :template :spec :containers]))]
+    (is (= ["drive-trash" "longhorn"] (map :name inits)) "Drive trash first, then Longhorn")
+    (is (= ["sh" "/app/drive-trash.sh"] (:command (first inits))))
+    (is (= "rclone-relay" (-> inits first :envFrom first :secretRef :name)) "same drive.file token as the relay")
+    (is (= (:image rc) (:image (first inits))) "same rclone image as the relay")
+    (is (= {"RCLONE_CONFIG_GD_TYPE" "drive" "RCLONE_CONFIG_GD_SCOPE" "drive.file"}
+           (select-keys (envmap (first inits)) ["RCLONE_CONFIG_GD_TYPE" "RCLONE_CONFIG_GD_SCOPE"])))
+    (is (= "false" (get (envmap rc) "RCLONE_DRIVE_USE_TRASH")) "relay deletes without the trash")
+    (is (some #{"scripts/drive-trash.sh"}
+              (->> (clj-yaml.core/parse-string (slurp "argoproj/longhorn-gdrive-test/kustomization.yaml"))
+                   :configMapGenerator (filter #(= "longhorn-gdrive-backup-restore-script" (:name %))) first :files)))))
 (let [{:keys [fail error]} (run-tests)]
   (if (zero? (+ fail error)) (println "ALL OK") (System/exit 1)))

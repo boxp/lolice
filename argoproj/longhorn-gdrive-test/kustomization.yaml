@@ -25,3 +25,4 @@ configMapGenerator:
   - name: longhorn-gdrive-backup-restore-script
     files:
       - scripts/backup-restore.clj
+      - scripts/drive-trash.sh

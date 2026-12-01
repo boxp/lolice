@@ -54,6 +54,10 @@ spec:
               value: drive
             - name: RCLONE_CONFIG_GD_SCOPE
               value: drive.file
+            # Spec §4-5-1 cleanup-2: delete without the trash (Google refuses to trash a
+            # folder with trashed children under drive.file: appNotAuthorizedToChild).
+            - name: RCLONE_DRIVE_USE_TRASH
+              value: "false"
             # RCLONE_CONFIG_GD_TOKEN and RCLONE_AUTH_KEY (= --auth-key).
           envFrom:
             - secretRef:

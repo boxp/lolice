@@ -1,5 +1,9 @@
 # BOXP-869 spec §4-5-1: one-shot cleanup after backup-restore-3 (result ok,
 # 2026-12-01). backoffLimit 0: never retried; a rerun is a new Job name in a new PR.
+# cleanup-2 replaces cleanup-1, which stopped at failed/backup_volume_delete because
+# Google refused to trash a Drive folder with trashed children (appNotAuthorizedToChild).
+#   initContainer drive-trash: permanently delete the trashed files / empty folders under
+#     the test bucket only (scripts/drive-trash.sh), so Longhorn can finish the delete.
 #   initContainer longhorn: delete boxp869-* data Pods, the gdrive-test backup
 #     volume (Longhorn also deletes its remote data in the Drive test folder via
 #     the relay), boxp869-* volumes (Longhorn deletes their PV/PVC), then check
@@ -44,7 +48,7 @@ subjects:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: cleanup-1
+  name: cleanup-2
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 3600
@@ -63,6 +67,40 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
+        - name: drive-trash
+          image: docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+          command: ["sh", "/app/drive-trash.sh"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+            - name: RCLONE_CONFIG
+              value: /tmp/rclone.conf
+            - name: RCLONE_CONFIG_GD_TYPE
+              value: drive
+            - name: RCLONE_CONFIG_GD_SCOPE
+              value: drive.file
+          # RCLONE_CONFIG_GD_TOKEN (the drive.file token, CD-01/CD-03); RCLONE_AUTH_KEY is unused here.
+          envFrom:
+            - secretRef:
+                name: rclone-relay
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
         - name: longhorn
           image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
           command: ["bb", "/app/backup-restore.clj"]
