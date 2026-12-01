@@ -573,6 +573,42 @@
 (let [r (run-cli ["download" "B1" (str out9)])]
   (check "CLI download: OUT.drive-download がシンボリックリンクなら終了 2 でリンク先を触らない"
          (and (= 2 (:exit r)) (= "リンク先の利用者データ" (slurp? (io/file target9 "data")))) [(:exit r) (:err r)]))
+;; 作業ディレクトリの中身がハードリンクに置き換わっている（レビュー指摘 P0 3 回目）: リンク先を切り詰め・追記しない
+(defn interrupted-wd! [o]
+  (reset! media-count 0) (reset! media-fail-after 1)
+  (run-cli ["download" "B1" (str o)])
+  (reset! media-fail-after nil)
+  (wd o))
+(defn hardlink-in! [dir nm content]
+  (let [user (io/file tmp (str (.getName ^java.io.File dir) "-" nm "-user"))
+        f (io/file dir nm)]
+    (spit user content)
+    (.delete f)
+    (java.nio.file.Files/createLink (.toPath f) (.toPath user))
+    user))
+(let [d (interrupted-wd! (io/file tmp "h1.mp4"))
+      user (hardlink-in! d "data" "利用者の既存ファイル h1")]
+  (reset! blob-modified "2026-12-01T03:00:00.000Z")
+  (let [r (run-cli ["download" "B1" (str (io/file tmp "h1.mp4"))])]
+    (check "CLI download: 版が変わり data が既存ファイルへのハードリンクなら終了 2 でリンク先を空にしない"
+           (and (= 2 (:exit r)) (= "利用者の既存ファイル h1" (slurp user))) [(:exit r) (:err r) (count (slurp user))])))
+(let [d (interrupted-wd! (io/file tmp "h2.mp4"))
+      user (hardlink-in! d "data" "利用者の既存ファイル h2")]
+  (let [r (run-cli ["download" "B1" (str (io/file tmp "h2.mp4"))])]
+    (check "CLI download: 版が同じで data がハードリンクなら終了 2 でリンク先に追記しない"
+           (and (= 2 (:exit r)) (= "利用者の既存ファイル h2" (slurp user))) [(:exit r) (:err r) (count (slurp user))])))
+(let [d (interrupted-wd! (io/file tmp "h3.mp4"))
+      user (hardlink-in! d "meta" "利用者の既存ファイル h3")]
+  (let [r (run-cli ["download" "B1" (str (io/file tmp "h3.mp4"))])]
+    (check "CLI download: meta がハードリンクなら終了 2 でリンク先を書き換えない"
+           (and (= 2 (:exit r)) (= "利用者の既存ファイル h3" (slurp user))) [(:exit r) (:err r) (count (slurp user))])))
+(let [d (interrupted-wd! (io/file tmp "h4.mp4"))
+      line (slurp (io/file d "info"))
+      user (hardlink-in! d "info" line)]
+  (reset! blob-modified "2026-12-01T04:00:00.000Z")
+  (let [r (run-cli ["download" "B1" (str (io/file tmp "h4.mp4"))])]
+    (check "CLI download: info がハードリンクなら終了 2 でリンク先を書き換えない"
+           (and (= 2 (:exit r)) (= line (slurp user))) [(:exit r) (:err r) (count (slurp user))])))
 ;; ---------------------------------------------------------------- broker 再起動 / 記録
 (let [r (api :get (str "/v1/uploads/" u3) {:token "tok-hermes"})]
   (check "broker 再起動の後、前のアップロードは 404 no_such_upload" (and (= 404 (:status r)) (= "no_such_upload" (get-in r [:json "error"]))) (:body r)))
