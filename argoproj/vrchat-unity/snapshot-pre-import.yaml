@@ -1,0 +1,20 @@
+# BOXP-884 段階 2（TD-05、Owner 承認 CD-06 選択2）: 実プロジェクトの初回取り込み（ops/project-import.sh、
+# project-import-id）より前の状態を、vrchat-unity-project の Longhorn スナップショットに残す。
+# - sync-wave -1: 同じ同期で ConfigMap（project-import-id）と Deployment より先に作る。project-import.sh は
+#   さらに既定 300 秒待ってから Editor を起動する。取得時刻が取り込み開始より前であることは runner が確かめる。
+# - 短期の失敗時復元先にだけ使う。Longhorn の remove-snapshots-during-filesystem-trim=true（全体設定、変えない）により、
+#   次の filesystem-trim（毎日 02:00 UTC）で removed にされ snapshot-cleanup（01:30 UTC）で消える。期限後の戻し先は staging 原本。
+# - Prune=false: git から外しても Argo は消さない（消えるのは Longhorn の trim/cleanup だけ）。Longhorn が消したあと git に残って
+#   いると selfHeal が同名で「取り込み後」の状態を撮り直すので、取り込み結果を確かめたら（遅くとも次の 01:30 UTC までに）git から外す。
+apiVersion: longhorn.io/v1beta2
+kind: Snapshot
+metadata:
+  name: vrchat-unity-project-pre-import-20261201-1
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  # PVC vrchat-unity/vrchat-unity-project の Longhorn ボリューム
+  volume: pvc-32886c16-e1b2-4db1-a6bb-1ded3ff96f23
+  createSnapshot: true

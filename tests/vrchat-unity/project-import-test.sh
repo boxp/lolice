@@ -1,0 +1,107 @@
+#!/bin/bash
+# project-import.sh を仕様（vault Projects/vrchat-avatar-on-lolice/project-import-spec.md の「例」）どおりか確かめる。
+set -u
+S="${1:-$(cd "$(dirname "$0")" && pwd)/../../argoproj/vrchat-unity/ops/project-import.sh}"
+fail=0
+ok() { echo "ok   $1"; }
+ng() { echo "FAIL $1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/     | /'; fail=1; }
+t() { if eval "$2"; then ok "$1"; else ng "$1" "${3:-}"; fi; }
+
+# ---- 判定関数（source して呼ぶ）----
+# shellcheck disable=SC1090
+. "$S"
+SO=$(mktemp); echo x > "$SO"
+GOOD_BATCH='mode: batch
+compile-failed: False
+type VRCSdkControlPanel: found
+type VRC.Core.APIUser: found
+logged-in: False
+plugin Linux/x86_64/libvrc_shader_compiler_plugin.so: editor=True os=Linux cpu=x86_64 exists=True
+prefab 1: opened=True descriptor=VRCAvatarDescriptor missing-scripts=0 name=a
+prefab 2: opened=True descriptor=VRCAvatarDescriptor missing-scripts=0 name=b
+done: 2026-12-01T00:00:00Z'
+B=$(mktemp)
+bf() { printf '%s\n' "$1" > "$B"; batch_failures "$B" "${2:-0}"; }
+bfa() { bf "$GOOD_BATCH"$'\n'"$1"; }
+t "batch: すべて合格" '[ -z "$(bf "$GOOD_BATCH")" ]' "$(bf "$GOOD_BATCH")"
+t "batch: rc=1 は不合格" '[ -n "$(bf "$GOOD_BATCH" 1)" ]'
+t "batch: done 行なしは不合格" '[ -n "$(bf "$(grep -v ^done <<<"$GOOD_BATCH")")" ]'
+t "batch: compile-failed True は不合格" '[ -n "$(bf "$(sed s/compile-failed:\ False/compile-failed:\ True/ <<<"$GOOD_BATCH")")" ]'
+t "batch: compile-failed 行なしは不合格" '[ -n "$(bf "$(grep -v ^compile-failed <<<"$GOOD_BATCH")")" ]'
+t "batch: prefab opened=False は不合格" '[ -n "$(bf "$(sed "s/prefab 2: opened=True/prefab 2: opened=False/" <<<"$GOOD_BATCH")")" ]'
+t "batch: prefab 行なしは不合格" '[ -n "$(bf "$(grep -v ^prefab <<<"$GOOD_BATCH")")" ]'
+t "batch: SDK 型 MISSING は不合格" '[ -n "$(bfa "type VRC.Core.PipelineManager: MISSING")" ]'
+t "batch: logged-in True は不合格" '[ -n "$(bfa "logged-in: True")" ]'
+t "batch: 例外行は不合格" '[ -n "$(bfa "exception: System.Exception: x")" ]'
+t "batch: プラグイン無効は不合格" '[ -n "$(bf "$(sed s/editor=True/editor=False/ <<<"$GOOD_BATCH")")" ]'
+
+GOOD_GUI='mode: gui
+logged-in: False
+panel-window: open title=VRChat SDK size=500x700
+logged-in: False
+done: 2026-12-01T00:00:00Z'
+gf() { printf '%s\n' "$1" > "$B"; gui_failures "$B"; }
+gfa() { gf "$GOOD_GUI"$'\n'"$1"; }
+t "gui: 合格" '[ -z "$(gf "$GOOD_GUI")" ]' "$(gf "$GOOD_GUI")"
+t "gui: パネル未表示は不合格" '[ -n "$(gf "$(sed "s/^panel-window: open.*/panel-window: not open after 180s/" <<<"$GOOD_GUI")")" ]'
+t "gui: logged-in True は不合格" '[ -n "$(gfa "logged-in: True")" ]'
+t "gui: build 行があれば不合格（段階 3 はしない）" '[ -n "$(gfa "build: ok")" ]'
+
+t "pre: すべて満たす" '[ -z "$(pre_failures 17542 yes "m_EditorVersion: 2022.3.22f1" rw,relatime "$SO" 6)" ]'
+t "pre: home 空き 1500M は CD-01 で不可" 'pre_failures 1500 yes "m_EditorVersion: 2022.3.22f1" rw "$SO" 6 | grep -q "home avail 1500M < 2048M (CD-01)"'
+t "pre: ライセンス無し" '[ -n "$(pre_failures 17542 no "m_EditorVersion: 2022.3.22f1" rw "$SO" 6)" ]'
+t "pre: 版違い" 'pre_failures 17542 yes "m_EditorVersion: 6000.6.11f1" rw "$SO" 6 | grep -q "editor version"'
+t "pre: noexec" '[ -n "$(pre_failures 17542 yes "m_EditorVersion: 2022.3.22f1" rw,noexec "$SO" 6)" ]'
+t "pre: .so 無し" '[ -n "$(pre_failures 17542 yes "m_EditorVersion: 2022.3.22f1" rw /nonexistent 6)" ]'
+t "pre: 代表 prefab 0 個" 'pre_failures 17542 yes "m_EditorVersion: 2022.3.22f1" rw "$SO" 0 | grep -q "no representative prefab"'
+
+t "result: 合格・missing 0 は ok" '[ "$(result_of 0)" = "ok" ]'
+t "result: missing 3 は ok-with-warnings" '[ "$(result_of 3)" = "ok-with-warnings (missing scripts 3)" ]'
+
+M=$(mktemp -d)
+cat > "$M/manifest.json" <<'J'
+{"dependencies":{"com.coplaydev.unity-mcp":"https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#main","com.unity.ugui":"1.0.0","jp.pokemori.vrm-converter-for-vrchat":"41.1.0"},"scopedRegistries":[{"name":"OpenUPM","url":"https://package.openupm.com","scopes":["com.vrmc","jp.pokemori"]}]}
+J
+cat > "$M/packages-lock.json" <<'J'
+{"dependencies":{"com.coplaydev.unity-mcp":{"version":"x","source":"git","hash":"6b1c"},"com.unity.ugui":{"version":"1.0.0"}}}
+J
+strip_mcp "$M" "$M/orig" >/dev/null 2>&1; r=$?
+t "manifest: unity-mcp だけ消える" '[ $r = 0 ] && ! grep -q unity-mcp "$M/manifest.json" && [ "$(jq -r ".dependencies[\"com.unity.ugui\"]" "$M/manifest.json")" = 1.0.0 ] && [ "$(jq -r ".dependencies[\"jp.pokemori.vrm-converter-for-vrchat\"]" "$M/manifest.json")" = 41.1.0 ] && [ "$(jq -r ".scopedRegistries[0].url" "$M/manifest.json")" = https://package.openupm.com ] && ! grep -q unity-mcp "$M/packages-lock.json" && grep -q ugui "$M/packages-lock.json"' "$(cat "$M/manifest.json")"
+t "manifest: 元が *.orig で残る" 'grep -q unity-mcp "$M/orig/manifest.json.orig" && grep -q unity-mcp "$M/orig/packages-lock.json.orig"'
+echo '{"dependencies":{"com.unity.ugui":"1.0.0"}}' > "$M/manifest.json"
+strip_mcp "$M" "$M/orig2" >/dev/null 2>&1; r=$?
+t "manifest: unity-mcp が無ければ何もせず成功" '[ $r = 0 ] && [ "$(jq -c . "$M/manifest.json")" = "{\"dependencies\":{\"com.unity.ugui\":\"1.0.0\"}}" ]'
+
+# ---- 通しの実行（unity は失敗するスタブ）----
+setup() {
+  T=$(mktemp -d); mkdir -p "$T/ops" "$T/work/projects/P/ProjectSettings" "$T/work/projects/P/Assets/A" "$T/home/.config/unity3d/Unity/licenses" "$T/bin"
+  P="$T/work/projects/P"
+  echo "m_EditorVersion: ${2:-2022.3.22f1}" > "$P/ProjectSettings/ProjectVersion.txt"
+  mkdir -p "$P/Packages/com.vrchat.base/Editor/VRCSDK/ShaderCompilerPlugin/Plugins/Linux/x86_64"
+  echo so > "$P/Packages/com.vrchat.base/Editor/VRCSDK/ShaderCompilerPlugin/Plugins/Linux/x86_64/libvrc_shader_compiler_plugin.so"
+  printf 'x\n  blueprintId: avtr_1\n' > "$P/Assets/A/a.prefab"
+  cp "$M/../$(basename "$M")/manifest.json" "$P/Packages/manifest.json" 2>/dev/null
+  echo '{"dependencies":{"com.coplaydev.unity-mcp":"g","com.unity.ugui":"1.0.0"}}' > "$P/Packages/manifest.json"
+  echo '{"dependencies":{"com.coplaydev.unity-mcp":{"version":"g"}}}' > "$P/Packages/packages-lock.json"
+  echo lic > "$T/home/.config/unity3d/Unity/licenses/a.xml"
+  printf '#!/bin/sh\nexit 1\n' > "$T/bin/unity"; chmod +x "$T/bin/unity"
+  echo "${1:-import-1}" > "$T/ops/project-import-id"
+  echo "// probe" > "$T/ops/BoxpImportProbe.cs"
+}
+run() { PATH="$T/bin:$PATH" VRCHAT_UNITY_OPS_DIR=$T/ops VRCHAT_UNITY_WORK=$T/work HOME=$T/home PROJECT_IMPORT_PROJECT=$P PROJECT_IMPORT_START_DELAY=0 PROJECT_IMPORT_HOME_AVAIL_MB=${AV:-17542} DISPLAY= bash "$S" >/dev/null 2>&1; SUM=$(cat "$T/work/.ops/project-import/$(cat "$T/ops/project-import-id")/summary.txt" 2>/dev/null); }
+
+setup none; run
+t "run: id none は何もしない" '[ ! -d "$T/work/.ops/project-import" ] && grep -q unity-mcp "$P/Packages/manifest.json"'; rm -rf "$T"
+setup; AV=1500 run
+t "run: home 1500M は precondition failed で manifest 不変" 'grep -q "^result: precondition failed" <<<"$SUM" && grep -q "CD-01" <<<"$SUM" && grep -q unity-mcp "$P/Packages/manifest.json"' "$SUM"; rm -rf "$T"
+setup import-1 6000.6.11f1; run
+t "run: 版違いは precondition failed" 'grep -q "^result: precondition failed" <<<"$SUM"' "$SUM"; rm -rf "$T"
+setup; run
+t "run: batch 失敗で gui せず、確認用パッケージを消し、unity-mcp は外れたまま" 'grep -q "^result: batch failed" <<<"$SUM" && ! grep -q "^gui: " <<<"$SUM" && [ ! -e "$P/Packages/jp.boxp.ops-probe" ] && ! grep -q unity-mcp "$P/Packages/manifest.json" && grep -q "^manifest: removed com.coplaydev.unity-mcp" <<<"$SUM" && grep -q "^prefabs: 1" <<<"$SUM" && grep -q "^total: " <<<"$SUM"' "$SUM"
+run
+t "run: 同じ id は再実行しない" '[ "$(grep -c "^result: " <<<"$SUM")" = 1 ]' "$SUM"; rm -rf "$T"
+setup; mkdir -p "$T/work/.ops/project-import/import-1"; run
+t "run: 出力だけ残っていれば interrupted" 'grep -q "^result: interrupted" <<<"$SUM" && grep -q unity-mcp "$P/Packages/manifest.json"' "$SUM"; rm -rf "$T"
+
+rm -rf "$M" "$B" "$SO"
+exit $fail

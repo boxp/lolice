@@ -9,6 +9,8 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
+  # BOXP-884 TD-05（CD-06）: 初回取り込み前の短期スナップショット（longhorn-system。sync-wave -1）
+  - snapshot-pre-import.yaml
 
 # boxp/arch の .github/workflows/build-vrchat-unity-image.yml が main で push するタグに固定する。
 images:
@@ -45,3 +47,9 @@ configMapGenerator:
       # home の ~/Unity/Hub/Editor/6000.6.11f1（公式 CLI の既定で入った別版 Editor）を未使用を確かめてから消す。
       - home-editor-prune.sh=ops/home-editor-prune.sh
       - home-editor-prune-id=ops/home-editor-prune-id
+      # BOXP-884 TD-05（CD-01・CD-06）: project-import-id が none 以外で結果が無いときだけ、搬入済みの実プロジェクトのコピー
+      # （/work/projects/vrchat_9-Migrated-Migrated）から unity-mcp だけを外し、初回 import・コンパイル・代表 prefab・
+      # SDK パネル（未ログイン、Build はしない）を確かめる。取り込み前のスナップショットは snapshot-pre-import.yaml。
+      - project-import.sh=ops/project-import.sh
+      - project-import-id=ops/project-import-id
+      - BoxpImportProbe.cs=ops/BoxpImportProbe.cs

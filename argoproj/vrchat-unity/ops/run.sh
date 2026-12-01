@@ -4,8 +4,10 @@
 #   1. owner-build.sh（BOXP-865 TD-08）: Owner の空プロジェクトの Windows 向けビルド
 #   2. sdk-probe.sh（BOXP-884）: 公開サンプルだけで VRChat SDK の前提をログイン無しで確かめる
 #   3. intake.sh（BOXP-884）: staging のプロジェクトをクラスタ内で受け取り、照合してから /work/projects に置く
+#   4. project-import.sh（BOXP-884 TD-05）: 搬入済みの実プロジェクトの初回取り込み・コンパイル・代表 prefab・SDK パネル
 OPS_DIR="${VRCHAT_UNITY_OPS_DIR:-/etc/vrchat-unity/ops}"
 /bin/bash "$OPS_DIR/owner-build.sh"
 /bin/bash "$OPS_DIR/sdk-probe.sh"
 /bin/bash "$OPS_DIR/intake.sh"
+/bin/bash "$OPS_DIR/project-import.sh"
 exit 0

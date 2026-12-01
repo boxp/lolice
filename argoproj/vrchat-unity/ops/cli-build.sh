@@ -63,7 +63,18 @@ if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   last=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/owner-build/*/summary.txt 2>/dev/null | head -n1)
   # BOXP-884: 搬入（ops/intake.sh）の要約が sdk-probe・owner-build より新しければ、そちらを出す（読むだけ）。
   intake=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/intake/*/summary.txt 2>/dev/null | head -n1)
-  if [ -n "$intake" ] && { [ -z "$probe" ] || [ "$intake" -nt "$probe" ]; } && { [ -z "$last" ] || [ "$intake" -nt "$last" ]; }; then
+  # BOXP-884 TD-05: 初回取り込み（ops/project-import.sh）の要約がほかのどれより新しければ、そちらを出す（読むだけ）。
+  # 成否を決める行（result・total・memory・library・batch・gui・prefabs・manifest）を先に出し、残りは行単位で切る。
+  import=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/project-import/*/summary.txt 2>/dev/null | head -n1)
+  newest=$(ls -t $import $intake $probe $last 2>/dev/null | head -n1)
+  if [ -n "$import" ] && [ "$newest" = "$import" ]; then
+    key='^(result|total|memory|library|disk|batch|gui|prefabs|manifest|home avail|probe-package): '
+    {
+      echo "project-import[$(basename "$(dirname "$import")")]: last summary"
+      grep -E "$key" "$import" | cut -c1-300
+      grep -vE "$key" "$import" | cut -c1-200 | awk '{ n += length($0) + 1; if (n > 2600) exit; print }'
+    } | head -c 4000 | tee "$TERM_LOG"
+  elif [ -n "$intake" ] && { [ -z "$probe" ] || [ "$intake" -nt "$probe" ]; } && { [ -z "$last" ] || [ "$intake" -nt "$last" ]; }; then
     {
       echo "intake[$(basename "$(dirname "$intake")")]: last summary"
       cut -c1-300 "$intake" | head -n 40
