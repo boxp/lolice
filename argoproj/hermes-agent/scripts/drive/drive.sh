@@ -15,7 +15,7 @@
 #   drive.sh create < body.json   # {"name":..., "parentId":..., "content"|"contentBase64":..., "mimeType":..., "convertTo":"document", "folder":true}
 #   drive.sh update FILE_ID < body.json   # {"name":..., "content"|"contentBase64":..., "mimeType":..., "expectedVersion":...}
 #   drive.sh upload PATH [--name 名前] [--parent フォルダID] [--mime MIME]   # 数 GB 可。中断しても同じコマンドの再実行で続きから。最後に sha256 照合
-#   drive.sh download FILE_ID OUT   # 数 GB 可。OUT.part に足していき、再実行で続きから。最後に sha256 照合して OUT にする
+#   drive.sh download FILE_ID OUT   # 数 GB 可。OUT.drive-download/ に足していき、再実行で続きから。最後に sha256 照合して OUT にする
 # exit: 0 ok / 2 usage / 3 not connected (503) / 4 refused (4xx) / 5 other failure (再試行の上限を含む) / 6 照合の不一致・照合不能
 set -eu
 
@@ -181,39 +181,43 @@ download() {
   [ $# -eq 2 ] || usage
   did="$1"; dst="$2"; valid_id "$did"
   [ -e "$dst" ] && { echo "drive.sh: $dst は既にある（上書きしない）" >&2; exit 2; }
-  part="$dst.part"; info="$dst.part.info"; meta="$dst.part.meta"
-  # spec 2-22: OUT.part* are touched only when drive.sh's own OUT.part.info for this FILE_ID is there.
+  # spec 2-22: everything unfinished lives only in a work directory this script created itself
+  # with mkdir (exclusive). Files outside it (OUT.part etc.) are never truncated or deleted.
+  wd="$dst.drive-download"; part="$wd/data"; info="$wd/info"; meta="$wd/meta"
   mine=no
-  if [ -f "$info" ]; then
-    case "$(head -n 1 "$info")" in
-      "drive.sh-download fileId=$did "*) mine=yes ;;
-      *) echo "drive.sh: $info は別の取得のもの（触らない）。消すか別の OUT を指定する" >&2; exit 2 ;;
-    esac
-  elif [ -e "$info" ] || [ -e "$part" ] || [ -e "$meta" ]; then
-    echo "drive.sh: $part などが既にあるが drive.sh の途中ファイルではない（触らない）。消すか別の OUT を指定する" >&2; exit 2
+  if [ -L "$wd" ] || { [ -e "$wd" ] && [ ! -d "$wd" ]; }; then
+    echo "drive.sh: $wd は drive.sh の作業ディレクトリではない（触らない）。確かめて消すか別の OUT を指定する" >&2; exit 2
+  elif [ -d "$wd" ]; then
+    if [ -f "$info" ] && [ ! -L "$info" ]; then
+      case "$(head -n 1 "$info")" in
+        "drive.sh-download fileId=$did "*) mine=yes ;;
+        *) echo "drive.sh: $wd は別の取得のもの（触らない）。消すか別の OUT を指定する" >&2; exit 2 ;;
+      esac
+    else
+      echo "drive.sh: $wd に info が無い（drive.sh の途中のものと確かめられないので触らない）。確かめて消すか別の OUT を指定する" >&2; exit 2
+    fi
+    for f in "$part" "$meta"; do
+      if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then echo "drive.sh: $f が普通のファイルではない（触らない）" >&2; exit 2; fi
+    done
   fi
   req GET "/v1/files/$did"
   [ "$code" = 200 ] || { cat "$out"; echo; code_exit "$code"; }
   size="$(jstr size "$out")"; ver="$(jstr version "$out")"
   [ -n "$size" ] || { echo "drive.sh: このファイルには本体が無い（Google 形式・フォルダは read を使う）" >&2; exit 4; }
   want="drive.sh-download fileId=$did version=$ver size=$size"
-  if [ "$mine" = yes ] && [ "$(cat "$info")" = "$want" ] && [ -f "$part" ]; then
+  if [ "$mine" = no ]; then
+    mkdir -m 700 "$wd" 2>/dev/null || { echo "drive.sh: $wd を作れない（既にある・置けない）" >&2; exit 2; }
+    printf '%s\n' "$want" > "$info"; : > "$part"; have=0
+  elif [ "$(cat "$info")" = "$want" ] && [ -f "$part" ]; then
     have="$(stat -c %s "$part")"
     [ "$have" -le "$size" ] || { : > "$part"; have=0; }
     if [ "$have" -gt 0 ]; then echo "drive.sh: $have bytes から続ける" >&2; fi
   else
-    if [ "$mine" = yes ]; then
-      echo "drive.sh: Drive 側の版が変わったので最初から" >&2
-      printf '%s\n' "$want" > "$info"; : > "$part"
-    else
-      # create, never overwrite (noclobber): info first so the files are recognisably ours
-      ( set -C; printf '%s\n' "$want" > "$info" ) 2>/dev/null || { echo "drive.sh: $info を作れない（既にある）" >&2; exit 2; }
-      ( set -C; : > "$part" ) 2>/dev/null || { echo "drive.sh: $part を作れない（既にある）" >&2; exit 2; }
-    fi
-    have=0
+    [ ! -f "$part" ] || echo "drive.sh: Drive 側の版が変わったので最初から" >&2
+    printf '%s\n' "$want" > "$info"; : > "$part"; have=0
   fi
   cp "$out" "$meta"
-  avail="$(df -Pk "$(dirname "$part")" | awk 'NR==2 {print $4}')"
+  avail="$(df -Pk "$wd" | awk 'NR==2 {print $4}')"
   if [ -n "$avail" ] && [ "$avail" -lt $(((size - have) / 1024 + 1)) ]; then
     echo "drive.sh: 手元の空き（${avail} KiB）が足りない" >&2; exit 5
   fi
@@ -234,10 +238,10 @@ download() {
     cat "$out"; echo; code_exit "$code"
   done
   rc=0; verify "$part" "$meta" || rc=$?
-  if [ "$rc" -ne 0 ]; then rm -f "$part" "$info" "$meta"; exit 6; fi
+  if [ "$rc" -ne 0 ]; then rm -f "$part" "$info" "$meta"; rmdir "$wd" 2>/dev/null || true; exit 6; fi
   # never overwrite an OUT that appeared meanwhile: ln fails if it exists
   ln "$part" "$dst" 2>/dev/null || { echo "drive.sh: $dst を作れない（既にある・置けない）。照合済みの中身は $part に残した" >&2; exit 2; }
-  rm -f "$part" "$info" "$meta"
+  rm -f "$part" "$info" "$meta"; rmdir "$wd" 2>/dev/null || true
   printf '{"fileId":"%s","path":"%s","size":%s,"verified":"%s","%s":"%s"}\n' "$did" "$(jesc "$dst")" "$size" "$verified" "$verified" "$lsum"
 }
 

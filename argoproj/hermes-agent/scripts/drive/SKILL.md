@@ -25,7 +25,7 @@ CLI は PATH に無いので、必ず絶対パス `/opt/drive-broker/drive.sh` �
 `read` / `create` / `update` は 5 MiB まで。それより大きいファイル（動画・バックアップなど）は次を使う。Drive 上は分割されない 1 つのファイルになる。
 
 - `/opt/drive-broker/drive.sh upload /path/to/file --parent フォルダID [--name 名前] [--mime video/mp4]` … 新しいファイルとして送る（既存ファイルの置き換えはできない）。8 MiB ずつ送り、最後に手元の sha256 と Drive の sha256Checksum を照合して `verified sha256 …` を出す。
-- `/opt/drive-broker/drive.sh download FILE_ID /path/to/out` … `out.part` に足していき、照合が合ったら `out` にする。`out` が既にあれば上書きしない。drive.sh の途中ファイルでない `out.part`・`out.part.meta` があれば触らず終了 2（別の OUT を指定する）。Google 形式（ドキュメント等）は `read` を使う。
+- `/opt/drive-broker/drive.sh download FILE_ID /path/to/out` … 途中のものは drive.sh が新しく作る作業ディレクトリ `out.drive-download/` の中だけに置き、照合が合ったら `out` にして作業ディレクトリを片付ける。`out` が既にあれば上書きしない。`out.drive-download` が drive.sh の同じ FILE_ID の途中のものでなければ（ファイル・リンク・info なし・別 ID）触らず終了 2。それ以外の手元のファイル（`out.part` など）には一切触らない。Google 形式（ドキュメント等）は `read` を使う。
 - 中断（通信断・Pod の停止・Ctrl-C・終了 5）しても、**同じコマンドをもう一度実行すれば続きから**。broker が再起動していたらアップロードは最初からやり直しになる（Drive に途中のファイルは残らない）。
 - 終了 6 は照合の不一致・照合不能。アップロードなら Drive 上にできたファイル（表示される id）を Owner に知らせる（broker からは消せない）。ダウンロードなら手元の途中ファイルは消える。
 - 上限: 1 ファイル 50 GiB。Drive の空きから送る大きさを引いて 2 GiB を切るなら 507 `insufficient_storage` で始めない（Gmail と共用の容量を守るため）。同時に持てる未完了のアップロードは 3 件まで。速さは家の回線次第。

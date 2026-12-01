@@ -52,6 +52,10 @@
    ;; spec 2-18〜2-21 (BOXP-886): large transfers in fixed-size pieces.
    :chunk-bytes (parse-long (env "TRANSFER_CHUNK_BYTES" (str (* 8 1024 1024))))
    :transfer-slots (parse-long (env "TRANSFER_SLOTS" "2"))
+   ;; spec 2-18: chunk uploads beyond slots + queue are refused before their body is touched
+   :transfer-queue (parse-long (env "TRANSFER_QUEUE" "2"))
+   :api-threads (parse-long (env "API_THREADS" "4"))
+   :api-queue (parse-long (env "API_QUEUE" "8"))
    :transfer-wait-ms (* 1000 (parse-long (env "TRANSFER_WAIT_SECONDS" "30")))
    :transfer-timeout-ms (* 1000 (parse-long (env "TRANSFER_TIMEOUT_SECONDS" "120")))
    :max-upload-bytes (parse-long (env "MAX_UPLOAD_BYTES" (str (* 50 1024 1024 1024))))
@@ -690,17 +694,19 @@
   (if-let [u0 (get-upload client uid)]
     (let [[_ a b t] (re-matches #"bytes (\d+)-(\d+)/(\d+)" (str (get-in req [:headers "content-range"])))
           [a b t] (map #(some-> % parse-long) [a b t])
-          ^bytes data (if-let [in (:body req)] (.readAllBytes ^java.io.InputStream in) (byte-array 0))
           len (when (and a b) (inc (- b a)))]
       (cond
-        (not (and a b t (= t (:size u0)) (<= a b) (< b t) (= len (alength data)) (<= len (:chunk-bytes config))
+        (not (and a b t (= t (:size u0)) (<= a b) (< b t) (<= len (:chunk-bytes config))
                   (or (= b (dec t)) (zero? (mod len upload-quantum)))))
         (err 400 "invalid_range")
         :else
+        ;; spec 2-18: the body is copied out only after a transfer slot is held
         (with-transfer-slot
           (locking (:lock u0)
-            (let [u (some->> (get @uploads uid) (resolve-offset! uid))]
+            (let [^bytes data (if-let [in (:body req)] (.readAllBytes ^java.io.InputStream in) (byte-array 0))
+                  u (when (= len (alength data)) (some->> (get @uploads uid) (resolve-offset! uid)))]
               (cond
+                (not= len (alength data)) (err 400 "invalid_range")
                 (nil? u) (err 404 "no_such_upload")
                 (vector? u) (upload-result-resp uid u)
                 (not= a (:offset u)) (err 409 "offset_mismatch" (upload-view uid u))
@@ -757,7 +763,24 @@
       (and (= m :patch) id (not (re-find #"/(content|media)$" uri))) [:update (fn [r c] (h-update r c id))]
       :else nil)))
 
+;; spec 2-18: upload chunks in progress or waiting for a slot. Counted before anything else (before
+;; the token review), so that requests over TRANSFER_SLOTS + TRANSFER_QUEUE are answered at once and
+;; their bodies are dropped instead of piling up behind the slots.
+(def chunk-admitted (java.util.concurrent.atomic.AtomicInteger. 0))
+
+(declare api-handler*)
+
 (defn api-handler [req]
+  (if (and (= :put (:request-method req)) (str/starts-with? (str (:uri req)) "/v1/uploads/"))
+    (if (> (.incrementAndGet chunk-admitted) (+ (:transfer-slots config) (:transfer-queue config)))
+      (do (.decrementAndGet chunk-admitted)
+          (let [resp (err 429 "transfer_busy")]
+            (audit {:client "-" :op "upload-chunk" :status 429})
+            resp))
+      (try (api-handler* req) (finally (.decrementAndGet chunk-admitted))))
+    (api-handler* req)))
+
+(defn api-handler* [req]
   (if (and (= :get (:request-method req)) (= "/healthz" (:uri req)))
     {:status 200 :body "ok"}
     (let [auth (get-in req [:headers "authorization"])
@@ -933,7 +956,8 @@
 
 (defn -main []
   (load-state!)
-  (srv/run-server #'api-handler {:port (:port config) :max-body (max (* 8 1024 1024) (+ (:chunk-bytes config) (* 1024 1024)))})
+  (srv/run-server #'api-handler {:port (:port config) :thread (:api-threads config) :queue-size (:api-queue config)
+                                  :max-body (max (* 8 1024 1024) (+ (:chunk-bytes config) (* 1024 1024)))})
   (srv/run-server #'admin-handler {:port (:admin-port config) :max-body (* 64 1024)})
   (println (json/generate-string {:ts (str (Instant/now)) :msg "drive-broker started"
                                   :connected (connected?) :apiPort (:port config) :adminPort (:admin-port config)}))

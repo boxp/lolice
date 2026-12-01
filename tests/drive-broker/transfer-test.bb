@@ -142,7 +142,7 @@
                                    "GOOGLE_API_BASE" mbase "GOOGLE_TOKEN_URL" (str mbase "/token")
                                    "GOOGLE_REVOKE_URL" (str mbase "/revoke") "K8S_API" mbase
                                    "K8S_TOKEN_FILE" (str sa-token-file) "POD_NAMESPACE" "drive-broker"
-                                   "TRANSFER_CHUNK_BYTES" (str chunk) "TRANSFER_SLOTS" "1" "TRANSFER_WAIT_SECONDS" "1"
+                                   "TRANSFER_CHUNK_BYTES" (str chunk) "TRANSFER_SLOTS" "1" "TRANSFER_QUEUE" "1" "TRANSFER_WAIT_SECONDS" "1"
                                    "TRANSFER_TIMEOUT_SECONDS" "2" "MAX_UPLOAD_BYTES" (str (* 100 1024 1024))
                                    "QUOTA_RESERVE_BYTES" (str (* 2 1024 1024 1024))}}
                       "bb" script)]
@@ -296,6 +296,20 @@
       r2 (api :get "/v1/files/B1/media" {:token "tok-runner" :headers {"Range" "bytes=0-"} :as :bytes})]
   (check "空きが無い区間の要求は 429 transfer_busy" (= 429 (:status r2)) (:status r2))
   (check "先の区間は終わる" (= 200 (:status @f)) (:body @f)))
+;; §2-18 メモリの上限（レビュー指摘 3 回目）: 区間送信の処理中＋待ちが TRANSFER_SLOTS + TRANSFER_QUEUE（試験では 1 + 1）を
+;; 超えたら、本文を読まず・待たず・認証より前にすぐ 429 transfer_busy
+(let [f1 (future (put-chunk "tok-hermes" u3 all3 chunk (dec (* 2 chunk))))
+      _ (Thread/sleep 300)
+      f2 (future (put-chunk "tok-hermes" u3 all3 chunk (dec (* 2 chunk))))
+      _ (Thread/sleep 300)
+      t0 (System/currentTimeMillis)
+      r3 (put-chunk "tok-hermes" "zzzzzzzzzzzzzzzzzzzzzz" all3 0 (dec chunk))
+      dt (- (System/currentTimeMillis) t0)]
+  (check "処理中 1・待ち 1 のところへの区間送信は待たずにすぐ 429 transfer_busy"
+         (and (= 429 (:status r3)) (= "transfer_busy" (get-in r3 [:json "error"])) (< dt 700)) [(:status r3) (:body r3) dt])
+  @f1 @f2)
+(let [r (put-chunk "tok-hermes" "zzzzzzzzzzzzzzzzzzzzzz" all3 0 (dec chunk))]
+  (check "空いた後の区間送信は受け付けの数え上げが戻っている（404 no_such_upload まで進む）" (= 404 (:status r)) [(:status r) (:body r)]))
 (reset! chunk-mode nil)
 
 ;; §2-19 clientKey（BOXP-886 レビュー指摘: 完了の記録を失っても同じファイルを 2 つ作らない）
@@ -478,16 +492,18 @@
 (reset! media-count 0)
 (reset! media-fail-after 2)
 (let [r (run-cli ["download" "B1" (str out)])]
-  (check "CLI download: 途中で失敗し続ければ終了 5、OUT は作らず OUT.part を残す"
-         (and (= 5 (:exit r)) (not (.exists out)) (= (* 2 chunk) (.length (io/file (str out ".part"))))) [(:exit r) (:err r) (.length (io/file (str out ".part")))]))
+  (check "CLI download: 途中で失敗し続ければ終了 5、OUT は作らず作業ディレクトリの data を残す"
+         (and (= 5 (:exit r)) (not (.exists out)) (= (* 2 chunk) (.length (io/file (str out ".drive-download") "data")))
+              (not (.exists (io/file (str out ".part")))))
+         [(:exit r) (:err r) (.length (io/file (str out ".drive-download") "data"))]))
 (reset! media-fail-after nil)
 (reset! reqs [])
 (let [r (run-cli ["download" "B1" (str out)])
       first-range (get-in (first (filter #(and (= "/drive/v3/files/B1" (:uri %)) (= "media" (get-in % [:query "alt"]))) @reqs)) [:headers "range"])]
-  (check "CLI download: 再実行は OUT.part の大きさから続ける" (str/starts-with? (str first-range) (str "bytes=" (* 2 chunk) "-")) first-range)
-  (check "CLI download: 完了・sha256 一致で終了 0、OUT が元と同じ、.part は消える"
+  (check "CLI download: 再実行は作業ディレクトリの data の大きさから続ける" (str/starts-with? (str first-range) (str "bytes=" (* 2 chunk) "-")) first-range)
+  (check "CLI download: 完了・sha256 一致で終了 0、OUT が元と同じ、作業ディレクトリは片付く"
          (and (zero? (:exit r)) (.exists out) (Arrays/equals ^bytes (java.nio.file.Files/readAllBytes (.toPath out)) ^bytes blob)
-              (not (.exists (io/file (str out ".part")))) (not (.exists (io/file (str out ".part.info")))))
+              (not (.exists (io/file (str out ".drive-download")))))
          [(:exit r) (:err r)]))
 (let [r (run-cli ["download" "B1" (str out)])]
   (check "CLI download: OUT が既にあれば上書きせず終了 2" (= 2 (:exit r)) [(:exit r) (:err r)]))
@@ -501,36 +517,62 @@
 (reset! reqs [])
 (let [r (run-cli ["download" "B1" (str out2)])
       first-range (get-in (first (filter #(and (= "/drive/v3/files/B1" (:uri %)) (= "media" (get-in % [:query "alt"]))) @reqs)) [:headers "range"])]
-  (check "CLI download: 版が変わっていれば OUT.part を捨てて 0 から" (str/starts-with? (str first-range) "bytes=0-") first-range)
+  (check "CLI download: 版が変わっていれば data を空にして 0 から" (str/starts-with? (str first-range) "bytes=0-") first-range)
   (check "CLI download: 版が変わった後も最後まで取って終了 0" (zero? (:exit r)) [(:exit r) (:err r)]))
-;; 照合の不一致 → 終了 6、.part を消す
+;; 照合の不一致 → 終了 6、作業ディレクトリだけを消す（利用者の OUT.part は残す）
 (def out3 (io/file tmp "out3.mp4"))
+(spit (io/file (str out3 ".part")) "利用者の out3.part")
 (reset! bad-sha true)
 (let [r (run-cli ["download" "B1" (str out3)])]
-  (check "CLI download: sha256 が違えば終了 6、OUT も OUT.part も残さない"
-         (and (= 6 (:exit r)) (not (.exists out3)) (not (.exists (io/file (str out3 ".part"))))) [(:exit r) (:err r)]))
+  (check "CLI download: sha256 が違えば終了 6、OUT も作業ディレクトリも残さない"
+         (and (= 6 (:exit r)) (not (.exists out3)) (not (.exists (io/file (str out3 ".drive-download"))))) [(:exit r) (:err r)])
+  (check "CLI download: 照合の不一致でも利用者の OUT.part は消さない" (= "利用者の out3.part" (slurp (io/file (str out3 ".part"))))))
 (reset! bad-sha false)
 
-;; 利用者の OUT.part（drive.sh の .info なし）は触らない（レビュー指摘 P0）
+;; 所有の根拠は mkdir で自分が作った作業ディレクトリ（レビュー指摘 P0 2 回）: OUT.part* などは名前が近くても触らない
+(defn wd [o] (io/file (str o ".drive-download")))
+(defn slurp? [f] (when (.isFile (io/file f)) (slurp f)))
 (def out5 (io/file tmp "mine.mp4"))
 (spit (io/file (str out5 ".part")) "利用者の大事なファイル")
+(spit (io/file (str out5 ".part.info")) "drive.sh-download fileId=B1 version=x size=1\n")
+(spit (io/file (str out5 ".part.meta")) "利用者の meta")
 (let [r (run-cli ["download" "B1" (str out5)])]
-  (check "CLI download: .info なしの OUT.part があれば終了 2 で中身をそのまま残す"
-         (and (= 2 (:exit r)) (= "利用者の大事なファイル" (slurp (io/file (str out5 ".part")))) (not (.exists (io/file (str out5 ".part.info")))))
+  (check "CLI download: 利用者の OUT.part・.part.info・.part.meta があっても触らずに取得して終了 0"
+         (and (zero? (:exit r)) (.exists out5) (Arrays/equals ^bytes (java.nio.file.Files/readAllBytes (.toPath out5)) ^bytes blob)
+              (= "利用者の大事なファイル" (slurp? (io/file (str out5 ".part"))))
+              (= "drive.sh-download fileId=B1 version=x size=1\n" (slurp? (io/file (str out5 ".part.info"))))
+              (= "利用者の meta" (slurp? (io/file (str out5 ".part.meta")))))
          [(:exit r) (:err r)]))
-(def out6 (io/file tmp "other.mp4"))
-(spit (io/file (str out6 ".part")) "別の取得の途中")
-(spit (io/file (str out6 ".part.info")) "drive.sh-download fileId=ZZ version=v size=3\n")
+;; 作業ディレクトリの名前に利用者のファイル
+(def out6 (io/file tmp "f6.mp4"))
+(spit (wd out6) "利用者のファイル")
 (let [r (run-cli ["download" "B1" (str out6)])]
-  (check "CLI download: .info が別の FILE_ID のものなら終了 2 で触らない"
-         (and (= 2 (:exit r)) (= "別の取得の途中" (slurp (io/file (str out6 ".part")))))
-         [(:exit r) (:err r)]))
-(def out7 (io/file tmp "meta.mp4"))
-(spit (io/file (str out7 ".part.meta")) "利用者の meta")
+  (check "CLI download: OUT.drive-download が利用者のファイルなら終了 2 で触らない"
+         (and (= 2 (:exit r)) (= "利用者のファイル" (slurp? (wd out6))) (not (.exists out6))) [(:exit r) (:err r)]))
+;; info の無いディレクトリ（利用者のもの、または mkdir 直後に止まったもの）
+(def out7 (io/file tmp "f7.mp4"))
+(.mkdirs (wd out7))
+(spit (io/file (wd out7) "data") "利用者の data")
 (let [r (run-cli ["download" "B1" (str out7)])]
-  (check "CLI download: .info なしの OUT.part.meta があれば終了 2 で触らない"
-         (and (= 2 (:exit r)) (= "利用者の meta" (slurp (io/file (str out7 ".part.meta")))))
-         [(:exit r) (:err r)]))
+  (check "CLI download: info の無い OUT.drive-download なら終了 2 で中身を触らない"
+         (and (= 2 (:exit r)) (= "利用者の data" (slurp? (io/file (wd out7) "data")))) [(:exit r) (:err r)]))
+;; 別の FILE_ID の info
+(def out8 (io/file tmp "f8.mp4"))
+(.mkdirs (wd out8))
+(spit (io/file (wd out8) "info") "drive.sh-download fileId=ZZ version=v size=3\n")
+(spit (io/file (wd out8) "data") "別の取得の途中")
+(let [r (run-cli ["download" "B1" (str out8)])]
+  (check "CLI download: 別の FILE_ID の作業ディレクトリなら終了 2 で触らない"
+         (and (= 2 (:exit r)) (= "別の取得の途中" (slurp? (io/file (wd out8) "data")))) [(:exit r) (:err r)]))
+;; シンボリックリンク
+(def out9 (io/file tmp "f9.mp4"))
+(def target9 (doto (io/file tmp "target9") (.mkdirs)))
+(spit (io/file target9 "info") "drive.sh-download fileId=B1 version=v size=3\n")
+(spit (io/file target9 "data") "リンク先の利用者データ")
+(java.nio.file.Files/createSymbolicLink (.toPath (wd out9)) (.toPath target9) (make-array java.nio.file.attribute.FileAttribute 0))
+(let [r (run-cli ["download" "B1" (str out9)])]
+  (check "CLI download: OUT.drive-download がシンボリックリンクなら終了 2 でリンク先を触らない"
+         (and (= 2 (:exit r)) (= "リンク先の利用者データ" (slurp? (io/file target9 "data")))) [(:exit r) (:err r)]))
 ;; ---------------------------------------------------------------- broker 再起動 / 記録
 (let [r (api :get (str "/v1/uploads/" u3) {:token "tok-hermes"})]
   (check "broker 再起動の後、前のアップロードは 404 no_such_upload" (and (= 404 (:status r)) (= "no_such_upload" (get-in r [:json "error"]))) (:body r)))
