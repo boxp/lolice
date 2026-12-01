@@ -225,26 +225,43 @@
 
 (defn connected? [](boolean (and (:refresh-token @state) (:client @state))))
 
+(def error-body-limit (* 64 1024))
+
+(defn read-bounded
+  "Reads at most limit bytes from in and closes it. Returns [bytes over?]; over? is true when the
+  stream had more (the rest is never read: closing aborts the connection, spec 2-21)."
+  [^java.io.InputStream in limit]
+  (with-open [in in]
+    (let [bs (.readNBytes in (int (inc limit)))]
+      (if (> (alength bs) limit)
+        [(java.util.Arrays/copyOf bs (int limit)) true]
+        [bs false]))))
+
 (defn gapi
   "Calls the Drive API. opts: :method :path :query :json :body :content-type :as-bytes
-  and for large transfers (BOXP-886) :url (absolute, the resumable session) :headers :timeout."
-  [{:keys [method path query json body content-type as-bytes url headers timeout]}]
+  and for large transfers (BOXP-886) :url (absolute, the resumable session) :headers :timeout
+  :max-bytes (stream the body and read at most this much of a 2xx body, 64 KiB of an error body;
+  :over-limit true when Google sent more, spec 2-21)."
+  [{:keys [method path query json body content-type as-bytes url headers timeout max-bytes]}]
   (if-let [tok (access-token!)]
     (let [resp (http/request (cond-> {:method (or method :get)
                                       :uri (or url (str (:google-api config) path (when (seq query) (str "?" (form-encode query)))))
                                       :throw false
-                                      :as (if as-bytes :bytes :string)
+                                      :as (cond max-bytes :stream as-bytes :bytes :else :string)
                                       :headers (cond-> (merge {"Authorization" (str "Bearer " tok)} headers)
                                                  json (assoc "Content-Type" "application/json; charset=utf-8")
                                                  content-type (assoc "Content-Type" content-type))
                                       :body (cond json (json/generate-string json) :else body)}
                                url (assoc :client @no-redirect-client)
                                timeout (assoc :timeout timeout)))]
-      {:status (:status resp) :headers (:headers resp) :raw (:body resp)
-       :body (when (or (not as-bytes) (not (<= 200 (:status resp) 299)))
+      (let [ok? (<= 200 (:status resp) 299)
+            [raw over?] (if max-bytes (read-bounded (:body resp) (if ok? max-bytes error-body-limit)) [(:body resp) false])
+            resp (assoc resp :body raw)]
+      {:status (:status resp) :headers (:headers resp) :raw (:body resp) :over-limit over?
+       :body (when (or (not as-bytes) (not ok?))
                ;; error bodies are JSON even for byte downloads (spec 2-6, 2-10 need the reason)
                (try (json/parse-string (if (bytes? (:body resp)) (String. ^bytes (:body resp) "UTF-8") (:body resp)) true)
-                    (catch Exception _ nil)))})
+                    (catch Exception _ nil)))}))
     {:status 503 :not-connected true}))
 
 (defn google-error-resp [{:keys [status body not-connected]}]
@@ -727,10 +744,13 @@
       (let [end (min (or b Long/MAX_VALUE) (+ a (:chunk-bytes config) -1))]
         (with-transfer-slot
           (let [r (try (gapi {:path (str "/drive/v3/files/" id) :query {:alt "media"} :as-bytes true
+                              :max-bytes (:chunk-bytes config)
                               :headers {"Range" (str "bytes=" a "-" end)} :timeout (:transfer-timeout-ms config)})
                        (catch Exception _ {:status 0}))
                 ^bytes bs (:raw r)]
             (cond
+              ;; spec 2-21: Google sent more than one piece (Range ignored): stop reading, never buffer it all
+              (:over-limit r) (err 502 "upstream_failed")
               (= 206 (:status r))
               {:status 206 :headers {"Content-Type" "application/octet-stream"
                                      "Content-Range" (get-in r [:headers "content-range"])}

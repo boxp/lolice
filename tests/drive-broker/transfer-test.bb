@@ -25,6 +25,20 @@
 (defn rand-bytes [n seed] (let [bs (byte-array n)] (.nextBytes (java.util.Random. seed) bs) bs))
 
 ;; ---------------------------------------------------------------- mock Google / k8s
+;; B2: Range を無視して 200 で大きな全体を少しずつ流す（64 KiB ずつ 10 ms おき、合計 24 MiB）。
+;; broker が読むのをやめて接続を閉じると送信が止まるので、送れた量で broker が読んだ量の上限を見る。
+(def b2-sent (atom 0))
+(def b2-total (* 24 1024 1024))
+(defn b2-media [req]
+  (srv/as-channel req
+    {:on-open (fn [ch]
+                (future
+                  (let [piece (byte-array (* 64 1024))]
+                    (srv/send! ch {:status 200 :headers {"Content-Type" "application/octet-stream"}} false)
+                    (loop []
+                      (when (and (< @b2-sent b2-total) (srv/send! ch piece false))
+                        (swap! b2-sent + (alength piece)) (Thread/sleep 10) (recur)))
+                    (srv/close ch))))}))
 (def reqs (atom []))
 (def quota (atom {"limit" (str (* 100 1024 1024 1024)) "usage" (str (* 10 1024 1024 1024))}))
 (def sessions (atom {}))      ;; sid -> {:size n :data ByteArrayOutputStream :meta m :done file :mime s}
@@ -122,6 +136,9 @@
       (and (= m :get) (re-matches #"/drive/v3/files/UP\d+" uri) (contains? @sessions (subs uri 18)))
       (jresp 200 (session-file (subs uri 18)))
       (and (= m :get) (= uri "/drive/v3/files/B1") (= "media" (get q "alt"))) (media req)
+      (and (= m :get) (= uri "/drive/v3/files/B2") (= "media" (get q "alt"))) (b2-media req)
+      (and (= m :get) (= uri "/drive/v3/files/B3") (= "media" (get q "alt")))
+      {:status 206 :headers {"Content-Range" (str "bytes 0-" (dec (* 2 chunk)) "/" (* 4 chunk))} :body (byte-array (* 2 chunk))}
       (and (= m :get) (= uri "/drive/v3/files/B1"))
       (jresp 200 {"id" "B1" "name" "動画.mp4" "mimeType" "video/mp4" "size" (str (alength ^bytes blob))
                   "modifiedTime" @blob-modified "md5Checksum" (digest "MD5" blob)
@@ -358,6 +375,18 @@
          (= (str "bytes=" (* 3 chunk) "-" (dec (* 4 chunk))) (get-in g [:headers "range"])) (:headers g)))
 (let [r (api :get "/v1/files/B1/media" {:token "tok-runner" :headers {"Range" (str "bytes=" (alength ^bytes blob) "-")}})]
   (check "ダウンロード: 始めが大きさ以上なら 416 range_not_satisfiable" (and (= 416 (:status r)) (= "range_not_satisfiable" (get-in r [:json "error"]))) (:body r)))
+(reset! b2-sent 0)
+(let [t0 (System/currentTimeMillis)
+      r (api :get "/v1/files/B2/media" {:token "tok-runner" :headers {"Range" "bytes=0-"}})
+      dt (- (System/currentTimeMillis) t0)]
+  (Thread/sleep 300)
+  (check "ダウンロード: Google が Range を無視して 200 で大きな全体を返したら 502 upstream_failed"
+         (and (= 502 (:status r)) (= "upstream_failed" (get-in r [:json "error"]))) [(:status r) (:body r)])
+  (check "ダウンロード: その時は chunkBytes を少し超えた所で読むのをやめて接続を閉じる（全体を読まない）"
+         (and (< @b2-sent (* 4 chunk)) (< dt 1500)) {:sent @b2-sent :ms dt}))
+(let [r (api :get "/v1/files/B3/media" {:token "tok-runner" :headers {"Range" "bytes=0-"}})]
+  (check "ダウンロード: Google の 206 の本文が chunkBytes を超えたら 502 upstream_failed"
+         (and (= 502 (:status r)) (= "upstream_failed" (get-in r [:json "error"]))) [(:status r) (:body r)]))
 (let [r (api :get "/v1/files/D1/media" {:token "tok-runner" :headers {"Range" "bytes=0-"}})]
   (check "ダウンロード: Google 形式は Google の拒否を google_error で返す"
          (and (= 403 (:status r)) (= "google_error" (get-in r [:json "error"])) (= "fileNotDownloadable" (get-in r [:json "reason"]))) (:body r)))
