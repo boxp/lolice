@@ -134,7 +134,8 @@ upload() {
       [ -z "$umime" ] || body="$body,\"mimeType\":\"$(jesc "$umime")\""
       req POST /v1/uploads -H 'Content-Type: application/json' --data-binary "$body}"
       if [ "$code" = 200 ]; then
-        uid="$(jstr uploadId "$out")"; offset=0; chunk="$(jnum chunkBytes "$out")"; fails=0
+        # a retried start may hand back the same upload already under way (spec 2-19): its offset, or empty = ask
+        uid="$(jstr uploadId "$out")"; offset="$(jnum offset "$out")"; chunk="$(jnum chunkBytes "$out")"; fails=0
         printf 'uploadId=%s\nclientKey=%s\npath=%s\nsize=%s\nmtime=%s\n' "$uid" "$ckey" "$abs" "$size" "$mtime" > "$sf"
       elif [ "$code" = 000 ] || [ "${code#5}" != "$code" ]; then backoff; continue
       else cat "$out"; echo; code_exit "$code"; fi
@@ -160,11 +161,19 @@ upload() {
       *) if transient "$code"; then backoff; offset=""; else cat "$out"; echo; code_exit "$code"; fi ;;
     esac
   done
-  rm -f "$sf"
+  # spec 2-22: the state file (clientKey) stays until the hash matched, so a rerun after an
+  # interrupted or failed check finds the same finished file instead of making a second one.
   sed 's/.*"file":\({.*}\)}$/\1/' "$out" > "$piece"
+  # check against what Drive says now (the broker keeps the completion answer for a while)
+  fid="$(jstr id "$piece")"
+  if printf '%s' "$fid" | grep -Eq '^[A-Za-z0-9_-]{1,200}$'; then
+    req GET "/v1/files/$fid"
+    [ "$code" != 200 ] || cp "$out" "$piece"
+  fi
   cat "$piece"; echo
   rc=0; verify "$abs" "$piece" || rc=$?
-  [ "$rc" -eq 0 ] || { echo "drive.sh: Drive 上のファイル（id=$(jstr id "$piece")）は消せないので Owner に知らせること" >&2; exit 6; }
+  [ "$rc" -eq 0 ] || { echo "drive.sh: Drive 上のファイル（id=$(jstr id "$piece")）は消せないので Owner に知らせること。状態ファイル $sf は残した（再実行は同じファイルを照合し直す。新しく送り直すなら Owner の判断で消す）" >&2; exit 6; }
+  rm -f "$sf"
   echo "verified $verified $lsum"
 }
 

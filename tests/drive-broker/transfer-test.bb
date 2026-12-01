@@ -119,6 +119,8 @@
       (let [k (second (re-find #"appProperties has \{ key='driveBrokerUpload' and value='([0-9a-f]+)' \}" (str (get q "q"))))]
         (jresp 200 {"files" (vec (for [[sid sv] @sessions :when (and k (:done sv) (= k (get-in sv [:meta "appProperties" "driveBrokerUpload"])))]
                                     (session-file sid)))}))
+      (and (= m :get) (re-matches #"/drive/v3/files/UP\d+" uri) (contains? @sessions (subs uri 18)))
+      (jresp 200 (session-file (subs uri 18)))
       (and (= m :get) (= uri "/drive/v3/files/B1") (= "media" (get q "alt"))) (media req)
       (and (= m :get) (= uri "/drive/v3/files/B1"))
       (jresp 200 {"id" "B1" "name" "動画.mp4" "mimeType" "video/mp4" "size" (str (alength ^bytes blob))
@@ -361,6 +363,31 @@
   (check "開始: 2 件目は未完了の 1 件目を予約として引き 507 insufficient_storage（呼び名が違っても）"
          (and (= 507 (:status b)) (= "insufficient_storage" (get-in b [:json "error"]))) (:body b)))
 (reset! quota {"usage" (str (* 10 1024 1024 1024))})
+;; §2-19 開始の応答が届かず同じ clientKey で再試行（レビュー指摘 2 回目）: 同じ uploadId を返し、未完了を増やさない
+(def ck2 "fedcba9876543210fedcba9876543210")
+(def all8 (rand-bytes (+ chunk 100) 8))
+(reset! reqs [])
+(def r8 (start-upload "tok-hermes" {"name" "retry.bin" "size" (alength ^bytes all8) "clientKey" ck2}))
+(def u8 (get-in r8 [:json "uploadId"]))
+(let [rs (doall (repeatedly 3 #(start-upload "tok-hermes" {"name" "retry.bin" "size" (alength ^bytes all8) "clientKey" ck2})))]
+  (check "開始の再試行: 同じ呼び名・clientKey・大きさなら 200 で同じ uploadId と offset 0 を返す"
+         (and (= 200 (:status r8)) (every? #(and (= 200 (:status %)) (= u8 (get-in % [:json "uploadId"])) (= 0 (get-in % [:json "offset"]))) rs))
+         (mapv :body rs))
+  (check "開始の再試行: Google のアップロードは 1 回しか始めない" (= 1 (count (google-starts))) (count (google-starts))))
+;; hermes の未完了: r1・u8 の 2 件 + もう 1 件で上限
+(check "開始の再試行: 上限の 3 件目を埋める" (= 200 (:status (start-upload "tok-hermes" {"name" "fill" "size" 10}))))
+(let [r (start-upload "tok-hermes" {"name" "retry.bin" "size" (alength ^bytes all8) "clientKey" ck2})]
+  (check "開始の再試行: 上限に達していても同じ clientKey なら 429 にせず同じ uploadId"
+         (and (= 200 (:status r)) (= u8 (get-in r [:json "uploadId"]))) (:body r)))
+(let [r (start-upload "tok-hermes" {"name" "other" "size" 10 "clientKey" "11111111111111111111111111111111"})]
+  (check "開始の再試行: 別の clientKey は上限どおり 429 too_many_uploads" (= 429 (:status r)) (:body r)))
+(let [r (start-upload "tok-runner" {"name" "retry.bin" "size" (alength ^bytes all8) "clientKey" ck2})]
+  (check "開始の再試行: 別の呼び名は同じ clientKey でも他人の uploadId を受け取らない"
+         (and (= 200 (:status r)) (not= u8 (get-in r [:json "uploadId"]))) (:body r)))
+(put-chunk "tok-hermes" u8 all8 0 (dec chunk))
+(let [r (start-upload "tok-hermes" {"name" "retry.bin" "size" (alength ^bytes all8) "clientKey" ck2})]
+  (check "開始の再試行: 途中まで送った後なら同じ uploadId と進んだ offset を返す"
+         (and (= 200 (:status r)) (= u8 (get-in r [:json "uploadId"])) (= chunk (get-in r [:json "offset"]))) (:body r)))
 (def cli-token (doto (io/file tmp "caller-token") (spit "tok-runner")))
 (def state-dir (io/file tmp "state"))
 (defn run-cli [args]
@@ -432,8 +459,19 @@
 ;; Drive の照合値が違う → 終了 6
 (reset! bad-sha true)
 (let [r (run-cli ["upload" (str up-src2) "--name" "again.bin"])]
-  (check "CLI upload: Drive の sha256 が手元と違えば終了 6 hash_mismatch" (and (= 6 (:exit r)) (str/includes? (str (:err r) (:out r)) "hash_mismatch")) [(:exit r) (:err r)]))
+  (check "CLI upload: Drive の sha256 が手元と違えば終了 6 hash_mismatch" (and (= 6 (:exit r)) (str/includes? (str (:err r) (:out r)) "hash_mismatch")) [(:exit r) (:err r)])
+  (check "CLI upload: 照合が一致しなければ状態ファイルを残す（再実行で新しいファイルを作らない）"
+         (seq (filter #(.isFile ^java.io.File %) (file-seq state-dir))) (mapv str (file-seq state-dir))))
 (reset! bad-sha false)
+;; 照合が終わる前に止まった後の再実行（レビュー指摘 2 回目）: 同じ clientKey で完了済みのファイルを照合し直す
+(reset! reqs [])
+(let [r (run-cli ["upload" (str up-src2) "--name" "again.bin"])]
+  (check "CLI upload: 照合前に止まった後の再実行は Google のアップロードを新しく始めず照合し直して終了 0"
+         (and (zero? (:exit r)) (empty? (google-starts)) (str/includes? (:out r) (digest "SHA-256" all5)))
+         [(:exit r) (:err r) (count (google-starts))])
+  (check "CLI upload: Drive の again.bin は 1 つだけ"
+         (= 1 (count (filter #(= "again.bin" (get-in (val %) [:meta "name"])) @sessions))))
+  (check "CLI upload: 照合が一致したら状態ファイルを消す" (empty? (filter #(.isFile ^java.io.File %) (file-seq state-dir))) (mapv str (file-seq state-dir))))
 
 ;; download
 (def out (io/file tmp "out.mp4"))

@@ -557,6 +557,16 @@
       [:failed r]
       (some #(when (= size (parse-long* (:size %))) (pub %)) (get-in r [:body :files])))))
 
+(declare upload-view)
+
+(defn known-upload
+  "spec 2-19: an upload this caller already started with this clientKey and size (its start answer
+  was lost and the caller retried). Returns [uid record] or nil."
+  [client key size]
+  (when key
+    (prune-uploads!)
+    (some (fn [[uid u]] (when (and (= client (:client u)) (= key (:client-key u)) (= size (:size u))) [uid u])) @uploads)))
+
 (defn h-upload-start [req client]
   (let [body (read-json-body req)]
     (if (= ::bad body)
@@ -573,14 +583,19 @@
           (and mimeType (str/starts-with? mimeType "application/vnd.google-apps.")) (err 400 "unsupported_mime")
           (and (some? clientKey) (not (and (string? clientKey) (re-matches client-key-re clientKey)))) (err 400 "invalid_client_key")
           :else
-          (let [found (when clientKey (find-finished-upload clientKey size))]
+          (let [known (known-upload client clientKey size)
+                found (when (and clientKey (not known)) (find-finished-upload clientKey size))]
             (cond
+              ;; start answer lost, same key retried: the same upload, no new slot / quota / write
+              known (json-resp 200 (upload-view (first known) (second known)))
               (vector? found) (google-error-resp (second found))
               (map? found)
               ;; already uploaded with this clientKey: hand back that file, start nothing (no write slot, no quota)
               (json-resp 200 {:uploadId "" :size size :offset size :complete true :chunkBytes (:chunk-bytes config) :file found})
               :else
               (locking upload-start-lock
+                (if-let [[kuid ku] (known-upload client clientKey size)]
+                  (json-resp 200 (upload-view kuid ku))
                 (let [active (count (filter #(and (= client (:client %)) (not (:done %))) (do (prune-uploads!) (vals @uploads))))
                       q (when (< active (:max-active-uploads config)) (gapi {:path "/drive/v3/about" :query {:fields "storageQuota"}}))
                       limit (parse-long* (get-in q [:body :storageQuota :limit]))
@@ -607,9 +622,9 @@
                         (not (and (string? loc) (str/starts-with? loc (str (:google-api config) "/")))) (err 502 "upstream_failed")
                         :else
                         (let [uid (random-token 24)]
-                          (swap! uploads assoc uid {:client client :session loc :size size :offset 0
+                          (swap! uploads assoc uid {:client client :session loc :size size :offset 0 :client-key clientKey
                                                     :touched (now-ms) :lock (Object.)})
-                          (json-resp 200 {:uploadId uid :size size :offset 0 :chunkBytes (:chunk-bytes config)}))))))))))))))
+                          (json-resp 200 {:uploadId uid :size size :offset 0 :chunkBytes (:chunk-bytes config)})))))))))))))))
 
 (defn upload-view [uid u]
   (cond-> {:uploadId uid :size (:size u) :offset (if (:done u) (:size u) (:offset u)) :complete (boolean (:done u))
