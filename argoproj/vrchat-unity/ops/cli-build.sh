@@ -39,7 +39,14 @@ if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   # 行単位で 4000 バイトに収まるところまで出す。要約の行は sdk-probe.sh が伏せ字にしたものだけ。
   probe=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/sdk-probe/*/summary.txt 2>/dev/null | head -n1)
   last=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/owner-build/*/summary.txt 2>/dev/null | head -n1)
-  if [ -n "$probe" ] && { [ -z "$last" ] || [ "$probe" -nt "$last" ]; }; then
+  # BOXP-884: 搬入（ops/intake.sh）の要約が sdk-probe・owner-build より新しければ、そちらを出す（読むだけ）。
+  intake=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/intake/*/summary.txt 2>/dev/null | head -n1)
+  if [ -n "$intake" ] && { [ -z "$probe" ] || [ "$intake" -nt "$probe" ]; } && { [ -z "$last" ] || [ "$intake" -nt "$last" ]; }; then
+    {
+      echo "intake[$(basename "$(dirname "$intake")")]: last summary"
+      cut -c1-300 "$intake" | head -n 40
+    } | head -c 4000 | tee "$TERM_LOG"
+  elif [ -n "$probe" ] && { [ -z "$last" ] || [ "$probe" -nt "$last" ]; }; then
     key='^(result|total|memory|library|batch|gui|artifact): '
     {
       echo "sdk-probe[$(basename "$(dirname "$probe")")]: last summary"
