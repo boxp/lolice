@@ -18,6 +18,39 @@
 #   termination message に要約を出す。進み具合は画面の xterm（閲覧専用 noVNC）にも出す。
 set -uo pipefail
 
+# 判定（BOXP-884 review 対応）。結果ファイルの行だけで決め、足りない条件をすべて 1 行ずつ出す（空 = 合格）。
+# batch: 終了コード 0、done 行あり、例外行なし、SDK の型がすべて found、サンプルのシーンが開け、
+#        VRC_AvatarDescriptor を持つアクティブなサンプルアバターが 1 体以上。
+batch_failures() { # $1=batch-result.txt $2=rc
+  local f="$1" rc="$2"
+  [ "$rc" = "0" ] || echo "exit code $rc"
+  grep -q '^done: ' "$f" 2>/dev/null || echo "no done line"
+  grep -qE '^(exception|tick-exception[^:]*|menu-exception): ' "$f" 2>/dev/null && echo "exception recorded"
+  grep -qE '^type [^:]+: found$' "$f" 2>/dev/null || echo "no SDK type found"
+  grep -qE '^type [^:]+: MISSING' "$f" 2>/dev/null && echo "SDK type missing"
+  grep -qE '^sample-scene: opened=True ' "$f" 2>/dev/null || echo "sample scene not opened"
+  grep -qE '^sample-avatar [^:]+: descriptor=.* active=True$' "$f" 2>/dev/null || echo "no active sample avatar"
+}
+# gui: done 行あり、例外行なし、パネルの窓が開いた。
+gui_panel_failures() { # $1=gui-result.txt
+  local f="$1"
+  grep -q '^done: ' "$f" 2>/dev/null || echo "no done line"
+  grep -qE '^(exception|tick-exception[^:]*|menu-exception): ' "$f" 2>/dev/null && echo "exception recorded"
+  grep -qE '^panel-window: open ' "$f" 2>/dev/null || echo "panel window not open"
+}
+# build: TryGetBuilder が True、build: ok、Editor が成果物（.vrca）の実在を確かめ、PVC 上の artifact/ に
+#        空でない .vrca が写っている。
+build_failures() { # $1=gui-result.txt $2=artifact dir
+  local f="$1" a="$2"
+  grep -qE '^try-get-builder: True$' "$f" 2>/dev/null || echo "TryGetBuilder not true"
+  grep -qE '^build: ok$' "$f" 2>/dev/null || echo "build not ok ($(grep -m1 '^build: ' "$f" 2>/dev/null | cut -c8-80))"
+  grep -qE '^build-artifact: [^ ]+ [1-9][0-9]* bytes$' "$f" 2>/dev/null || echo "editor did not confirm artifact"
+  grep -qE '^build-artifact-copied: yes$' "$f" 2>/dev/null || echo "artifact not copied"
+  [ -n "$(find "$a" -maxdepth 1 -type f -name '*.vrca' -size +0 2>/dev/null | head -n1)" ] || echo "no non-empty .vrca in artifact/"
+}
+# 判定関数だけを読み込む（テスト用）。
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+
 OPS_DIR="${VRCHAT_UNITY_OPS_DIR:-/etc/vrchat-unity/ops}"
 ID="$(tr -d '[:space:]' < "$OPS_DIR/sdk-probe-id" 2>/dev/null || echo none)"
 WORK="${VRCHAT_UNITY_WORK:-/work}"
@@ -161,10 +194,12 @@ rc=$?
 say "batch: rc=$rc $((SECONDS - t))s"
 probe_lines "$OUT/batch-result.txt" batch
 log_points "$OUT/batch-editor.log" | sed 's/^/  batch-log: /' | tee -a "$SUMMARY" >> "$PROGRESS"
-if ! grep -q '^done: ' "$OUT/batch-result.txt" 2>/dev/null; then
+bf=$(batch_failures "$OUT/batch-result.txt" "$rc")
+if [ -n "$bf" ]; then
+  printf '%s\n' "$bf" | sed 's/^/  batch-fail: /' | tee -a "$SUMMARY" >> "$PROGRESS"
   redact 4 < "$OUT/batch.err" | sed 's/^/  batch-stderr: /' | tee -a "$SUMMARY" >> "$PROGRESS"
   grep -E 'error|Error|Exception' "$OUT/batch-editor.log" 2>/dev/null | redact 10 | sed 's/^/  batch-errors: /' | tee -a "$SUMMARY" >> "$PROGRESS"
-  finish "batch probe did not finish (コンパイルか起動で止まった。画面付きの確認はしない)"
+  finish "batch probe failed (初回 import・コンパイル・SDK の型・サンプルのどれかが通らない。画面付きの確認はしない)"
 fi
 
 # 2) 画面付き: SDK パネルと、公開 API でのビルド（ログイン無し）
@@ -185,12 +220,17 @@ log_points "$OUT/gui-editor.log" | grep -v BoxpSdkProbe | sed 's/^/  gui-log: /'
 if [ -d "$OUT/artifact" ]; then
   say "artifact: $(cd "$OUT/artifact" && find . -type f -printf '%P %s bytes\n' | head -n 3 | tr '\n' ' ')"
 fi
-if ! grep -q '^done: ' "$OUT/gui-result.txt" 2>/dev/null; then
+pf=$(gui_panel_failures "$OUT/gui-result.txt")
+if [ -n "$pf" ]; then
+  printf '%s\n' "$pf" | sed 's/^/  gui-fail: /' | tee -a "$SUMMARY" >> "$PROGRESS"
   redact 4 < "$OUT/gui.err" | sed 's/^/  gui-stderr: /' | tee -a "$SUMMARY" >> "$PROGRESS"
   grep -E 'error|Error|Exception' "$OUT/gui-editor.log" 2>/dev/null | redact 10 | sed 's/^/  gui-errors: /' | tee -a "$SUMMARY" >> "$PROGRESS"
-  finish "gui probe did not finish"
+  finish "failed (SDK パネルが開かない、または画面付きの確認が終わらない)"
 fi
-if grep -q '^build: ok' "$OUT/gui-result.txt"; then
-  finish "ok (panel + build without login)"
+# パネルは開いた。ビルドはログイン無しで通る/通らないのどちらも記録する結果（計画の出口）。成果物が実在するときだけ ok。
+xf=$(build_failures "$OUT/gui-result.txt" "$OUT/artifact")
+if [ -z "$xf" ]; then
+  finish "ok (panel + build without login, artifact verified)"
 fi
-finish "partial (結果の行を見る)"
+printf '%s\n' "$xf" | sed 's/^/  build-fail: /' | tee -a "$SUMMARY" >> "$PROGRESS"
+finish "panel-only (パネルは開いたが、ログイン無しのビルドで成果物を確かめられなかった)"

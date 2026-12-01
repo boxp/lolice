@@ -90,6 +90,15 @@ ops（`ops/sdk-probe.sh`）が Pod の起動ごとに 1 回だけ次を行う（
    `BuildAndUpload`・ログイン・著作権同意は一切呼ばない。その後 `SDK_PROBE_GUI_HOLD`（既定 900 秒）だけ画面を
    残し（閲覧専用 noVNC で確かめる）、Editor を閉じる。
 
+判定（`sdk-probe.sh` の `batch_failures` / `gui_panel_failures` / `build_failures`、試験は
+`tests/vrchat-unity/sdk-probe-judge-test.sh`）:
+
+- batch は終了コード 0・`done`・例外行なし・SDK の型がすべて found・サンプルのシーンが開きアクティブなアバターが
+  あるときだけ画面付きへ進む。どれかが欠けたら `result: batch probe failed` で止まる。
+- 画面付きは `done`・例外行なし・パネルの窓が開いたときだけ合格。そうでなければ `result: failed`。
+- `result: ok` は、さらに `TryGetBuilder` が True・`build: ok`・Editor が成果物を確認・`artifact/` に空でない
+  `.vrca` があるときだけ。パネルは開いたがビルドの成果物を確かめられないときは `result: panel-only`。
+
 結果は `/work/.ops/sdk-probe/<id>/summary.txt`（成果物は `artifact/`、PVC の外へ出さない）。次に Pod が起動したとき
 init container `cli-build` の termination message（`initContainerStatuses[1]`）に要約が出る。
 
