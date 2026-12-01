@@ -31,7 +31,8 @@
    :retry-ms (parse-long (env "RETRY_MS" "15000"))
    :result-file (env "RESULT_FILE" "/dev/termination-log")
    :mode (env "MODE" "test")
-   :sync-check-ms (parse-long (env "SYNC_CHECK_MS" "30000"))})
+   :sync-check-ms (parse-long (env "SYNC_CHECK_MS" "30000"))
+   :sync-wait-secs (parse-long (env "SYNC_WAIT_SECS" "600"))})
 
 (def prefix "boxp869-")
 (def size-bytes "1073741824")
@@ -223,6 +224,23 @@
 
 (defn remote-empty? [bvs target] (not-any? #(= target (:backupTargetName %)) bvs))
 
+(defn- inst [s] (try (java.time.Instant/parse s) (catch Exception _ nil)))
+
+(defn sync-done?
+  "Spec §4-5-1 step 4 (c): the BackupTarget CR shows a sync request newer than
+  `prev` (spec.syncRequestedAt read before our request) that Longhorn finished
+  (status.lastSyncedAt >= spec.syncRequestedAt; v1.12.2 only advances it after the
+  remote listing and BackupVolume CR reconcile succeeded) and the target is
+  available. Only Longhorn-side timestamps are compared."
+  [bt prev]
+  (let [req (inst (get-in bt [:spec :syncRequestedAt]))
+        synced (inst (get-in bt [:status :lastSyncedAt]))
+        p (when prev (inst prev))]
+    (boolean (and req synced
+                  (or (nil? prev) (and p (.isAfter req p)))
+                  (not (.isBefore synced req))
+                  (true? (get-in bt [:status :available]))))))
+
 (defn cleanup-summary [st]
   {:result (:result st) :step (:step st)
    :pods (count (:pods st)) :backup_volumes (count (:backup-volumes st)) :volumes (count (:volumes st))
@@ -360,6 +378,24 @@
 
 (defn lh-list [step path] (:data (lh-ok! step :get path)))
 
+(defn- target-cr [target]
+  (try (let [r (k8s :get (str "/apis/longhorn.io/v1beta2/namespaces/longhorn-system/backuptargets/" target))]
+         (when (= 200 (:status r)) (:body r)))
+       (catch Exception _ nil)))
+
+(defn confirmed-empty!
+  "Spec §4-5-1 step 4: (a) read spec.syncRequestedAt, (b) request a sync, (c) wait
+  until that sync finished (sync-done?), (d) only then require no gdrive-test
+  backup volume."
+  [target]
+  ;; P must come from a readable CR (a 403/unreadable CR is not "no request yet").
+  (let [prev (get-in (wait-until "target_sync_timeout" (:sync-wait-secs config) #(target-cr target))
+                     [:spec :syncRequestedAt])]
+    (lh-ok! "target_sync" :post (str "/v1/backuptargets/" target "?action=backupTargetSync") {:syncBackupTarget true})
+    (wait-until "target_sync_timeout" (:sync-wait-secs config) #(sync-done? (target-cr target) prev))
+    (when-not (remote-empty? (lh-list "backup_volume_list" "/v1/backupvolumes") target)
+      (fail! "remote_not_empty"))))
+
 (defn cleanup-run! []
   (let [st (atom {})
         target (:target config)]
@@ -385,13 +421,14 @@
                                           (= 404 (:status (k8s :get (ns-path "/persistentvolumeclaims/" v))))))
                              vols))
         (swap! st assoc :volumes vols))
-      (lh-ok! "target_sync" :post (str "/v1/backuptargets/" target "?action=backupTargetSync") {:syncBackupTarget true})
+      (confirmed-empty! target)
       (dotimes [_ 6]
         (Thread/sleep (long (:sync-check-ms config)))
         (when-not (true? (:available (lh-ok! "target_sync" :get (str "/v1/backuptargets/" target))))
           (fail! "target_unavailable"))
         (when-not (remote-empty? (lh-list "backup_volume_list" "/v1/backupvolumes") target)
           (fail! "remote_not_empty")))
+      (confirmed-empty! target)
       (swap! st assoc :remote-empty? true)
       (merge @st {:result "ok" :step "done"})
       (catch clojure.lang.ExceptionInfo e

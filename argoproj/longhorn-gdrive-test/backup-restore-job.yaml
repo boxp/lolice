@@ -3,7 +3,9 @@
 #   initContainer longhorn: delete boxp869-* data Pods, the gdrive-test backup
 #     volume (Longhorn also deletes its remote data in the Drive test folder via
 #     the relay), boxp869-* volumes (Longhorn deletes their PV/PVC), then check
-#     that a re-sync of gdrive-test brings nothing back.
+#     that a re-sync of gdrive-test brings nothing back: it waits until the
+#     BackupTarget CR shows that sync finished (status.lastSyncedAt, read via the
+#     get-only Role in target/rbac-reader.yaml) before judging the remote empty.
 #   container token: only after the init succeeded, delete the SSM token
 #     parameter (no Google revoke, spec §2-10).
 # Each step writes its JSON result as the container's termination message.

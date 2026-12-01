@@ -225,5 +225,35 @@
     (is (= ["bb" "/app/consent.clj"] (:command main)))
     (is (= "token-writer" (-> main :envFrom first :secretRef :name)))
     (is (nil? (:envFrom init)) "the Longhorn step never sees AWS keys")))
+
+;; ---- spec §4-5-1 step 4 (codex review P1): judge empty only after a confirmed sync
+(defn bt [req synced avail] {:spec {:syncRequestedAt req} :status {:lastSyncedAt synced :available avail}})
+
+(deftest sync-done
+  (testing "new request (after P) and lastSyncedAt caught up and available -> done"
+    (is (true? (br/sync-done? (bt "2026-12-01T11:40:00Z" "2026-12-01T11:40:00Z" true) "2026-12-01T11:31:38Z")))
+    (is (true? (br/sync-done? (bt "2026-12-01T11:40:00Z" "2026-12-01T11:40:05Z" true) "2026-12-01T11:31:38Z")))
+    (is (true? (br/sync-done? (bt "2026-12-01T11:40:00Z" "2026-12-01T11:40:00Z" true) nil)) "no previous request"))
+  (testing "sync not finished yet (lastSyncedAt older than the request) -> not done"
+    (is (false? (br/sync-done? (bt "2026-12-01T11:40:00Z" "2026-12-01T11:31:38Z" true) "2026-12-01T11:31:38Z")))
+    (is (false? (br/sync-done? (bt "2026-12-01T11:40:00Z" nil true) "2026-12-01T11:31:38Z"))))
+  (testing "our request not recorded yet (syncRequestedAt still P) -> not done"
+    (is (false? (br/sync-done? (bt "2026-12-01T11:31:38Z" "2026-12-01T11:31:38Z" true) "2026-12-01T11:31:38Z")))
+    (is (false? (br/sync-done? (bt nil nil true) nil))))
+  (testing "unavailable -> not done"
+    (is (false? (br/sync-done? (bt "2026-12-01T11:40:00Z" "2026-12-01T11:40:00Z" false) "2026-12-01T11:31:38Z"))))
+  (testing "unreadable CR (nil body) or bad time -> not done"
+    (is (false? (br/sync-done? nil "2026-12-01T11:31:38Z")))
+    (is (false? (br/sync-done? (bt "garbage" "garbage" true) nil)))))
+
+(deftest target-reader-role
+  (let [docs (clj-yaml.core/parse-string (slurp "argoproj/longhorn-gdrive-test/target/rbac-reader.yaml") :load-all true)
+        role (first (filter #(= "Role" (:kind %)) docs))
+        rb (first (filter #(= "RoleBinding" (:kind %)) docs))
+        k (clj-yaml.core/parse-string (slurp "argoproj/longhorn-gdrive-test/target/kustomization.yaml"))]
+    (is (= [{:apiGroups ["longhorn.io"] :resources ["backuptargets"] :resourceNames ["gdrive-test"] :verbs ["get"]}]
+           (:rules role)) "get on gdrive-test only")
+    (is (= [{:kind "ServiceAccount" :name "backup-restore" :namespace "longhorn-gdrive-test"}] (:subjects rb)))
+    (is (some #{"rbac-reader.yaml"} (:resources k)))))
 (let [{:keys [fail error]} (run-tests)]
   (if (zero? (+ fail error)) (println "ALL OK") (System/exit 1)))
