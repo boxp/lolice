@@ -192,6 +192,10 @@ jobs:
             exit 1
           fi
 
+      # BOXP-869: Longhorn Drive 試験の同意ページ（模擬 Google・模擬 SSM 相手、実 Google・実 AWS は呼ばない）。
+      - name: longhorn-gdrive-test consent page tests
+        run: bb tests/longhorn-gdrive-test/consent-test.bb
+
       - name: drive-broker tests
         run: |
           bb tests/drive-broker/broker-test.bb
