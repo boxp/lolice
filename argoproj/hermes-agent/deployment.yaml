@@ -35,6 +35,19 @@ spec:
       # 緊急時は kubectl delete pod --grace-period=0 --force で待たずに止められる。
       # 仕様: vault Projects/BOXP-857/spec.md（hermes-shutdown-drain）
       terminationGracePeriodSeconds: 600
+      # BOXP-900 (暫定): Pod CIDR 192.178.0.0/16 が Google の 192.178.0.0/15 と重複し、
+      # oauth2.googleapis.com が 192.178.x に解決されると OAuth 更新が接続タイムアウトする
+      # (BOXP-899)。codex-workspace / drive-broker と同じ到達可能な公式 172.217.x に固定する。
+      # TLS 検証は通常どおり (SNI/証明書は oauth2.googleapis.com)。2026-12-01 に hermes Pod
+      # から 3 件とも TLS 検証付きで応答を確認。撤去条件: BOXP-635 の恒久策 (Pod CIDR 移行等)
+      # 完了後、または 3 件とも応答しなくなったとき。
+      hostAliases:
+        - ip: 172.217.221.95
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.112.4
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.119.4
+          hostnames: [oauth2.googleapis.com]
       # BOXP-721: DNS を agent 専用 resolver（観測専用、記録のみ）経由にする。resolver が
       # 応答しないときは kube-dns へ退避する（その間は記録の欠測。Go 製など短い deadline の
       # client は退避前に失敗しうる: 2026-11-27 resolver 停止中に cloudflared が CrashLoop）。
