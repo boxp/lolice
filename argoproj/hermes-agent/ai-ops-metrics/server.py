@@ -5,6 +5,8 @@ A missing or stale file is reported by ai_ops_metrics_file_present / _age_second
 failing the scrape, so collector problems stay visible without touching the workload.
 """
 import os
+import signal
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -47,4 +49,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+# BOXP-857: as PID1 an unhandled SIGTERM is ignored, which held the old Pod until the 600s
+# grace period SIGKILLed it on every deploy. Exit on SIGTERM instead.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
