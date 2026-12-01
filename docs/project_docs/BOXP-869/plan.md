@@ -20,7 +20,7 @@
 
 - `MODE=cleanup` の Job で SSM パラメータだけ削除（Google での取り消しはしない）。
 - Job `cleanup-2`（2026-12-01 成功）: Drive のゴミ箱の試験ファイル 53 件を完全削除 → Longhorn の boxp869 資源・gdrive-test の backup volume を削除・リモート空を確認 → SSM トークン削除。
-- lolice 段 2a: 2 つの子 Application の中身を空（allowEmpty、CreateNamespace なし）にして prune で試験一式と BackupTarget `gdrive-test` を消す。段 2b: 定義・tests・CI を消し（argocd-prune-allow）、残る Application 2 つは Owner が個別に削除。
+- lolice 段 2a（#1572、2026-12-01 反映）: 2 つの子 Application の中身を空（allowEmpty、CreateNamespace なし）にして prune で試験一式と BackupTarget `gdrive-test` を消した。段 2b: 定義・tests・CI step を消す（argocd-prune-allow）。残る Application 2 つ（管理資源 0 件・finalizer なし）は Owner が個別に削除。
 - arch: 段 2a の反映後に IAM user・DNS・Access を削除。本番の保存先は切り替えない。
 
 ## 検証方針

@@ -1,7 +1,0 @@
-# BOXP-869 後片付け 段 2a（vault Projects/longhorn-gdrive-test/spec.md §4-5）: 試験は成功し
-# Drive・Longhorn・SSM の片付け（cleanup-2）も済んだので中身を空にし、Application の prune で
-# 同意ページ・中継・Job・ExternalSecret・NetworkPolicy・Namespace を消す。段 2b でこの dir ごと削除する。
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-
-resources: []
