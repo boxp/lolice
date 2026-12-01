@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # BOXP-877: obsidian-git-mirror の例テスト。期待値は仕様
-# (Obsidian vault Projects/BOXP-877/spec.md 3 章 E1-E12) から書いている。
+# (Obsidian vault Projects/BOXP-877/spec.md 3 章 E1-E13) から書いている。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -155,6 +155,19 @@ rm "$SYNC_CONFIG"
 before="$(main_sha)"
 run
 check "E11 同期設定が読めなければ何もしない" '[ "$(status)" = error ] && [ "$(main_sha)" = "$before" ]'
+
+# E13: 外部で追加・変更されたのに vault に無い → 競合・B を進めない
+setup
+run
+other_commit m.md NEW
+echo z >"$VAULT/z.md"
+before="$(main_sha)"
+run
+check "E13 外部で追加されたのに vault に無ければ競合・停止" '[ "$(status)" = conflict ] && [ "$(main_sha)" = "$before" ] && grep -q "m.md" "$OBSIDIAN_GIT_MIRROR_STATE_DIR/conflict"'
+printf OLD >"$VAULT/m.md"
+rm -f "$OBSIDIAN_GIT_MIRROR_STATE_DIR/conflict"
+run
+check "E13 後で vault に古い内容が現れても外部の更新を上書きしない" '[ "$(status)" = conflict ] && [ "$(main_blob m.md)" = NEW ]'
 
 # 再起動後の継続: 状態を消さずに再実行すると B から続ける
 setup

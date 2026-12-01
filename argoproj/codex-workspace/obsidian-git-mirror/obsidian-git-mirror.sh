@@ -134,8 +134,9 @@ once() {
       path_ok "$p" || continue
       th="$(git rev-parse -q --verify "$T:$p" 2>/dev/null || true)"
       if file_ok "$p"; then vh="$(git hash-object --no-filters "$VAULT/$p")"; else vh=""; fi
-      [ -n "$vh" ] || continue            # vault に無い: 削除は伝播しないので食い違いではない
-      [ "$vh" = "$th" ] && continue        # vault が外部更新に追いついている
+      [ "$vh" = "$th" ] && continue        # vault が外部更新に追いついている（双方に無い＝外部の削除を vault も反映済み）
+      # ここに来るのは: 内容が違う / T で消えたのに vault にある / T で追加・変更されたのに vault に無い。
+      # 最後の場合も B を進めると、後で vault に古い内容が戻ったとき外部の更新を上書きするので止める。
       printf '%s\n' "$p" >>"$tmp/conflicts"
     done < <(git diff -z --name-only --no-renames "$B" "$T")
     if [ -s "$tmp/conflicts" ]; then
