@@ -16,7 +16,8 @@ expected() { # $1=dir
   list=$(cd "$d" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
   echo "name: $name"
   echo "files: $(cd "$d" && find . -type f | wc -l)"
-  echo "bytes: $(cd "$d" && find . -type f -printf '%s\n' | awk '{s+=$1} END{printf "%d\n", s}')"
+  # %d だと古い mawk が 2^31-1 に張り付くので %.0f（2^53 まで正確）。
+  echo "bytes: $(cd "$d" && find . -type f -printf '%s\n' | awk '{s+=$1} END{printf "%.0f\n", s}')"
   echo "list-sha256: $(printf '%s\n' "$list" | sha256sum | cut -d' ' -f1)"
 }
 
