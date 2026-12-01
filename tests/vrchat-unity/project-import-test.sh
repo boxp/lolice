@@ -37,6 +37,7 @@ t "batch: プラグイン無効は不合格" '[ -n "$(bf "$(sed s/editor=True/ed
 
 GOOD_GUI='mode: gui
 logged-in: False
+gui-avatar: placed name=Avatar (未保存のシーン)
 panel-window: open title=VRChat SDK size=500x700
 logged-in: False
 done: 2026-12-01T00:00:00Z'
@@ -44,6 +45,8 @@ gf() { printf '%s\n' "$1" > "$B"; gui_failures "$B"; }
 gfa() { gf "$GOOD_GUI"$'\n'"$1"; }
 t "gui: 合格" '[ -z "$(gf "$GOOD_GUI")" ]' "$(gf "$GOOD_GUI")"
 t "gui: パネル未表示は不合格" '[ -n "$(gf "$(sed "s/^panel-window: open.*/panel-window: not open after 180s/" <<<"$GOOD_GUI")")" ]'
+t "gui: 代表 prefab 未配置（not placed）は不合格" 'grep -q "representative prefab not placed" <<<"$(gf "$(sed "s/^gui-avatar: .*/gui-avatar: not placed/" <<<"$GOOD_GUI")")"'
+t "gui: gui-avatar 行なしは不合格" '[ -n "$(gf "$(grep -v ^gui-avatar <<<"$GOOD_GUI")")" ]'
 t "gui: logged-in True は不合格" '[ -n "$(gfa "logged-in: True")" ]'
 t "gui: build 行があれば不合格（段階 3 はしない）" '[ -n "$(gfa "build: ok")" ]'
 

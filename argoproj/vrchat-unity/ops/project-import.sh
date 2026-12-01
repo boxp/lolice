@@ -47,6 +47,7 @@ batch_failures() { # $1=batch-result.txt $2=rc
 gui_failures() { # $1=gui-result.txt
   local f="$1"
   common_failures "$f"
+  grep -qE '^gui-avatar: placed ' "$f" 2>/dev/null || echo "representative prefab not placed in gui"
   grep -qE '^panel-window: open ' "$f" 2>/dev/null || echo "panel window not open"
   grep -qE '^build' "$f" 2>/dev/null && echo "build attempted (段階 3 はしない)"
 }
