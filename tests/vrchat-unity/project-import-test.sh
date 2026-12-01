@@ -78,7 +78,13 @@ t "snap: ボリューム違いは不可" '[ -n "$(sf "${GOOD_SNAP/$SV/pvc-x}" 20
 t "snap: 取得が開始より後は不可" 'sf "$GOOD_SNAP" 2026-12-01T17:59:00Z | grep -q "snapshot not before import start"'
 t "snap: 取得時刻が読めなければ不可" '[ -n "$(sf "${GOOD_SNAP/2026-12-01T18:00:00Z/x}" 2026-12-01T18:10:00Z)" ]'
 t "snap: 次の trim（02:00 UTC）後の開始は不可" 'sf "$GOOD_SNAP" 2026-12-02T02:05:00Z | grep -q "trim"'
-t "snap: 01:00Z 取得なら同日 02:00Z が期限" '[ -n "$(sf "${GOOD_SNAP/2026-12-01T18:00:00Z/2026-12-02T01:00:00Z}" 2026-12-02T02:30:00Z)" ] && [ -z "$(sf "${GOOD_SNAP/2026-12-01T18:00:00Z/2026-12-02T01:00:00Z}" 2026-12-02T01:30:00Z)" ]'
+t "snap: 01:00Z 取得なら同日 02:00Z が期限（02:30Z は trim 後、01:30Z は残り不足）" 'sf "${GOOD_SNAP/2026-12-01T18:00:00Z/2026-12-02T01:00:00Z}" 2026-12-02T02:30:00Z | grep -q "import start after next filesystem-trim 2026-12-02T02:00:00Z" && sf "${GOOD_SNAP/2026-12-01T18:00:00Z/2026-12-02T01:00:00Z}" 2026-12-02T01:30:00Z | grep -q "not enough time before next filesystem-trim 2026-12-02T02:00:00Z"'
+# 期限内に取り込みと失敗時復元が収まること（最悪 batch 7500 + gui 600+3000 + close 60 + 復元余裕 3600 = 14760s）
+t "snap: 必要時間は 14760 秒" '[ "$(import_budget_s)" = 14760 ]' "$(import_budget_s)"
+t "snap: trim の 5 分前の開始は不可（残り時間不足）" 'sf "$GOOD_SNAP" 2026-12-02T01:55:00Z | grep -q "not enough time before next filesystem-trim"'
+t "snap: 開始 21:54:00Z（残り 14760s ちょうど）は不可" 'sf "$GOOD_SNAP" 2026-12-01T21:54:00Z | grep -q "not enough time"'
+t "snap: 開始 21:53:59Z（残り 14761s）は合格" '[ -z "$(sf "$GOOD_SNAP" 2026-12-01T21:53:59Z)" ]' "$(sf "$GOOD_SNAP" 2026-12-01T21:53:59Z)"
+t "snap: GUI_HOLD が数字でなければ不可" '(GUI_HOLD=abc; sf "$GOOD_SNAP" 2026-12-01T18:10:00Z | grep -q "not enough time")'
 
 t "result: 合格・missing 0 は ok" '[ "$(result_of 0)" = "ok" ]'
 t "result: missing 3 は ok-with-warnings" '[ "$(result_of 3)" = "ok-with-warnings (missing scripts 3)" ]'
@@ -126,6 +132,8 @@ setup; rm -f "$T/ops/project-import-snapshot"; run
 t "run: スナップショット記録ファイル無しは precondition failed" 'grep -q "^result: precondition failed" <<<"$SUM" && grep -q unity-mcp "$P/Packages/manifest.json"' "$SUM"; rm -rf "$T"
 setup; NOW=$(e 2026-12-02T02:05:00Z) run
 t "run: trim 後の開始は precondition failed" 'grep -q "^result: precondition failed" <<<"$SUM" && grep -q unity-mcp "$P/Packages/manifest.json"' "$SUM"; rm -rf "$T"
+setup; NOW=$(e 2026-12-02T00:30:00Z) run
+t "run: trim まで 1.5h の開始は precondition failed で manifest 不変" 'grep -q "^result: precondition failed" <<<"$SUM" && grep -q "not enough time" <<<"$SUM" && grep -q unity-mcp "$P/Packages/manifest.json"' "$SUM"; rm -rf "$T"
 setup import-1 6000.6.11f1; run
 t "run: 版違いは precondition failed" 'grep -q "^result: precondition failed" <<<"$SUM"' "$SUM"; rm -rf "$T"
 setup; run

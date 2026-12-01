@@ -8,7 +8,7 @@
 #   interrupted を記録して再実行しない。
 # - 取り込み前の Longhorn スナップショットは snapshot-pre-import.yaml（段階 A の PR、id は none）。runner が kubectl で
 #   readyToUse=true と creationTime を確かめて ops/project-import-snapshot に書き、id と一緒に段階 B の PR にする。
-#   開始時にその記録（名前・ボリューム・ready・取得が開始より前・開始が次の trim より前）を確かめ、欠ければ Editor を起動しない。CD-06 により短期の失敗時
+#   開始時にその記録（名前・ボリューム・ready・取得が開始より前・開始＋最悪の所要時間＋復元の余裕が次の trim より前）を確かめ、欠ければ Editor を起動しない。CD-06 により短期の失敗時
 #   復元先にだけ使い、期限（次の filesystem-trim）後の戻し先は staging 原本。
 # - 変えるのはコピーだけ: manifest.json / packages-lock.json から com.coplaydev.unity-mcp だけを外す（他の依存は維持）。
 #   確認用 Editor スクリプトは埋め込みパッケージ Packages/jp.boxp.ops-probe に一時的に置き、最後に消す。
@@ -20,6 +20,16 @@ MCP=com.coplaydev.unity-mcp
 MIN_HOME_MB=2048   # CD-01
 SNAPSHOT_NAME=vrchat-unity-project-pre-import-20261201-1
 SNAPSHOT_VOLUME=pvc-32886c16-e1b2-4db1-a6bb-1ded3ff96f23   # PVC vrchat-unity/vrchat-unity-project
+# 所要時間の上限（実行時の timeout と同じ値を使う）と、失敗時に Owner 判断で revert するための余裕。
+# 開始 + これらの合計が次の trim より前でなければ始めない（CD-06・TD-05: 取り込みと失敗時復元が期限内に収まること）。
+BATCH_TIMEOUT=7500
+GUI_HOLD="${PROJECT_IMPORT_GUI_HOLD:-600}"
+GUI_EXTRA=3000
+CLOSE_TIMEOUT=60
+RESTORE_MARGIN=3600
+import_budget_s() {
+  case "$GUI_HOLD" in ""|*[!0-9]*) echo 999999999; return;; esac
+  echo $(( BATCH_TIMEOUT + GUI_HOLD + GUI_EXTRA + CLOSE_TIMEOUT + RESTORE_MARGIN )); }
 
 # ---- 判定（結果ファイルの行だけで決める。足りない条件を 1 行ずつ出す。空 = 合格）----
 login_failures() { # $1=result file
@@ -83,7 +93,12 @@ snapshot_failures() { # $1=記録の行 $2=取り込み開始の epoch 秒
   # 次の filesystem-trim（毎日 02:00 UTC）で removed にされる。created より後の最初の 02:00 UTC が期限（CD-05/CD-06）。
   trim=$(date -u -d "$(date -u -d "@$c" +%F) 02:00:00Z" +%s)
   [ "$trim" -gt "$c" ] || trim=$((trim + 86400))
-  [ "$start" -lt "$trim" ] 2>/dev/null || echo "import start after next filesystem-trim $(date -u -d "@$trim" +%FT%TZ) (snapshot no longer a restore point)"
+  local need; need=$(import_budget_s)
+  if ! [ "$start" -lt "$trim" ] 2>/dev/null; then
+    echo "import start after next filesystem-trim $(date -u -d "@$trim" +%FT%TZ) (snapshot no longer a restore point)"
+  elif ! [ $((start + need)) -lt "$trim" ]; then
+    echo "not enough time before next filesystem-trim $(date -u -d "@$trim" +%FT%TZ): need ${need}s (import worst case + restore margin), left $((trim - start))s"
+  fi
 }
 result_of() { # $1=missing scripts の合計（batch・gui 合格後）
   if [ "${1:-0}" = 0 ]; then echo ok; else echo "ok-with-warnings (missing scripts $1)"; fi
@@ -115,7 +130,6 @@ ID="$(tr -d '[:space:]' < "$OPS_DIR/project-import-id" 2>/dev/null || echo none)
 WORK="${VRCHAT_UNITY_WORK:-/work}"
 PROJECT="${PROJECT_IMPORT_PROJECT:-$WORK/projects/vrchat_9-Migrated-Migrated}"
 START_DELAY="${PROJECT_IMPORT_START_DELAY:-300}"
-GUI_HOLD="${PROJECT_IMPORT_GUI_HOLD:-600}"
 EDITOR_LINK="$HOME/.vrchat-unity/editors/$EDITOR_VERSION"
 EDITOR_BIN="$EDITOR_LINK/Editor/Unity"
 PROBE_PKG="$PROJECT/Packages/jp.boxp.ops-probe"
@@ -212,7 +226,7 @@ trap 'kill "$wp" 2>/dev/null' EXIT
 
 # 1) batch: 初回 import・コンパイル・SDK の型・プラグイン・代表 prefab
 t=$SECONDS
-timeout 7500 unity --non-interactive run "$PROJECT" --editor-path "$EDITOR_BIN" \
+timeout "$BATCH_TIMEOUT" unity --non-interactive run "$PROJECT" --editor-path "$EDITOR_BIN" \
   --log-file "$OUT/batch-editor.log" --no-tail --timeout 7200 -- \
   -buildTarget Win64 -executeMethod BoxpImportProbe.Batch -boxpProbeOut "$OUT/batch-result.txt" -boxpPrefabList "$OUT/prefabs.txt" \
   > "$OUT/batch.out" 2> "$OUT/batch.err"
@@ -232,12 +246,12 @@ fi
 # 2) 画面付き: 代表 prefab 1 体を未保存の空シーンに置き、SDK パネル（未ログイン）を確かめる。Build はしない。
 printf 'out=%s\nprefab=%s\nhold=%s\n' "$OUT/gui-result.txt" "$(head -n1 "$OUT/prefabs.txt")" "$GUI_HOLD" > "$PROJECT/BoxpImportProbeGui.request"
 t=$SECONDS
-timeout $((GUI_HOLD + 3000)) unity --non-interactive open "$PROJECT" --editor-path "$EDITOR_BIN" \
+timeout $((GUI_HOLD + GUI_EXTRA)) unity --non-interactive open "$PROJECT" --editor-path "$EDITOR_BIN" \
   --build-target StandaloneWindows64 --wait --args "-logFile $OUT/gui-editor.log" \
   > "$OUT/gui.out" 2> "$OUT/gui.err"
 rc=$?
 if pgrep -f "Editor/Unity .*$(basename "$PROJECT")" >/dev/null 2>&1; then
-  unity --non-interactive close "$PROJECT" --force --timeout 60 >/dev/null 2>&1 || true
+  unity --non-interactive close "$PROJECT" --force --timeout "$CLOSE_TIMEOUT" >/dev/null 2>&1 || true
   say "gui: editor was still running; closed"
 fi
 say "gui: rc=$rc $((SECONDS - t))s"
