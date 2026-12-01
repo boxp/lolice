@@ -1,0 +1,8 @@
+apiVersion: longhorn.io/v1beta2
+kind: BackupTarget
+metadata:
+  name: gdrive-test
+spec:
+  backupTargetURL: s3://boxp869@us-east-1/
+  credentialSecret: gdrive-test-backup-secret
+  pollInterval: 10m0s

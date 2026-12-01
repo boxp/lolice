@@ -1,0 +1,98 @@
+# BOXP-869 spec §4-2: rclone serve s3 relay (cluster-internal only, no
+# public entry). Serves only the test folder boxp869-longhorn-test of the
+# drive.file remote (rclone default client, CD-01/CD-03); bucket = boxp869.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rclone-s3
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: boxp869-rclone-s3
+  template:
+    metadata:
+      labels:
+        app: boxp869-rclone-s3
+    spec:
+      automountServiceAccountToken: false
+      # Same as consent / drive-broker: the Pod CIDR (192.178.0.0/16) overlaps
+      # Google public IPs, so pin oauth2.googleapis.com outside that range.
+      hostAliases:
+        - ip: 172.217.221.95
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.112.4
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.119.4
+          hostnames: [oauth2.googleapis.com]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rclone
+          image: docker.io/rclone/rclone:1.75.2@sha256:2687085f718d3c628f7fdfb77c52a1d344332aed543110bb88088f2c70d43eb5
+          command: ["sh", "-c"]
+          # mkdir: S3 needs the bucket to exist before Longhorn uses it.
+          # --vfs-cache-mode off: a PUT returns only after the upload to Drive,
+          # so restarting the relay cannot lose acknowledged backup blocks.
+          args:
+            - >-
+              rclone mkdir gd:boxp869-longhorn-test/boxp869 &&
+              exec rclone serve s3 gd:boxp869-longhorn-test
+              --addr :8080 --vfs-cache-mode off --dir-cache-time 30s
+          env:
+            - name: HOME
+              value: /tmp
+            - name: RCLONE_CONFIG
+              value: /tmp/rclone.conf
+            - name: RCLONE_CONFIG_GD_TYPE
+              value: drive
+            - name: RCLONE_CONFIG_GD_SCOPE
+              value: drive.file
+            # RCLONE_CONFIG_GD_TOKEN and RCLONE_AUTH_KEY (= --auth-key).
+          envFrom:
+            - secretRef:
+                name: rclone-relay
+          ports:
+            - name: s3
+              containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: s3
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rclone-s3
+spec:
+  type: ClusterIP
+  selector:
+    app: boxp869-rclone-s3
+  ports:
+    - name: s3
+      port: 8080
+      targetPort: s3
