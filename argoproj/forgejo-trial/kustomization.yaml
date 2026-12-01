@@ -12,6 +12,7 @@ resources:
   - deployment-cloudflared.yaml
   - networkpolicy.yaml
   - job-smoke.yaml
+  - job-smoke-2.yaml
 
 configMapGenerator:
   - name: forgejo-smoke

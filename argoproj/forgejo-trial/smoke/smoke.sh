@@ -2,7 +2,8 @@
 # BOXP-880: Forgejo 試用環境の実測（ダミーの private repo だけを使う）。
 # 1 回目: private repo 作成 → clone → commit → branch push → PR 作成。
 # 2 回目以降（再起動後）: 同じ repo・commit・PR が残っていることを確かめる。
-# 結果は最後の 1 行 `SMOKE_RESULT ...` に出す（kubectl logs で読む）。
+# 結果は最後の 1 行 `SMOKE_RESULT ...` に出し、Pod の終了メッセージ（/dev/termination-log）にも書く。
+# SMOKE_EXPECT_PHASE / SMOKE_EXPECT_CREATED_BY を渡すと、それと違えば失敗にする（再起動後の残存確認用）。
 set -euo pipefail
 
 BASE="${FORGEJO_URL:-http://forgejo.forgejo-trial.svc.cluster.local:3000}"
@@ -24,7 +25,8 @@ git config --global init.defaultBranch main
 git config --global "http.$BASE/.extraHeader" "$AUTH_HEADER"
 
 log() { echo "[smoke] $*"; }
-fail() { echo "[smoke] FAIL: $*"; echo "SMOKE_RESULT fail run=$RUN_LABEL reason=\"$*\""; exit 1; }
+result() { echo "$1"; printf '%s\n' "$1" > /dev/termination-log 2>/dev/null || true; }
+fail() { echo "[smoke] FAIL: $*"; result "SMOKE_RESULT fail run=$RUN_LABEL reason=\"$*\""; exit 1; }
 api() { curl -sS -H "$AUTH_HEADER" -H 'Content-Type: application/json' "$@"; }
 status_of() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
 
@@ -79,4 +81,10 @@ marker="$(git show "origin/$BRANCH:trial.txt" | sed -n 's/^created-by-run: //p')
 [ -n "$marker" ] || fail "marker file missing"
 head_sha="$(git rev-parse "origin/$BRANCH")"
 log "repo private, PR #$pr_number open, branch $BRANCH head $head_sha created-by-run=$marker"
-echo "SMOKE_RESULT ok run=$RUN_LABEL phase=$phase pr=$pr_number head=$head_sha created_by=$marker anon_repo=$anon_repo anon_explore=$anon_explore"
+if [ -n "${SMOKE_EXPECT_PHASE:-}" ] && [ "$phase" != "$SMOKE_EXPECT_PHASE" ]; then
+  fail "phase $phase, expected $SMOKE_EXPECT_PHASE"
+fi
+if [ -n "${SMOKE_EXPECT_CREATED_BY:-}" ] && [ "$marker" != "$SMOKE_EXPECT_CREATED_BY" ]; then
+  fail "created_by $marker, expected $SMOKE_EXPECT_CREATED_BY"
+fi
+result "SMOKE_RESULT ok run=$RUN_LABEL phase=$phase pr=$pr_number head=$head_sha created_by=$marker anon_repo=$anon_repo anon_explore=$anon_explore"
