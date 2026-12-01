@@ -58,6 +58,13 @@ editor_log_points() {
     | cut -c1-200 | sort | uniq -c | sort -rn | head -n 12
 }
 
+# CLI は Editor ログの置き場を XDG_CACHE_HOME(~/.cache)/unity-cli → TMPDIR の順に探し、その親まで
+# 「他のアカウントが変更できない」ことを求める。HOME の PVC は fsGroup で group 書き込み可（2775）、Pod の
+# /tmp は emptyDir（0777、sticky bit 無し）なのでどちらも拒否される（1 回目 cli-win64-20261201-1 は create で rc=6）。
+# イメージの /var/tmp（root 所有 1777）の下に本人専用（0700）のディレクトリを作り TMPDIR にする。
+export TMPDIR
+TMPDIR="$(mktemp -d /var/tmp/cli-build.XXXXXX)" || { echo "cli-build[$ID]: cannot create private TMPDIR" | tee "$TERM_LOG"; exit 0; }
+
 say "cli-build[$ID]: start $(date -u +%FT%TZ) unity-cli=$(unity --version 2>/dev/null | head -n1) editor=$EDITOR_VERSION"
 
 # 0. Owner が Hub で取得したライセンスがあるか（名前と大きさだけ）。無ければ取得を代行せずに終わる。
@@ -94,8 +101,8 @@ if [ ! -f "$PROJECT/ProjectSettings/ProjectVersion.txt" ]; then
     --editor-version "$EDITOR_VERSION" --template com.unity.template.3d --no-cloud --json \
     > "$OUT/02-create.json" 2> "$OUT/02-create.err"
   rc=$?
-  # CLI は作成時の Editor ログを /tmp の一時ディレクトリに置くので、結果と一緒に残す。
-  cp /tmp/unity-hub-cli-create-*/Editor.log "$OUT/02-create-editor.log" 2>/dev/null || true
+  # CLI は作成時の Editor ログを TMPDIR の一時ディレクトリに置くので、結果と一緒に残す。
+  cp "$TMPDIR"/unity-hub-cli-create-*/Editor.log "$OUT/02-create-editor.log" 2>/dev/null || true
   say "create: rc=$rc $((SECONDS - t))s $(json_errors "$OUT/02-create.json")"
   if [ ! -f "$PROJECT/ProjectSettings/ProjectVersion.txt" ]; then
     editor_log_points "$OUT/02-create-editor.log" | sed 's/^/  create-log: /' | tee -a "$SUMMARY"
