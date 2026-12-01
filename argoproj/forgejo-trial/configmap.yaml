@@ -1,0 +1,34 @@
+# Forgejo の設定（app.ini は起動ごとに environment-to-ini でこの値へ上書きされる）。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: forgejo-config
+  namespace: forgejo-trial
+data:
+  FORGEJO__DEFAULT__APP_NAME: "Forgejo trial (BOXP-880)"
+  FORGEJO__server__DOMAIN: forgejo-trial.b0xp.io
+  FORGEJO__server__ROOT_URL: https://forgejo-trial.b0xp.io/
+  FORGEJO__server__HTTP_PORT: "3000"
+  # SSH は使わない（入口は Access 付き HTTPS のみ）。
+  FORGEJO__server__DISABLE_SSH: "true"
+  FORGEJO__server__START_SSH_SERVER: "false"
+  # 外部へ出ない（CDN・Gravatar 等を使わない）。
+  FORGEJO__server__OFFLINE_MODE: "true"
+  FORGEJO__database__DB_TYPE: sqlite3
+  FORGEJO__database__PATH: /var/lib/gitea/data/forgejo.db
+  FORGEJO__security__INSTALL_LOCK: "true"
+  # 本人だけ: 新規登録なし、閲覧もサインイン必須、新規 repo は既定で private。
+  FORGEJO__service__DISABLE_REGISTRATION: "true"
+  FORGEJO__service__REQUIRE_SIGNIN_VIEW: "true"
+  FORGEJO__service__DEFAULT_KEEP_EMAIL_PRIVATE: "true"
+  FORGEJO__repository__DEFAULT_PRIVATE: private
+  FORGEJO__repository__FORCE_PRIVATE: "true"
+  FORGEJO__openid__ENABLE_OPENID_SIGNIN: "false"
+  FORGEJO__openid__ENABLE_OPENID_SIGNUP: "false"
+  FORGEJO__mailer__ENABLED: "false"
+  # 試用の範囲外の機能は切っておく（Actions/Runner・移行・連携は未検証として報告する）。
+  FORGEJO__actions__ENABLED: "false"
+  FORGEJO__migrations__ALLOW_LOCALNETWORKS: "false"
+  FORGEJO__webhook__ALLOWED_HOST_LIST: loopback
+  FORGEJO__federation__ENABLED: "false"
+  FORGEJO__log__LEVEL: Info

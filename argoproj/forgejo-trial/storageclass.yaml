@@ -1,0 +1,19 @@
+# BOXP-880: 試用データを片付けで確実に消すため、既定 longhorn (reclaimPolicy: Retain) ではなく Delete の専用 class を使う。
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: forgejo-trial-longhorn
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+parameters:
+  numberOfReplicas: "2"
+  staleReplicaTimeout: "30"
+  fromBackup: ""
+  fsType: ext4
+  dataLocality: disabled
+  unmapMarkSnapChainRemoved: ignored
+  disableRevisionCounter: "true"
+  dataEngine: v1
+  backupTargetName: default

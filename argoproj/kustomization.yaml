@@ -18,6 +18,7 @@ resources:
 - etcd-defrag/application.yaml
 - etcd-snapshot-store/application.yaml
 - even-g2-lab/application.yaml
+- forgejo-trial/application.yaml
 - kohako-studio/application.yaml
 - lean-reading/application.yaml
 - vrchat-unity/application.yaml

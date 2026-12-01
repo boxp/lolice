@@ -1,0 +1,54 @@
+# BOXP-880: 試用環境の実測 Job（ダミー private repo で clone・push・PR、再起動後の残存）。
+# 再実行するときは metadata.name と SMOKE_RUN_LABEL の番号を上げる（Job は作り直せないため）。
+# sync-wave 1: Forgejo の Deployment（wave 0）が Healthy になってから走る。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: forgejo-smoke-1
+  namespace: forgejo-trial
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        app: forgejo-smoke
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: smoke
+          image: codeberg.org/forgejo/forgejo:17.0.2-rootless
+          command: ["bash", "/smoke/smoke.sh"]
+          env:
+            - name: SMOKE_RUN_LABEL
+              value: run-1
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: forgejo-trial-app-secret
+                  key: ADMIN_PASSWORD
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: smoke
+              mountPath: /smoke
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: smoke
+          configMap:
+            name: forgejo-smoke
