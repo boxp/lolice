@@ -474,6 +474,13 @@ spec:
               value: "30"
             - name: CODEX_TASK_BOARD_LOCK_STALE_SECONDS
               value: "180"
+            # BOXP-883 S3: run の結果 `waiting`（時刻・依存票で機械判定できる待ち）を
+            # Blocked でなく Waiting レーン＋待機記録へ入れ、指示文にも waiting を載せる。
+            # 読む側（runner/events/vault_writer/todos/集計/両 helper/dashboard/G2/Hermes）と
+            # 盤の ## Waiting は配備済み（S1/S2）。切戻しは off に戻すだけで、既存の
+            # Waiting 票は sweep が引き続き発火・期限処理する。
+            - name: CODEX_TASK_BOARD_WAITING_LANE
+              value: "on"
             # BOXP-637: Antigravity の subscription 利用枠を公式 CLI の `agy -p /usage --output-format json`
             # (agent turn なし・quota 消費なし) で 10 分ごとに取得し subscription-usage.prom へ載せる。
             # runner が公式バイナリを直接起動し、資格情報は読まず、API 鍵等の env は除去、AI Credits は無効。
