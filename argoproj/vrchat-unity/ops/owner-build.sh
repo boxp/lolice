@@ -98,6 +98,41 @@ lic=$(ls "$HOME"/.config/unity3d/Unity/licenses/*.xml "$HOME"/.local/share/unity
 say "license: ${lic#"$HOME"/} $(stat -c '%s' "$lic") bytes"
 say "session bus: $([ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && echo present || echo missing)"
 
+# ビルドに入れるシーン。CLI の build（2022.3 では従来のデスクトップ用ビルド）は EditorBuildSettings の
+# シーンを使い、そこが空だと batch mode の無題シーン（パス ''）をビルドしようとして
+# "'' is an incorrect path for a scene file" で失敗する（owner-win64-20261201-1）。
+# 有効なシーンが 1 つも無いときだけ、プロジェクトの Assets にあるシーンを登録する（元のファイルは $OUT に控える）。
+EBS="$PROJECT/ProjectSettings/EditorBuildSettings.asset"
+scene_files() { (cd "$PROJECT" && find Assets -type f -name '*.unity' 2>/dev/null | LC_ALL=C sort | head -n 20); }
+registered_scenes() {
+  # m_Scenes の中で enabled: 1 かつ path が空でない項目の数
+  awk '/^  m_Scenes:/{s=1; next} s && /^  [^ -]/{s=0} s && /^  - enabled:/{e=($3==1)} s && /^    path: [^ ]/{if(e)n++} END{print n+0}' "$EBS" 2>/dev/null || echo 0
+}
+ensure_build_scenes() {
+  local found n f guid tmp
+  found="$(scene_files)"
+  n=$(registered_scenes)
+  say "scenes: registered-enabled=$n in-assets=$(printf '%s' "$found" | grep -c .) $(printf '%s' "$found" | head -n 3 | tr '\n' ' ')"
+  [ "$n" -gt 0 ] && return 0
+  [ -n "$found" ] || finish "no scene in project (ビルドするシーンが無い。同じ失敗になるのでビルドしない)"
+  [ -f "$EBS" ] || printf '%%YAML 1.1\n%%TAG !u! tag:unity3d.com,2011:\n--- !u!1045 &1\nEditorBuildSettings:\n  m_ObjectHideFlags: 0\n  serializedVersion: 2\n  m_Scenes: []\n  m_configObjectGUIDs: []\n' > "$EBS"
+  cp -p "$EBS" "$OUT/EditorBuildSettings.asset.orig"
+  tmp="$OUT/scenes.yaml"
+  : > "$tmp"
+  while IFS= read -r f; do
+    guid=$(awk '/^guid:/{print $2; exit}' "$PROJECT/$f.meta" 2>/dev/null)
+    printf '  - enabled: 1\n    path: %s\n    guid: %s\n' "$f" "${guid:-00000000000000000000000000000000}" >> "$tmp"
+  done <<< "$found"
+  # m_Scenes の行（[] でも一覧でも）を、見つけたシーンの一覧に置き換える
+  awk -v list="$tmp" '
+    /^  m_Scenes:/ { print "  m_Scenes:"; while ((getline l < list) > 0) print l; skip=1; next }
+    skip && /^  [^ -]/ { skip=0 }
+    skip { next }
+    { print }' "$OUT/EditorBuildSettings.asset.orig" > "$EBS"
+  say "scenes: registered $(registered_scenes) scene(s) in EditorBuildSettings (元は EditorBuildSettings.asset.orig)"
+}
+ensure_build_scenes
+
 # CLI は <版>/Editor/Unity の形のパスでないと Editor と認めないので、HOME の PVC 上のリンクで渡す。
 mkdir -p "$(dirname "$EDITOR_LINK")"
 ln -sfn /opt/unity "$EDITOR_LINK"
