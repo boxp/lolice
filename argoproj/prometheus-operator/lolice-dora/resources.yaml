@@ -78,7 +78,7 @@ spec:
         - name: collector
           # Already deployed workspace digest (same as argoproj/local-llm/runtime-worker.yaml), used only
           # for bb / git / kubectl. No workspace volume, no API keys, no GitHub credentials.
-          image: ghcr.io/boxp/arch/codex-workspace@sha256:d12ae32be4dce4a41116f75d716dd4a2f98ab5baab5261d0914eaa82359b4955
+          image: ghcr.io/boxp/arch/codex-workspace@sha256:89957cb1171fa761cbd8dcd1003deb1863bf1767131984823c250f52bdad4499
           command: [bb, /app/collector.bb]
           env:
             - {name: HOME, value: /data}
