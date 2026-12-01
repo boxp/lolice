@@ -49,15 +49,26 @@ diagnose() {
     echo "diag: create Editor.log: none"
   fi
   if [ -s "$out/02-create.err" ]; then redact 4 < "$out/02-create.err" | sed 's/^/  err: /'; fi
-  if [ -s "$out/02-create.json" ]; then
-    echo "  json: $(head -c 2000 "$out/02-create.json" | tr -d '\n' | redact 1 300)"
-  fi
-  if [ -f "$HOME/.config/unityhub/logs/cli-log.json" ]; then
-    redact 6 220 < "$HOME/.config/unityhub/logs/cli-log.json" | sed 's/^/  cli: /'
-  fi
-  lic_log=$(ls -t "$HOME"/.config/unity3d/Unity/Unity.Licensing.Client*.log 2>/dev/null | head -n1)
-  if [ -n "$lic_log" ]; then
-    grep -iE 'error|fail|denied|invalid|timeout|not ' "$lic_log" | redact 4 | sed 's/^/  lic: /'
+  # 失敗した回の時間帯（summary の start から total 秒）に CLI が書いた記録だけを出す。
+  # BOXP-865: 末尾を出すだけでは後の Pod 起動時の記録しか見えず、create 中に CLI が何を待っていたか分からなかった。
+  local start total end lines
+  start=$(sed -n 's/.*: start \([0-9T:-]*Z\) .*/\1/p' "$out/summary.txt" | head -n1)
+  total=$(sed -n 's/^total: \([0-9]*\)s$/\1/p' "$out/summary.txt" | head -n1)
+  if [ -n "$start" ] && [ -n "$total" ]; then
+    end=$(date -u -d "$start + $((total + 5)) seconds" +%FT%TZ 2>/dev/null)
+    lines=$(cat "$HOME"/.config/unityhub/logs/cli-log*.json 2>/dev/null \
+      | jq -Rrc --arg s "${start%Z}" --arg e "${end%Z}" \
+          'fromjson? | select(type == "object" and (.time // "") >= $s and (.time // "") <= $e)
+           | "\(.time[11:19]) p\(.pid) \(.moduleName // "-") \(.level // "-") \(.msg // "")\(if .context then " " + (.context | tostring) else "" end)"' 2>/dev/null)
+    echo "diag: cli-log in $start..$end lines=$(printf '%s' "$lines" | grep -c .)"
+    { printf '%s\n' "$lines" | head -n 6; printf '%s\n' "$lines" | tail -n +7 | tail -n 10; } \
+      | grep . | redact 16 170 | sed 's/^/  cli: /'
+    lic_log=$(ls -t "$HOME"/.config/unity3d/Unity/Unity.Licensing.Client*.log 2>/dev/null | head -n1)
+    if [ -n "$lic_log" ]; then
+      echo "diag: licensing-client lines in window=$(awk -v s="${start:0:10} ${start:11:8}" -v e="${end:0:10} ${end:11:8}" 'substr($0,1,19) >= s && substr($0,1,19) <= e' "$lic_log" | wc -l)"
+    fi
+  else
+    echo "diag: no start/total in summary"
   fi
 }
 
@@ -68,7 +79,7 @@ if [ -f "$SUMMARY" ] && grep -q '^result: ' "$SUMMARY"; then
     echo "cli-build[$ID]: already done (not rerun)"
     head -c 900 "$SUMMARY"
     # 失敗した回だけ、原因を読むための要点を足す（BOXP-865: 2 回目は create が 30 分で打ち切られた）。
-    grep -q '^result: ok' "$SUMMARY" || diagnose "$OUT" 2>/dev/null | head -c 2900
+    grep -q '^result: ok' "$SUMMARY" || diagnose "$OUT" 2>/dev/null | head -c 3500
   } | head -c 3990 | tee "$TERM_LOG"
   exit 0
 fi
