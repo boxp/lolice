@@ -16,6 +16,7 @@ spec:
     automated:
       prune: true
       selfHeal: true
+      # BOXP-869 撤去 段 2a: 中身を空にしたので全資源の prune を許す（無いと自動同期が止まる）。
+      allowEmpty: true
     syncOptions:
-      - CreateNamespace=true
       - ServerSideApply=true

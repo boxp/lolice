@@ -264,12 +264,10 @@
 (deftest target-reader-role
   (let [docs (clj-yaml.core/parse-string (slurp "argoproj/longhorn-gdrive-test/target/rbac-reader.yaml") :load-all true)
         role (first (filter #(= "Role" (:kind %)) docs))
-        rb (first (filter #(= "RoleBinding" (:kind %)) docs))
-        k (clj-yaml.core/parse-string (slurp "argoproj/longhorn-gdrive-test/target/kustomization.yaml"))]
+        rb (first (filter #(= "RoleBinding" (:kind %)) docs))]
     (is (= [{:apiGroups ["longhorn.io"] :resources ["backuptargets"] :resourceNames ["gdrive-test"] :verbs ["get"]}]
            (:rules role)) "get on gdrive-test only")
-    (is (= [{:kind "ServiceAccount" :name "backup-restore" :namespace "longhorn-gdrive-test"}] (:subjects rb)))
-    (is (some #{"rbac-reader.yaml"} (:resources k)))))
+    (is (= [{:kind "ServiceAccount" :name "backup-restore" :namespace "longhorn-gdrive-test"}] (:subjects rb)))))
 
 ;; ---- spec §4-5-1 cleanup-2 (2026-12-01): drive-trash initContainer + relay without trash.
 ;; drive-trash.sh runs against a fake rclone that records its argv; expected results
@@ -349,9 +347,19 @@
     (is (= (:image rc) (:image (first inits))) "same rclone image as the relay")
     (is (= {"RCLONE_CONFIG_GD_TYPE" "drive" "RCLONE_CONFIG_GD_SCOPE" "drive.file"}
            (select-keys (envmap (first inits)) ["RCLONE_CONFIG_GD_TYPE" "RCLONE_CONFIG_GD_SCOPE"])))
-    (is (= "false" (get (envmap rc) "RCLONE_DRIVE_USE_TRASH")) "relay deletes without the trash")
-    (is (some #{"scripts/drive-trash.sh"}
-              (->> (clj-yaml.core/parse-string (slurp "argoproj/longhorn-gdrive-test/kustomization.yaml"))
-                   :configMapGenerator (filter #(= "longhorn-gdrive-backup-restore-script" (:name %))) first :files)))))
+    (is (= "false" (get (envmap rc) "RCLONE_DRIVE_USE_TRASH")) "relay deletes without the trash")))
+;; ---- spec §4-5 段 2a (2026-12-01): empty both child apps so their prune removes the test set.
+(deftest teardown-stage-2a
+  (doseq [dir ["argoproj/longhorn-gdrive-test" "argoproj/longhorn-gdrive-test/target"]]
+    (let [k (clj-yaml.core/parse-string (slurp (str dir "/kustomization.yaml")))]
+      (is (= [] (:resources k)) (str dir ": no resources"))
+      (is (nil? (:configMapGenerator k)) (str dir ": no generators"))))
+  (doseq [f ["application.yaml" "target-application.yaml"]]
+    (let [app (clj-yaml.core/parse-string (slurp (str "argoproj/longhorn-gdrive-test/" f)))
+          sp (get-in app [:spec :syncPolicy])]
+      (is (= {:prune true :selfHeal true :allowEmpty true} (into {} (:automated sp))) (str f ": prune with allowEmpty"))
+      (is (not (some #{"CreateNamespace=true"} (:syncOptions sp))) (str f ": namespace is not recreated"))
+      (is (nil? (get-in app [:metadata :finalizers])) (str f ": no finalizer (prune guard shape 2 for stage 2b)")))))
+
 (let [{:keys [fail error]} (run-tests)]
   (if (zero? (+ fail error)) (println "ALL OK") (System/exit 1)))
