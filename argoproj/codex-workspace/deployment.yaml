@@ -313,6 +313,63 @@ spec:
           volumeMounts:
             - name: home
               mountPath: /home/boxp
+        # BOXP-877: vault を非公開 repo boxp/obsidian-vault の main へ 15 分ごとに反映する。
+        # 仕様は vault Projects/BOXP-877/spec.md。既定は dry-run（commit/push しない）。
+        # ooedo の Obsidian Git 自動 commit/push/起動時pull の停止を確認するまで MODE を push にしない（BOXP-877 CD-03）。
+        - name: obsidian-git-mirror
+          image: ghcr.io/boxp/arch/codex-workspace:latest
+          imagePullPolicy: Always
+          command:
+            - /bin/bash
+            - -ec
+            - |
+              sync_config=/nonexistent
+              for c in "${HOME}"/.config/obsidian-headless/sync/*/config.json; do
+                if [ -r "$c" ] && [ "$(jq -r '.vaultPath // empty' "$c")" = "${OBSIDIAN_VAULT_PATH}" ]; then
+                  sync_config="$c"
+                fi
+              done
+              export OBSIDIAN_GIT_MIRROR_SYNC_CONFIG="${sync_config}"
+              exec /opt/obsidian-git-mirror/obsidian-git-mirror.sh loop
+          env:
+            - name: HOME
+              value: /home/boxp
+            - name: OBSIDIAN_VAULT_PATH
+              value: /home/boxp/Documents/obsidian-headless/BOXP
+            - name: CODEX_TASK_BOARD_VAULT
+              value: /home/boxp/Documents/obsidian-headless/BOXP
+            - name: OBSIDIAN_GIT_MIRROR_REMOTE
+              value: git@github.com:boxp/obsidian-vault.git
+            - name: OBSIDIAN_GIT_MIRROR_MODE
+              value: dry-run
+            - name: OBSIDIAN_GIT_MIRROR_INTERVAL
+              value: "900"
+            - name: OBSIDIAN_GIT_MIRROR_NOTIFY_CMD
+              value: /opt/obsidian-git-mirror/notify.sh
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: false
+          resources:
+            requests:
+              cpu: "25m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "1Gi"
+          volumeMounts:
+            - name: home
+              mountPath: /home/boxp
+            - name: obsidian-git-mirror-app
+              mountPath: /opt/obsidian-git-mirror
+              readOnly: true
+            - name: incident-app
+              mountPath: /app
+              readOnly: true
         - name: docker
           image: docker.io/docker:29.10.1-dind
           imagePullPolicy: IfNotPresent
@@ -1117,6 +1174,10 @@ spec:
         - name: incident-app
           configMap:
             name: codex-workspace-incident
+        - name: obsidian-git-mirror-app
+          configMap:
+            name: codex-workspace-obsidian-git-mirror
+            defaultMode: 0755
         # Readable by the non-root sidecar; the volume is mounted only there.
         - name: langfuse-ingest-key
           secret:
