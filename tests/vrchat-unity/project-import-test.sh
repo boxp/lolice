@@ -55,6 +55,28 @@ t "pre: noexec" '[ -n "$(pre_failures 17542 yes "m_EditorVersion: 2022.3.22f1" r
 t "pre: .so 無し" '[ -n "$(pre_failures 17542 yes "m_EditorVersion: 2022.3.22f1" rw /nonexistent 6)" ]'
 t "pre: 代表 prefab 0 個" 'pre_failures 17542 yes "m_EditorVersion: 2022.3.22f1" rw "$SO" 0 | grep -q "no representative prefab"'
 
+# ---- 空き容量（df -B1 のバイトを MiB で切り捨て）----
+t "avail: 2047.5 MiB は 2047（切り上げない）" '[ "$(avail_mb_of_bytes 2147483136)" = 2047 ]' "$(avail_mb_of_bytes 2147483136)"
+t "avail: 2048 MiB ちょうどは 2048" '[ "$(avail_mb_of_bytes 2147483648)" = 2048 ]'
+t "avail: 2047.5 MiB は CD-01 で不可" 'pre_failures "$(avail_mb_of_bytes 2147483136)" yes "m_EditorVersion: 2022.3.22f1" rw "$SO" 6 | grep -q "CD-01"'
+t "avail: 読めなければ空で不可" '[ -z "$(avail_mb_of_bytes "")" ] && pre_failures "" yes "m_EditorVersion: 2022.3.22f1" rw "$SO" 6 | grep -q "CD-01"'
+
+# ---- 取り込み前スナップショットの記録（runner が kubectl で確かめて書いた 1 行）----
+SN=vrchat-unity-project-pre-import-20261201-1; SV=pvc-32886c16-e1b2-4db1-a6bb-1ded3ff96f23
+GOOD_SNAP="name=$SN volume=$SV ready=true created=2026-12-01T18:00:00Z"
+e() { date -u -d "$1" +%s; }
+sf() { snapshot_failures "$1" "$(e "$2")"; }
+t "snap: ready・開始前・trim 前は合格" '[ -z "$(sf "$GOOD_SNAP" 2026-12-01T18:10:00Z)" ]' "$(sf "$GOOD_SNAP" 2026-12-01T18:10:00Z)"
+t "snap: none は不可" 'sf none 2026-12-01T18:10:00Z | grep -q "pre-import snapshot not confirmed"'
+t "snap: 空は不可" 'sf "" 2026-12-01T18:10:00Z | grep -q "pre-import snapshot not confirmed"'
+t "snap: ready=false は不可" 'sf "${GOOD_SNAP/ready=true/ready=false}" 2026-12-01T18:10:00Z | grep -q "snapshot not ready"'
+t "snap: 名前違いは不可" '[ -n "$(sf "${GOOD_SNAP/$SN/other}" 2026-12-01T18:10:00Z)" ]'
+t "snap: ボリューム違いは不可" '[ -n "$(sf "${GOOD_SNAP/$SV/pvc-x}" 2026-12-01T18:10:00Z)" ]'
+t "snap: 取得が開始より後は不可" 'sf "$GOOD_SNAP" 2026-12-01T17:59:00Z | grep -q "snapshot not before import start"'
+t "snap: 取得時刻が読めなければ不可" '[ -n "$(sf "${GOOD_SNAP/2026-12-01T18:00:00Z/x}" 2026-12-01T18:10:00Z)" ]'
+t "snap: 次の trim（02:00 UTC）後の開始は不可" 'sf "$GOOD_SNAP" 2026-12-02T02:05:00Z | grep -q "trim"'
+t "snap: 01:00Z 取得なら同日 02:00Z が期限" '[ -n "$(sf "${GOOD_SNAP/2026-12-01T18:00:00Z/2026-12-02T01:00:00Z}" 2026-12-02T02:30:00Z)" ] && [ -z "$(sf "${GOOD_SNAP/2026-12-01T18:00:00Z/2026-12-02T01:00:00Z}" 2026-12-02T01:30:00Z)" ]'
+
 t "result: 合格・missing 0 は ok" '[ "$(result_of 0)" = "ok" ]'
 t "result: missing 3 は ok-with-warnings" '[ "$(result_of 3)" = "ok-with-warnings (missing scripts 3)" ]'
 
@@ -86,14 +108,21 @@ setup() {
   echo lic > "$T/home/.config/unity3d/Unity/licenses/a.xml"
   printf '#!/bin/sh\nexit 1\n' > "$T/bin/unity"; chmod +x "$T/bin/unity"
   echo "${1:-import-1}" > "$T/ops/project-import-id"
+  echo "${3:-$GOOD_SNAP}" > "$T/ops/project-import-snapshot"
   echo "// probe" > "$T/ops/BoxpImportProbe.cs"
 }
-run() { PATH="$T/bin:$PATH" VRCHAT_UNITY_OPS_DIR=$T/ops VRCHAT_UNITY_WORK=$T/work HOME=$T/home PROJECT_IMPORT_PROJECT=$P PROJECT_IMPORT_START_DELAY=0 PROJECT_IMPORT_HOME_AVAIL_MB=${AV:-17542} DISPLAY= bash "$S" >/dev/null 2>&1; SUM=$(cat "$T/work/.ops/project-import/$(cat "$T/ops/project-import-id")/summary.txt" 2>/dev/null); }
+run() { PATH="$T/bin:$PATH" VRCHAT_UNITY_OPS_DIR=$T/ops VRCHAT_UNITY_WORK=$T/work HOME=$T/home PROJECT_IMPORT_PROJECT=$P PROJECT_IMPORT_START_DELAY=0 PROJECT_IMPORT_HOME_AVAIL_MB=${AV:-17542} PROJECT_IMPORT_NOW=${NOW:-$(e 2026-12-01T18:10:00Z)} DISPLAY= bash "$S" >/dev/null 2>&1; SUM=$(cat "$T/work/.ops/project-import/$(cat "$T/ops/project-import-id")/summary.txt" 2>/dev/null); }
 
 setup none; run
 t "run: id none は何もしない" '[ ! -d "$T/work/.ops/project-import" ] && grep -q unity-mcp "$P/Packages/manifest.json"'; rm -rf "$T"
 setup; AV=1500 run
 t "run: home 1500M は precondition failed で manifest 不変" 'grep -q "^result: precondition failed" <<<"$SUM" && grep -q "CD-01" <<<"$SUM" && grep -q unity-mcp "$P/Packages/manifest.json"' "$SUM"; rm -rf "$T"
+setup import-1 2022.3.22f1 none; run
+t "run: スナップショット記録 none は precondition failed で manifest 不変・確認用パッケージなし" 'grep -q "^result: precondition failed" <<<"$SUM" && grep -q "pre-import snapshot not confirmed" <<<"$SUM" && grep -q unity-mcp "$P/Packages/manifest.json" && [ ! -e "$P/Packages/jp.boxp.ops-probe" ]' "$SUM"; rm -rf "$T"
+setup; rm -f "$T/ops/project-import-snapshot"; run
+t "run: スナップショット記録ファイル無しは precondition failed" 'grep -q "^result: precondition failed" <<<"$SUM" && grep -q unity-mcp "$P/Packages/manifest.json"' "$SUM"; rm -rf "$T"
+setup; NOW=$(e 2026-12-02T02:05:00Z) run
+t "run: trim 後の開始は precondition failed" 'grep -q "^result: precondition failed" <<<"$SUM" && grep -q unity-mcp "$P/Packages/manifest.json"' "$SUM"; rm -rf "$T"
 setup import-1 6000.6.11f1; run
 t "run: 版違いは precondition failed" 'grep -q "^result: precondition failed" <<<"$SUM"' "$SUM"; rm -rf "$T"
 setup; run

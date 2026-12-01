@@ -6,7 +6,9 @@
 # - 本体コンテナ `unity` の supervisord [program:ops] が run.sh 経由で Pod の起動ごとに 1 回呼ぶ。
 #   ops/project-import-id が none 以外で、その id の結果がまだ無いときだけ動く。途中で Pod が作り直されたら
 #   interrupted を記録して再実行しない。
-# - 取り込み前の Longhorn スナップショットは snapshot-pre-import.yaml（Argo sync-wave -1）。CD-06 により短期の失敗時
+# - 取り込み前の Longhorn スナップショットは snapshot-pre-import.yaml（段階 A の PR、id は none）。runner が kubectl で
+#   readyToUse=true と creationTime を確かめて ops/project-import-snapshot に書き、id と一緒に段階 B の PR にする。
+#   開始時にその記録（名前・ボリューム・ready・取得が開始より前・開始が次の trim より前）を確かめ、欠ければ Editor を起動しない。CD-06 により短期の失敗時
 #   復元先にだけ使い、期限（次の filesystem-trim）後の戻し先は staging 原本。
 # - 変えるのはコピーだけ: manifest.json / packages-lock.json から com.coplaydev.unity-mcp だけを外す（他の依存は維持）。
 #   確認用 Editor スクリプトは埋め込みパッケージ Packages/jp.boxp.ops-probe に一時的に置き、最後に消す。
@@ -16,6 +18,8 @@ set -uo pipefail
 EDITOR_VERSION=2022.3.22f1
 MCP=com.coplaydev.unity-mcp
 MIN_HOME_MB=2048   # CD-01
+SNAPSHOT_NAME=vrchat-unity-project-pre-import-20261201-1
+SNAPSHOT_VOLUME=pvc-32886c16-e1b2-4db1-a6bb-1ded3ff96f23   # PVC vrchat-unity/vrchat-unity-project
 
 # ---- 判定（結果ファイルの行だけで決める。足りない条件を 1 行ずつ出す。空 = 合格）----
 login_failures() { # $1=result file
@@ -54,6 +58,31 @@ pre_failures() { # $1=home avail MB $2=license yes/no $3=ProjectVersion 1 行目
   case ",$4," in *,noexec,*) echo "project mount is noexec";; esac
   [ -s "$5" ] || echo "shader compiler plugin .so missing"
   [ "${6:-0}" -gt 0 ] 2>/dev/null || echo "no representative prefab"
+}
+# 空き容量: df -B1 のバイト数を MiB で切り捨てる（df -BM は切り上げるので 2047.5 MiB を 2048M と誤認する。CD-01）。
+avail_mb_of_bytes() { # $1=bytes（空・数字以外は空を返す）
+  case "$1" in ''|*[!0-9]*) return 0;; esac
+  echo $(( $1 / 1048576 ))
+}
+# 取り込み前スナップショットの記録（runner が kubectl get snapshots.longhorn.io の status.readyToUse・status.creationTime を
+# 読んで ops/project-import-snapshot に書いた 1 行）を確かめる。Pod は API に触れない（SA token なし）。
+snapshot_failures() { # $1=記録の行 $2=取り込み開始の epoch 秒
+  local line="$1" start="$2" kv name="" vol="" ready="" created="" c trim
+  case "$line" in ''|none) echo "pre-import snapshot not confirmed (project-import-snapshot is ${line:-empty})"; return;; esac
+  for kv in $line; do
+    case "$kv" in name=*) name=${kv#name=};; volume=*) vol=${kv#volume=};; ready=*) ready=${kv#ready=};; created=*) created=${kv#created=};; esac
+  done
+  [ "$name" = "$SNAPSHOT_NAME" ] || echo "snapshot name mismatch (${name:-none})"
+  [ "$vol" = "$SNAPSHOT_VOLUME" ] || echo "snapshot volume mismatch (${vol:-none})"
+  [ "$ready" = true ] || echo "snapshot not ready (ready=${ready:-unknown})"
+  if ! printf %s "$created" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' || ! c=$(date -u -d "$created" +%s 2>/dev/null); then
+    echo "snapshot creation time unknown (${created:-none})"; return
+  fi
+  [ "$c" -lt "$start" ] 2>/dev/null || echo "snapshot not before import start (created=$created)"
+  # 次の filesystem-trim（毎日 02:00 UTC）で removed にされる。created より後の最初の 02:00 UTC が期限（CD-05/CD-06）。
+  trim=$(date -u -d "$(date -u -d "@$c" +%F) 02:00:00Z" +%s)
+  [ "$trim" -gt "$c" ] || trim=$((trim + 86400))
+  [ "$start" -lt "$trim" ] 2>/dev/null || echo "import start after next filesystem-trim $(date -u -d "@$trim" +%FT%TZ) (snapshot no longer a restore point)"
 }
 result_of() { # $1=missing scripts の合計（batch・gui 合格後）
   if [ "${1:-0}" = 0 ]; then echo ok; else echo "ok-with-warnings (missing scripts $1)"; fi
@@ -119,7 +148,7 @@ finish() {
   cleanup_probe
   say "memory: container peak bytes=$(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo unknown)"
   say "library: $(du -sb "$PROJECT/Library" 2>/dev/null | cut -f1 || echo 0) bytes"
-  say "disk: home avail=$(df -BM --output=avail "$HOME" 2>/dev/null | tail -n1 | tr -d ' ') work avail=$(df -BM --output=avail "$WORK" 2>/dev/null | tail -n1 | tr -d ' ')"
+  say "disk: home avail=$(avail_mb_of_bytes "$(df -B1 --output=avail "$HOME" 2>/dev/null | tail -n1 | tr -dc 0-9)")M work avail=$(df -BM --output=avail "$WORK" 2>/dev/null | tail -n1 | tr -d ' ')"
   say "total: $((SECONDS))s end=$(date -u +%FT%TZ)"
   say "result: $1"
   exit 0
@@ -131,11 +160,13 @@ redact() {
 }
 probe_lines() { [ -f "$1" ] && sed "s/^/  $2: /" "$1" | cut -c1-240 | tee -a "$SUMMARY" >> "$PROGRESS"; }
 
-say "project-import[$ID]: queued $(date -u +%FT%TZ); start after ${START_DELAY}s (スナップショットと Hub の起動を待つ)"
+say "project-import[$ID]: queued $(date -u +%FT%TZ); start after ${START_DELAY}s (Hub の起動を待つ)"
 sleep "$START_DELAY"
-say "project-import[$ID]: start $(date -u +%FT%TZ) editor=$EDITOR_VERSION project=${PROJECT#"$WORK"/}"
+start_epoch="${PROJECT_IMPORT_NOW:-$(date -u +%s)}"
+say "project-import[$ID]: start $(date -u -d "@$start_epoch" +%FT%TZ) editor=$EDITOR_VERSION project=${PROJECT#"$WORK"/}"
 
-avail_mb="${PROJECT_IMPORT_HOME_AVAIL_MB:-$(df -BM --output=avail "$HOME" 2>/dev/null | tail -n1 | tr -dc 0-9)}"
+avail_mb="${PROJECT_IMPORT_HOME_AVAIL_MB:-$(avail_mb_of_bytes "$(df -B1 --output=avail "$HOME" 2>/dev/null | tail -n1 | tr -dc 0-9)")}"
+snap=$(head -n1 "$OPS_DIR/project-import-snapshot" 2>/dev/null | tr -d "\r")
 lic=no
 for f in "$HOME"/.config/unity3d/Unity/licenses/*.xml "$HOME"/.local/share/unity3d/Unity/Unity_lic.ulf; do [ -s "$f" ] && lic=yes; done
 ver=$(head -n1 "$PROJECT/ProjectSettings/ProjectVersion.txt" 2>/dev/null | tr -d '\r')
@@ -146,7 +177,8 @@ mnt_opts=$(findmnt -no OPTIONS --target "$PROJECT" 2>/dev/null | head -n1)
 np=$(grep -c . "$OUT/prefabs.txt")
 say "home avail: ${avail_mb}M license: $lic version: $(printf %s "$ver" | cut -c1-60) mount: $(printf %s "$mnt_opts" | cut -c1-80)"
 say "prefabs: $np (Assets 配下で blueprintId: avtr_ を含む .prefab)"
-prf=$(pre_failures "$avail_mb" "$lic" "$ver" "$mnt_opts" "$so" "$np")
+say "snapshot: $(printf %s "${snap:-none}" | cut -c1-200)"
+prf=$(pre_failures "$avail_mb" "$lic" "$ver" "$mnt_opts" "$so" "$np"; snapshot_failures "$snap" "$start_epoch")
 if [ -n "$prf" ]; then
   printf '%s\n' "$prf" | sed 's/^/  pre-fail: /' | tee -a "$SUMMARY" >> "$PROGRESS"
   finish "precondition failed (Editor は起動しない。コピーも変えていない)"

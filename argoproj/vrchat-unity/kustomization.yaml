@@ -52,4 +52,6 @@ configMapGenerator:
       # SDK パネル（未ログイン、Build はしない）を確かめる。取り込み前のスナップショットは snapshot-pre-import.yaml。
       - project-import.sh=ops/project-import.sh
       - project-import-id=ops/project-import-id
+      # runner が kubectl get snapshots.longhorn.io で確かめた取り込み前スナップショットの記録（1 行。none なら取り込まない）
+      - project-import-snapshot=ops/project-import-snapshot
       - BoxpImportProbe.cs=ops/BoxpImportProbe.cs

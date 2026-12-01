@@ -1,7 +1,7 @@
 # BOXP-884 段階 2（TD-05、Owner 承認 CD-06 選択2）: 実プロジェクトの初回取り込み（ops/project-import.sh、
 # project-import-id）より前の状態を、vrchat-unity-project の Longhorn スナップショットに残す。
-# - sync-wave -1: 同じ同期で ConfigMap（project-import-id）と Deployment より先に作る。project-import.sh は
-#   さらに既定 300 秒待ってから Editor を起動する。取得時刻が取り込み開始より前であることは runner が確かめる。
+# - 段階 A（この CR だけ、project-import-id は none）。runner が readyToUse=true と creationTime を kubectl で確かめて
+#   ops/project-import-snapshot に書き、段階 B の PR で id を入れる。project-import.sh は記録が合わなければ Editor を起動しない。
 # - 短期の失敗時復元先にだけ使う。Longhorn の remove-snapshots-during-filesystem-trim=true（全体設定、変えない）により、
 #   次の filesystem-trim（毎日 02:00 UTC）で removed にされ snapshot-cleanup（01:30 UTC）で消える。期限後の戻し先は staging 原本。
 # - Prune=false: git から外しても Argo は消さない（消えるのは Longhorn の trim/cleanup だけ）。Longhorn が消したあと git に残って
