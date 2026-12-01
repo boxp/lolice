@@ -14,7 +14,7 @@ VRChat アバター用の Unity 2022.3.22f1 Editor を lolice の中で画面付
 | `service.yaml` `novnc`（6080） | 操作できる noVNC。`vrchat-unity.b0xp.io`（本人限定 Access + cloudflared の JWT 検証）からだけ届く |
 | `service.yaml` `novnc-view`（6081） | 閲覧専用 noVNC（入力不可）。runner（codex-workspace）の画面確認用 |
 | `networkpolicy.yaml` | ingress は上の 2 経路だけ。egress は DNS とクラスタ外の 443 だけ |
-| `ops/` | 決まった操作の口。`cli-build-id` を変えたときだけ init container `cli-build` が公式 Unity CLI で 1 回ビルドする |
+| `ops/` | 決まった操作の口。`owner-build-id` を変えると本体コンテナの ops が公式 Unity CLI で Owner のプロジェクトを 1 回ビルドする（`cli-build-id` は旧 init 経路、いまは `none`） |
 
 ## 起動と停止
 
@@ -54,6 +54,21 @@ Editor は `/opt/unity/Editor/Unity`（Hub の「Locate」で指定できる）�
 `kubectl -n vrchat-unity get pod -l app=unity-editor -o jsonpath={.items[0].status.initContainerStatuses[1].state.terminated.message}`
 同じ id では再実行しない。やり直すときは id を変える。
 同じ id で Pod が作り直されたときは再実行せず、失敗した回なら原因を読むための要点（ファイル一覧、create の Editor ログ・CLI ログ・Licensing Client ログの末尾。token・cookie などを含む行は出さず、メールアドレス・URL・長い英数字列は伏せる）を要約に足す。
+
+### Owner が作ったプロジェクトのビルド（TD-08 / CD-09）
+
+init container では CLI が自分で D-Bus を起動し、鍵束（Hub のサインイン情報）の解錠ダイアログを待って止まった
+（`cli-win64-20261201-3`）。そこで `cli-build-id` は `none` にし、本体コンテナ `unity` の supervisord
+`[program:ops]` が呼ぶ `run.sh`（= `ops/owner-build.sh`）でビルドする。本体コンテナはイメージの entrypoint が
+起動時に開いた session bus の中で動き、Owner が同じ環境の端末で CLI の `projects create` を通している。
+runner は鍵束の解錠・サインインを一切しない。求められたら打ち切りで止まり、その結果を残す。
+
+- `ops/owner-build-id` が `none` 以外で、その id の `summary.txt` に結果が無いときだけ、Pod の起動から約 90 秒後に
+  `unity build /work/cli-owner-test.smt83d/EmptyProject --target StandaloneWindows64` を 1 回実行する（上限 45 分）。
+- 同じ id の試行が始まったのに結果が無いまま Pod が作り直された・止められたときは、`result: interrupted` を書いて再実行しない（原因を確かめずに同じ試行を繰り返さない）。もう一度試すときは id を変える。
+- 成果物・ログ・要約は `/work/.ops/owner-build/<id>/`。進み具合は画面の xterm（閲覧専用 noVNC で見える）に出る。
+- 要約は次に Pod が起動したとき init container `cli-build` の termination message（`initContainerStatuses[1]`）に出る。
+- やり直すときは id を変える（回数の上限は無いが、同じ失敗を根拠なく繰り返さない）。
 
 ## 守ること
 

@@ -23,7 +23,14 @@ EDITOR_BIN="$EDITOR_LINK/Editor/Unity"
 TERM_LOG="${TERM_LOG:-/dev/termination-log}"
 
 if [ -z "$ID" ] || [ "$ID" = "none" ]; then
-  echo "cli-build: no request" | tee "$TERM_LOG"
+  # BOXP-865 TD-08: 本体コンテナの ops（ops/owner-build.sh）が前回の Pod で書いた要約を出す（読むだけ）。
+  # runner は pods/log と PVC を読めないので、Pod の作り直しのたびに最新の回をここで確かめる。
+  last=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/owner-build/*/summary.txt 2>/dev/null | head -n1)
+  if [ -n "$last" ]; then
+    { echo "owner-build[$(basename "$(dirname "$last")")]: last summary"; tail -c 3800 "$last"; } | head -c 3990 | tee "$TERM_LOG"
+  else
+    echo "cli-build: no request; owner-build: no summary yet" | tee "$TERM_LOG"
+  fi
   exit 0
 fi
 if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then
