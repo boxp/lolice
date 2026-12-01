@@ -1,7 +1,0 @@
-# BOXP-869 後片付け 段 2a（vault Projects/longhorn-gdrive-test/spec.md §4-5）: 試験用 BackupTarget
-# gdrive-test・その Secret の ExternalSecret・読み取り Role を prune で消す。default BackupTarget・
-# longhorn の helm values・RecurringJob には触れない。段 2b でこの dir ごと削除する。
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-
-resources: []
