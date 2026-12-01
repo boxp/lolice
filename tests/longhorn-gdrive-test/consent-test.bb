@@ -30,10 +30,11 @@
 ;; ---------------------------------------------------------------- mock
 (def token-scope (atom "https://www.googleapis.com/auth/drive.file"))
 (def ssm-fail (atom false))
-(def visible-files (atom []))  ;; drive.file で既に見えるファイル（2-9）
-(def files-fail (atom false))
-(def files-incomplete (atom false)) ;; incompleteSearch（2-9）
-(def files-next (atom nil))         ;; nextPageToken（2-9）
+;; 2-9: corpora ごとの模擬応答。:files 見えるファイル / :fail 500 / :incomplete / :next / :omit-files（files キーなし）
+(def default-corpus {:files [] :fail false :incomplete false :next nil :omit-files false})
+(def corpus (atom {"user" default-corpus "allDrives" default-corpus}))
+(defn set-corpus! [c m] (swap! corpus assoc c (merge default-corpus m)))
+(defn reset-corpus! [] (reset! corpus {"user" default-corpus "allDrives" default-corpus}))
 (def files-queries (atom []))
 (def param (atom nil))       ;; {:value :version}
 (def puts (atom 0))
@@ -67,10 +68,11 @@
       (= uri "/revoke") (do (swap! revoked conj (get (parse-form body) "token")) (jresp 200 {}))
       (= uri "/drive/v3/files")
       (do (swap! files-queries conj [(get-in req [:headers "authorization"]) (parse-form (:query-string req))])
-          (if @files-fail (jresp 500 {:error "backendError"})
-              (jresp 200 (cond-> {:files (vec (take (Integer/parseInt (get (parse-form (:query-string req)) "pageSize" "100")) @visible-files))
-                                  :incompleteSearch @files-incomplete}
-                           @files-next (assoc :nextPageToken @files-next)))))
+          (let [qs (parse-form (:query-string req)) c (get @corpus (get qs "corpora" "user") default-corpus)]
+            (if (:fail c) (jresp 500 {:error "backendError"})
+                (jresp 200 (cond-> {:incompleteSearch (:incomplete c)}
+                             (not (:omit-files c)) (assoc :files (vec (take (Integer/parseInt (get qs "pageSize" "100")) (:files c))))
+                             (:next c) (assoc :nextPageToken (:next c)))))))
       (= uri "/drive/v3/about") (jresp 200 {:user {:emailAddress "owner@example.com"}})
       (= uri "/") ;; SSM
       (let [target (get-in req [:headers "x-amz-target"]) b (json/parse-string body true)
@@ -188,40 +190,80 @@
   (let [r (finish! (redirect-url q "CODE-LATE"))]
     (check "例: 期限後は 400 state_expired" (and (= 400 (:status r)) (str/includes? (:body r) "期限")))))
 
-;; 2-9 既存ファイルが見える許可は保存しない（共有 rclone client 対策）
-(reset! visible-files [{:id "old-rclone-file"}])
-(let [{:keys [q]} (start!) before @puts rv (count @revoked) r (finish! (redirect-url q "CODE-SEES-OLD"))]
-  (check "2-9 既存ファイルが 1 件でも見えれば 400 existing_files_visible・保存なし・取り消さない"
-         (and (= 400 (:status r)) (str/includes? (:body r) "既存の Drive ファイル") (= before @puts) (= rv (count @revoked))) (:status r))
-  (let [[auth qs] (last @files-queries)]
-    (check "2-9 確認はそのトークンで、ゴミ箱・共有ドライブも含めて行う"
-           (and (= (str "Bearer " (:access (last @issued))) auth) (= "allDrives" (get qs "corpora"))
-                (= "true" (get qs "includeItemsFromAllDrives")) (not (str/includes? (str (get qs "q")) "trashed"))) qs)))
-(reset! visible-files [])
-(reset! files-fail true)
-(let [{:keys [q]} (start!) before @puts rv (count @revoked) r (finish! (redirect-url q "CODE-CHECKFAIL"))]
-  (check "2-9 確認できなければ 400 visibility_check_failed・保存なし・取り消さない"
-         (and (= 400 (:status r)) (str/includes? (:body r) "確認できなかった") (= before @puts) (= rv (count @revoked)))))
-(reset! files-fail false)
-(reset! files-incomplete true)
-(let [{:keys [q]} (start!) before @puts r (finish! (redirect-url q "CODE-INCOMPLETE"))]
-  (check "2-9 files=[] でも incompleteSearch=true なら 400 visibility_check_failed・保存なし"
-         (and (= 400 (:status r)) (str/includes? (:body r) "確認できなかった") (= before @puts)) (:status r)))
-(reset! files-incomplete false)
-(reset! files-next "NEXT")
-(let [{:keys [q]} (start!) before @puts r (finish! (redirect-url q "CODE-NEXTPAGE"))]
-  (check "2-9 files=[] でも nextPageToken があれば 400 visibility_check_failed・保存なし"
-         (and (= 400 (:status r)) (str/includes? (:body r) "確認できなかった") (= before @puts)) (:status r)))
-(reset! files-next nil)
+
+;; 2-9 既存ファイルが見える許可は保存しない（共有 rclone client 対策）。期待値は spec §2-9 の規則と例の表から。
+(defn try-consent [code]
+  (let [{:keys [q]} (start!) before @puts rv (count @revoked) n0 (count @files-queries)
+        r (finish! (redirect-url q code))]
+    {:r r :saved? (> @puts before) :revoked? (> (count @revoked) rv)
+     :queries (drop n0 @files-queries)}))
+(defn failed-check? [{:keys [r saved? revoked?]} reason]
+  (and (= 400 (:status r)) (str/includes? (:body r) "確認できなかった") (not saved?) (not revoked?)
+       (str/includes? (:body r) reason)))
+
+(set-corpus! "user" {:files [{:id "old-rclone-file"}]})
+(let [{:keys [r saved? revoked? queries]} (try-consent "CODE-SEES-OLD")]
+  (check "2-9 user で既存ファイルが 1 件でも見えれば 400 existing_files_visible・保存なし・取り消さない"
+         (and (= 400 (:status r)) (str/includes? (:body r) "既存の Drive ファイル") (not saved?) (not revoked?)) (:status r))
+  (check "2-9 ファイル ID を画面に出さない" (not (str/includes? (:body r) "old-rclone-file")))
+  (let [[auth qs] (first queries)]
+    (check "2-9 主判定はそのトークンで corpora=user・共有ドライブ込み・ゴミ箱込み"
+           (and (= (str "Bearer " (:access (last @issued))) auth) (= "user" (get qs "corpora"))
+                (= "true" (get qs "includeItemsFromAllDrives")) (= "true" (get qs "supportsAllDrives"))
+                (not (str/includes? (str (get qs "q")) "trashed"))) qs)))
+(reset-corpus!)
+(set-corpus! "allDrives" {:files [{:id "shared-drive-file"}]})
+(let [{:keys [r saved? queries]} (try-consent "CODE-SEES-ALLDRIVES")]
+  (check "2-9 user は完全な 0 件でも allDrives で 1 件見えれば 400 existing_files_visible・保存なし"
+         (and (= 400 (:status r)) (str/includes? (:body r) "既存の Drive ファイル") (not saved?)) (:status r))
+  (check "2-9 追加確認は corpora=allDrives・共有ドライブ込み"
+         (some (fn [[_ qs]] (and (= "allDrives" (get qs "corpora")) (= "true" (get qs "includeItemsFromAllDrives")))) queries) queries))
+(reset-corpus!)
+(set-corpus! "user" {:fail true})
+(let [res (try-consent "CODE-CHECKFAIL")]
+  (check "2-9 user の確認が 500 なら 400 visibility_check_failed（理由 user:http_500）・保存なし・取り消さない"
+         (failed-check? res "user:http_500") (:status (:r res))))
+(reset-corpus!)
+(set-corpus! "user" {:incomplete true})
+(let [res (try-consent "CODE-INCOMPLETE")]
+  (check "2-9 user で files=[] でも incompleteSearch=true なら 400 visibility_check_failed（理由 user:incomplete）"
+         (failed-check? res "user:incomplete") (:status (:r res))))
+(reset-corpus!)
+(set-corpus! "user" {:next "NEXT"})
+(let [res (try-consent "CODE-NEXTPAGE")]
+  (check "2-9 user で files=[] でも nextPageToken があれば 400 visibility_check_failed（理由 user:next_page）"
+         (failed-check? res "user:next_page") (:status (:r res))))
+(reset-corpus!)
+(set-corpus! "user" {:incomplete nil})
+(let [res (try-consent "CODE-NOFLAG")]
+  (check "2-9 user で incompleteSearch が明示的な false でなければ 400 visibility_check_failed"
+         (failed-check? res "user:incomplete") (:status (:r res))))
+(reset-corpus!)
+(set-corpus! "allDrives" {:incomplete true})
+(let [{:keys [r saved? revoked?]} (try-consent "CODE-ALLDRIVES-INCOMPLETE")]
+  (check "2-9/TD-02 user が完全な 0 件なら、allDrives が incompleteSearch=true の空でも保存する"
+         (and (= 200 (:status r)) (str/includes? (:body r) "保存しました") saved? (not revoked?)) (:status r)))
+(reset-corpus!)
+(set-corpus! "allDrives" {:fail true})
+(let [{:keys [r saved?]} (try-consent "CODE-ALLDRIVES-FAIL")]
+  (check "2-9 user が完全な 0 件なら、allDrives の呼び出し失敗でも保存する"
+         (and (= 200 (:status r)) saved?) (:status r)))
+(reset-corpus!)
+(set-corpus! "user" {:omit-files true})
+(let [{:keys [r saved?]} (try-consent "CODE-OMITFILES")]
+  (check "2-9 user で files キーが無く incompleteSearch=false なら 0 件として保存する"
+         (and (= 200 (:status r)) saved?) (:status r)))
+(reset-corpus!)
 
 ;; 2-6 SSM 失敗
+(def version-before-ssm-fail (:version @param))
 (reset! ssm-fail true)
 (let [{:keys [q]} (start!) r (finish! (redirect-url q "CODE-SSMFAIL"))]
   (check "2-6/2-10 SSM 失敗は 400 ssm_failed・取り消さない"
          (and (= 400 (:status r)) (str/includes? (:body r) "SSM への保存に失敗") (empty? @revoked)
               (not (str/includes? (:body r) "取り消しました"))) @revoked))
 (reset! ssm-fail false)
-(check "SSM は version 1 のまま（失敗した保存は残らない）" (= 1 (:version @param)))
+(check "SSM の version は失敗前のまま（失敗した保存は残らない）" (= version-before-ssm-fail (:version @param)))
 
 (p/destroy proc)
 (let [{:keys [out err]} @proc logs (str out err)]
