@@ -205,6 +205,8 @@ jobs:
       - name: drive-broker tests
         run: |
           bb tests/drive-broker/broker-test.bb
+          # BOXP-886: 大容量転送（模擬 Google の resumable upload・Range ダウンロード）と drive.sh upload/download。
+          bb tests/drive-broker/transfer-test.bb
           # 配備用の写しが正本（argoproj/drive-broker/client/）と同じであること。
           diff -u argoproj/drive-broker/client/drive.sh argoproj/hermes-agent/scripts/drive/drive.sh
           diff -u argoproj/drive-broker/client/drive.sh argoproj/codex-workspace/drive/drive.sh

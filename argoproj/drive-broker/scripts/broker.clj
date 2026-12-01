@@ -6,6 +6,8 @@
 ;;   Only six operations exist: status, search, get, read, create, update
 ;;   (name/content). There is no route for delete, trash, permissions, copy,
 ;;   move or publishing.
+;;   BOXP-886 adds large transfers in 8 MiB pieces (spec 2-18〜2-22): a resumable upload
+;;   of a new file (POST/GET/PUT /v1/uploads) and ranged download (GET /v1/files/ID/media).
 ;; - Admin (port 8081): reachable only from the k8s cloudflared (Cloudflare
 ;;   Access). Used by the Owner to paste the OAuth client JSON, start consent
 ;;   and paste the localhost redirect URL. The first consented account is
@@ -46,7 +48,22 @@
    :write-limit (parse-long (env "WRITE_LIMIT" "20"))
    :write-window-ms (* 1000 (parse-long (env "WRITE_WINDOW_SECONDS" "600")))
    :pending-ttl-ms (* 1000 (parse-long (env "PENDING_TTL_SECONDS" "600")))
-   :max-bytes (parse-long (env "MAX_CONTENT_BYTES" (str (* 5 1024 1024))))})
+   :max-bytes (parse-long (env "MAX_CONTENT_BYTES" (str (* 5 1024 1024))))
+   ;; spec 2-18〜2-21 (BOXP-886): large transfers in fixed-size pieces.
+   :chunk-bytes (parse-long (env "TRANSFER_CHUNK_BYTES" (str (* 8 1024 1024))))
+   :transfer-slots (parse-long (env "TRANSFER_SLOTS" "2"))
+   :transfer-wait-ms (* 1000 (parse-long (env "TRANSFER_WAIT_SECONDS" "30")))
+   :transfer-timeout-ms (* 1000 (parse-long (env "TRANSFER_TIMEOUT_SECONDS" "120")))
+   :max-upload-bytes (parse-long (env "MAX_UPLOAD_BYTES" (str (* 50 1024 1024 1024))))
+   :quota-reserve-bytes (parse-long (env "QUOTA_RESERVE_BYTES" (str (* 2 1024 1024 1024))))
+   :max-active-uploads (parse-long (env "MAX_ACTIVE_UPLOADS" "3"))
+   :upload-idle-ms (* 1000 (parse-long (env "UPLOAD_IDLE_SECONDS" "86400")))
+   :upload-done-ms (* 1000 (parse-long (env "UPLOAD_DONE_KEEP_SECONDS" "3600")))})
+
+;; Google resumable uploads accept pieces in multiples of 256 KiB (except the last).
+(def upload-quantum (* 256 1024))
+(when-not (and (pos? (:chunk-bytes config)) (zero? (mod (:chunk-bytes config) upload-quantum)))
+  (throw (ex-info "TRANSFER_CHUNK_BYTES must be a positive multiple of 256 KiB" {})))
 
 (def drive-scope "https://www.googleapis.com/auth/drive")
 (def redirect-uri "http://localhost:1")
@@ -199,20 +216,26 @@
               (reset! access nil)
               nil)))))))
 
-(defn connected? [] (boolean (and (:refresh-token @state) (:client @state))))
+;; resumable uploads answer 308 (Resume Incomplete) without Location: never follow it.
+(def no-redirect-client (delay (http/client {:follow-redirects :never})))
+
+(defn connected? [](boolean (and (:refresh-token @state) (:client @state))))
 
 (defn gapi
-  "Calls the Drive API. opts: :method :path :query :json :body :content-type :as-bytes"
-  [{:keys [method path query json body content-type as-bytes]}]
+  "Calls the Drive API. opts: :method :path :query :json :body :content-type :as-bytes
+  and for large transfers (BOXP-886) :url (absolute, the resumable session) :headers :timeout."
+  [{:keys [method path query json body content-type as-bytes url headers timeout]}]
   (if-let [tok (access-token!)]
-    (let [resp (http/request {:method (or method :get)
-                              :uri (str (:google-api config) path (when (seq query) (str "?" (form-encode query))))
-                              :throw false
-                              :as (if as-bytes :bytes :string)
-                              :headers (cond-> {"Authorization" (str "Bearer " tok)}
-                                         json (assoc "Content-Type" "application/json; charset=utf-8")
-                                         content-type (assoc "Content-Type" content-type))
-                              :body (cond json (json/generate-string json) :else body)})]
+    (let [resp (http/request (cond-> {:method (or method :get)
+                                      :uri (or url (str (:google-api config) path (when (seq query) (str "?" (form-encode query)))))
+                                      :throw false
+                                      :as (if as-bytes :bytes :string)
+                                      :headers (cond-> (merge {"Authorization" (str "Bearer " tok)} headers)
+                                                 json (assoc "Content-Type" "application/json; charset=utf-8")
+                                                 content-type (assoc "Content-Type" content-type))
+                                      :body (cond json (json/generate-string json) :else body)}
+                               url (assoc :client @no-redirect-client)
+                               timeout (assoc :timeout timeout)))]
       {:status (:status resp) :headers (:headers resp) :raw (:body resp)
        :body (when (or (not as-bytes) (not (<= 200 (:status resp) 299)))
                ;; error bodies are JSON even for byte downloads (spec 2-6, 2-10 need the reason)
@@ -228,7 +251,7 @@
          {:status status
           :reason (or (get-in body [:error :errors 0 :reason]) (get-in body [:error :status]))})))
 
-(def file-fields "id,name,mimeType,modifiedTime,size,parents,webViewLink,trashed")
+(def file-fields "id,name,mimeType,modifiedTime,size,parents,webViewLink,trashed,md5Checksum,sha256Checksum")
 
 ;; spec 2-7: the version we hand out (and compare expectedVersion with) is Drive's
 ;; modifiedTime. Drive's own version number also moves on server-side processing
@@ -478,17 +501,212 @@
                   (json-resp 200 (assoc (pub (:body r)) :previousVersion (get-in m [:body :version])))
                   (google-error-resp r)))))))))))
 
+;; ---------------------------------------------------------------- large transfers (spec 2-18〜2-21, BOXP-886)
+;;
+;; Upload: Google resumable upload relayed piece by piece. The session URL Google returns is
+;; itself a credential for that upload, so it stays in this map only (not in responses, logs
+;; or the Secret). A broker restart forgets it; the caller starts over (Drive shows nothing
+;; until the last piece is accepted).
+;; Download: one Range request per call, at most chunk-bytes.
+
+(def uploads (atom {}))  ;; uploadId -> {:client :session :size :offset (nil = unknown) :touched :lock :done :done-at}
+(def upload-id-re #"[A-Za-z0-9_-]{16,64}")
+(def transfer-slots (java.util.concurrent.Semaphore. (int (:transfer-slots config)) true))
+
+(defmacro with-transfer-slot
+  "spec 2-18: at most TRANSFER_SLOTS piece requests at once; wait up to TRANSFER_WAIT_SECONDS."
+  [& body]
+  `(if (.tryAcquire transfer-slots (long (:transfer-wait-ms config)) java.util.concurrent.TimeUnit/MILLISECONDS)
+     (try ~@body (finally (.release transfer-slots)))
+     (err 429 "transfer_busy")))
+
+(defn prune-uploads! []
+  (let [now (now-ms)]
+    (swap! uploads (fn [m] (into {} (remove (fn [[_ u]] (if (:done u)
+                                                         (> (- now (:done-at u)) (:upload-done-ms config))
+                                                         (> (- now (:touched u)) (:upload-idle-ms config))))
+                                            m))))))
+
+(defn get-upload [client uid]
+  (prune-uploads!)
+  (let [u (get @uploads uid)] (when (= client (:client u)) u)))
+
+(def upload-keys #{"name" "parentId" "mimeType" "size"})
+
+(defn parse-long* [v] (cond (integer? v) (long v) (string? v) (parse-long v) :else nil))
+
+(defn h-upload-start [req client]
+  (let [body (read-json-body req)]
+    (if (= ::bad body)
+      (err 400 "invalid_json")
+      (let [bad (forbidden-keys body upload-keys)
+            {:strs [name parentId mimeType size]} body]
+        (cond
+          (seq bad) (err 400 "forbidden_field" {:fields bad})
+          (not (and (string? name) (seq (str/trim name)))) (err 400 "name_required")
+          (and parentId (not (re-matches file-id-re (str parentId)))) (err 400 "invalid_parent")
+          (not (and (integer? size) (pos? size))) (err 400 "invalid_size")
+          (> size (:max-upload-bytes config)) (err 413 "too_large" {:maxBytes (:max-upload-bytes config)})
+          (and (some? mimeType) (not (and (string? mimeType) (re-matches #"[\w.+-]+/[\w.+-]+" mimeType)))) (err 400 "invalid_mime")
+          (and mimeType (str/starts-with? mimeType "application/vnd.google-apps.")) (err 400 "unsupported_mime")
+          (>= (count (filter #(and (= client (:client %)) (not (:done %))) (do (prune-uploads!) (vals @uploads))))
+              (:max-active-uploads config))
+          (err 429 "too_many_uploads")
+          :else
+          (let [q (gapi {:path "/drive/v3/about" :query {:fields "storageQuota"}})
+                limit (parse-long* (get-in q [:body :storageQuota :limit]))
+                usage (or (parse-long* (get-in q [:body :storageQuota :usage])) 0)]
+            (cond
+              (not= 200 (:status q)) (google-error-resp q)
+              (and limit (< (- limit usage size) (:quota-reserve-bytes config)))
+              (err 507 "insufficient_storage" {:freeBytes (max 0 (- limit usage)) :reserveBytes (:quota-reserve-bytes config)})
+              (not (take-write-slot! client)) (err 429 "write_rate_limited")
+              :else
+              (let [mime (or mimeType "application/octet-stream")
+                    r (gapi {:method :post :path "/upload/drive/v3/files"
+                             :query {:uploadType "resumable" :fields file-fields}
+                             :headers {"X-Upload-Content-Length" (str size) "X-Upload-Content-Type" mime}
+                             :json (cond-> {:name name :mimeType mime} parentId (assoc :parents [parentId]))
+                             :timeout (:transfer-timeout-ms config)})
+                    loc (get-in r [:headers "location"])]
+                (cond
+                  (not= 200 (:status r)) (google-error-resp r)
+                  (not (and (string? loc) (str/starts-with? loc (str (:google-api config) "/")))) (err 502 "upstream_failed")
+                  :else
+                  (let [uid (random-token 24)]
+                    (swap! uploads assoc uid {:client client :session loc :size size :offset 0
+                                              :touched (now-ms) :lock (Object.)})
+                    (json-resp 200 {:uploadId uid :size size :offset 0 :chunkBytes (:chunk-bytes config)})))))))))))
+
+(defn upload-view [uid u]
+  (cond-> {:uploadId uid :size (:size u) :offset (if (:done u) (:size u) (:offset u)) :complete (boolean (:done u))
+           :chunkBytes (:chunk-bytes config)}
+    (:done u) (assoc :file (:done u))))
+
+(defn apply-google-answer!
+  "Records Google's answer for upload uid (spec 2-20) and returns the updated record, or
+  [:expired] / [:failed resp]."
+  [uid u r]
+  (let [st (:status r)]
+    (cond
+      (= 308 st)
+      (let [rg (get-in r [:headers "range"])
+            end (some-> (re-matches #"bytes=0-(\d+)" (str rg)) second parse-long)
+            off (if end (inc end) 0)
+            u' (assoc u :offset off :touched (now-ms))]
+        (swap! uploads assoc uid u') u')
+      (#{200 201} st)
+      (let [f (pub (try (json/parse-string (if (bytes? (:raw r)) (String. ^bytes (:raw r) "UTF-8") (str (:raw r))) true)
+                        (catch Exception _ nil)))
+            u' (assoc u :done (or f {}) :done-at (now-ms) :offset (:size u) :session nil)]
+        (swap! uploads assoc uid u') u')
+      (#{404 410} st) (do (swap! uploads dissoc uid) [:expired])
+      :else (do (swap! uploads assoc uid (assoc u :offset nil :touched (now-ms))) [:failed r]))))
+
+(defn session-call [u extra]
+  (try (gapi (merge {:method :put :url (:session u) :as-bytes true :timeout (:transfer-timeout-ms config)} extra))
+       (catch Exception e
+         (binding [*out* *err*] (println "upload relay failed:" (.getName (class e))))
+         {:status 0})))
+
+(defn failure-resp [r]
+  (if (or (zero? (:status r)) (nil? (:body r)) (:not-connected r))
+    (if (:not-connected r) (google-error-resp r) (err 502 "upstream_failed"))
+    (google-error-resp r)))
+
+(defn resolve-offset!
+  "When the offset is unknown, ask Google how much it has (Content-Range: bytes */T)."
+  [uid u]
+  (if (or (:done u) (some? (:offset u)))
+    u
+    (apply-google-answer! uid u (session-call u {:headers {"Content-Range" (str "bytes */" (:size u))} :body (byte-array 0)}))))
+
+(defn upload-result-resp [uid res]
+  (cond
+    (map? res) (json-resp 200 (upload-view uid res))
+    (= :expired (first res)) (err 410 "upload_expired")
+    :else (failure-resp (second res))))
+
+(defn h-upload-status [_ client uid]
+  (if-let [u (get-upload client uid)]
+    (locking (:lock u)
+      (let [u (get @uploads uid)]
+        (cond
+          (nil? u) (err 404 "no_such_upload")
+          (:done u) (json-resp 200 (upload-view uid u))
+          :else (upload-result-resp uid (apply-google-answer! uid u (session-call u {:headers {"Content-Range" (str "bytes */" (:size u))}
+                                                                                     :body (byte-array 0)}))))))
+    (err 404 "no_such_upload")))
+
+(defn h-upload-chunk [req client uid]
+  (if-let [u0 (get-upload client uid)]
+    (let [[_ a b t] (re-matches #"bytes (\d+)-(\d+)/(\d+)" (str (get-in req [:headers "content-range"])))
+          [a b t] (map #(some-> % parse-long) [a b t])
+          ^bytes data (if-let [in (:body req)] (.readAllBytes ^java.io.InputStream in) (byte-array 0))
+          len (when (and a b) (inc (- b a)))]
+      (cond
+        (not (and a b t (= t (:size u0)) (<= a b) (< b t) (= len (alength data)) (<= len (:chunk-bytes config))
+                  (or (= b (dec t)) (zero? (mod len upload-quantum)))))
+        (err 400 "invalid_range")
+        :else
+        (with-transfer-slot
+          (locking (:lock u0)
+            (let [u (some->> (get @uploads uid) (resolve-offset! uid))]
+              (cond
+                (nil? u) (err 404 "no_such_upload")
+                (vector? u) (upload-result-resp uid u)
+                (not= a (:offset u)) (err 409 "offset_mismatch" (upload-view uid u))
+                :else
+                (upload-result-resp uid (apply-google-answer! uid u (session-call u {:headers {"Content-Range" (str "bytes " a "-" b "/" t)}
+                                                                                       :body data})))))))))
+    (err 404 "no_such_upload")))
+
+(defn h-download [req id]
+  (let [rg (get-in req [:headers "range"])
+        [_ a b] (some->> rg (re-matches #"bytes=(\d+)-(\d*)"))
+        a (some-> a parse-long)
+        b (when (seq b) (parse-long b))]
+    (cond
+      (nil? rg) (err 400 "range_required")
+      (or (nil? a) (and b (< b a))) (err 400 "invalid_range")
+      :else
+      (let [end (min (or b Long/MAX_VALUE) (+ a (:chunk-bytes config) -1))]
+        (with-transfer-slot
+          (let [r (try (gapi {:path (str "/drive/v3/files/" id) :query {:alt "media"} :as-bytes true
+                              :headers {"Range" (str "bytes=" a "-" end)} :timeout (:transfer-timeout-ms config)})
+                       (catch Exception _ {:status 0}))
+                ^bytes bs (:raw r)]
+            (cond
+              (= 206 (:status r))
+              {:status 206 :headers {"Content-Type" "application/octet-stream"
+                                     "Content-Range" (get-in r [:headers "content-range"])}
+               :body bs}
+              ;; Google sent the whole body (small file): only usable when it fits in one piece from 0
+              (and (= 200 (:status r)) (zero? a) (<= (alength bs) (:chunk-bytes config)))
+              {:status 206 :headers {"Content-Type" "application/octet-stream"
+                                     "Content-Range" (str "bytes 0-" (dec (alength bs)) "/" (alength bs))}
+               :body bs}
+              (= 416 (:status r)) (err 416 "range_not_satisfiable")
+              (= 200 (:status r)) (err 502 "upstream_failed")
+              :else (failure-resp r))))))))
+
 (defn route-api [req]
   (let [m (:request-method req) uri (:uri req)
-        id (second (re-matches #"/v1/files/([^/]+)(?:/content)?" uri))]
+        id (second (re-matches #"/v1/files/([^/]+)(?:/content|/media)?" uri))
+        uid (second (re-matches #"/v1/uploads/([^/]+)" uri))]
     (cond
+      (and (= m :post) (= uri "/v1/uploads")) [:upload-start h-upload-start]
+      (and uid (not (re-matches upload-id-re uid))) [:bad-upload nil]
+      (and (= m :get) uid) [:upload-status (fn [r c] (h-upload-status r c uid))]
+      (and (= m :put) uid) [:upload-chunk (fn [r c] (h-upload-chunk r c uid))]
       (and (= m :get) (= uri "/v1/status")) [:status h-status]
       (and (= m :get) (= uri "/v1/files")) [:search h-search]
       (and (= m :post) (= uri "/v1/files")) [:create h-create]
       (and id (not (re-matches file-id-re id))) [:bad-id nil]
       (and (= m :get) id (str/ends-with? uri "/content")) [:read (fn [r _] (h-read r id))]
+      (and (= m :get) id (str/ends-with? uri "/media")) [:download (fn [r _] (h-download r id))]
       (and (= m :get) id) [:get (fn [r _] (h-get r id))]
-      (and (= m :patch) id (not (str/ends-with? uri "/content"))) [:update (fn [r c] (h-update r c id))]
+      (and (= m :patch) id (not (re-find #"/(content|media)$" uri))) [:update (fn [r c] (h-update r c id))]
       :else nil)))
 
 (defn api-handler [req]
@@ -506,13 +724,17 @@
                  (nil? client) (err 403 "caller_not_allowed")
                  (nil? op) (err 404 "no_such_operation")
                  (= op :bad-id) (err 400 "invalid_file_id")
+                 (= op :bad-upload) (err 404 "no_such_upload")
                  (and (not= op :status) (not (connected?))) (err 503 "not_connected")
                  :else (try (f req client)
                             (catch Exception e
                               (binding [*out* *err*] (println "handler error:" (.getMessage e)))
                               (err 500 "internal_error"))))]
       (audit {:client (or client "-") :op (or op "-") :fileId (when (and id (re-matches file-id-re id)) id)
-              :status (:status resp) :bytes (count (str (:body resp)))})
+              :upload (some-> (re-matches #"/v1/uploads/([A-Za-z0-9_-]{8}).*" (:uri req)) second)
+              :status (:status resp)
+              :bytes (if (bytes? (:body resp)) (alength ^bytes (:body resp)) (count (str (:body resp))))
+              :inBytes (when (= op :upload-chunk) (some-> (get-in req [:headers "content-length"]) parse-long))})
       resp)))
 
 ;; ---------------------------------------------------------------- consent (admin)
@@ -663,7 +885,7 @@
 
 (defn -main []
   (load-state!)
-  (srv/run-server #'api-handler {:port (:port config) :max-body (* 8 1024 1024)})
+  (srv/run-server #'api-handler {:port (:port config) :max-body (max (* 8 1024 1024) (+ (:chunk-bytes config) (* 1024 1024)))})
   (srv/run-server #'admin-handler {:port (:admin-port config) :max-body (* 64 1024)})
   (println (json/generate-string {:ts (str (Instant/now)) :msg "drive-broker started"
                                   :connected (connected?) :apiPort (:port config) :adminPort (:admin-port config)}))
