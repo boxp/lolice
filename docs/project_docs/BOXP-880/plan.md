@@ -36,7 +36,10 @@ NetworkPolicy で入口は同じ namespace の cloudflared と検証 Job のみ�
 
 ## 片付け
 
-1. lolice: `argoproj/forgejo-trial/` と `argoproj/kustomization.yaml` の 1 行を消す PR → Argo CD の prune で namespace ごと（PVC=試用データも）消える。
+1. lolice: `argoproj/forgejo-trial/` と `argoproj/kustomization.yaml` の 1 行を消す PR → 親 Application の prune で `forgejo-trial` Application が消え、
+   その `resources-finalizer.argocd.argoproj.io` により配下の namespace・Deployment・PVC・StorageClass が連鎖削除される。
+   PVC は既定 `longhorn`（reclaimPolicy: Retain）ではなく専用の `forgejo-trial-longhorn`（reclaimPolicy: Delete）を使うため、PV と Longhorn volume（試用データ）も消える。
+   確認: `kubectl get ns forgejo-trial`・`kubectl get pv | grep forgejo-trial` が空、Longhorn UI に該当 volume が無いこと。
    lolice の ArgoCD Prune Guard は削除を許可するコミットメッセージを要求する（vault `Projects/argocd-prune-guard/spec.md`）。
 2. arch: `terraform/cloudflare/b0xp.io/forgejo-trial/tfaction.yaml` に destroy を指定して apply（Tunnel・DNS・Access・SSM を削除）した後、ディレクトリを消す。
 

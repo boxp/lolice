@@ -3,6 +3,9 @@ kind: Application
 metadata:
   name: forgejo-trial
   namespace: argocd
+  # 片付け時に Application を消すと namespace・PVC・PV まで連鎖削除する。
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
 spec:
   destination:
     namespace: forgejo-trial

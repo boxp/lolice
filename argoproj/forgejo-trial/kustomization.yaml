@@ -5,6 +5,7 @@ resources:
   - namespace.yaml
   - external-secret.yaml
   - configmap.yaml
+  - storageclass.yaml
   - pvc.yaml
   - deployment.yaml
   - service.yaml
