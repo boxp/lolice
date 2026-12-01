@@ -2,6 +2,7 @@
 # BOXP-884 TD-03/TD-04: home PVC の ~/Unity/Hub/Editor にある撤去版（PRUNE_VERSION）だけを、未使用を確かめてから
 # id ごとに 1 回だけ消す。1 回目（CD-02）は 2022.3.22f1 と見込んだが実物は別版で refused。2 回目は Owner 承認 CD-04
 # （選択1）で 6000.6.11f1（本人の projects create 時に公式 CLI 既定で入った版、約 17GB）だけ。
+# 3 回目（prune-20261201-3）: 2 回目は同梱の unity_license.json を「ライセンスらしい」と見て refused。同梱品（/opt/unity にも同じ相対パス）は除く。
 # 仕様: vault Projects/vrchat-avatar-on-lolice/home-editor-prune-spec.md
 #
 # - init container `cli-build` の先頭から呼ばれる（本体コンテナの Hub・Editor が起動する前）。
@@ -81,9 +82,15 @@ done
 { [ -d "$CAND" ] && [ ! -L "$CAND" ] && [ -f "$CAND/Editor/Unity" ]; } || finish "refused: target version missing"
 say "candidate: $PRUNE_VERSION $(du -sm "$CAND" 2>/dev/null | cut -f1)M files=$(find "$CAND" -type f | wc -l)"
 
-# 6. 候補の中にライセンスらしいファイルが無いこと。
-[ -z "$(find "$CAND" \( -iname '*.ulf' -o -iname 'Unity_lic*' \) -print -quit 2>/dev/null)" ] \
-  || finish "refused: license-like file in target"
+# 6. 候補の中にライセンスらしいファイルが無いこと。ただし現用 /opt/unity にも同じ相対パスで在るもの（Unity 本体の同梱品。
+#    例: Editor/Data/Resources/PackageManager/Diagnostics/unity_license.json）は除く。一致したものは名前と大きさだけ出す。
+lic_bad=0
+while IFS= read -r -d '' f; do
+  rel=${f#"$CAND"/}
+  if [ -f "$real_opt/$rel" ] && [ ! -L "$real_opt/$rel" ]; then kind=shipped; else kind=not-shipped; lic_bad=1; fi
+  say "license-like: $rel $(stat -c %s "$f" 2>/dev/null) $kind"
+done < <(find "$CAND" \( -iname '*.ulf' -o -iname 'Unity_lic*' \) -print0 2>/dev/null)
+[ "$lic_bad" = 0 ] || finish "refused: license-like file in target"
 
 # 7. 候補の中を実行中・開いているプロセスが無いこと（見えるのは同じ Pod の init 内だけ。本体コンテナは未起動）。
 for p in /proc/[0-9]*; do

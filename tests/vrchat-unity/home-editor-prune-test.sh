@@ -36,7 +36,13 @@ setup; dup $X; mkdir -p "$T/home/x"; ln -s "$T/home/Unity/Hub/Editor/$X/Editor" 
 check "HOME 内の別リンクが対象を指す: refused" 'grep -q "^result: refused: symlink into target" <<<"$SUM" && [ -f "$T/home/Unity/Hub/Editor/$X/Editor/Unity" ]'
 
 setup; dup $X; echo x > "$T/home/Unity/Hub/Editor/$X/Unity_lic.ulf"; run
-check "ライセンスらしいファイル: refused" 'grep -q "^result: refused: license-like file in target" <<<"$SUM" && [ -f "$T/home/Unity/Hub/Editor/$X/Unity_lic.ulf" ]'
+check "ライセンスらしいファイル: refused" 'grep -q "^result: refused: license-like file in target" <<<"$SUM" && grep -q "^license-like: Unity_lic.ulf 2 not-shipped$" <<<"$SUM" && [ -f "$T/home/Unity/Hub/Editor/$X/Unity_lic.ulf" ]'
+
+setup; dup $X; P=Editor/Data/Resources/PackageManager/Diagnostics; mkdir -p "$T/home/Unity/Hub/Editor/$X/$P" "$T/opt/unity/$P"; echo "{}" > "$T/home/Unity/Hub/Editor/$X/$P/unity_license.json"; echo "{}" > "$T/opt/unity/$P/unity_license.json"; run
+check "同梱の unity_license.json（/opt/unity にも同じ相対パス）: 消して ok" 'grep -q "^result: ok$" <<<"$SUM" && [ ! -e "$T/home/Unity/Hub/Editor/$X" ] && grep -q "^license-like: $P/unity_license.json 3 shipped$" <<<"$SUM" && [ -f "$T/opt/unity/$P/unity_license.json" ]'
+
+setup; dup $X; mkdir -p "$T/home/Unity/Hub/Editor/$X/Editor/Data/x"; echo "{}" > "$T/home/Unity/Hub/Editor/$X/Editor/Data/x/unity_license.json"; run
+check "同梱でない unity_license.json: refused" 'grep -q "^result: refused: license-like file in target" <<<"$SUM" && grep -q "^license-like: Editor/Data/x/unity_license.json 3 not-shipped$" <<<"$SUM" && [ -f "$T/home/Unity/Hub/Editor/$X/Editor/Data/x/unity_license.json" ]'
 
 setup; dup $C; run
 check "現用版と同名だけ: refused target version missing" 'grep -q "^result: refused: target version missing" <<<"$SUM" && [ -f "$T/home/Unity/Hub/Editor/$C/Editor/Unity" ] && grep -q "^kept: $C" <<<"$SUM"'
