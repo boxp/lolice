@@ -170,20 +170,35 @@
       (when (= 200 (:status r)) (get-in (json/parse-string (:body r) true) [:user :emailAddress])))
     (catch Exception _ nil)))
 
+(defn google-reason
+  "spec 2-9 (TD-03): Google error identifier from a non-200 body
+  (error.errors[0].reason, else error.status), only when it is letters/_ and at
+  most 40 chars. Messages, project numbers etc. are never returned."
+  [raw-body]
+  (let [b (try (json/parse-string (str raw-body) true) (catch Exception _ nil))
+        r (when (map? b) (or (get-in b [:error :errors 0 :reason]) (get-in b [:error :status])))]
+    (when (and (string? r) (re-matches #"[A-Za-z_]{1,40}" r)) r)))
+
+(def rate-limit-reasons #{"rateLimitExceeded" "userRateLimitExceeded"})
+
 (defn list-visible
   "spec 2-9: one files.list call in `corpora` (shared drives and trash
-  included, pageSize 1). Returns {:count n} for a usable answer or {:fail reason}
-  (reason has no secret: incomplete / next_page / http_<status> / bad_body /
-  error). An empty answer counts as 0 only when Drive says the search was
-  complete (incompleteSearch is exactly false) and there is no further page."
+  included, pageSize 1). Returns {:count n} for a usable answer or
+  {:fail reason :transient? bool} (reason has no secret: incomplete /
+  next_page / http_<status>[:<google reason>] / bad_body / error). An empty
+  answer counts as 0 only when Drive says the search was complete
+  (incompleteSearch is exactly false) and there is no further page."
   [access-token corpora]
   (try
     (let [r (http/get (str (:google-api config) "/drive/v3/files?"
                            (form-encode {:pageSize 1 :fields "files(id),incompleteSearch,nextPageToken" :corpora corpora
                                          :includeItemsFromAllDrives true :supportsAllDrives true}))
-                      {:throw false :timeout 15000 :headers {"Authorization" (str "Bearer " access-token)}})]
-      (if (not= 200 (:status r))
-        {:fail (str "http_" (:status r))}
+                      {:throw false :timeout 10000 :headers {"Authorization" (str "Bearer " access-token)}})
+          st (:status r)]
+      (if (not= 200 st)
+        (let [gr (google-reason (:body r))]
+          {:fail (str "http_" st (when gr (str ":" gr)))
+           :transient? (boolean (or (= 429 st) (<= 500 st 599) (and (= 403 st) (rate-limit-reasons gr))))})
         (let [body (try (json/parse-string (:body r) true) (catch Exception _ nil))
               {:keys [files incompleteSearch nextPageToken]} (when (map? body) body)]
           (cond
@@ -193,26 +208,37 @@
             (not (false? incompleteSearch)) {:fail "incomplete"}
             (not (str/blank? nextPageToken)) {:fail "next_page"}
             :else {:count 0}))))
-    (catch Exception _ {:fail "error"})))
+    (catch Exception _ {:fail "error" :transient? true})))
 
-(def all-drives-attempts 3)
+(def list-attempts 4)
+(def retry-base-ms (parse-long (env "RETRY_BASE_MS" "1000")))
+
+(defn list-with-retry
+  "spec 2-9 (TD-03): call list-visible up to list-attempts times, waiting
+  retry-base-ms * 2^(n-1) between calls, while (retry? result) holds."
+  [access-token corpora retry?]
+  (loop [i 1]
+    (let [res (list-visible access-token corpora)]
+      (if (and (:fail res) (retry? res) (< i list-attempts))
+        (do (log {:op "files_list" :status "retry" :reason (str corpora ":" (:fail res))})
+            (Thread/sleep (* retry-base-ms (bit-shift-left 1 (dec i))))
+            (recur (inc i)))
+        res))))
 
 (defn visibility
   "spec 2-9: :none (complete search, nothing visible), :visible, or
   [:failed reason]. Both corpora=user and corpora=allDrives (wider: every shared
   drive the user is a member of) must be complete empty searches; any hit
-  blocks. allDrives is retried up to all-drives-attempts times while it cannot
-  give a usable answer (incomplete / next_page / call failure); if it never
-  does, saving is refused (cannot confirm). drives.list needs a broader scope
-  than drive.file, so per-drive searches are not an option (CD-01)."
+  blocks. user is retried only on transient failures (429 / 5xx / network /
+  403 rate limit); allDrives on any failure. If either never gives a usable
+  answer, saving is refused (cannot confirm). drives.list needs a broader
+  scope than drive.file, so per-drive searches are not an option (CD-01)."
   [access-token]
-  (let [u (list-visible access-token "user")]
+  (let [u (list-with-retry access-token "user" :transient?)]
     (cond
       (:fail u) [:failed (str "user:" (:fail u))]
       (pos? (:count u)) :visible
-      :else (let [a (loop [i 1]
-                      (let [a (list-visible access-token "allDrives")]
-                        (if (and (:fail a) (< i all-drives-attempts)) (recur (inc i)) a)))]
+      :else (let [a (list-with-retry access-token "allDrives" (constantly true))]
               (cond
                 (:fail a) [:failed (str "allDrives:" (:fail a))]
                 (pos? (:count a)) :visible

@@ -32,7 +32,8 @@
 (def ssm-fail (atom false))
 ;; 2-9: corpora ごとの模擬応答。:files 見えるファイル / :fail 500 / :incomplete / :next / :omit-files（files キーなし）
 ;; :incomplete-times n は最初の n 回だけ files=[]・incompleteSearch=true を返す（呼び直しの確認用）
-(def default-corpus {:files [] :fail false :incomplete false :next nil :omit-files false :incomplete-times 0})
+;; :script は先に順に返す [status body] の列（TD-03: 403 利用枠超過などの呼び直し確認用）
+(def default-corpus {:files [] :fail false :incomplete false :next nil :omit-files false :incomplete-times 0 :script []})
 (def corpus (atom {"user" default-corpus "allDrives" default-corpus}))
 (defn set-corpus! [c m] (swap! corpus assoc c (merge default-corpus m)))
 (defn reset-corpus! [] (reset! corpus {"user" default-corpus "allDrives" default-corpus}))
@@ -71,6 +72,9 @@
       (do (swap! files-queries conj [(get-in req [:headers "authorization"]) (parse-form (:query-string req))])
           (let [qs (parse-form (:query-string req)) cn (get qs "corpora" "user") c (get @corpus cn default-corpus)]
             (cond
+              (seq (:script c)) (let [[st b] (first (:script c))]
+                                  (swap! corpus update-in [cn :script] (comp vec rest))
+                                  (jresp st b))
               (pos? (:incomplete-times c)) (do (swap! corpus update-in [cn :incomplete-times] dec)
                                                (jresp 200 {:files [] :incompleteSearch true}))
               (:fail c) (jresp 500 {:error "backendError"})
@@ -107,7 +111,7 @@
 (def app-port 18869)
 (def app-url (str "http://127.0.0.1:" app-port))
 
-(def env {"PORT" (str app-port) "PENDING_TTL_SECONDS" "2"
+(def env {"PORT" (str app-port) "PENDING_TTL_SECONDS" "2" "RETRY_BASE_MS" "5"
           "GOOGLE_TOKEN_URL" (str base-mock "/token") "GOOGLE_REVOKE_URL" (str base-mock "/revoke")
           "GOOGLE_AUTH_URL" "https://accounts.example/auth" "GOOGLE_API_BASE" base-mock
           "SSM_ENDPOINT" base-mock "AWS_ACCESS_KEY_ID" "AKIATESTWRITER" "AWS_SECRET_ACCESS_KEY" "aws-secret-xyz"})
@@ -246,14 +250,14 @@
 (reset-corpus!)
 (set-corpus! "allDrives" {:incomplete true})
 (let [res (try-consent "CODE-ALLDRIVES-INCOMPLETE")]
-  (check "2-9 user が完全な 0 件でも、allDrives が 3 回とも incompleteSearch=true の空なら保存しない（理由 allDrives:incomplete）"
+  (check "2-9 user が完全な 0 件でも、allDrives が 4 回とも incompleteSearch=true の空なら保存しない（理由 allDrives:incomplete）"
          (failed-check? res "allDrives:incomplete") (:status (:r res)))
-  (check "2-9 allDrives は最大 3 回まで呼び直す"
-         (= 3 (count (filter (fn [[_ qs]] (= "allDrives" (get qs "corpora"))) (:queries res)))) (:queries res)))
+  (check "2-9 allDrives は最大 4 回まで呼び直す（TD-03 で 3→4）"
+         (= 4 (count (filter (fn [[_ qs]] (= "allDrives" (get qs "corpora"))) (:queries res)))) (:queries res)))
 (reset-corpus!)
 (set-corpus! "allDrives" {:fail true})
 (let [res (try-consent "CODE-ALLDRIVES-FAIL")]
-  (check "2-9 user が完全な 0 件でも、allDrives の呼び出しが 3 回とも 500 なら保存しない（理由 allDrives:http_500）"
+  (check "2-9 user が完全な 0 件でも、allDrives の呼び出しが 4 回とも 500 なら保存しない（理由 allDrives:http_500）"
          (failed-check? res "allDrives:http_500") (:status (:r res))))
 (reset-corpus!)
 (set-corpus! "allDrives" {:next "NEXT"})
@@ -265,6 +269,42 @@
 (let [{:keys [r saved? revoked?]} (try-consent "CODE-ALLDRIVES-RETRY")]
   (check "2-9 allDrives が 1 回目だけ不完全で 2 回目に完全な 0 件なら保存する"
          (and (= 200 (:status r)) (str/includes? (:body r) "保存しました") saved? (not revoked?)) (:status r)))
+(reset-corpus!)
+(defn gerr [st reason] [st {:error {:code st :message "Quota exceeded for quota metric of service drive.googleapis.com for consumer project_number:123456" :errors [{:reason reason :domain "usageLimits"}]}}])
+(defn user-calls [qs] (count (filter (fn [[_ q]] (= "user" (get q "corpora"))) qs)))
+(set-corpus! "user" {:script [(gerr 403 "rateLimitExceeded")]})
+(let [{:keys [r saved? queries]} (try-consent "CODE-USER-RATELIMIT-ONCE")]
+  (check "TD-03 user が 1 回目 403 rateLimitExceeded・2 回目で完全な 0 件なら呼び直して保存する"
+         (and (= 200 (:status r)) saved? (= 2 (user-calls queries))) [(:status r) (user-calls queries)]))
+(reset-corpus!)
+(set-corpus! "user" {:script (vec (repeat 4 (gerr 403 "userRateLimitExceeded")))})
+(let [res (try-consent "CODE-USER-RATELIMIT-ALL")]
+  (check "TD-03 user が 4 回とも 403 userRateLimitExceeded なら保存せず理由 user:http_403:userRateLimitExceeded"
+         (failed-check? res "user:http_403:userRateLimitExceeded") (:status (:r res)))
+  (check "TD-03 user の利用枠超過は最大 4 回まで呼ぶ" (= 4 (user-calls (:queries res))) (user-calls (:queries res)))
+  (check "TD-03 Google のメッセージ本文（プロジェクト番号など）は画面に出さない"
+         (not (re-find #"Quota exceeded|123456|usageLimits" (:body (:r res))))))
+(reset-corpus!)
+(set-corpus! "user" {:script [(gerr 403 "insufficientPermissions") (gerr 403 "insufficientPermissions")]})
+(let [res (try-consent "CODE-USER-403-PERM")]
+  (check "TD-03 利用枠以外の 403 は呼び直さず 1 回で保存しない（理由 user:http_403:insufficientPermissions）"
+         (and (failed-check? res "user:http_403:insufficientPermissions") (= 1 (user-calls (:queries res))))
+         [(:status (:r res)) (user-calls (:queries res))]))
+(reset-corpus!)
+(set-corpus! "user" {:script [(gerr 403 "<script>x</script> very long reason text here")]})
+(let [res (try-consent "CODE-USER-403-ODD")]
+  (check "TD-03 理由名が英字と _ の 40 文字以内でなければ理由コードは user:http_403 だけ"
+         (and (failed-check? res "user:http_403") (not (str/includes? (:body (:r res)) "user:http_403:"))
+              (not (str/includes? (:body (:r res)) "very long"))) (:status (:r res))))
+(reset-corpus!)
+(set-corpus! "user" {:script [[429 {:error {:code 429}}]]})
+(let [{:keys [r saved? queries]} (try-consent "CODE-USER-429")]
+  (check "TD-03 user が 429 を 1 回返したあと完全な 0 件なら呼び直して保存する"
+         (and (= 200 (:status r)) saved? (= 2 (user-calls queries))) [(:status r) (user-calls queries)]))
+(reset-corpus!)
+(set-corpus! "user" {:incomplete true})
+(let [res (try-consent "CODE-USER-INCOMPLETE-NORETRY")]
+  (check "TD-03 user の不完全検索は呼び直さない（1 回）" (= 1 (user-calls (:queries res))) (user-calls (:queries res))))
 (reset-corpus!)
 (set-corpus! "user" {:omit-files true})
 (let [{:keys [r saved?]} (try-consent "CODE-OMITFILES")]
