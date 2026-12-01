@@ -2,7 +2,7 @@
 
 VRChat アバター用の Unity 2022.3.22f1 Editor を lolice の中で画面付き（Xvfb + noVNC）で動かす。
 計画の正本は Obsidian vault の `Projects/vrchat-avatar-on-lolice/plan.md`。このディレクトリは
-段階 1（基盤）と段階 1.5（公開サンプルの空プロジェクトでのビルド試験）までを扱う。
+段階 1（基盤）と段階 1.5（公開サンプルの空プロジェクトでのビルド試験）、段階 2（BOXP-884、実プロジェクトの搬入・取り込み）の前提確認を扱う。
 
 ## 構成
 
@@ -59,7 +59,7 @@ Editor は `/opt/unity/Editor/Unity`（Hub の「Locate」で指定できる）�
 
 init container では CLI が自分で D-Bus を起動し、鍵束（Hub のサインイン情報）の解錠ダイアログを待って止まった
 （`cli-win64-20261201-3`）。そこで `cli-build-id` は `none` にし、本体コンテナ `unity` の supervisord
-`[program:ops]` が呼ぶ `run.sh`（= `ops/owner-build.sh`）でビルドする。本体コンテナはイメージの entrypoint が
+`[program:ops]` が呼ぶ `run.sh`（`ops/run.sh`。`ops/owner-build.sh` → `ops/sdk-probe.sh` の順に呼ぶ）でビルドする。本体コンテナはイメージの entrypoint が
 起動時に開いた session bus の中で動き、Owner が同じ環境の端末で CLI の `projects create` を通している。
 runner は鍵束の解錠・サインインを一切しない。求められたら打ち切りで止まり、その結果を残す。
 
@@ -70,6 +70,28 @@ runner は鍵束の解錠・サインインを一切しない。求められた�
 - 成果物・ログ・要約は `/work/.ops/owner-build/<id>/`。進み具合は画面の xterm（閲覧専用 noVNC で見える）に出る。
 - 要約は次に Pod が起動したとき init container `cli-build` の termination message（`initContainerStatuses[1]`）に出る。
 - やり直すときは id を変える（回数の上限は無いが、同じ失敗を根拠なく繰り返さない）。
+
+## 段階 2 の前提確認: VRChat SDK をログイン無しで確かめる（BOXP-884）
+
+空の Unity プロジェクトの Windows ビルド（段階 1.5）は VRChat SDK を含まない。実プロジェクトを搬入する前に、
+SDK 固有の前提を **公開されているものだけ** で確かめる。`ops/sdk-probe-id` を `none` 以外にすると、本体コンテナの
+ops（`ops/sdk-probe.sh`）が Pod の起動ごとに 1 回だけ次を行う（同じ id は再実行しない。途中で Pod が作り直されたら
+`result: interrupted`）。
+
+1. `/work/.ops/sdk-probe/<id>/SampleAvatarProject` に、Owner の空プロジェクト（Assets・Packages・ProjectSettings
+   だけ）を写し、VRChat 公式 VPM リポジトリの zip（`com.vrchat.base` / `com.vrchat.avatars` 3.10.1、
+   `com.vrchat.core.vpm-resolver` 0.1.29。sha256 をスクリプトに固定。実プロジェクトの同梱版と同じ中身）と
+   確認用 Editor スクリプト `ops/BoxpSdkProbe.cs` を足す。購入素材・staging・既存プロジェクトは使わない。
+2. `unity run`（batch mode）: 初回 import とコンパイル、SDK の型、シェーダーコンパイラプラグイン（Linux 用 `.so`）の
+   import 設定、`/work` が noexec でないこと、SDK 同梱の公開サンプル（Robot Avatar PC）のシーンとアバターを確かめる。
+   ここで止まったら画面付きの確認はしない。
+3. `unity open`（画面付き、Windows ターゲット）: SDK パネルを開き（未ログインのまま）、公開 API の
+   `TryGetBuilder<IVRCSdkAvatarBuilderApi>` と `Build(GameObject)`（ビルドだけ）でサンプルを `.vrca` にする。
+   `BuildAndUpload`・ログイン・著作権同意は一切呼ばない。その後 `SDK_PROBE_GUI_HOLD`（既定 900 秒）だけ画面を
+   残し（閲覧専用 noVNC で確かめる）、Editor を閉じる。
+
+結果は `/work/.ops/sdk-probe/<id>/summary.txt`（成果物は `artifact/`、PVC の外へ出さない）。次に Pod が起動したとき
+init container `cli-build` の termination message（`initContainerStatuses[1]`）に要約が出る。
 
 ## 守ること
 
