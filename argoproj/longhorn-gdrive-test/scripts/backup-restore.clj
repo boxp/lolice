@@ -26,12 +26,12 @@
    :target (env "BACKUP_TARGET" "gdrive-test")
    :relay (env "RELAY_DEPLOYMENT" "rclone-s3")
    :data-image (env "DATA_IMAGE" "busybox")
+   :run-id (env "RUN_ID" "r3")
    :poll-ms (parse-long (env "POLL_MS" "5000"))
+   :retry-ms (parse-long (env "RETRY_MS" "15000"))
    :result-file (env "RESULT_FILE" "/dev/termination-log")})
 
 (def prefix "boxp869-")
-(def src "boxp869-src")
-(def restore "boxp869-restore")
 (def size-bytes "1073741824")
 
 ;; ---------------------------------------------------------------- pure (tested)
@@ -44,6 +44,45 @@
   (if (and (string? n) (str/starts-with? n prefix) (re-matches #"[a-z0-9-]{9,63}" n))
     n
     (fail! "name_guard")))
+
+(defn run-names
+  "spec §4-4: every object of one run is boxp869-<run>-... (RUN_ID: 1-8 of [a-z0-9]),
+  so leftovers of an earlier run never collide."
+  [run-id]
+  (when-not (and (string? run-id) (re-matches #"[a-z0-9]{1,8}" run-id)) (fail! "name_guard"))
+  (let [p (str prefix run-id "-")]
+    (into {} (for [[k suffix] {:src "src" :s1 "s1" :s2 "s2" :restore "restore"
+                              :write-1 "write-1" :write-2 "write-2" :verify "verify"}]
+               [k (guard-name! (str p suffix))]))))
+
+(defn snapshot-ready?
+  "spec §4-4-3: the snapshot CR exists and is readyToUse (webhook can see it)."
+  [snap]
+  (true? (:readyToUse snap)))
+
+(defn safe-detail
+  "spec §4-4: Longhorn's error message only, without ?query, only [A-Za-z0-9 _.:,/-<>\"],
+  at most 200 chars. nil when empty."
+  [msg]
+  (let [d (-> (str msg) (str/split #"\?" 2) first (str/replace #"[^A-Za-z0-9 _.:,/<>\"-]" ""))
+        d (subs d 0 (min 200 (count d)))]
+    (when-not (str/blank? d) d)))
+
+(def start-attempts 5)
+
+(defn start-backup!
+  "spec §4-4-3: call snapshotBackup; when rejected wait and call again, at most
+  `start-attempts` calls. Before calling again, if the backup of that snapshot
+  already exists, stop calling (never create a second backup of it).
+  Fails with <step>_start + http + detail."
+  [{:keys [call! exists? sleep! step]}]
+  (loop [n 1]
+    (let [r (call!)]
+      (when-not (<= 200 (:status r) 299)
+        (if (>= n start-attempts)
+          (fail! (str step "_start") {:http (:status r) :detail (safe-detail (get-in r [:body :message]))})
+          (do (sleep!)
+              (when-not (exists?) (recur (inc n)))))))))
 
 (defn parse-hashes
   "Lines between BEGIN-SHA / END-SHA of a data Pod log -> sorted vector of
@@ -97,21 +136,24 @@
 
 (defn summary
   "Only the whitelisted, non-secret fields (spec §4-4)."
-  [{:keys [result step b1 b2 written restored relay-restarted? at]}]
-  {:result result
+  [{:keys [result step http detail b1 b2 written restored relay-restarted? at]}]
+  (cond-> {:result result
    :step step
    :backups (vec (for [b [b1 b2] :when b]
                    {:mode (:backupMode b) :newly (->long (:newlyUploadDataSize b)) :size (->long (:size b))}))
    :files (count written)
    :hash_match (boolean (and (seq written) (= written restored)))
    :restore_after_relay_restart (boolean relay-restarted?)
-   :at at})
+   :at at}
+    http (assoc :http http)
+    detail (assoc :detail (safe-detail detail))))
 
 ;; ---------------------------------------------------------------- io
 
 (defn now [] (str (Instant/now)))
 (defn log [& xs] (println (str (now) " " (str/join " " xs))) (flush))
 (defn sleep! [] (Thread/sleep (long (:poll-ms config))))
+(def names (delay (run-names (:run-id config))))
 
 (defn wait-until
   "Poll f every poll-ms until it returns truthy, or fail with `step` after `secs`."
@@ -132,7 +174,7 @@
 
 (defn lh-ok! [step method path & [body]]
   (let [r (lh method path body)]
-    (if (<= 200 (:status r) 299) (:body r) (fail! step {:http (:status r)}))))
+    (if (<= 200 (:status r) 299) (:body r) (fail! step {:http (:status r) :detail (safe-detail (get-in r [:body :message]))}))))
 
 (def k8s-client
   (delay
@@ -216,14 +258,23 @@
   (wait-until "pod_delete" 300 #(= 404 (:status (k8s :get (ns-path "/pods/" pod-name))))))
 
 (defn backups-of-src []
-  (let [r (lh :post (str "/v1/backupvolumes/" src "?action=backupListByVolume") {:name src})]
+  (let [src (:src @names)
+        r (lh :post (str "/v1/backupvolumes/" src "?action=backupListByVolume") {:name src})]
     (get-in r [:body :data])))
 
-(defn snapshot-and-backup! [snap step]
+(defn snapshot-and-backup! [snap step snap-step]
   (guard-name! snap)
   (log "snapshot+backup" snap)
-  (lh-ok! (str step "_snapshot") :post (str "/v1/volumes/" src "?action=snapshotCreate") {:name snap})
-  (lh-ok! (str step "_start") :post (str "/v1/volumes/" src "?action=snapshotBackup") {:name snap})
+  (let [src (:src @names)
+        vol-action (fn [action body] (lh :post (str "/v1/volumes/" src "?action=" action) body))]
+    (lh-ok! (str step "_snapshot") :post (str "/v1/volumes/" src "?action=snapshotCreate") {:name snap})
+    (wait-until (str snap-step "_timeout") 300
+                #(let [r (vol-action "snapshotCRGet" {:name snap})]
+                   (and (<= 200 (:status r) 299) (snapshot-ready? (:body r)))))
+    (start-backup! {:call! #(vol-action "snapshotBackup" {:name snap})
+                    :exists? #(some? (backup-for (backups-of-src) snap (:target config)))
+                    :sleep! #(Thread/sleep (long (:retry-ms config)))
+                    :step step}))
   (wait-until (str step "_timeout") 1800
               #(let [b (backup-for (backups-of-src) snap (:target config))]
                  (case (backup-state b)
@@ -250,25 +301,27 @@
   (let [state (atom {:at (now)})]
     (try
       (wait-target!)
+      (let [{:keys [src restore write-1 write-2 verify s1 s2]} @names]
       (create-volume! src {})
       (wait-volume src #(= "detached" (:state %)) "volume_create" 300)
       (expose-volume! src)
-      (run-pod-until-hashes! "boxp869-write-1" src (write-script "a.bin" 32) false "write_1")
-      (swap! state assoc :b1 (snapshot-and-backup! "boxp869-s1" "backup_1"))
-      (delete-pod! "boxp869-write-1")
-      (let [h (run-pod-until-hashes! "boxp869-write-2" src (write-script "b.bin" 8) false "write_2")]
+      (run-pod-until-hashes! write-1 src (write-script "a.bin" 32) false "write_1")
+      (swap! state assoc :b1 (snapshot-and-backup! s1 "backup_1" "snapshot_1"))
+      (delete-pod! write-1)
+      (let [h (run-pod-until-hashes! write-2 src (write-script "b.bin" 8) false "write_2")]
         (swap! state assoc :written h))
-      (swap! state assoc :b2 (snapshot-and-backup! "boxp869-s2" "backup_2"))
-      (delete-pod! "boxp869-write-2")
+      (swap! state assoc :b2 (snapshot-and-backup! s2 "backup_2" "snapshot_2"))
+      (delete-pod! write-2)
       (swap! state assoc :relay-restarted? (restart-relay!))
       (create-volume! restore {:fromBackup (or (:url (:b2 @state)) (fail! "backup_url"))})
       (wait-volume restore restore-done? "restore_timeout" 1800)
       (expose-volume! restore)
       (swap! state assoc :restored
-             (run-pod-until-hashes! "boxp869-verify" restore (str hash-cmd "; sleep 5") true "verify"))
-      (merge @state (verdict @state))
+             (run-pod-until-hashes! verify restore (str hash-cmd "; sleep 5") true "verify"))
+      (merge @state (verdict @state)))
       (catch clojure.lang.ExceptionInfo e
-        (merge @state {:result "failed" :step (or (:step (ex-data e)) "error")}))
+        (merge @state (select-keys (ex-data e) [:http :detail])
+               {:result "failed" :step (or (:step (ex-data e)) "error")}))
       (catch Exception _
         (merge @state {:result "failed" :step "error"})))))
 

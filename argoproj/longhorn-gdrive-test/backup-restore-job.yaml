@@ -43,7 +43,7 @@ subjects:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: backup-restore-2
+  name: backup-restore-3
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 10800
@@ -69,6 +69,8 @@ spec:
           env:
             - name: HOME
               value: /tmp
+            - name: RUN_ID
+              value: r3
             - name: DATA_IMAGE
               value: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
           resources:
