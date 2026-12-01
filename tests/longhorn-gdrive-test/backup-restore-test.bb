@@ -90,5 +90,77 @@
       (is (= "boxp869" (es-template "argoproj/longhorn-gdrive-test/target/external-secret.yaml"
                                     :AWS_ACCESS_KEY_ID))))))
 
+
+;; ---- 2026-12-01 backup-restore-2 failed/backup_1_start (spec §4-4-3, §4-6)
+
+(deftest run-names
+  (testing "spec §4-4: every object of a run is boxp869-<run>-..., example r3 -> boxp869-r3-src"
+    (let [n (br/run-names "r3")]
+      (is (= "boxp869-r3-src" (:src n)))
+      (is (= "boxp869-r3-s1" (:s1 n)))
+      (is (= "boxp869-r3-s2" (:s2 n)))
+      (is (= "boxp869-r3-restore" (:restore n)))
+      (is (= #{"boxp869-r3-write-1" "boxp869-r3-write-2" "boxp869-r3-verify"}
+             (set [(:write-1 n) (:write-2 n) (:verify n)])))
+      (is (every? #(= % (br/guard-name! %)) (vals n)))
+      (is (not= "boxp869-src" (:src n)) "does not collide with backup-restore-2 leftovers")))
+  (testing "RUN_ID is 1-8 lowercase letters/digits"
+    (is (= "boxp869-a-src" (:src (br/run-names "a"))))
+    (is (= "boxp869-abcd1234-src" (:src (br/run-names "abcd1234"))))
+    (doseq [bad [nil "" "R3" "r-3" "abcd12345" "r3/../x" " r3"]]
+      (is (= "name_guard" (try (br/run-names bad) nil (catch clojure.lang.ExceptionInfo e (:step (ex-data e)))))
+          (pr-str bad)))))
+
+(deftest snapshot-ready
+  (is (true? (br/snapshot-ready? {:name "boxp869-r3-s1" :readyToUse true})))
+  (is (false? (br/snapshot-ready? {:name "boxp869-r3-s1" :readyToUse false})))
+  (is (false? (br/snapshot-ready? nil)))
+  (is (false? (br/snapshot-ready? {:type "error" :message "not found"}))))
+
+(deftest safe-detail
+  (testing "spec §4-4: drop after ?, keep only [A-Za-z0-9 _.:,/-<>\"], at most 200 chars"
+    (let [msg "failed to backup snapshot: admission webhook \"validator.longhorn.io\" denied the request: snapshot <nil> is invalid"]
+      (is (= msg (br/safe-detail msg))))
+    (is (= "url s3://boxp869us-east-1/" (br/safe-detail "url s3://boxp869@us-east-1/?backup=x&volume=y"))
+        "query dropped")
+    (is (not (str/includes? (br/safe-detail "a?token=SECRET") "SECRET")))
+    (is (= "ab c" (br/safe-detail "a{b}\n c日本")))
+    (is (= 200 (count (br/safe-detail (apply str (repeat 300 "x"))))))
+    (is (nil? (br/safe-detail nil)))
+    (is (nil? (br/safe-detail "")))))
+
+(defn- run-start [responses existing-after]
+  ;; responses: seq of {:status :body}; existing-after: call count after which the backup exists
+  (let [calls (atom 0) sleeps (atom 0) rs (atom responses)]
+    {:out (try (br/start-backup! {:call! (fn [] (swap! calls inc) (let [r (first @rs)] (swap! rs rest) r))
+                                  :exists? (fn [] (and existing-after (>= @calls existing-after)))
+                                  :sleep! (fn [] (swap! sleeps inc))
+                                  :step "backup_1"})
+               :started
+               (catch clojure.lang.ExceptionInfo e (ex-data e)))
+     :calls @calls :sleeps @sleeps}))
+
+(def rejected {:status 500 :body {:type "error" :message "failed to backup snapshot: snapshot <nil> is invalid?x=1"}})
+(def accepted {:status 200 :body {:name "boxp869-r3-src"}})
+
+(deftest backup-start-retry
+  (testing "accepted first time -> one call, no wait"
+    (is (= {:out :started :calls 1 :sleeps 0} (run-start [accepted] nil))))
+  (testing "rejected then accepted -> called again after a wait"
+    (is (= {:out :started :calls 2 :sleeps 1} (run-start [rejected accepted] nil))))
+  (testing "rejected but the backup of that snapshot exists -> do not call again"
+    (is (= {:out :started :calls 1 :sleeps 1} (run-start [rejected accepted] 1))))
+  (testing "5 rejections -> failed/backup_1_start with http and detail"
+    (let [{:keys [out calls]} (run-start (repeat 10 rejected) nil)]
+      (is (= 5 calls))
+      (is (= "backup_1_start" (:step out)))
+      (is (= 500 (:http out)))
+      (is (= "failed to backup snapshot: snapshot <nil> is invalid" (:detail out))))))
+
+(deftest summary-carries-http-detail
+  (let [s (br/summary {:result "failed" :step "backup_1_start" :http 500 :detail "denied" :at "t"})]
+    (is (= 500 (:http s)))
+    (is (= "denied" (:detail s))))
+  (is (not (contains? (br/summary {:result "ok" :step "done" :at "t"}) :http))))
 (let [{:keys [fail error]} (run-tests)]
   (if (zero? (+ fail error)) (println "ALL OK") (System/exit 1)))
