@@ -117,12 +117,14 @@ staging（codex-workspace PVC の原本。読むだけ）を project PVC へ **�
 4. 終わったら次の PR で `intake-id` を `none` に戻し、6090 の一時ルール（このディレクトリと codex-workspace の
    `networkpolicy.yaml`）を消す。
 
-## home の重複 Editor の撤去（BOXP-884 TD-03、Owner 承認 CD-02）
+## home の Editor 撤去（BOXP-884 TD-03/TD-04、Owner 承認 CD-02・CD-04）
 
-公式 unity-cli の既定（`$HOME/Unity/Hub/Editor`）に Editor 2022.3.22f1 が入り、home PVC（20Gi）の約 17GB を使っていた。
-ops は常に `--editor-path` でイメージの `/opt/unity` を使うので、これは重複。`ops/home-editor-prune-id` を `none` 以外にすると、
+公式 unity-cli の既定（`$HOME/Unity/Hub/Editor`）に、本人の `projects create` 時に別版 Editor 6000.6.11f1 が入り、
+home PVC（20Gi）の約 17GB を使っていた（1 回目 `prune-20261201-1` は 2022.3.22f1 の重複と見込んで refused）。
+ops は常に `--editor-path` でイメージの `/opt/unity`（2022.3.22f1）を使う。`ops/home-editor-prune-id` を `none` 以外にすると、
 init `cli-build` の先頭（本体コンテナの起動前）で、未使用（リンク・プロセス・ライセンスらしいファイルが無いこと）を
-確かめてから `~/Unity/Hub/Editor/2022.3.22f1` だけを 1 回消す（`ops/home-editor-prune.sh`）。キャッシュ・`~/My project`・
+確かめてから `~/Unity/Hub/Editor/6000.6.11f1`（`PRUNE_VERSION`）だけを id ごとに 1 回消す。`/work/cli-owner-test.smt83d` の
+EmptyProject はこの版で開けなくなる（Owner 了承済み）（`ops/home-editor-prune.sh`）。キャッシュ・`~/My project`・
 ライセンス・`/work` には触れない。結果（回収量・残り・`cd01: met`・ライセンス不変）は termination message の先頭に出る。
 以後 Hub GUI で Editor を足すときも `/opt/unity` を使い、home には入れないこと。
 
