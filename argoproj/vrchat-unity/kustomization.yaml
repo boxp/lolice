@@ -41,3 +41,7 @@ configMapGenerator:
       # 6090 の一時 ingress は intake-20261201-3 の搬入後に撤去済み。再搬入時は id と一時ルールを PR で開き直す。
       - intake.sh=ops/intake.sh
       - intake-id=ops/intake-id
+      # BOXP-884 TD-03（CD-02）: home-editor-prune-id が none 以外で結果が無いときだけ、init `cli-build` の先頭で
+      # home の ~/Unity/Hub/Editor/2022.3.22f1（公式 CLI の既定で入った重複 Editor）を未使用を確かめてから消す。
+      - home-editor-prune.sh=ops/home-editor-prune.sh
+      - home-editor-prune-id=ops/home-editor-prune-id
