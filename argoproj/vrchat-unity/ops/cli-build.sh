@@ -22,21 +22,6 @@ EDITOR_LINK="$HOME/.vrchat-unity/editors/$EDITOR_VERSION"
 EDITOR_BIN="$EDITOR_LINK/Editor/Unity"
 TERM_LOG="${TERM_LOG:-/dev/termination-log}"
 
-if [ -z "$ID" ] || [ "$ID" = "none" ]; then
-  # BOXP-865 TD-08: 本体コンテナの ops（ops/owner-build.sh）が前回の Pod で書いた要約を出す（読むだけ）。
-  # runner は pods/log と PVC を読めないので、Pod の作り直しのたびに最新の回をここで確かめる。
-  last=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/owner-build/*/summary.txt 2>/dev/null | head -n1)
-  if [ -n "$last" ]; then
-    { echo "owner-build[$(basename "$(dirname "$last")")]: last summary"; tail -c 3800 "$last"; } | head -c 3990 | tee "$TERM_LOG"
-  else
-    echo "cli-build: no request; owner-build: no summary yet" | tee "$TERM_LOG"
-  fi
-  exit 0
-fi
-if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then
-  echo "cli-build: invalid id" | tee "$TERM_LOG"
-  exit 0
-fi
 
 # 終わった回の原因を読むための要点（読むだけ。CLI・Editor の起動やビルドはしない）。runner は pods/log と
 # PVC を読めないので、残っているログの末尾を termination message に出す。token・password・cookie などを
@@ -46,6 +31,34 @@ redact() {
     | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g; s#[A-Za-z]+://[^ "]*#<url>#g; s/[A-Za-z0-9_+/=-]{32,}/<long>/g' \
     | cut -c1-"${2:-160}" | tail -n "$1"
 }
+if [ -z "$ID" ] || [ "$ID" = "none" ]; then
+  # BOXP-865 TD-08: 本体コンテナの ops（ops/owner-build.sh）が前回の Pod で書いた要約を出す（読むだけ）。
+  # runner は pods/log と PVC を読めないので、Pod の作り直しのたびに最新の回をここで確かめる。
+  last=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/owner-build/*/summary.txt 2>/dev/null | head -n1)
+  if [ -n "$last" ]; then
+    od=$(dirname "$last")
+    # BOXP-865 TD-08: 1 回目（owner-win64-20261201-1）は要約の失敗理由が画面で切れて読めなかったので、
+    # 要約を短くし、出力ディレクトリのファイルと Editor ログのエラー行（伏せ字済み）も出す（読むだけ）。
+    {
+      echo "owner-build[$(basename "$od")]: last summary"
+      grep -vE '^  (editor-tail|build-stderr): ' "$last" | cut -c1-200 | head -c 1000
+      echo "diag: files: $(cd "$od" 2>/dev/null && find . -mindepth 1 -maxdepth 3 -printf '%P:%s ' | head -c 500)"
+      if [ -f "$od/build-editor.log" ]; then
+        echo "diag: build Editor.log lines=$(wc -l < "$od/build-editor.log")"
+        grep -nE 'error|Error|ERROR|Exception|[Ff]ailed|Build Finished|not supported|[Mm]issing|BuildPlayer|Switching|Win64|Aborting|Exiting batchmode' "$od/build-editor.log" \
+          | grep -vE 'Licensing|ALLOC_|Peak |Block |^[0-9]+:\s*$' | redact 16 140 | sed 's/^/  ed: /'
+      fi
+      [ -s "$od/build.err" ] && grep -vE '"type":"progress"' "$od/build.err" | redact 4 150 | sed 's/^/  err: /'
+    } | head -c 4000 | tee "$TERM_LOG"
+  else
+    echo "cli-build: no request; owner-build: no summary yet" | tee "$TERM_LOG"
+  fi
+  exit 0
+fi
+if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then
+  echo "cli-build: invalid id" | tee "$TERM_LOG"
+  exit 0
+fi
 diagnose() {
   local out="$1" lic_log
   echo "diag: files: $(cd "$out" 2>/dev/null && find . -mindepth 1 -maxdepth 2 -printf '%P:%s ' | head -c 400)"
