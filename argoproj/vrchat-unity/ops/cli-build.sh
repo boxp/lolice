@@ -22,6 +22,20 @@ EDITOR_LINK="$HOME/.vrchat-unity/editors/$EDITOR_VERSION"
 EDITOR_BIN="$EDITOR_LINK/Editor/Unity"
 TERM_LOG="${TERM_LOG:-/dev/termination-log}"
 
+# BOXP-884 TD-03（CD-02）: 本体コンテナ（Hub・Editor）が起動する前に、home の重複 Editor の撤去を 1 回だけ試す
+# （ops/home-editor-prune.sh。home-editor-prune-id が none なら何もしない）。要約は下の termination message の先頭に出す。
+if [ -f "$OPS_DIR/home-editor-prune.sh" ]; then
+  /bin/bash "$OPS_DIR/home-editor-prune.sh" >/dev/null 2>&1 || true
+fi
+prune_summary() {
+  local s key
+  s=$(ls -t "$WORK"/.ops/home-editor-prune/*/summary.txt 2>/dev/null | head -n1)
+  [ -n "$s" ] || return 0
+  # 成否・回収量・空きの行を先に出す（kept 等が長くても切れないように）。
+  key='^(result|freed|home-avail|cd01|opt-unity|editor-link|license|removed): '
+  { head -n1 "$s"; tail -n +2 "$s" | grep -E "$key"; tail -n +2 "$s" | grep -vE "$key"; } | cut -c1-160 | head -c 800
+}
+
 
 # 終わった回の原因を読むための要点（読むだけ。CLI・Editor の起動やビルドはしない）。runner は pods/log と
 # PVC を読めないので、残っているログの末尾を termination message に出す。token・password・cookie などを
@@ -88,8 +102,9 @@ if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   # 内訳を先頭 900 バイトに置き、上の要約は残りに切る。
   # /dev には新しいファイルを作れない（1 回目は "$TERM_LOG.new" が作れず内訳が出なかった）ので、変数で組み立てて上書きする。
   msg=$(
+    prune_summary 2>/dev/null
     disk_usage 2>/dev/null | head -c 900
-    head -c 3100 "$TERM_LOG"
+    head -c 2300 "$TERM_LOG"
   )
   printf '%s\n' "$msg" > "$TERM_LOG"
   exit 0

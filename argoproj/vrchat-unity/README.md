@@ -117,6 +117,15 @@ staging（codex-workspace PVC の原本。読むだけ）を project PVC へ **�
 4. 終わったら次の PR で `intake-id` を `none` に戻し、6090 の一時ルール（このディレクトリと codex-workspace の
    `networkpolicy.yaml`）を消す。
 
+## home の重複 Editor の撤去（BOXP-884 TD-03、Owner 承認 CD-02）
+
+公式 unity-cli の既定（`$HOME/Unity/Hub/Editor`）に Editor 2022.3.22f1 が入り、home PVC（20Gi）の約 17GB を使っていた。
+ops は常に `--editor-path` でイメージの `/opt/unity` を使うので、これは重複。`ops/home-editor-prune-id` を `none` 以外にすると、
+init `cli-build` の先頭（本体コンテナの起動前）で、未使用（リンク・プロセス・ライセンスらしいファイルが無いこと）を
+確かめてから `~/Unity/Hub/Editor/2022.3.22f1` だけを 1 回消す（`ops/home-editor-prune.sh`）。キャッシュ・`~/My project`・
+ライセンス・`/work` には触れない。結果（回収量・残り・`cd01: met`・ライセンス不変）は termination message の先頭に出る。
+以後 Hub GUI で Editor を足すときも `/opt/unity` を使い、home には入れないこと。
+
 ## 守ること
 
 - プロジェクト・購入素材・ビルド成果物・認証情報をイメージ・git・vault に入れない。
