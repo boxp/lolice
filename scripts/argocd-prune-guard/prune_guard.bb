@@ -7,7 +7,7 @@
 ;; 照合できないものを報告する。本番には何も書き込まない。
 ;; 合格は「合格できる形」だけ（BOXP-867）: 形 1 prune 対象 0 件 / 形 2 許可された finalizer なしの Application だけ /
 ;; 形 3 許可された既存の prune 待ちで、本番で finalizer なし・管理資源 0・削除中でない Application（BOXP-890）。
-;; 親が prune:true の時は、finalizer なしの Application 以外に Argo CD 側の保護 Prune=false が要る（規則 11, BOXP-890）。
+;; 親が prune:true の時は、finalizer なしの Application 以外に Argo CD 側の保護 Prune=false が要る（規則 11, BOXP-890）。finalizer は定義と本番の両方で見る。
 ;; それ以外は全部止める。連鎖先・共有は止めた時の参考表示で、判定には使わない。
 ;;
 ;; 使い方:
@@ -211,10 +211,16 @@
   (and (= "Application" (:kind doc)) (empty? (get-in doc [:metadata :finalizers]))))
 
 (defn- protection-gaps
-  "規則 11（BOXP-890）: 親の after が prune:true なら、finalizer なしの Application 以外は Prune=false が要る。"
-  [after pa dest-ns L]
+  "規則 11（BOXP-890）: 親の after が prune:true なら、finalizer なしの Application 以外は Prune=false が要る。
+   finalizer は定義と本番の両方を見る（Argo CD は pre/post-delete フックのある Application に実行時に finalizer を付け、定義には出ない。段 1b）。"
+  [after pa dest-ns L live-apps]
   (when (true? (get-in pa [:spec :syncPolicy :automated :prune]))
-    (for [d after :when (and (map? d) (not (orphan-app? d)) (not (prune-disabled? d)))]
+    (for [d after
+          :let [live-doc (when (= "Application" (:kind d))
+                           (find-app live-apps (or (get-in d [:metadata :namespace]) dest-ns) (get-in d [:metadata :name])))]
+          :when (and (map? d)
+                     (not (and (orphan-app? d) (empty? (get-in live-doc [:metadata :finalizers]))))
+                     (not (prune-disabled? d)))]
       {:key (doc-key d dest-ns L)
        :reason "保護不足: 親が prune:true なのに argocd.argoproj.io/sync-options に Prune=false がない（finalizer なしの Application 以外は必須）"})))
 
@@ -270,7 +276,7 @@
             mismatch (vec (distinct
                            (concat
                             (premise-gaps parent-app pb parent-key base-sha)
-                            (protection-gaps after pa dest-ns L)
+                            (protection-gaps after pa dest-ns L live-apps)
                             (group-conflicts (concat (map (fn [d] [(doc-key d dest-ns L) (doc-group d)]) (concat before after))
                                                      (map (fn [r] [(status-key r) (or (:group r) "")]) status-resources)))
                             (for [k (sort (remove L B))]
@@ -351,7 +357,7 @@
     (ln "- 意図した削除は PR のコミットメッセージに 1 行ずつ `argocd-prune-allow: <Kind>/<namespace>/<name>` と書く（cluster 単位は `Namespace//name`。PR 本文は読まない）。許可を変える時は新しいコミット（`git commit --allow-empty` でよい）を積む。")
     (ln "- main が進んだ・親が別 revision に同期した・本番の追跡が変わった時は自動では再実行されない。merge 前に Re-run する。")
     (ln "- 合格できるのは、削除なし、または許可された削除が全部「本番で finalizer が 1 つもない Application」（PR 前の定義にあり定義でも finalizer なし＝形 2、または既存の prune 待ちで管理資源 0・削除中でない＝形 3）の時だけ。finalizer 付きの Application・Namespace・CRD・AppProject・その他の資源の削除は許可があっても照合不能で失敗する。中身を先に空にする段階撤去と管理者の個別削除で行う。")
-    (ln "- 親が prune:true の時は、finalizer なしの Application 以外の全資源に `argocd.argoproj.io/sync-options: Prune=false` が要る（Argo CD 側の保護。規則 11）。
+    (ln "- 親が prune:true の時は、finalizer なしの Application 以外の全資源に `argocd.argoproj.io/sync-options: Prune=false` が要る（Argo CD 側の保護。規則 11。finalizer は定義と本番の両方で見る＝Argo CD が付けるフック finalizer も含む）。
 - 連鎖先・共有の表示は止めた時の参考で、完全さは保証しない。")
     (ln "- このチェックは main の ruleset 509073 の必須チェック（BOXP-871）。失敗している間は merge できない。")
     (ln)

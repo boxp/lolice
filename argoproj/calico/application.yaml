@@ -4,6 +4,8 @@ metadata:
   name: calico
   namespace: argocd
   annotations:
+    # BOXP-890 段 1b: 親 argocd-apps の自動 prune で消さない保護。本番で Argo CD がフック finalizer を付けるため規則 11 の対象。
+    argocd.argoproj.io/sync-options: Prune=false
     # BOXP-619 C1: Argo CD v3.6.2 の server-side diff は、CRD chart (crd.projectcalico.org.v1 v3.32.4) へ移った
     # whiskers.operator.tigera.io の dry-run で "spec.versions: null" と判定して比較自体が失敗し (ComparisonError)、
     # 自動同期が止まる (管理者の素の SSA dry-run では同じ CRD は正常)。BOXP-501 / BOXP-533 と同じく client-side diff に戻す。
