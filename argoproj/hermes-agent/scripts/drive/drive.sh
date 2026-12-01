@@ -177,6 +177,15 @@ upload() {
   echo "verified $verified $lsum"
 }
 
+# spec 2-22: a file in the work directory is used only if it is a plain file of ours with one link
+# (a hard link to someone else's file would be truncated/appended through otherwise)
+wd_file_ok() {
+  [ ! -e "$1" ] && [ ! -L "$1" ] && return 0
+  [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u "$1")" = "$(id -u)" ] && [ "$(stat -c %h "$1")" = 1 ]
+}
+# never truncate an existing inode: unlink the name, then create exclusively (noclobber)
+fresh() { rm -f "$1" && (set -C; cat > "$1"); }
+
 download() {
   [ $# -eq 2 ] || usage
   did="$1"; dst="$2"; valid_id "$did"
@@ -196,8 +205,9 @@ download() {
     else
       echo "drive.sh: $wd に info が無い（drive.sh の途中のものと確かめられないので触らない）。確かめて消すか別の OUT を指定する" >&2; exit 2
     fi
-    for f in "$part" "$meta"; do
-      if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then echo "drive.sh: $f が普通のファイルではない（触らない）" >&2; exit 2; fi
+    [ "$(stat -c %u "$wd")" = "$(id -u)" ] || { echo "drive.sh: $wd は自分の持ち物ではない（触らない）" >&2; exit 2; }
+    for f in "$info" "$part" "$meta"; do
+      wd_file_ok "$f" || { echo "drive.sh: $f が自分だけの普通のファイルではない（リンク・別の持ち主。触らない）" >&2; exit 2; }
     done
   fi
   req GET "/v1/files/$did"
@@ -207,16 +217,19 @@ download() {
   want="drive.sh-download fileId=$did version=$ver size=$size"
   if [ "$mine" = no ]; then
     mkdir -m 700 "$wd" 2>/dev/null || { echo "drive.sh: $wd を作れない（既にある・置けない）" >&2; exit 2; }
-    printf '%s\n' "$want" > "$info"; : > "$part"; have=0
+    printf '%s\n' "$want" | fresh "$info"; fresh "$part" < /dev/null; have=0
   elif [ "$(cat "$info")" = "$want" ] && [ -f "$part" ]; then
     have="$(stat -c %s "$part")"
-    [ "$have" -le "$size" ] || { : > "$part"; have=0; }
+    [ "$have" -le "$size" ] || { fresh "$part" < /dev/null; have=0; }
     if [ "$have" -gt 0 ]; then echo "drive.sh: $have bytes から続ける" >&2; fi
   else
     [ ! -f "$part" ] || echo "drive.sh: Drive 側の版が変わったので最初から" >&2
-    printf '%s\n' "$want" > "$info"; : > "$part"; have=0
+    printf '%s\n' "$want" | fresh "$info"; fresh "$part" < /dev/null; have=0
   fi
-  cp "$out" "$meta"
+  fresh "$meta" < "$out"
+  # append only through one descriptor whose inode was checked to have a single link
+  exec 9>>"$part"
+  { [ -f /dev/fd/9 ] && [ "$(stat -L -c %h /dev/fd/9)" = 1 ]; } || { echo "drive.sh: $part が自分だけの普通のファイルではない（触らない）" >&2; exit 2; }
   avail="$(df -Pk "$wd" | awk 'NR==2 {print $4}')"
   if [ -n "$avail" ] && [ "$avail" -lt $(((size - have) / 1024 + 1)) ]; then
     echo "drive.sh: 手元の空き（${avail} KiB）が足りない" >&2; exit 5
@@ -230,13 +243,14 @@ download() {
       set -- $cr
       got="$(stat -c %s "$piece")"
       if [ "${1:-x}" = "$have" ] && [ "${3:-x}" = "$size" ] && [ "$got" -eq $(($2 - $1 + 1)) ]; then
-        cat "$piece" >> "$part"; have=$((have + got)); fails=0; continue
+        cat "$piece" >&9; have=$((have + got)); fails=0; continue
       fi
       code=000
     fi
     if transient "$code"; then backoff; continue; fi
     cat "$out"; echo; code_exit "$code"
   done
+  exec 9>&-
   rc=0; verify "$part" "$meta" || rc=$?
   if [ "$rc" -ne 0 ]; then rm -f "$part" "$info" "$meta"; rmdir "$wd" 2>/dev/null || true; exit 6; fi
   # never overwrite an OUT that appeared meanwhile: ln fails if it exists
