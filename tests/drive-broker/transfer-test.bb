@@ -600,8 +600,32 @@
 (let [d (interrupted-wd! (io/file tmp "h3.mp4"))
       user (hardlink-in! d "meta" "利用者の既存ファイル h3")]
   (let [r (run-cli ["download" "B1" (str (io/file tmp "h3.mp4"))])]
-    (check "CLI download: meta がハードリンクなら終了 2 でリンク先を書き換えない"
-           (and (= 2 (:exit r)) (= "利用者の既存ファイル h3" (slurp user))) [(:exit r) (:err r) (count (slurp user))])))
+    (check "CLI download: 作業ディレクトリに meta を置かず、そこにある meta（利用者のファイル）は書き換えない"
+           (and (= "利用者の既存ファイル h3" (slurp user)) (not (.exists (io/file (str (io/file tmp "h3.mp4") ".drive-download") "info")))
+                (= 0 (:exit r))) [(:exit r) (:err r) (count (slurp user))])))
+;; data が別の普通のファイル（リンク数 1）に置き換わっている（レビュー指摘 P0 4 回目）: 消さない・切り詰めない・追記しない
+(defn replace-in! [dir nm content]
+  (let [user (io/file tmp (str (.getName ^java.io.File dir) "-" nm "-moved"))
+        f (io/file dir nm)]
+    (spit user content)
+    (.delete f)
+    (java.nio.file.Files/move (.toPath user) (.toPath f) (make-array java.nio.file.CopyOption 0))
+    f))
+(let [d (interrupted-wd! (io/file tmp "m1.mp4"))
+      f (replace-in! d "data" "利用者の別ファイル m1")]
+  (reset! blob-modified "2026-12-01T05:00:00.000Z")
+  (let [r (run-cli ["download" "B1" (str (io/file tmp "m1.mp4"))])]
+    (check "CLI download: 版が変わり data が別の普通のファイルに置き換わっていれば終了 2 で消さない"
+           (and (= 2 (:exit r)) (= "利用者の別ファイル m1" (slurp? f))) [(:exit r) (:err r)])))
+(let [d (interrupted-wd! (io/file tmp "m2.mp4"))
+      f (replace-in! d "data" "利用者の別ファイル m2")]
+  (let [r (run-cli ["download" "B1" (str (io/file tmp "m2.mp4"))])]
+    (check "CLI download: 版が同じで data が別の普通のファイルに置き換わっていれば終了 2 で追記しない"
+           (and (= 2 (:exit r)) (= "利用者の別ファイル m2" (slurp? f))) [(:exit r) (:err r)])))
+(let [d (interrupted-wd! (io/file tmp "m3.mp4"))]
+  (let [r (run-cli ["download" "B1" (str (io/file tmp "m3.mp4"))])]
+    (check "CLI download: 置き換えが無ければ中断後の再実行は続きから完了する"
+           (and (= 0 (:exit r)) (.exists (io/file tmp "m3.mp4")) (not (.exists d))) [(:exit r) (:err r)])))
 (let [d (interrupted-wd! (io/file tmp "h4.mp4"))
       line (slurp (io/file d "info"))
       user (hardlink-in! d "info" line)]
