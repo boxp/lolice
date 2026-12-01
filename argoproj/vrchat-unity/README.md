@@ -65,6 +65,7 @@ runner は鍵束の解錠・サインインを一切しない。求められた�
 
 - `ops/owner-build-id` が `none` 以外で、その id の `summary.txt` に結果が無いときだけ、Pod の起動から約 90 秒後に
   `unity build /work/cli-owner-test.smt83d/EmptyProject --target StandaloneWindows64` を 1 回実行する（上限 45 分）。
+- 同じ id の試行が始まったのに結果が無いまま Pod が作り直された・止められたときは、`result: interrupted` を書いて再実行しない（原因を確かめずに同じ試行を繰り返さない）。もう一度試すときは id を変える。
 - 成果物・ログ・要約は `/work/.ops/owner-build/<id>/`。進み具合は画面の xterm（閲覧専用 noVNC で見える）に出る。
 - 要約は次に Pod が起動したとき init container `cli-build` の termination message（`initContainerStatuses[1]`）に出る。
 - やり直すときは id を変える（回数の上限は無いが、同じ失敗を根拠なく繰り返さない）。

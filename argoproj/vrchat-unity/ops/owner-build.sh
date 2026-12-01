@@ -44,6 +44,13 @@ if [ -f "$SUMMARY" ] && grep -q '^result: ' "$SUMMARY"; then
   echo "owner-build[$ID]: already done (not rerun)"
   exit 0
 fi
+# 同じ id の試行が始まっていたのに結果が無い = ビルド中に Pod が作り直された・止められた。原因を確かめずに
+# 同じ試行を繰り返さない（CD-09）ため、中断として結果を書き、再実行しない。もう一度試すときは id を変える。
+if [ -d "$OUT" ]; then
+  echo "result: interrupted (Pod restarted or stopped before the build finished; not rerun, change owner-build-id to retry) $(date -u +%FT%TZ)" >> "$SUMMARY"
+  echo "owner-build[$ID]: previous attempt interrupted; recorded, not rerun"
+  exit 0
+fi
 mkdir -p "$OUT"
 : > "$SUMMARY"
 : > "$PROGRESS"
