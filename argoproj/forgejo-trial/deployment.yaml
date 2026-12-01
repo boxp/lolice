@@ -15,6 +15,9 @@ spec:
       app: forgejo
   template:
     metadata:
+      annotations:
+        # BOXP-880: 再起動後の残存確認のため pod を作り直す（値を変えると再作成される）。
+        forgejo-trial.b0xp.io/restarted-for: smoke-2
       labels:
         app: forgejo
     spec:

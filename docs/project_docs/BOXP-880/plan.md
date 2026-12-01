@@ -24,6 +24,8 @@ NetworkPolicy で入口は同じ namespace の cloudflared と検証 Job のみ�
 3. 未ログインで `https://forgejo-trial.b0xp.io/` が Access のログインへ転送されることを確認。
 4. 再起動の実測: Deployment の pod template の注釈を変える PR で Forgejo を作り直し、同時に `forgejo-smoke-2`（sync-wave 1、Forgejo が Healthy になってから実行）で
    `phase=verify` かつ `created_by=run-1` の同じ commit・PR が残っていることを確認。
+   agent は pods/log を読めないため、smoke-2 は期待値（phase=verify・created_by=run-1）と違えば失敗し、結果行を Pod の終了メッセージにも書く。
+   Job が Complete で終了メッセージが `SMOKE_RESULT ok ... phase=verify ... created_by=run-1` なら残存確認とする。
 5. 本人用 URL とログイン案内、残る GitHub 依存と未検証点を BOXP-880 の Notes に書く。
 
 ## 本人の使い方（ログイン案内）
