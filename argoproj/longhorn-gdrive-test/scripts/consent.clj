@@ -9,6 +9,11 @@
 ;;   http://127.0.0.1:53682/?... URL once; the code is exchanged here.
 ;; - The resulting rclone token JSON is written to one SSM SecureString. Tokens,
 ;;   codes, the client secret and the AWS keys are never logged or rendered.
+;; - rclone's shared client means drive.file also covers files that rclone
+;;   created earlier for the same Google account. Before saving, the token must
+;;   see zero files (spec 2-9); otherwise it is discarded and not saved. It is
+;;   not revoked then, because revoking would also cut the Owner's existing
+;;   rclone grant for the same client.
 ;; - MODE=cleanup: revoke the stored token at Google and delete the parameter.
 (ns longhorn-gdrive-consent
   (:require [babashka.http-client :as http]
@@ -166,6 +171,20 @@
       (when (= 200 (:status r)) (get-in (json/parse-string (:body r) true) [:user :emailAddress])))
     (catch Exception _ nil)))
 
+(defn visible-file-count
+  "spec 2-9: how many Drive files this token can already see (0, 1 = some, or nil
+  when the check failed). Includes trashed files and shared drives."
+  [access-token]
+  (try
+    (let [r (http/get (str (:google-api config) "/drive/v3/files?"
+                           (form-encode {:pageSize 1 :fields "files(id)" :corpora "allDrives"
+                                         :includeItemsFromAllDrives true :supportsAllDrives true}))
+                      {:throw false :timeout 15000 :headers {"Authorization" (str "Bearer " access-token)}})]
+      (when (= 200 (:status r))
+        (let [files (:files (json/parse-string (:body r) true))]
+          (when (sequential? files) (count files)))))
+    (catch Exception _ nil)))
+
 ;; ---------------------------------------------------------------- consent
 
 (def pending (atom nil)) ;; {:state :verifier :created}
@@ -216,6 +235,12 @@
               (do (revoke! (:refresh_token body)) [:error "scope_not_drive_file"])
 
               :else
+              (let [n (visible-file-count (:access_token body))]
+                (cond
+                  ;; not revoked: see ns comment (shared rclone client).
+                  (nil? n) [:error "visibility_check_failed"]
+                  (pos? n) [:error "existing_files_visible"]
+                  :else
               (let [{s :status b :body} (try (ssm! "PutParameter" {:Name (:param-name config) :Type "SecureString"
                                                                     :Overwrite true :Value (rclone-token-json body)})
                                              (catch Exception _ {:status 0}))]
@@ -223,7 +248,7 @@
                   (let [saved {:version (:Version b) :at (str (Instant/now)) :account (account-email (:access_token body))}]
                     (reset! last-save saved)
                     [:ok saved])
-                  (do (revoke! (:refresh_token body)) [:error "ssm_failed"]))))))))))
+                  (do (revoke! (:refresh_token body)) [:error "ssm_failed"]))))))))))))
 
 ;; ---------------------------------------------------------------- page
 
@@ -240,7 +265,9 @@
    "state_expired" "同意の期限（10 分）が切れました。最初からやり直してください。"
    "exchange_failed" "Google との交換に失敗しました。保存していません。最初からやり直してください。"
    "scope_not_drive_file" "drive.file 以外の Drive 権限が含まれていたため、取り消して保存していません。"
-   "ssm_failed" "SSM への保存に失敗しました。受け取った許可は取り消しました。"})
+   "ssm_failed" "SSM への保存に失敗しました。受け取った許可は取り消しました。"
+   "existing_files_visible" "この許可では既存の Drive ファイル（以前 rclone で作ったもの等）が見えるため、試験専用にならず保存していません。既存の rclone 利用を壊さないよう Google 側の許可は取り消していません。"
+   "visibility_check_failed" "既存ファイルが見えないことを確認できなかったため、保存していません。最初からやり直してください。"})
 
 (defn page [& [{:keys [msg status ok]}]]
   (let [ps (param-status)
@@ -261,7 +288,7 @@
                       :else "未保存")
                 (when ls (str "<li>このページで最後に保存: version " (h (:version ls)) "、" (h (:at ls))
                               (when (:account ls) (str "、" (h (:account ls))))))
-                "<li>権限: Google Drive の <b>drive.file</b> だけ（rclone が作ったファイルだけ見える）。既存の資料は見えません。"
+                "<li>権限: Google Drive の <b>drive.file</b> だけ（rclone が作ったファイルだけ見える）。保存前に、この許可で見えるファイルが 0 件であることを確かめます（1 件でもあれば保存しません）。"
                 "<li>トークンはこの画面にもログにも出ません。</ul>"
                 "<h2>1. Google の同意画面を開く</h2>"
                 "<form method=post action=/consent/start target=_blank><input type=hidden name=csrf value=" csrf ">"

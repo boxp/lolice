@@ -30,6 +30,9 @@
 ;; ---------------------------------------------------------------- mock
 (def token-scope (atom "https://www.googleapis.com/auth/drive.file"))
 (def ssm-fail (atom false))
+(def visible-files (atom []))  ;; drive.file で既に見えるファイル（2-9）
+(def files-fail (atom false))
+(def files-queries (atom []))
 (def param (atom nil))       ;; {:value :version}
 (def puts (atom 0))
 (def revoked (atom []))
@@ -60,6 +63,10 @@
                         :token_type "Bearer" :scope @token-scope}))
           (jresp 400 {:error "invalid_grant"})))
       (= uri "/revoke") (do (swap! revoked conj (get (parse-form body) "token")) (jresp 200 {}))
+      (= uri "/drive/v3/files")
+      (do (swap! files-queries conj [(get-in req [:headers "authorization"]) (parse-form (:query-string req))])
+          (if @files-fail (jresp 500 {:error "backendError"})
+              (jresp 200 {:files (vec (take (Integer/parseInt (get (parse-form (:query-string req)) "pageSize" "100")) @visible-files))})))
       (= uri "/drive/v3/about") (jresp 200 {:user {:emailAddress "owner@example.com"}})
       (= uri "/") ;; SSM
       (let [target (get-in req [:headers "x-amz-target"]) b (json/parse-string body true)
@@ -176,6 +183,22 @@
 (let [{:keys [q]} (start!)] (Thread/sleep 2300)
   (let [r (finish! (redirect-url q "CODE-LATE"))]
     (check "例: 期限後は 400 state_expired" (and (= 400 (:status r)) (str/includes? (:body r) "期限")))))
+
+;; 2-9 既存ファイルが見える許可は保存しない（共有 rclone client 対策）
+(reset! visible-files [{:id "old-rclone-file"}])
+(let [{:keys [q]} (start!) before @puts rv (count @revoked) r (finish! (redirect-url q "CODE-SEES-OLD"))]
+  (check "2-9 既存ファイルが 1 件でも見えれば 400 existing_files_visible・保存なし・取り消さない"
+         (and (= 400 (:status r)) (str/includes? (:body r) "既存の Drive ファイル") (= before @puts) (= rv (count @revoked))) (:status r))
+  (let [[auth qs] (last @files-queries)]
+    (check "2-9 確認はそのトークンで、ゴミ箱・共有ドライブも含めて行う"
+           (and (= (str "Bearer " (:access (last @issued))) auth) (= "allDrives" (get qs "corpora"))
+                (= "true" (get qs "includeItemsFromAllDrives")) (not (str/includes? (str (get qs "q")) "trashed"))) qs)))
+(reset! visible-files [])
+(reset! files-fail true)
+(let [{:keys [q]} (start!) before @puts rv (count @revoked) r (finish! (redirect-url q "CODE-CHECKFAIL"))]
+  (check "2-9 確認できなければ 400 visibility_check_failed・保存なし・取り消さない"
+         (and (= 400 (:status r)) (str/includes? (:body r) "確認できなかった") (= before @puts) (= rv (count @revoked)))))
+(reset! files-fail false)
 
 ;; 2-6 SSM 失敗
 (reset! ssm-fail true)

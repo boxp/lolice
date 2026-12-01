@@ -6,7 +6,7 @@
 
 - arch: `terraform/cloudflare/b0xp.io/k8s/longhorn_gdrive_test.tf`（Access: Owner email + GitHub IdP、DNS、tunnel ingress は Access JWT 必須）と `terraform/aws/longhorn/gdrive_test.tf`（IAM user `longhorn-gdrive-test-token-writer`: SSM `/lolice/longhorn-gdrive-test/rclone-drive-token` 1 つの Put/Get/Delete だけ。鍵は SSM `/lolice/longhorn-gdrive-test/writer-*`）。
 - lolice: `argoproj/longhorn-gdrive-test/`（同意ページ Deployment、ClusterIP Service、Calico で k8s cloudflared だけ受信、ExternalSecret で書き込み鍵）。
-- 同意: rclone 既定 client・scope drive.file・PKCE。Owner は同意後の開けない `http://127.0.0.1:53682/?...` の URL をページに 1 回貼るだけ。サーバー側で交換し、drive.file 以外の Drive 権限が含まれていないことを確認して rclone 形式の token JSON を SSM SecureString に保存。トークンは画面・ログに出さない。
+- 同意: rclone 既定 client・scope drive.file・PKCE。Owner は同意後の開けない `http://127.0.0.1:53682/?...` の URL をページに 1 回貼るだけ。サーバー側で交換し、drive.file 以外の Drive 権限が含まれていないことを確認して rclone 形式の token JSON を SSM SecureString に保存。トークンは画面・ログに出さない。 保存前に、そのトークンで見える Drive ファイルが 0 件であることを確かめる（rclone の共有 client では以前 rclone が作ったファイルも drive.file に入るため。1 件でもあれば保存せず、既存の rclone 許可を切らないよう取り消しもしない）。
 - 配備順: arch merge/apply → lolice merge（ExternalSecret が鍵を読めるようになってから Pod が起動）。
 
 ## 段階 2（同意後）: 隔離バックアップ・復元試験
