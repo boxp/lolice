@@ -69,7 +69,10 @@ spec:
               cpu: 10m
               memory: 96Mi
             limits:
-              memory: 256Mi
+              # BOXP-886 spec 2-18: request bodies held at once are bounded by API_THREADS=4 + API_QUEUE=8
+              # (about 12 x 9 MiB) plus 2 copies inside TRANSFER_SLOTS; chunk uploads beyond
+              # TRANSFER_SLOTS + TRANSFER_QUEUE are refused before their body is read.
+              memory: 384Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
