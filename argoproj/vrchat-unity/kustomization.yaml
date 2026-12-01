@@ -15,12 +15,12 @@ images:
   - name: ghcr.io/boxp/arch/vrchat-unity
     newTag: sha-fb49929  # arch fb499296 (BOXP-865 #15951: 公式 unity-cli 1.1.0 を固定して追加) の build、digest sha256:8b638c4da6f7a3e48cf8925f2c08b5e5eb656daa099ec269d9c66afd124a690b
 
-# 決まった操作の口（README.md「段階 1.5」）。request-id を変えると ConfigMap の hash が変わり、
-# Pod が作り直されて 1 回だけ実行される。none のときは何もしない。
+# 決まった操作の口（README.md「段階 1.5」）。cli-build-id を変えると ConfigMap の hash が変わり、
+# Pod が作り直されて init container `cli-build` が公式 Unity CLI で 1 回だけビルドする。none のときは何もしない。
+# Editor を直接起動していた旧 request-id 経路（run.sh・SmokeBuild.cs）は BOXP-865 CD-01/CD-04 により外した。
 configMapGenerator:
   - name: vrchat-unity-ops
     namespace: vrchat-unity
     files:
-      - request-id=ops/request-id
-      - run.sh=ops/run.sh
-      - SmokeBuild.cs=ops/SmokeBuild.cs
+      - cli-build-id=ops/cli-build-id
+      - cli-build.sh=ops/cli-build.sh

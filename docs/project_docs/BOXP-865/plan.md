@@ -81,3 +81,23 @@ kubectl dry-run / 静的ゲート / ローカルのイメージ build と起動�
   init スクリプトが `unity-cli: version=1.1.0 help-rc=0 help-lines=116 has-build=1` を出し、HOME には machine-id と
   ライセンスしか残らない。CLI の無い旧イメージでは `unity-cli: not installed`。
 - Lean / TLA+: イメージとマニフェストの変更だけで、状態機械として述べる規則が無いので使わない。
+
+## 追記（2026-12-01）段階 1.5 を公式 Unity CLI の経路に置き換える（TD-06）
+
+- Owner が公式 Unity CLI での空プロジェクトの Windows 向け試験ビルドを 1 回許可（チケット CD-03）。Unity 規約
+  2026-11-16 版 §26(ii) の「本人が動かすエージェントは Unity CLI を通じて認可される」に従う（CD-04）。
+  Editor を直接 `-batchmode` で起動していた旧 `request-id` 経路（`ops/run.sh`・`SmokeBuild.cs`）は使わないので消す。
+- 新しい口: `ops/cli-build-id` を `none` 以外にすると ConfigMap の hash が変わり Pod が作り直され、init container
+  `cli-build` が `ops/cli-build.sh` を 1 回実行する。
+  1. Owner が Hub で取得したライセンスが HOME に無ければ何もしない（結果も残さない）。CLI へのサインイン・規約への同意はしない。
+  2. CLI は `<版>/Editor/Unity` の形でないと Editor と認めないので、HOME の PVC に `/opt/unity` へのリンクを置いて
+     `unity editors add` する。
+  3. `unity projects create EmptyProject --template com.unity.template.3d --no-cloud` で `/work/.ops/cli-build/<id>/` に空プロジェクト。
+  4. `unity build --target StandaloneWindows64 --output …/build-win64/EmptyProject.exe`（2022.3 は build profile が無いので CLI の従来のデスクトップ用ビルド）。
+  5. 成否・CLI の error code・Editor ログのライセンス行・成果物の大きさと sha256 先頭・所要時間・cgroup の memory.peak を
+     `summary.txt` と termination message（4KB 未満）に書く。アカウント名・トークン・ライセンスの中身は出さない。
+- 同じ id では再実行しない（`summary.txt` の `result:` で判定）。失敗しても exit 0 で Pod は起動を続ける。
+- 手元（同じイメージ、`--network none`、未ライセンス）で、ライセンス無しで何もしないこと、偽のライセンスファイルで
+  CLI が Editor を起動しライセンス確認で止まり `failed at create` を書くこと、再実行しないこと、`none` で何もしないことを確認した。
+- 仕様先行・Lean / TLA+: 外部（Unity CLI / Editor）の応答で決まる 1 回きりの試験手順で、述べられる状態機械の規則が
+  「id ごとに 1 回」だけなので Lean・TLA+ は使わない。手元の実行で確かめる。

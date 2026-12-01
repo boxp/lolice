@@ -14,7 +14,7 @@ VRChat アバター用の Unity 2022.3.22f1 Editor を lolice の中で画面付
 | `service.yaml` `novnc`（6080） | 操作できる noVNC。`vrchat-unity.b0xp.io`（本人限定 Access + cloudflared の JWT 検証）からだけ届く |
 | `service.yaml` `novnc-view`（6081） | 閲覧専用 noVNC（入力不可）。runner（codex-workspace）の画面確認用 |
 | `networkpolicy.yaml` | ingress は上の 2 経路だけ。egress は DNS とクラスタ外の 443 だけ |
-| `ops/` | 決まった操作の口。`request-id` を変えたときだけ `run.sh` が 1 回動く |
+| `ops/` | 決まった操作の口。`cli-build-id` を変えたときだけ init container `cli-build` が公式 Unity CLI で 1 回ビルドする |
 
 ## 起動と停止
 
@@ -37,21 +37,22 @@ git の値に戻すため、`kubectl scale` ではなく **`deployment.yaml` の
 
 Editor は `/opt/unity/Editor/Unity`（Hub の「Locate」で指定できる）。
 
-## 段階 1.5: 空プロジェクトでのビルド試験
+## 段階 1.5: 空プロジェクトでのビルド試験（公式 Unity CLI）
 
-> BOXP-865 CD-01: Unity 規約（2026-06-30 版 §17.2）の AI エージェント利用制限に、runner が `request-id` で
-> Editor を起動するこの方式が触れないかを Owner が確認するまで、`request-id` は `none` のままにする。
+> BOXP-865 CD-03/CD-04: Owner が公式 Unity CLI での試験ビルドを許可（Unity 規約 2026-11-16 版 §26(ii)）。
+> Editor を直接起動する旧 `request-id` 経路は使わない（消した）。CLI へのサインイン・規約への同意を代行しない。
 
-`ops/request-id` を `none` 以外（例 `smoke-20261201-1`）にして replicas 1 で起動すると、`ops/run.sh` が
-ライセンスを待ってから次を 1 回行う。
+`ops/cli-build-id` を `none` 以外（例 `cli-win64-20261201-1`）にして replicas 1 で起動すると、init container
+`cli-build` が `ops/cli-build.sh` を 1 回実行する（Hub・noVNC はその後に起動する）。
 
-1. `/work/smoke-avatar` に空プロジェクトを作り、VRChat SDK 3.10.1（公式 zip、sha256 固定）を入れる
-2. Windows 向けで import・コンパイル（batchmode）
-3. Xvfb 上で SDK コントロールパネルを開き、SDK 同梱の公開サンプル Robot Avatar を公式 Builder API の
-   `Build` でビルドする（**アップロードはしない**。SDK は改変しない）
+1. Hub で取得済みのライセンスが HOME に無ければ何もしない
+2. イメージの Editor を CLI に登録（`~/.vrchat-unity/editors/2022.3.22f1` → `/opt/unity` のリンク）
+3. `unity projects create` で `/work/.ops/cli-build/<id>/EmptyProject` に空の 3D プロジェクト（Unity Cloud に繋がない）
+4. `unity build --target StandaloneWindows64` で `/work/.ops/cli-build/<id>/build-win64/` に Windows 向けビルド
 
-結果は `/work/.ops/smoke/<request-id>/`（`result.json` と Editor ログ）に残り、要約が Pod のログに出る。
-やり直すときは `request-id` を変える。
+結果は `/work/.ops/cli-build/<id>/`（`summary.txt`・CLI の json・Editor ログ）に残り、要約は次で読める:
+`kubectl -n vrchat-unity get pod -l app=unity-editor -o jsonpath={.items[0].status.initContainerStatuses[1].state.terminated.message}`
+同じ id では再実行しない。やり直すときは id を変える。
 
 ## 守ること
 

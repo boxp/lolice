@@ -1,0 +1,125 @@
+#!/bin/bash
+# BOXP-865 段階 1.5（TD-06）: 公式 Unity CLI（unity-cli 1.1.0、イメージに固定）だけを使い、
+# 隔離した空プロジェクトを Unity 2022.3.22f1 で Windows 向けに 1 回ビルドする。
+#
+# - init container `cli-build` から呼ばれる。ops/cli-build-id が none 以外で、まだ結果が無いときだけ動く。
+# - Editor は CLI が batch mode で起動する（Unity 規約 2026-11-16 版 §26 の「Unity CLI を通した
+#   本人運用のエージェント」。チケットの CD-03/CD-04）。Editor を直接起動する旧 request-id 経路は使わない。
+# - CLI へのサインイン・規約への同意・ライセンスの取得はしない（Owner が Hub で取得済みのものを使う）。
+#   それらが要ると分かったら、迂回せずにその結果を書いて終わる。
+# - 空プロジェクトは /work/.ops/cli-build/<id>/ の中だけに作る（購入素材・既存プロジェクトには触れない）。
+# - 結果は /work/.ops/cli-build/<id>/ に残し、要約（4KB 未満）を termination message に書く。
+#   pods/log の権限が無くても `kubectl get pod` で読める。ライセンスの中身・アカウント名・トークンは出さない。
+# - Pod の起動を止めないよう、失敗しても exit 0 で終わる。
+set -uo pipefail
+
+OPS_DIR="${VRCHAT_UNITY_OPS_DIR:-/etc/vrchat-unity/ops}"
+ID="$(tr -d '[:space:]' < "$OPS_DIR/cli-build-id" 2>/dev/null || echo none)"
+WORK="${VRCHAT_UNITY_WORK:-/work}"
+EDITOR_VERSION=2022.3.22f1
+# CLI は <版>/Editor/Unity の形のパスでないと Editor と認めないので、HOME の PVC にリンクを置いて登録する。
+EDITOR_LINK="$HOME/.vrchat-unity/editors/$EDITOR_VERSION"
+EDITOR_BIN="$EDITOR_LINK/Editor/Unity"
+TERM_LOG="${TERM_LOG:-/dev/termination-log}"
+
+if [ -z "$ID" ] || [ "$ID" = "none" ]; then
+  echo "cli-build: no request" | tee "$TERM_LOG"
+  exit 0
+fi
+if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then
+  echo "cli-build: invalid id" | tee "$TERM_LOG"
+  exit 0
+fi
+
+OUT="$WORK/.ops/cli-build/$ID"
+SUMMARY="$OUT/summary.txt"
+if [ -f "$SUMMARY" ] && grep -q '^result: ' "$SUMMARY"; then
+  { echo "cli-build[$ID]: already done (not rerun)"; head -c 3500 "$SUMMARY"; } | tee "$TERM_LOG"
+  exit 0
+fi
+mkdir -p "$OUT"
+: > "$SUMMARY"
+say() { echo "$*" | tee -a "$SUMMARY"; }
+finish() {
+  say "result: $1"
+  say "memory.peak bytes: $(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo unknown)"
+  say "total: $((SECONDS))s"
+  head -c 3900 "$SUMMARY" > "$TERM_LOG"
+  exit 0
+}
+# CLI の json から成否とエラーの code/message だけを取り出す（アカウント情報は出さない）。
+json_errors() {
+  jq -r '"success=\(.success) " + ([.errors[]? | "\(.code): \(.message)"] | join(" | "))' "$1" 2>/dev/null \
+    | head -c 600 || echo "unparsable json"
+}
+# Editor のログからライセンスと失敗の要点だけを出す。
+editor_log_points() {
+  grep -hE 'No valid Unity Editor license|License is not active|Pro License:|Successfully resolved entitlements|Licensing::Module\] Error|error CS|Build Finished|Build succeeded|Build completed|Exiting batchmode|Aborting batchmode|Scripts have compiler errors' "$@" 2>/dev/null \
+    | cut -c1-200 | sort | uniq -c | sort -rn | head -n 12
+}
+
+say "cli-build[$ID]: start $(date -u +%FT%TZ) unity-cli=$(unity --version 2>/dev/null | head -n1) editor=$EDITOR_VERSION"
+
+# 0. Owner が Hub で取得したライセンスがあるか（名前と大きさだけ）。無ければ取得を代行せずに終わる。
+lic=$(ls "$HOME"/.config/unity3d/Unity/licenses/*.xml "$HOME"/.local/share/unity3d/Unity/Unity_lic.ulf 2>/dev/null | head -n1)
+if [ -z "$lic" ]; then
+  # 未実施なので結果は残さない（ライセンス取得後に同じ id で動く）。
+  say "license: none"
+  say "skipped: no Unity license in HOME (Owner signs in to Unity Hub); will run on the next start"
+  cp "$SUMMARY" "$TERM_LOG"
+  rm -f "$SUMMARY"
+  exit 0
+fi
+say "license: ${lic#"$HOME"/} $(stat -c '%s' "$lic") bytes"
+# CLI 自身のサインイン状態（真偽と出どころだけ。CLI へのサインインはしない）。
+unity --non-interactive auth status --json > "$OUT/00-auth-status.json" 2>/dev/null
+say "cli auth: $(jq -r '"loggedIn=\(.data.loggedIn) source=\(.data.credentialSource)"' "$OUT/00-auth-status.json" 2>/dev/null || echo unknown)"
+rm -f "$OUT/00-auth-status.json"
+
+# 1. イメージの Editor を CLI に登録する。
+mkdir -p "$(dirname "$EDITOR_LINK")"
+ln -sfn /opt/unity "$EDITOR_LINK"
+if ! unity --non-interactive editors -i --json 2>/dev/null | jq -e --arg v "$EDITOR_VERSION" '.data.items[]? | select(.version == $v)' >/dev/null; then
+  unity --non-interactive editors add "$EDITOR_BIN" --json > "$OUT/01-editors-add.json" 2>&1
+  say "editors add: rc=$? $(json_errors "$OUT/01-editors-add.json")"
+fi
+unity --non-interactive editors -i --json > "$OUT/01-editors.json" 2>&1
+say "editors: $(jq -r '[.data.items[]? | "\(.version) modules=\(.modules // [] | length)"] | join(", ")' "$OUT/01-editors.json" 2>/dev/null || echo unknown)"
+
+# 2. 空プロジェクトを CLI で作る（Editor 同梱の 3D テンプレート、Unity Cloud には繋がない）。
+PROJECT="$OUT/EmptyProject"
+if [ ! -f "$PROJECT/ProjectSettings/ProjectVersion.txt" ]; then
+  t=$SECONDS
+  timeout 1800 xvfb-run -a unity --non-interactive projects create EmptyProject --output-dir "$OUT" \
+    --editor-version "$EDITOR_VERSION" --template com.unity.template.3d --no-cloud --json \
+    > "$OUT/02-create.json" 2> "$OUT/02-create.err"
+  rc=$?
+  # CLI は作成時の Editor ログを /tmp の一時ディレクトリに置くので、結果と一緒に残す。
+  cp /tmp/unity-hub-cli-create-*/Editor.log "$OUT/02-create-editor.log" 2>/dev/null || true
+  say "create: rc=$rc $((SECONDS - t))s $(json_errors "$OUT/02-create.json")"
+  if [ ! -f "$PROJECT/ProjectSettings/ProjectVersion.txt" ]; then
+    editor_log_points "$OUT/02-create-editor.log" | sed 's/^/  create-log: /' | tee -a "$SUMMARY"
+    tail -n 3 "$OUT/02-create.err" | cut -c1-200 | sed 's/^/  create-stderr: /' | tee -a "$SUMMARY"
+    finish "failed at create"
+  fi
+fi
+
+# 3. Windows 向けにビルドする（2022.3 は build profile が無いので、CLI の従来のデスクトップ用ビルド）。
+BUILD_DIR="$OUT/build-win64"
+t=$SECONDS
+timeout 2700 xvfb-run -a unity --non-interactive build "$PROJECT" --target StandaloneWindows64 \
+  --output "$BUILD_DIR/EmptyProject.exe" --editor-path "$EDITOR_BIN" --log-file "$OUT/03-build-editor.log" \
+  --no-tail --allow-dirty-build --timeout 2400 --json > "$OUT/03-build.json" 2> "$OUT/03-build.err"
+rc=$?
+say "build: rc=$rc $((SECONDS - t))s $(json_errors "$OUT/03-build.json")"
+editor_log_points "$OUT/03-build-editor.log" | sed 's/^/  build-log: /' | tee -a "$SUMMARY"
+
+# 4. 成果物（.exe・_Data・UnityPlayer.dll）の有無・大きさ・sha256。
+if [ -f "$BUILD_DIR/EmptyProject.exe" ]; then
+  say "artifact: EmptyProject.exe $(stat -c '%s' "$BUILD_DIR/EmptyProject.exe") bytes sha256:$(sha256sum < "$BUILD_DIR/EmptyProject.exe" | cut -c1-16)"
+  say "artifact: files=$(find "$BUILD_DIR" -type f | wc -l) total=$(du -sb "$BUILD_DIR" | cut -f1) bytes data-dir=$([ -d "$BUILD_DIR/EmptyProject_Data" ] && echo yes || echo no) UnityPlayer.dll=$([ -f "$BUILD_DIR/UnityPlayer.dll" ] && echo yes || echo no)"
+  say "project: Library=$(du -sb "$PROJECT/Library" 2>/dev/null | cut -f1) bytes"
+  [ "$rc" = 0 ] && finish "ok" || finish "artifact present but build rc=$rc"
+fi
+tail -n 3 "$OUT/03-build.err" | cut -c1-200 | sed 's/^/  build-stderr: /' | tee -a "$SUMMARY"
+finish "failed at build (no EmptyProject.exe)"
