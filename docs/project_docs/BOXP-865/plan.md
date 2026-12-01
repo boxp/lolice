@@ -127,3 +127,16 @@ kubectl dry-run / 静的ゲート / ローカルのイメージ build と起動�
 - ビルドの手順（CLI の `projects create` → `build --target StandaloneWindows64`）・時間上限・1 回きりの判定は変えない。
 - 結果（止まる箇所、または成果物・時間・メモリ）を記録したら、Role/RoleBinding を消す PR を出して撤去を確認する。
 - 仕様先行・Lean / TLA+: 外部（Unity CLI / Editor）の応答で決まる観察用の出力追加で、述べられる状態規則が無いので使わない。
+
+## 段階 1.5: CLI 試験の結果と Pod ログ読み取り権限の撤去（CD-07）
+
+- 追加 1 回（`cli-win64-20261201-3`、2026-12-01 06:41:50Z 開始）のログで、`projects create` 中に CLI が D-Bus を自動起動
+  （`dbus-launch`）→ `gnome-keyring-daemon` → 鍵束の解錠ダイアログ `gcr-prompter` が Xvfb 上に出たまま待つことが分かった。
+  CLI 未ログインのまま、Editor は起動していない（Editor.log 0 bytes、メモリ約 114MB）。init container には鍵束を解錠する
+  人も手順も無いので止まる。手元（Hub の鍵束が無い HOME）で再現しなかった理由もこれで説明できる。
+- 鍵束にはサインイン済みの本人の資格情報が入っているため、runner が解錠して CLI に読ませる変更は行わない（CD-04 の代理認証の禁止）。
+  次の進め方は Owner 判断とする。
+- この PR: 試験のために足した `rbac-codex-workspace-podlog.yaml`（`pods/log` の get だけの Role/RoleBinding）を消し、
+  Argo の prune で撤去されたこと（`kubectl auth can-i get pods --subresource=log -n vrchat-unity` = no、Role 無し）を確かめる。
+  Pod は作り直されない（ConfigMap・Deployment は変えない）。
+- 仕様先行・Lean / TLA+: RBAC の撤去だけで述べられる状態規則が無いため使わない。`can-i` と Role の有無で確かめる。

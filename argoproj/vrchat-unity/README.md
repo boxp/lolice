@@ -15,7 +15,6 @@ VRChat アバター用の Unity 2022.3.22f1 Editor を lolice の中で画面付
 | `service.yaml` `novnc-view`（6081） | 閲覧専用 noVNC（入力不可）。runner（codex-workspace）の画面確認用 |
 | `networkpolicy.yaml` | ingress は上の 2 経路だけ。egress は DNS とクラスタ外の 443 だけ |
 | `ops/` | 決まった操作の口。`cli-build-id` を変えたときだけ init container `cli-build` が公式 Unity CLI で 1 回ビルドする |
-| `rbac-codex-workspace-podlog.yaml`（一時） | runner（codex-workspace の SA）がこの namespace の Pod ログを読むだけの Role（`pods/log` の get のみ）。BOXP-865 CD-07 の CLI 試験の追加 1 回のためで、試験後に削除する |
 
 ## 起動と停止
 
