@@ -61,6 +61,10 @@ spec:
           ports:
             - name: s3
               containerPort: 8080
+          # Diagnostics (BOXP-869): the runner cannot read pods/log here, so the
+          # tail of the log of a failed start (rclone errors only; rclone never
+          # prints the token or --auth-key) goes to the termination message.
+          terminationMessagePolicy: FallbackToLogsOnError
           readinessProbe:
             tcpSocket:
               port: s3
