@@ -4,6 +4,7 @@
 #
 #   intake-send.sh expected <dir>          EXPECTED（name・files・bytes・list-sha256）だけを出す
 #   intake-send.sh send <dir> <pod-ip>     EXPECTED と <dir> を 1 つの tar で送り、受け手の結果行を表示する
+#                                          （受け手は 1 接続だけ受ける。疎通確認の接続もそれを使い切るので、送る前に繋がない）
 #                                          （result: ok 以外なら終了コード 1）
 # 原本（<dir>）は読むだけ。圧縮しない（素材はほとんど圧縮済みで、クラスタ内の転送なので）。
 set -euo pipefail
