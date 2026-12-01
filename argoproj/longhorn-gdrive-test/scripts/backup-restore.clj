@@ -29,7 +29,9 @@
    :run-id (env "RUN_ID" "r3")
    :poll-ms (parse-long (env "POLL_MS" "5000"))
    :retry-ms (parse-long (env "RETRY_MS" "15000"))
-   :result-file (env "RESULT_FILE" "/dev/termination-log")})
+   :result-file (env "RESULT_FILE" "/dev/termination-log")
+   :mode (env "MODE" "test")
+   :sync-check-ms (parse-long (env "SYNC_CHECK_MS" "30000"))})
 
 (def prefix "boxp869-")
 (def size-bytes "1073741824")
@@ -197,6 +199,35 @@
 
 (defn ns-path [& parts] (str "/api/v1/namespaces/" (:namespace config) (apply str parts)))
 
+;; ---------------------------------------------------------------- cleanup (spec §4-5-1, pure)
+
+(defn cleanup-backup-volumes
+  "Backup volumes of the test target only. A gdrive-test backup volume outside
+  boxp869-* is a name_guard failure (nothing is deleted). default is never selected."
+  [bvs target]
+  (->> bvs
+       (filter #(= target (:backupTargetName %)))
+       (mapv #(guard-name! (:name %)))
+       sort vec))
+
+(defn cleanup-volumes [vols]
+  (->> vols (map :name) (filter #(and (string? %) (str/starts-with? % prefix) (re-matches #"[a-z0-9-]{9,63}" %)))
+       sort vec))
+
+(defn cleanup-pods [pods]
+  (->> pods
+       (filter #(= "boxp869-data" (get-in % [:metadata :labels :app])))
+       (map #(get-in % [:metadata :name]))
+       (filter #(and (string? %) (str/starts-with? % prefix)))
+       sort vec))
+
+(defn remote-empty? [bvs target] (not-any? #(= target (:backupTargetName %)) bvs))
+
+(defn cleanup-summary [st]
+  {:result (:result st) :step (:step st)
+   :pods (count (:pods st)) :backup_volumes (count (:backup-volumes st)) :volumes (count (:volumes st))
+   :remote_empty (true? (:remote-empty? st))})
+
 ;; ---------------------------------------------------------------- steps
 
 (defn wait-target! []
@@ -325,8 +356,51 @@
       (catch Exception _
         (merge @state {:result "failed" :step "error"})))))
 
+;; ---------------------------------------------------------------- cleanup steps (spec §4-5-1)
+
+(defn lh-list [step path] (:data (lh-ok! step :get path)))
+
+(defn cleanup-run! []
+  (let [st (atom {})
+        target (:target config)]
+    (try
+      (let [pods (cleanup-pods (:items (:body (k8s :get (ns-path "/pods?labelSelector=app%3Dboxp869-data")))))]
+        (doseq [p pods] (log "delete pod" p) (delete-pod! p))
+        (swap! st assoc :pods pods))
+      (let [bvs (cleanup-backup-volumes (lh-list "backup_volume_list" "/v1/backupvolumes") target)]
+        (doseq [b bvs]
+          (log "delete backup volume" b)
+          (lh-ok! "backup_volume_delete" :delete (str "/v1/backupvolumes/" (guard-name! b))))
+        (wait-until "backup_volume_delete" 900
+                    #(let [r (lh :get "/v1/backupvolumes")]
+                       (and (= 200 (:status r))
+                            (not-any? (set bvs) (map :name (get-in r [:body :data]))))))
+        (swap! st assoc :backup-volumes bvs))
+      (let [vols (cleanup-volumes (lh-list "volume_list" "/v1/volumes"))]
+        (doseq [v vols]
+          (log "delete volume" v)
+          (lh-ok! "volume_delete" :delete (str "/v1/volumes/" (guard-name! v))))
+        (wait-until "volume_delete" 300
+                    #(every? (fn [v] (and (= 404 (:status (lh :get (str "/v1/volumes/" v))))
+                                          (= 404 (:status (k8s :get (ns-path "/persistentvolumeclaims/" v))))))
+                             vols))
+        (swap! st assoc :volumes vols))
+      (lh-ok! "target_sync" :post (str "/v1/backuptargets/" target "?action=backupTargetSync") {:syncBackupTarget true})
+      (dotimes [_ 6]
+        (Thread/sleep (long (:sync-check-ms config)))
+        (when-not (true? (:available (lh-ok! "target_sync" :get (str "/v1/backuptargets/" target))))
+          (fail! "target_unavailable"))
+        (when-not (remote-empty? (lh-list "backup_volume_list" "/v1/backupvolumes") target)
+          (fail! "remote_not_empty")))
+      (swap! st assoc :remote-empty? true)
+      (merge @st {:result "ok" :step "done"})
+      (catch clojure.lang.ExceptionInfo e
+        (merge @st {:result "failed" :step (or (:step (ex-data e)) "error")}
+               (when (= "remote_not_empty" (:step (ex-data e))) {:remote-empty? false})))
+      (catch Exception _ (merge @st {:result "failed" :step "error"})))))
+
 (defn -main []
-  (let [res (summary (run!))
+  (let [res (if (= "cleanup" (:mode config)) (cleanup-summary (cleanup-run!)) (summary (run!)))
         out (json/generate-string res)]
     (log "RESULT" out)
     (try (spit (:result-file config) out) (catch Exception _ nil))

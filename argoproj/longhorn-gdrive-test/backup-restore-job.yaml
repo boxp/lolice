@@ -1,6 +1,12 @@
-# BOXP-869 spec §4-4: one-shot isolated backup/restore test. backoffLimit 0:
-# never retried; a rerun is a new Job name in a new PR. The result JSON is in
-# .status.containerStatuses[].state.terminated.message of the Pod.
+# BOXP-869 spec §4-5-1: one-shot cleanup after backup-restore-3 (result ok,
+# 2026-12-01). backoffLimit 0: never retried; a rerun is a new Job name in a new PR.
+#   initContainer longhorn: delete boxp869-* data Pods, the gdrive-test backup
+#     volume (Longhorn also deletes its remote data in the Drive test folder via
+#     the relay), boxp869-* volumes (Longhorn deletes their PV/PVC), then check
+#     that a re-sync of gdrive-test brings nothing back.
+#   container token: only after the init succeeded, delete the SSM token
+#     parameter (no Google revoke, spec §2-10).
+# Each step writes its JSON result as the container's termination message.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -8,7 +14,7 @@ metadata:
 automountServiceAccountToken: false
 ---
 # Namespaced only (longhorn-gdrive-test). Longhorn objects are reached through
-# the Longhorn API, limited to boxp869-* names in the script (name-guard!).
+# the Longhorn API, limited to boxp869-* names in the script (guard-name!).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -16,17 +22,10 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [pods]
-    verbs: [create, get, list, delete]
-  - apiGroups: [""]
-    resources: [pods/log]
-    verbs: [get]
+    verbs: [get, list, delete]
   - apiGroups: [""]
     resources: [persistentvolumeclaims]
     verbs: [get, list]
-  - apiGroups: [apps]
-    resources: [deployments]
-    resourceNames: [rclone-s3]
-    verbs: [get, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -43,14 +42,14 @@ subjects:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: backup-restore-3
+  name: cleanup-1
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 10800
+  activeDeadlineSeconds: 3600
   template:
     metadata:
       labels:
-        app: boxp869-backup-restore
+        app: boxp869-cleanup
     spec:
       serviceAccountName: backup-restore
       automountServiceAccountToken: true
@@ -61,18 +60,16 @@ spec:
         runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-      containers:
-        - name: test
+      initContainers:
+        - name: longhorn
           image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
           command: ["bb", "/app/backup-restore.clj"]
           terminationMessagePolicy: File
           env:
             - name: HOME
               value: /tmp
-            - name: RUN_ID
-              value: r3
-            - name: DATA_IMAGE
-              value: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+            - name: MODE
+              value: cleanup
           resources:
             requests:
               cpu: 10m
@@ -90,10 +87,45 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+      containers:
+        - name: token
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/consent.clj"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+            - name: MODE
+              value: cleanup
+            - name: RESULT_FILE
+              value: /dev/termination-log
+          envFrom:
+            - secretRef:
+                name: token-writer
+          resources:
+            requests:
+              cpu: 10m
+              memory: 96Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: consent-script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: script
           configMap:
             name: longhorn-gdrive-backup-restore-script
+        - name: consent-script
+          configMap:
+            name: longhorn-gdrive-consent-script
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi

@@ -38,15 +38,15 @@ spec:
         notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
         ports: [443]
 ---
-# Test Job: no ingress; send only to kube-dns, the Kubernetes API and
-# longhorn-backend (Longhorn API).
+# Cleanup Job (spec §4-5-1): no ingress; send only to kube-dns, the Kubernetes API,
+# longhorn-backend (Longhorn API) and public HTTPS (SSM DeleteParameter).
 apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
 metadata:
-  name: boxp869-backup-restore
+  name: boxp869-cleanup
   namespace: longhorn-gdrive-test
 spec:
-  selector: app == 'boxp869-backup-restore'
+  selector: app == 'boxp869-cleanup'
   types:
     - Ingress
     - Egress
@@ -75,6 +75,12 @@ spec:
         services:
           name: longhorn-backend
           namespace: longhorn-system
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [0.0.0.0/0]
+        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+        ports: [443]
 ---
 # Data writer / verify Pods: no network at all.
 apiVersion: projectcalico.org/v3

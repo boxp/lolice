@@ -162,5 +162,68 @@
     (is (= 500 (:http s)))
     (is (= "denied" (:detail s))))
   (is (not (contains? (br/summary {:result "ok" :step "done" :at "t"}) :http))))
+
+;; ---- spec §4-5-1: cleanup Job (2026-12-01, after backup-restore-3 ok)
+
+(def bvs [{:name "boxp869-r3-src-8513ee01" :backupTargetName "gdrive-test"}
+          {:name "pvc-1234-abcd" :backupTargetName "default"}
+          {:name "boxp869-src-x" :backupTargetName "default"}])
+
+(deftest cleanup-backup-volume-selection
+  (testing "only gdrive-test and boxp869-* (default is never a target)"
+    (is (= ["boxp869-r3-src-8513ee01"] (br/cleanup-backup-volumes bvs "gdrive-test"))))
+  (testing "gdrive-test but not boxp869-* -> failed/name_guard, nothing deleted"
+    (is (= "name_guard"
+           (try (br/cleanup-backup-volumes (conj bvs {:name "other-vol" :backupTargetName "gdrive-test"}) "gdrive-test") nil
+                (catch clojure.lang.ExceptionInfo e (:step (ex-data e)))))))
+  (testing "nothing left -> empty"
+    (is (= [] (br/cleanup-backup-volumes (rest bvs) "gdrive-test")))))
+
+(deftest cleanup-volume-selection
+  (testing "boxp869-* volumes only; production volumes are not selected"
+    (is (= ["boxp869-r3-restore" "boxp869-r3-src" "boxp869-src"]
+           (br/cleanup-volumes [{:name "pvc-1"} {:name "boxp869-src"} {:name "boxp869-r3-src"}
+                                {:name "langfuse-data"} {:name "boxp869-r3-restore"} {:name "boxp869"}])))
+    (is (= [] (br/cleanup-volumes [{:name "pvc-1"}])))))
+
+(deftest cleanup-pod-selection
+  (testing "label app=boxp869-data and boxp869-* names only"
+    (is (= ["boxp869-r3-verify" "boxp869-write-1"]
+           (br/cleanup-pods [{:metadata {:name "boxp869-write-1" :labels {:app "boxp869-data"}}}
+                             {:metadata {:name "boxp869-r3-verify" :labels {:app "boxp869-data"}}}
+                             {:metadata {:name "consent-abc" :labels {:app "longhorn-gdrive-consent"}}}
+                             {:metadata {:name "rclone-s3-x" :labels {:app "boxp869-rclone-s3"}}}])))))
+
+(deftest cleanup-summary
+  (testing "counts and booleans only"
+    (is (= {:result "ok" :step "done" :pods 2 :backup_volumes 1 :volumes 3 :remote_empty true}
+           (br/cleanup-summary {:result "ok" :step "done" :pods ["a" "b"] :backup-volumes ["boxp869-r3-src-8513ee01"]
+                                :volumes ["x" "y" "z"] :remote-empty? true})))
+    (is (not (str/includes? (cheshire.core/generate-string
+                             (br/cleanup-summary {:result "ok" :step "done" :backup-volumes ["boxp869-r3-src-8513ee01"]}))
+                            "boxp869"))))
+  (testing "remote not empty -> failed/remote_not_empty"
+    (is (= {:result "failed" :step "remote_not_empty" :pods 0 :backup_volumes 0 :volumes 0 :remote_empty false}
+           (br/cleanup-summary {:result "failed" :step "remote_not_empty" :remote-empty? false})))))
+
+(deftest remote-empty
+  (is (true? (br/remote-empty? (rest bvs) "gdrive-test")))
+  (is (false? (br/remote-empty? bvs "gdrive-test"))))
+
+(deftest cleanup-job-manifest
+  (let [docs (clj-yaml.core/parse-string (slurp "argoproj/longhorn-gdrive-test/backup-restore-job.yaml") :load-all true)
+        jobs (filter #(= "Job" (:kind %)) docs)
+        job (first jobs)
+        spec (get-in job [:spec :template :spec])
+        init (first (:initContainers spec)) main (first (:containers spec))
+        envmap (fn [c] (into {} (map (juxt :name :value) (:env c))))]
+    (is (= ["cleanup-1"] (map #(get-in % [:metadata :name]) jobs)) "backup-restore-3 is removed, one cleanup Job")
+    (is (= 0 (get-in job [:spec :backoffLimit])))
+    (is (= "cleanup" (get (envmap init) "MODE")) "Longhorn/Drive cleanup runs first as initContainer")
+    (is (= ["bb" "/app/backup-restore.clj"] (:command init)))
+    (is (= "cleanup" (get (envmap main) "MODE")) "SSM deletion only after the init succeeded")
+    (is (= ["bb" "/app/consent.clj"] (:command main)))
+    (is (= "token-writer" (-> main :envFrom first :secretRef :name)))
+    (is (nil? (:envFrom init)) "the Longhorn step never sees AWS keys")))
 (let [{:keys [fail error]} (run-tests)]
   (if (zero? (+ fail error)) (println "ALL OK") (System/exit 1)))

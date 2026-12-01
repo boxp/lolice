@@ -4,7 +4,7 @@
 ;; 相手は模擬 Google（token / revoke / about）と模擬 SSM（1 つの http-kit サーバ）で、実 Google・実 AWS の挙動ではない。
 ;; 署名（SigV4）は AWS 文書の例（IAM ListUsers, 2015-08-30）の既知の署名と比べる。
 (require '[clojure.string :as str] '[cheshire.core :as json]
-         '[babashka.process :as p] '[babashka.http-client :as http] '[org.httpkit.server :as srv])
+         '[babashka.process :as p] '[babashka.http-client :as http] '[org.httpkit.server :as srv] '[babashka.fs :as fs])
 (import '(java.net URI URLDecoder) '(java.security MessageDigest) '(java.util Base64))
 
 (def script "argoproj/longhorn-gdrive-test/scripts/consent.clj")
@@ -103,7 +103,7 @@
             (jresp 200 {:Parameter {:Name (:Name b) :Version (:version p) :LastModifiedDate 1.7648E9
                                     :Value (if (:WithDecryption b) (:value p) "ENCRYPTED")}} ctype)
             (jresp 400 {:__type "ParameterNotFound"} ctype))
-          "AmazonSSM.DeleteParameter" (do (reset! param nil) (jresp 200 {} ctype))
+          "AmazonSSM.DeleteParameter" (if @param (do (reset! param nil) (jresp 200 {} ctype)) (jresp 400 {:__type "ParameterNotFound"} ctype))
           (jresp 400 {:__type "UnknownOperationException"} ctype)))
       :else {:status 404})))
 
@@ -327,6 +327,17 @@
   (check "cleanup: ログにトークンを出さない" (not (re-find #"RT-SECRET|AT-SECRET" (str (:out c) (:err c))))))
 (let [c @(p/process ["bb" script] {:extra-env (assoc env "MODE" "cleanup") :out :string :err :string})]
   (check "cleanup: パラメータが無ければ何もせず exit 0" (zero? (:exit c))))
+
+;; spec §4-5-1: cleanup also writes {op, code} to RESULT_FILE (termination message)
+(let [rf (str (fs/create-temp-file {:prefix "boxp869-result"}))]
+  (reset! param {:value "{\"refresh_token\":\"RT-SECRET\"}" :version 1})
+  (let [c @(p/process ["bb" script] {:extra-env (assoc env "MODE" "cleanup" "RESULT_FILE" rf) :out :string :err :string})
+        out (slurp rf)]
+    (check "4-5-1 cleanup の結果を終了メッセージ用ファイルに deleted で残す"
+           (and (zero? (:exit c)) (= {:op "cleanup/delete" :code "deleted"} (json/parse-string out true))) out)
+    (check "4-5-1 終了メッセージにトークンを出さない" (not (re-find #"RT-SECRET" out))))
+  (let [c @(p/process ["bb" script] {:extra-env (assoc env "MODE" "cleanup" "RESULT_FILE" rf) :out :string :err :string})]
+    (check "4-5-1 2 回目は not_found" (and (zero? (:exit c)) (= "not_found" (:code (json/parse-string (slurp rf) true)))) (slurp rf))))
 
 (check "2-10 どの経路でも Google の revoke を一度も呼ばない" (empty? @revoked) @revoked)
 (srv/server-stop! mock)
