@@ -37,7 +37,7 @@ description: "Use when the Owner asks about home appliances (air conditioner, ce
 ## 起床前の空調予約（BOXP-797、BOXP-835 で有効）
 
 `/opt/data/scripts/nature_remo_wakeup.sh` が、9 時の起床前（8:30、毎日）に寝室のエアコンと Fan を季節に合わせて 1 日 1 回だけ動かす
-（エアコン → Fan off → 65 秒 → Fan 暖房用on / 冷房用on）。現行仕様: vault `Projects/kohako-nature-remo/wakeup-spec.md`。
+（エアコン 暖房28℃ / 冷房26℃ → Fan off → 65 秒 → Fan 暖房用on / 冷房用on）。現行仕様: vault `Projects/kohako-nature-remo/wakeup-spec.md`。
 設定 `/etc/nature-remo/wakeup.edn` は本人承認済みで `:enabled true`、cron job「Nature Remo 起床前の空調（寝室・通知なし）」が 1 件だけ。設定の変更は lolice PR だけ。予約を手で `run` したり強制実行したりしない。
 
 - 見る: `nature_remo_wakeup.sh status`（有効/無効・休止・直近の結果）、`nature_remo_wakeup.sh plan --date YYYY-MM-DD`（その日に何をするか、送信なし）。

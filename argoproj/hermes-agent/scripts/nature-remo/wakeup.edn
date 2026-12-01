@@ -3,9 +3,10 @@
 ;; 変更は lolice への PR だけ。形と判定順は vault Projects/kohako-nature-remo/wakeup-spec.md。
 ;;
 ;; ★ BOXP-835 で有効（2026-11-30 本人承認「有効化しておいて」）。値は BOXP-797 の案のまま:
-;;   毎日 08:30 開始・09:00 起床（祝日の区別なし）、11〜3 月 暖房22℃・6〜9 月 冷房26℃・ほかは何もしない、
+;;   毎日 08:30 開始・09:00 起床（祝日の区別なし）、11〜3 月 暖房（当初22℃）・6〜9 月 冷房26℃・ほかは何もしない、
 ;;   風量auto・風向は変えない、エアコン → Fan off → 65 秒 → 季節の on。通知なし・止める予約なし。
 ;;   止めるときは pause / 停止中ファイル / hermes cron pause、恒久的には :enabled false の PR。
+;; ★ BOXP-873 で暖房だけ 22℃ → 28℃（2026-12-01 本人依頼「朝の暖房は28度にしてほしい」）。ほかの値は変えない。
 ;; id は allowlist.edn（2026-11-25 に実 API から写した値）と同じ。
 {:enabled true
  :wake-time "09:00"
@@ -15,7 +16,7 @@
  ;; 室温で決める案: {:by "room-temp" :heat-below 18 :cool-above 26 :max-age-minutes 120}
  :season {:by "month" :heat [11 12 1 2 3] :cool [6 7 8 9]}
  :aircon {:appliance "e0d81682-5443-49e1-adbc-027647b8a562"
-          :heat {:power "on" :mode "warm" :temp "22" :vol "auto"}
+          :heat {:power "on" :mode "warm" :temp "28" :vol "auto"}
           :cool {:power "on" :mode "cool" :temp "26" :vol "auto"}}
  ;; Fan = 寝室のシーリングファン。既に回っていても off → 季節の on の順で送る。
  :fan {:appliance "8f33d919-7c2a-457f-9cd4-7c9d2dafc7cb"

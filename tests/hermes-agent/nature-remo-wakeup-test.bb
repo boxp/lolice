@@ -279,17 +279,18 @@
   (check (and (= 0 (:exit r)) (str/includes? (:out r) "無効")) "status: 無効を表示"))
 
 ;; ---- 配備する設定そのもの: BOXP-835 で本人承認済みの値で有効・検査を通る・許可リストの id と一致 ----
+;; 暖房温度は BOXP-873（2026-12-01 本人依頼「朝の暖房は28度にしてほしい」）で 22℃ → 28℃。ほかは BOXP-835 のまま。
 (let [cfg (edn/read-string (slurp "argoproj/hermes-agent/scripts/nature-remo/wakeup.edn"))
       real-allow (edn/read-string (slurp "argoproj/hermes-agent/scripts/nature-remo/allowlist.edn"))
       fan (get-in real-allow [:appliances (get-in cfg [:fan :appliance]) :signals])]
   (check (true? (:enabled cfg)) "配備する wakeup.edn は :enabled true（BOXP-835 で本人承認）")
   (check (= {:wake-time "09:00" :lead-minutes 30 :days ["mon" "tue" "wed" "thu" "fri" "sat" "sun"]
              :season {:by "month" :heat [11 12 1 2 3] :cool [6 7 8 9]}
-             :heat {:power "on" :mode "warm" :temp "22" :vol "auto"}
+             :heat {:power "on" :mode "warm" :temp "28" :vol "auto"}
              :cool {:power "on" :mode "cool" :temp "26" :vol "auto"} :fan-on-delay-seconds 65}
             (assoc (select-keys cfg [:wake-time :lead-minutes :days :season :fan-on-delay-seconds])
                    :heat (get-in cfg [:aircon :heat]) :cool (get-in cfg [:aircon :cool])))
-         "配備設定の値は本人承認どおり（毎日 08:30/09:00・月方式・暖房22℃/冷房26℃ 風量auto・風向なし・65秒）")
+         "配備設定の値は本人承認どおり（毎日 08:30/09:00・月方式・暖房28℃/冷房26℃ 風量auto・風向なし・65秒）")
   (check (some? (get-in real-allow [:appliances (get-in cfg [:aircon :appliance]) :aircon])) "配備設定のエアコン id は許可リストのエアコン")
   (check (= ["off" "暖房用on" "冷房用on"] (mapv #(get-in fan [(get-in cfg [:fan %]) :label]) [:off :heat-on :cool-on]))
          "配備設定の Fan 信号は許可リストの off / 暖房用on / 冷房用on"))
@@ -303,6 +304,22 @@
       lr (last-run)]
   (check (and (= 0 (:exit r)) (= "dry-run" (:result lr)) (= [0 0 0] (mapv :exit (:steps lr))))
          "配備設定+実許可リスト: 12/1 は --dry-run で 3 手順とも許可リストを通る（送信なし）"))
+
+;; BOXP-873: 配備設定の plan（送信なし）。冬は暖房 28℃、夏は冷房 26℃ のまま、開始は 08:30 のまま。
+(reset-all!)
+(doseq [[date expect deny] [["2026-12-02" ["08:30" "09:00" "暖房 28℃" "風量auto" "Fan off" "暖房用on"] "22℃"]
+                            ["2026-07-15" ["08:30" "冷房 26℃" "風量auto" "Fan off" "冷房用on"] "28℃"]]]
+  (let [r (p/shell {:out :string :err :string :continue true
+                    :env (merge (into {} (System/getenv))
+                                {"NATURE_REMO_API_BASE" (str "http://127.0.0.1:" closed-port)
+                                 "NATURE_REMO_ALLOWLIST" "argoproj/hermes-agent/scripts/nature-remo/allowlist.edn"
+                                 "NATURE_REMO_WAKEUP_CONFIG" "argoproj/hermes-agent/scripts/nature-remo/wakeup.edn"
+                                 "NATURE_REMO_STATE_DIR" (path @cur-state) "NATURE_REMO_CLI" cli})}
+                   "bb" script "plan" "--date" date)]
+    (check (= 0 (:exit r)) (str "配備設定 plan " date ": 終了0"))
+    (doseq [x expect] (check (str/includes? (:out r) x) (str "配備設定 plan " date ": 「" x "」を含む")))
+    (check (not (str/includes? (:out r) deny)) (str "配備設定 plan " date ": 「" deny "」を含まない"))))
+(check (empty? @reqs) "配備設定 plan: 通信しない")
 
 ;; ---- schedule（register-job.sh が使う）----
 (let [r (run ["schedule"] :config (assoc base-config :enabled false))]
