@@ -31,7 +31,8 @@
 (def token-scope (atom "https://www.googleapis.com/auth/drive.file"))
 (def ssm-fail (atom false))
 ;; 2-9: corpora ごとの模擬応答。:files 見えるファイル / :fail 500 / :incomplete / :next / :omit-files（files キーなし）
-(def default-corpus {:files [] :fail false :incomplete false :next nil :omit-files false})
+;; :incomplete-times n は最初の n 回だけ files=[]・incompleteSearch=true を返す（呼び直しの確認用）
+(def default-corpus {:files [] :fail false :incomplete false :next nil :omit-files false :incomplete-times 0})
 (def corpus (atom {"user" default-corpus "allDrives" default-corpus}))
 (defn set-corpus! [c m] (swap! corpus assoc c (merge default-corpus m)))
 (defn reset-corpus! [] (reset! corpus {"user" default-corpus "allDrives" default-corpus}))
@@ -68,8 +69,12 @@
       (= uri "/revoke") (do (swap! revoked conj (get (parse-form body) "token")) (jresp 200 {}))
       (= uri "/drive/v3/files")
       (do (swap! files-queries conj [(get-in req [:headers "authorization"]) (parse-form (:query-string req))])
-          (let [qs (parse-form (:query-string req)) c (get @corpus (get qs "corpora" "user") default-corpus)]
-            (if (:fail c) (jresp 500 {:error "backendError"})
+          (let [qs (parse-form (:query-string req)) cn (get qs "corpora" "user") c (get @corpus cn default-corpus)]
+            (cond
+              (pos? (:incomplete-times c)) (do (swap! corpus update-in [cn :incomplete-times] dec)
+                                               (jresp 200 {:files [] :incompleteSearch true}))
+              (:fail c) (jresp 500 {:error "backendError"})
+              :else
                 (jresp 200 (cond-> {:incompleteSearch (:incomplete c)}
                              (not (:omit-files c)) (assoc :files (vec (take (Integer/parseInt (get qs "pageSize" "100")) (:files c))))
                              (:next c) (assoc :nextPageToken (:next c)))))))
@@ -240,14 +245,26 @@
          (failed-check? res "user:incomplete") (:status (:r res))))
 (reset-corpus!)
 (set-corpus! "allDrives" {:incomplete true})
-(let [{:keys [r saved? revoked?]} (try-consent "CODE-ALLDRIVES-INCOMPLETE")]
-  (check "2-9/TD-02 user が完全な 0 件なら、allDrives が incompleteSearch=true の空でも保存する"
-         (and (= 200 (:status r)) (str/includes? (:body r) "保存しました") saved? (not revoked?)) (:status r)))
+(let [res (try-consent "CODE-ALLDRIVES-INCOMPLETE")]
+  (check "2-9 user が完全な 0 件でも、allDrives が 3 回とも incompleteSearch=true の空なら保存しない（理由 allDrives:incomplete）"
+         (failed-check? res "allDrives:incomplete") (:status (:r res)))
+  (check "2-9 allDrives は最大 3 回まで呼び直す"
+         (= 3 (count (filter (fn [[_ qs]] (= "allDrives" (get qs "corpora"))) (:queries res)))) (:queries res)))
 (reset-corpus!)
 (set-corpus! "allDrives" {:fail true})
-(let [{:keys [r saved?]} (try-consent "CODE-ALLDRIVES-FAIL")]
-  (check "2-9 user が完全な 0 件なら、allDrives の呼び出し失敗でも保存する"
-         (and (= 200 (:status r)) saved?) (:status r)))
+(let [res (try-consent "CODE-ALLDRIVES-FAIL")]
+  (check "2-9 user が完全な 0 件でも、allDrives の呼び出しが 3 回とも 500 なら保存しない（理由 allDrives:http_500）"
+         (failed-check? res "allDrives:http_500") (:status (:r res))))
+(reset-corpus!)
+(set-corpus! "allDrives" {:next "NEXT"})
+(let [res (try-consent "CODE-ALLDRIVES-NEXT")]
+  (check "2-9 allDrives が空なのに nextPageToken ありなら保存しない（理由 allDrives:next_page）"
+         (failed-check? res "allDrives:next_page") (:status (:r res))))
+(reset-corpus!)
+(set-corpus! "allDrives" {:incomplete-times 1})
+(let [{:keys [r saved? revoked?]} (try-consent "CODE-ALLDRIVES-RETRY")]
+  (check "2-9 allDrives が 1 回目だけ不完全で 2 回目に完全な 0 件なら保存する"
+         (and (= 200 (:status r)) (str/includes? (:body r) "保存しました") saved? (not revoked?)) (:status r)))
 (reset-corpus!)
 (set-corpus! "user" {:omit-files true})
 (let [{:keys [r saved?]} (try-consent "CODE-OMITFILES")]

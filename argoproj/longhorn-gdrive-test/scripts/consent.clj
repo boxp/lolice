@@ -195,20 +195,28 @@
             :else {:count 0}))))
     (catch Exception _ {:fail "error"})))
 
+(def all-drives-attempts 3)
+
 (defn visibility
   "spec 2-9: :none (complete search, nothing visible), :visible, or
-  [:failed reason]. corpora=user is authoritative (drive.file only reaches files
-  the user created/opened with the app, all inside the user corpus, and a single
-  corpus can be searched completely). corpora=allDrives is an extra check: any
-  hit blocks, but its incomplete/failed answers do not override a complete
-  empty user search."
+  [:failed reason]. Both corpora=user and corpora=allDrives (wider: every shared
+  drive the user is a member of) must be complete empty searches; any hit
+  blocks. allDrives is retried up to all-drives-attempts times while it cannot
+  give a usable answer (incomplete / next_page / call failure); if it never
+  does, saving is refused (cannot confirm). drives.list needs a broader scope
+  than drive.file, so per-drive searches are not an option (CD-01)."
   [access-token]
   (let [u (list-visible access-token "user")]
     (cond
       (:fail u) [:failed (str "user:" (:fail u))]
       (pos? (:count u)) :visible
-      :else (let [a (list-visible access-token "allDrives")]
-              (if (pos? (or (:count a) 0)) :visible :none)))))
+      :else (let [a (loop [i 1]
+                      (let [a (list-visible access-token "allDrives")]
+                        (if (and (:fail a) (< i all-drives-attempts)) (recur (inc i)) a)))]
+              (cond
+                (:fail a) [:failed (str "allDrives:" (:fail a))]
+                (pos? (:count a)) :visible
+                :else :none)))))
 
 ;; ---------------------------------------------------------------- consent
 
