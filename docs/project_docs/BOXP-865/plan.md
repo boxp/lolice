@@ -115,3 +115,15 @@ kubectl dry-run / 静的ゲート / ローカルのイメージ build と起動�
   3. 次の PR で `cli-build-id` を変えて CLI 試験を追加 1 回だけ行い、ログを見ながら止まる箇所または成果物・時間・メモリを記録する。
   4. 結果を記録したら Role と RoleBinding を消す PR を出し、Argo の prune で撤去されたこと（`can-i` = no、Role 無し）を確認する。
 - 仕様先行・Lean / TLA+: RBAC の設定だけで述べられる状態機械の規則が無いため使わない。`can-i` と実際の読み取りで確かめる。
+
+## 段階 1.5: CLI 試験の追加 1 回（CD-07、`cli-win64-20261201-3`）
+
+- #1547 の merge 後、`kubectl auth can-i get pods --subresource=log -n vrchat-unity` = yes、`kubectl logs -c cli-build` が実際に読めることを確認した
+  （同じ SA で exec・Secret・他 namespace の pods/log は no のまま）。
+- この PR: `cli-build-id` を `cli-win64-20261201-3` に変え、CLI 試験を 1 回だけ行う。変更は観察のためだけ:
+  - create・build の間、30 秒ごとに進み具合（メモリ、Editor.log の大きさ、動いているプロセスの名前・状態・待ち箇所、
+    CLI ログの新しい行、CLI の外向き通信の宛先ホスト・状態）を標準出力に出す。出す内容は既存の `redact` を通す。
+  - CLI に `--verbose --log-proxy` を付ける。`--log-proxy` の記録は終わったら HOME から消す。
+- ビルドの手順（CLI の `projects create` → `build --target StandaloneWindows64`）・時間上限・1 回きりの判定は変えない。
+- 結果（止まる箇所、または成果物・時間・メモリ）を記録したら、Role/RoleBinding を消す PR を出して撤去を確認する。
+- 仕様先行・Lean / TLA+: 外部（Unity CLI / Editor）の応答で決まる観察用の出力追加で、述べられる状態規則が無いので使わない。

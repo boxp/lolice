@@ -76,6 +76,36 @@ diagnose() {
   fi
 }
 
+# BOXP-865 CD-07（3 回目）: runner が pods/log を読めるようになったので、create・build の間、30 秒ごとに
+# 進み具合を標準出力（kubectl logs -c cli-build）に出す。2 回目は create が auth broker への問い合わせの後、
+# Editor を起動しないまま 30 分止まったので、そのとき動いているプロセス（名前・状態・待ち箇所）、CLI ログの
+# 新しい行、Editor.log の大きさ、メモリを見る。出すものは redact を通し、環境変数・ファイルの中身は出さない。
+watch_progress() {
+  local label="$1" t0=$SECONDS seen=0 n p
+  # 止めるとき（kill）に sleep を残さない。
+  trap 'kill $! 2>/dev/null; exit 0' TERM
+  while sleep 30 & wait $!; do
+    echo "watch[$label] +$((SECONDS - t0))s mem=$(cat /sys/fs/cgroup/memory.current 2>/dev/null) editor-log=$(stat -c %s "$TMPDIR"/unity-hub-cli-create-*/Editor.log "$OUT/03-build-editor.log" 2>/dev/null | tr '\n' ' ')"
+    for p in /proc/[0-9]*; do
+      [ "${p#/proc/}" = "$$" ] || [ "${p#/proc/}" = "$BASHPID" ] && continue
+      n=$(cat "$p/comm" 2>/dev/null) || continue
+      case "$n" in bash|sleep|cat|stat|tr|tail|jq|grep|sed|cut|head|timeout) continue ;; esac
+      echo "  ps: pid=${p#/proc/} ppid=$(awk '{print $4}' "$p/stat" 2>/dev/null) $n state=$(awk '{print $3}' "$p/stat" 2>/dev/null) wchan=$(cat "$p/wchan" 2>/dev/null) args=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null | redact 1 150)"
+    done
+    n=$(cat "$HOME"/.config/unityhub/logs/cli-log*.json 2>/dev/null | wc -l)
+    if [ "$n" -gt "$seen" ]; then
+      cat "$HOME"/.config/unityhub/logs/cli-log*.json 2>/dev/null | tail -n +"$((seen + 1))" | head -n 15 \
+        | jq -Rrc 'fromjson? | select(type == "object") | "\(.time[11:19]) p\(.pid) \(.moduleName // "-") \(.level // "-") \(.msg // "")\(if .context then " " + (.context | tostring) else "" end)"' 2>/dev/null \
+        | redact 15 160 | sed 's/^/  cli: /'
+      seen=$n
+    fi
+    # CLI 自身の外向き通信（--log-proxy）は宛先ホスト・方式・状態だけ出す。
+    if [ -f "$HOME/.config/unityhub/logs/proxy-request.json" ]; then
+      echo "  proxy: $(jq -Rrc 'fromjson? | "\(.method // "-") \((.url // "") | sub("^[a-z]+://"; "") | sub("/.*"; "")) \(.status // .statusCode // "-")"' "$HOME/.config/unityhub/logs/proxy-request.json" 2>/dev/null | sort | uniq -c | tr '\n' ';' | cut -c1-400)"
+    fi
+  done
+}
+
 OUT="$WORK/.ops/cli-build/$ID"
 SUMMARY="$OUT/summary.txt"
 if [ -f "$SUMMARY" ] && grep -q '^result: ' "$SUMMARY"; then
@@ -91,6 +121,8 @@ mkdir -p "$OUT"
 : > "$SUMMARY"
 say() { echo "$*" | tee -a "$SUMMARY"; }
 finish() {
+  # --log-proxy の記録（宛先の一覧）は要点を出し終えたら消す（ヘッダ等を HOME に残さない）。
+  rm -f "$HOME/.config/unityhub/logs/proxy-request.json"
   say "result: $1"
   say "memory.peak bytes: $(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo unknown)"
   say "total: $((SECONDS))s"
@@ -146,17 +178,20 @@ say "editors: $(jq -r '[.data.items[]? | "\(.version) modules=\(.modules // [] |
 # 2. 空プロジェクトを CLI で作る（Editor 同梱の 3D テンプレート、Unity Cloud には繋がない）。
 PROJECT="$OUT/EmptyProject"
 if [ ! -f "$PROJECT/ProjectSettings/ProjectVersion.txt" ]; then
+  watch_progress create &
+  wp=$!
   t=$SECONDS
-  timeout 1800 xvfb-run -a unity --non-interactive projects create EmptyProject --output-dir "$OUT" \
+  timeout 1800 xvfb-run -a unity --non-interactive --verbose --log-proxy projects create EmptyProject --output-dir "$OUT" \
     --editor-version "$EDITOR_VERSION" --template com.unity.template.3d --no-cloud --json \
     > "$OUT/02-create.json" 2> "$OUT/02-create.err"
   rc=$?
+  kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
   # CLI は作成時の Editor ログを TMPDIR の一時ディレクトリに置くので、結果と一緒に残す。
   cp "$TMPDIR"/unity-hub-cli-create-*/Editor.log "$OUT/02-create-editor.log" 2>/dev/null || true
   say "create: rc=$rc $((SECONDS - t))s $(json_errors "$OUT/02-create.json")"
   if [ ! -f "$PROJECT/ProjectSettings/ProjectVersion.txt" ]; then
     editor_log_points "$OUT/02-create-editor.log" | sed 's/^/  create-log: /' | tee -a "$SUMMARY"
-    tail -n 3 "$OUT/02-create.err" | cut -c1-200 | sed 's/^/  create-stderr: /' | tee -a "$SUMMARY"
+    redact 3 200 < "$OUT/02-create.err" | sed 's/^/  create-stderr: /' | tee -a "$SUMMARY"
     finish "failed at create"
   fi
 fi
@@ -164,10 +199,13 @@ fi
 # 3. Windows 向けにビルドする（2022.3 は build profile が無いので、CLI の従来のデスクトップ用ビルド）。
 BUILD_DIR="$OUT/build-win64"
 t=$SECONDS
-timeout 2700 xvfb-run -a unity --non-interactive build "$PROJECT" --target StandaloneWindows64 \
+watch_progress build &
+wp=$!
+timeout 2700 xvfb-run -a unity --non-interactive --verbose --log-proxy build "$PROJECT" --target StandaloneWindows64 \
   --output "$BUILD_DIR/EmptyProject.exe" --editor-path "$EDITOR_BIN" --log-file "$OUT/03-build-editor.log" \
   --no-tail --allow-dirty-build --timeout 2400 --json > "$OUT/03-build.json" 2> "$OUT/03-build.err"
 rc=$?
+kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
 say "build: rc=$rc $((SECONDS - t))s $(json_errors "$OUT/03-build.json")"
 editor_log_points "$OUT/03-build-editor.log" | sed 's/^/  build-log: /' | tee -a "$SUMMARY"
 
@@ -178,5 +216,5 @@ if [ -f "$BUILD_DIR/EmptyProject.exe" ]; then
   say "project: Library=$(du -sb "$PROJECT/Library" 2>/dev/null | cut -f1) bytes"
   [ "$rc" = 0 ] && finish "ok" || finish "artifact present but build rc=$rc"
 fi
-tail -n 3 "$OUT/03-build.err" | cut -c1-200 | sed 's/^/  build-stderr: /' | tee -a "$SUMMARY"
+redact 3 200 < "$OUT/03-build.err" | sed 's/^/  build-stderr: /' | tee -a "$SUMMARY"
 finish "failed at build (no EmptyProject.exe)"
