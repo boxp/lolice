@@ -390,12 +390,16 @@
   remove the account's whole grant to the shared rclone client)."
   []
   (let [{:keys [status body]} (try (ssm! "DeleteParameter" {:Name (:param-name config)})
-                                   (catch Exception _ {:status 0}))]
-    (cond
-      (= 200 status) (do (log {:op "cleanup/delete" :status 200 :code "deleted"}) 0)
-      (and (= 400 status) (str/includes? (str (:__type body)) "ParameterNotFound"))
-      (do (log {:op "cleanup/delete" :status 200 :code "not_found"}) 0)
-      :else (do (log {:op "cleanup/delete" :status status :code "ssm_failed"}) 1))))
+                                   (catch Exception _ {:status 0}))
+        [code exit] (cond
+                      (= 200 status) ["deleted" 0]
+                      (and (= 400 status) (str/includes? (str (:__type body)) "ParameterNotFound")) ["not_found" 0]
+                      :else ["ssm_failed" 1])]
+    (log {:op "cleanup/delete" :status (if (zero? exit) 200 status) :code code})
+    ;; spec §4-5-1: also leave {op, code} as the termination message (no token).
+    (when-let [rf (System/getenv "RESULT_FILE")]
+      (try (spit rf (json/generate-string {:op "cleanup/delete" :code code})) (catch Exception _ nil)))
+    exit))
 
 ;; ---------------------------------------------------------------- main
 
