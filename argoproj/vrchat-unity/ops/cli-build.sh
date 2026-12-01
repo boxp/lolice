@@ -39,9 +39,13 @@ if [ -z "$ID" ] || [ "$ID" = "none" ]; then
     od=$(dirname "$last")
     # BOXP-865 TD-08: 1 回目（owner-win64-20261201-1）は要約の失敗理由が画面で切れて読めなかったので、
     # 要約を短くし、出力ディレクトリのファイルと Editor ログのエラー行（伏せ字済み）も出す（読むだけ）。
+    # 成否を決める行（result・total・memory・build・artifact）は要約が長くても切れないよう先に全部出し、
+    # それ以外の行（進み具合・build-log の要点）だけを行単位で 1000 バイトまでに切る。
+    key='^(result|total|memory|build|artifact): '
     {
       echo "owner-build[$(basename "$od")]: last summary"
-      grep -vE '^  (editor-tail|build-stderr): ' "$last" | cut -c1-200 | head -c 1000
+      grep -E "$key" "$last" | cut -c1-700
+      grep -vE "$key" "$last" | grep -vE '^  (editor-tail|build-stderr): ' | cut -c1-200 | awk '{ n += length($0) + 1; if (n > 1000) exit; print }'
       echo "diag: files: $(cd "$od" 2>/dev/null && find . -mindepth 1 -maxdepth 3 -printf '%P:%s ' | head -c 500)"
       if [ -f "$od/build-editor.log" ]; then
         echo "diag: build Editor.log lines=$(wc -l < "$od/build-editor.log")"
