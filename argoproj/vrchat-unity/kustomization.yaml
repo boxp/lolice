@@ -27,5 +27,12 @@ configMapGenerator:
       # BOXP-865 TD-08（CD-09）: 本体コンテナの supervisord [program:ops] が run.sh を起動ごとに 1 回呼ぶ。
       # owner-build-id が none 以外で結果が無いときだけ、Owner が作った空プロジェクトを公式 CLI で
       # Windows 向けにビルドする。要約は次の Pod 起動時に init `cli-build` の termination message に出る。
-      - run.sh=ops/owner-build.sh
+      - run.sh=ops/run.sh
+      - owner-build.sh=ops/owner-build.sh
       - owner-build-id=ops/owner-build-id
+      # BOXP-884: sdk-probe-id が none 以外で結果が無いときだけ、公開サンプル（VRChat 公式 VPM の SDK zip と
+      # SDK 同梱の Robot Avatar）だけの確認用プロジェクトで、SDK の取り込み・パネル表示・ログイン無しの
+      # Build を公式 CLI で確かめる（README「段階 2 の前提確認」）。購入素材は使わない。
+      - sdk-probe.sh=ops/sdk-probe.sh
+      - sdk-probe-id=ops/sdk-probe-id
+      - BoxpSdkProbe.cs=ops/BoxpSdkProbe.cs

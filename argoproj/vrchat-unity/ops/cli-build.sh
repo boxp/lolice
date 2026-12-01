@@ -34,8 +34,19 @@ redact() {
 if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   # BOXP-865 TD-08: 本体コンテナの ops（ops/owner-build.sh）が前回の Pod で書いた要約を出す（読むだけ）。
   # runner は pods/log と PVC を読めないので、Pod の作り直しのたびに最新の回をここで確かめる。
+  # BOXP-884: sdk-probe（ops/sdk-probe.sh）の要約がそれより新しければ、そちらを出す（読むだけ）。
+  # 成否を決める行（result・total・memory・library・batch・gui・artifact）を先に出し、残り（各確認項目）は
+  # 行単位で 4000 バイトに収まるところまで出す。要約の行は sdk-probe.sh が伏せ字にしたものだけ。
+  probe=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/sdk-probe/*/summary.txt 2>/dev/null | head -n1)
   last=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/owner-build/*/summary.txt 2>/dev/null | head -n1)
-  if [ -n "$last" ]; then
+  if [ -n "$probe" ] && { [ -z "$last" ] || [ "$probe" -nt "$last" ]; }; then
+    key='^(result|total|memory|library|batch|gui|artifact): '
+    {
+      echo "sdk-probe[$(basename "$(dirname "$probe")")]: last summary"
+      grep -E "$key" "$probe" | cut -c1-400
+      grep -vE "$key" "$probe" | cut -c1-200 | awk '{ n += length($0) + 1; if (n > 3000) exit; print }'
+    } | head -c 4000 | tee "$TERM_LOG"
+  elif [ -n "$last" ]; then
     od=$(dirname "$last")
     # BOXP-865 TD-08: 1 回目（owner-win64-20261201-1）は要約の失敗理由が画面で切れて読めなかったので、
     # 要約を短くし、出力ディレクトリのファイルと Editor ログのエラー行（伏せ字済み）も出す（読むだけ）。

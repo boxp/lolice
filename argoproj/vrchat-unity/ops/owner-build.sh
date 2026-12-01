@@ -4,7 +4,7 @@
 # Windows 向けにビルドする。
 #
 # - 本体コンテナ `unity` の supervisord の [program:ops]（イメージの vrchat-unity-ops）が、ConfigMap の
-#   run.sh（= このファイル）を Pod の起動ごとに 1 回呼ぶ。ops/owner-build-id が none 以外で、その id の結果が
+#   run.sh（ops/run.sh。BOXP-884 から owner-build.sh と sdk-probe.sh を順に呼ぶ）経由で Pod の起動ごとに 1 回呼ぶ。ops/owner-build-id が none 以外で、その id の結果が
 #   まだ無いときだけビルドする。
 # - init container ではなく本体コンテナで動かす理由: init container では CLI が新しい D-Bus を自動で起動し、
 #   その gnome-keyring の解錠ダイアログ（gcr-prompter）を待って 30 分止まった（cli-win64-20261201-3）。本体
