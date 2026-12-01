@@ -117,17 +117,25 @@ upload() {
   key="$(printf '%s\n' "$abs" "$size" "$mtime" "$uname" "$uparent" "$umime" | sha256sum | cut -c1-32)"
   mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR"
   sf="$STATE_DIR/upload-$key"
-  fails=0; uid=""; offset=""; chunk=""
-  [ -f "$sf" ] && uid="$(sed -n 's/^uploadId=//p' "$sf")"
+  fails=0; uid=""; offset=""; chunk=""; ckey=""
+  if [ -f "$sf" ]; then
+    uid="$(sed -n 's/^uploadId=//p' "$sf")"; ckey="$(sed -n 's/^clientKey=//p' "$sf")"
+  fi
+  # spec 2-19/2-22: one random clientKey per upload, kept across lost uploads so that a file
+  # Drive already completed (broker restarted before answering) is found instead of made twice.
+  if ! printf '%s' "$ckey" | grep -Eq '^[0-9a-f]{32}$'; then
+    ckey="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+    printf 'uploadId=%s\nclientKey=%s\npath=%s\nsize=%s\nmtime=%s\n' "$uid" "$ckey" "$abs" "$size" "$mtime" > "$sf"
+  fi
   while :; do
     if [ -z "$uid" ]; then
-      body="{\"name\":\"$(jesc "$uname")\",\"size\":$size"
+      body="{\"name\":\"$(jesc "$uname")\",\"size\":$size,\"clientKey\":\"$ckey\""
       [ -z "$uparent" ] || body="$body,\"parentId\":\"$uparent\""
       [ -z "$umime" ] || body="$body,\"mimeType\":\"$(jesc "$umime")\""
       req POST /v1/uploads -H 'Content-Type: application/json' --data-binary "$body}"
       if [ "$code" = 200 ]; then
         uid="$(jstr uploadId "$out")"; offset=0; chunk="$(jnum chunkBytes "$out")"; fails=0
-        printf 'uploadId=%s\npath=%s\nsize=%s\nmtime=%s\n' "$uid" "$abs" "$size" "$mtime" > "$sf"
+        printf 'uploadId=%s\nclientKey=%s\npath=%s\nsize=%s\nmtime=%s\n' "$uid" "$ckey" "$abs" "$size" "$mtime" > "$sf"
       elif [ "$code" = 000 ] || [ "${code#5}" != "$code" ]; then backoff; continue
       else cat "$out"; echo; code_exit "$code"; fi
     fi
@@ -135,7 +143,7 @@ upload() {
       req GET "/v1/uploads/$uid"
       case "$code" in
         200) offset="$(jnum offset "$out")"; chunk="$(jnum chunkBytes "$out")" ;;
-        404|410) echo "drive.sh: 前のアップロードは失われていた。最初から送り直す" >&2; rm -f "$sf"; uid=""; continue ;;
+        404|410) echo "drive.sh: 前のアップロードは失われていた。同じ clientKey で始め直す（完了済みならそのファイルを使う）" >&2; uid=""; continue ;;
         *) if transient "$code"; then backoff; continue; fi; cat "$out"; echo; code_exit "$code" ;;
       esac
     fi
@@ -148,7 +156,7 @@ upload() {
     case "$code" in
       200) fails=0; grep -q '"complete":true' "$out" && break; offset="$(jnum offset "$out")" ;;
       409) offset="$(jnum offset "$out")"; grep -q '"complete":true' "$out" && break ;;
-      404|410) echo "drive.sh: アップロードが失われた（broker の再起動・失効）。最初から送り直す" >&2; rm -f "$sf"; uid=""; offset="" ;;
+      404|410) echo "drive.sh: アップロードが失われた（broker の再起動・失効）。同じ clientKey で始め直す" >&2; uid=""; offset="" ;;
       *) if transient "$code"; then backoff; offset=""; else cat "$out"; echo; code_exit "$code"; fi ;;
     esac
   done
@@ -165,17 +173,35 @@ download() {
   did="$1"; dst="$2"; valid_id "$did"
   [ -e "$dst" ] && { echo "drive.sh: $dst は既にある（上書きしない）" >&2; exit 2; }
   part="$dst.part"; info="$dst.part.info"; meta="$dst.part.meta"
+  # spec 2-22: OUT.part* are touched only when drive.sh's own OUT.part.info for this FILE_ID is there.
+  mine=no
+  if [ -f "$info" ]; then
+    case "$(head -n 1 "$info")" in
+      "drive.sh-download fileId=$did "*) mine=yes ;;
+      *) echo "drive.sh: $info は別の取得のもの（触らない）。消すか別の OUT を指定する" >&2; exit 2 ;;
+    esac
+  elif [ -e "$info" ] || [ -e "$part" ] || [ -e "$meta" ]; then
+    echo "drive.sh: $part などが既にあるが drive.sh の途中ファイルではない（触らない）。消すか別の OUT を指定する" >&2; exit 2
+  fi
   req GET "/v1/files/$did"
   [ "$code" = 200 ] || { cat "$out"; echo; code_exit "$code"; }
   size="$(jstr size "$out")"; ver="$(jstr version "$out")"
   [ -n "$size" ] || { echo "drive.sh: このファイルには本体が無い（Google 形式・フォルダは read を使う）" >&2; exit 4; }
-  if [ -f "$info" ] && [ "$(cat "$info")" = "version=$ver size=$size" ] && [ -f "$part" ]; then
+  want="drive.sh-download fileId=$did version=$ver size=$size"
+  if [ "$mine" = yes ] && [ "$(cat "$info")" = "$want" ] && [ -f "$part" ]; then
     have="$(stat -c %s "$part")"
     [ "$have" -le "$size" ] || { : > "$part"; have=0; }
     if [ "$have" -gt 0 ]; then echo "drive.sh: $have bytes から続ける" >&2; fi
   else
-    if [ -f "$info" ]; then echo "drive.sh: Drive 側の版が変わったので最初から" >&2; fi
-    : > "$part"; printf 'version=%s size=%s\n' "$ver" "$size" > "$info"; have=0
+    if [ "$mine" = yes ]; then
+      echo "drive.sh: Drive 側の版が変わったので最初から" >&2
+      printf '%s\n' "$want" > "$info"; : > "$part"
+    else
+      # create, never overwrite (noclobber): info first so the files are recognisably ours
+      ( set -C; printf '%s\n' "$want" > "$info" ) 2>/dev/null || { echo "drive.sh: $info を作れない（既にある）" >&2; exit 2; }
+      ( set -C; : > "$part" ) 2>/dev/null || { echo "drive.sh: $part を作れない（既にある）" >&2; exit 2; }
+    fi
+    have=0
   fi
   cp "$out" "$meta"
   avail="$(df -Pk "$(dirname "$part")" | awk 'NR==2 {print $4}')"
@@ -200,7 +226,9 @@ download() {
   done
   rc=0; verify "$part" "$meta" || rc=$?
   if [ "$rc" -ne 0 ]; then rm -f "$part" "$info" "$meta"; exit 6; fi
-  mv "$part" "$dst"; rm -f "$info" "$meta"
+  # never overwrite an OUT that appeared meanwhile: ln fails if it exists
+  ln "$part" "$dst" 2>/dev/null || { echo "drive.sh: $dst を作れない（既にある・置けない）。照合済みの中身は $part に残した" >&2; exit 2; }
+  rm -f "$part" "$info" "$meta"
   printf '{"fileId":"%s","path":"%s","size":%s,"verified":"%s","%s":"%s"}\n' "$did" "$(jesc "$dst")" "$size" "$verified" "$verified" "$lsum"
 }
 

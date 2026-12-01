@@ -115,6 +115,10 @@
         {:status 200 :headers {"Location" (str "http://127.0.0.1:" (:server-port req) "/upload/drive/v3/files?uploadType=resumable&upload_id=SESSION-SECRET-" sid)} :body ""})
       (and (= m :put) (= uri "/upload/drive/v3/files") (str/starts-with? (str (get q "upload_id")) "SESSION-SECRET-"))
       (session-put req (subs (get q "upload_id") 15))
+      (and (= m :get) (= uri "/drive/v3/files"))
+      (let [k (second (re-find #"appProperties has \{ key='driveBrokerUpload' and value='([0-9a-f]+)' \}" (str (get q "q"))))]
+        (jresp 200 {"files" (vec (for [[sid sv] @sessions :when (and k (:done sv) (= k (get-in sv [:meta "appProperties" "driveBrokerUpload"])))]
+                                    (session-file sid)))}))
       (and (= m :get) (= uri "/drive/v3/files/B1") (= "media" (get q "alt"))) (media req)
       (and (= m :get) (= uri "/drive/v3/files/B1"))
       (jresp 200 {"id" "B1" "name" "動画.mp4" "mimeType" "video/mp4" "size" (str (alength ^bytes blob))
@@ -292,6 +296,29 @@
   (check "先の区間は終わる" (= 200 (:status @f)) (:body @f)))
 (reset! chunk-mode nil)
 
+;; §2-19 clientKey（BOXP-886 レビュー指摘: 完了の記録を失っても同じファイルを 2 つ作らない）
+(doseq [k ["ABC" "0123456789abcdef0123456789ABCDEF" 12]]
+  (let [r (start-upload "tok-hermes" {"name" "k" "size" 10 "clientKey" k})]
+    (check (str "開始: clientKey " (pr-str k) " は 400 invalid_client_key") (and (= 400 (:status r)) (= "invalid_client_key" (get-in r [:json "error"]))) (:body r))))
+(def ck "0123456789abcdef0123456789abcdef")
+(def all6 (rand-bytes 1000 6))
+(reset! reqs [])
+(def u6 (get-in (start-upload "tok-hermes" {"name" "k.bin" "size" 1000 "clientKey" ck}) [:json "uploadId"]))
+(check "開始: clientKey は作るファイルの appProperties.driveBrokerUpload に入れて Google へ送る"
+       (and (= 1 (count (google-starts))) (some #(= ck (get-in (val %) [:meta "appProperties" "driveBrokerUpload"])) @sessions))
+       (count (google-starts)))
+(let [r (put-chunk "tok-hermes" u6 all6 0 999)
+      f6 (get-in r [:json "file"])]
+  (check "clientKey つき: 完了する" (= true (get-in r [:json "complete"])) (:body r))
+  (reset! reqs [])
+  (let [r2 (start-upload "tok-hermes" {"name" "k.bin" "size" 1000 "clientKey" ck})]
+    (check "開始: 同じ clientKey・同じ大きさの完了済みファイルがあれば 200 complete=true でそのファイルを返す"
+           (and (= 200 (:status r2)) (= true (get-in r2 [:json "complete"])) (= (get f6 "id") (get-in r2 [:json "file" "id"]))
+                (= 1000 (get-in r2 [:json "offset"])))
+           (:body r2))
+    (check "開始: その場合 Google のアップロードを新しく始めない" (empty? (google-starts)) (count (google-starts))))
+  (let [r3 (start-upload "tok-hermes" {"name" "k.bin" "size" 999 "clientKey" ck})]
+    (check "開始: 同じ clientKey でも大きさが違えば新しく始める" (and (= 200 (:status r3)) (not= true (get-in r3 [:json "complete"]))) (:body r3))))
 ;; ---------------------------------------------------------------- §2-21 ダウンロード
 (let [r (api :get "/v1/files/B1/media" {:token "tok-runner"})]
   (check "ダウンロード: Range が無ければ 400 range_required" (and (= 400 (:status r)) (= "range_required" (get-in r [:json "error"]))) (:body r)))
@@ -326,6 +353,14 @@
 ;; ここまでで runner の未完了が上限（3 件）なので、broker を再起動して空にしてから始める（再起動で消えることは最後に確かめる）。
 (p/destroy-tree @proc) (Thread/sleep 300)
 (reset! proc (start-broker))
+;; §2-19 予約: 未完了のアップロードの大きさは容量の空きから先に引く（空き 2 GiB + 150 MiB、1 件目 100 MiB は通り、2 件目 100 MiB は 507）
+(reset! quota {"limit" (str (* 15 1024 1024 1024)) "usage" (str (- (* 13 1024 1024 1024) (* 150 1024 1024)))})
+(let [a (start-upload "tok-hermes" {"name" "r1" "size" (* 100 1024 1024)})
+      b (start-upload "tok-runner" {"name" "r2" "size" (* 100 1024 1024)})]
+  (check "開始: 1 件目は空き − 大きさ ≥ 2 GiB で通る" (= 200 (:status a)) (:body a))
+  (check "開始: 2 件目は未完了の 1 件目を予約として引き 507 insufficient_storage（呼び名が違っても）"
+         (and (= 507 (:status b)) (= "insufficient_storage" (get-in b [:json "error"]))) (:body b)))
+(reset! quota {"usage" (str (* 10 1024 1024 1024))})
 (def cli-token (doto (io/file tmp "caller-token") (spit "tok-runner")))
 (def state-dir (io/file tmp "state"))
 (defn run-cli [args]
@@ -376,6 +411,24 @@
 (let [r (run-cli ["upload" (str up-src2)])]
   (check "CLI upload: broker 再起動でアップロードが消えていれば新しく始めて完了（終了 0）"
          (and (zero? (:exit r)) (= 1 (count (google-starts))) (= 0 (first (chunk-starts)))) [(:exit r) (:err r) (chunk-starts)]))
+;; 最後の区間を Google が受け取った直後に broker が再起動 → 再実行で 2 つ目のファイルを作らない（レビュー指摘）
+(def up-src7 (io/file tmp "src7.bin"))
+(def all7 (rand-bytes 4000 7))
+(with-open [o (io/output-stream up-src7)] (.write o ^bytes all7))
+(reset! chunk-mode :hang)   ;; Google は受け取ってから 3 秒黙る → broker は 2 秒で時間切れ 502
+(let [r (run-cli ["upload" (str up-src7) "--name" "last.bin"])]
+  (check "CLI upload: 最後の区間の応答が無ければ終了 5" (= 5 (:exit r)) [(:exit r) (:err r)]))
+(Thread/sleep 1500)
+(reset! chunk-mode nil)
+(p/destroy-tree @proc) (Thread/sleep 300)
+(reset! proc (start-broker))
+(reset! reqs [])
+(let [r (run-cli ["upload" (str up-src7) "--name" "last.bin"])]
+  (check "CLI upload: 再起動後の再実行は Google のアップロードを新しく始めず、完了済みのファイルで sha256 照合して終了 0"
+         (and (zero? (:exit r)) (empty? (google-starts)) (str/includes? (:out r) (digest "SHA-256" all7)))
+         [(:exit r) (:err r) (:out r) (count (google-starts))])
+  (check "CLI upload: Drive の last.bin は 1 つだけ"
+         (= 1 (count (filter #(= "last.bin" (get-in (val %) [:meta "name"])) @sessions)))))
 ;; Drive の照合値が違う → 終了 6
 (reset! bad-sha true)
 (let [r (run-cli ["upload" (str up-src2) "--name" "again.bin"])]
@@ -420,6 +473,26 @@
          (and (= 6 (:exit r)) (not (.exists out3)) (not (.exists (io/file (str out3 ".part"))))) [(:exit r) (:err r)]))
 (reset! bad-sha false)
 
+;; 利用者の OUT.part（drive.sh の .info なし）は触らない（レビュー指摘 P0）
+(def out5 (io/file tmp "mine.mp4"))
+(spit (io/file (str out5 ".part")) "利用者の大事なファイル")
+(let [r (run-cli ["download" "B1" (str out5)])]
+  (check "CLI download: .info なしの OUT.part があれば終了 2 で中身をそのまま残す"
+         (and (= 2 (:exit r)) (= "利用者の大事なファイル" (slurp (io/file (str out5 ".part")))) (not (.exists (io/file (str out5 ".part.info")))))
+         [(:exit r) (:err r)]))
+(def out6 (io/file tmp "other.mp4"))
+(spit (io/file (str out6 ".part")) "別の取得の途中")
+(spit (io/file (str out6 ".part.info")) "drive.sh-download fileId=ZZ version=v size=3\n")
+(let [r (run-cli ["download" "B1" (str out6)])]
+  (check "CLI download: .info が別の FILE_ID のものなら終了 2 で触らない"
+         (and (= 2 (:exit r)) (= "別の取得の途中" (slurp (io/file (str out6 ".part")))))
+         [(:exit r) (:err r)]))
+(def out7 (io/file tmp "meta.mp4"))
+(spit (io/file (str out7 ".part.meta")) "利用者の meta")
+(let [r (run-cli ["download" "B1" (str out7)])]
+  (check "CLI download: .info なしの OUT.part.meta があれば終了 2 で触らない"
+         (and (= 2 (:exit r)) (= "利用者の meta" (slurp (io/file (str out7 ".part.meta")))))
+         [(:exit r) (:err r)]))
 ;; ---------------------------------------------------------------- broker 再起動 / 記録
 (let [r (api :get (str "/v1/uploads/" u3) {:token "tok-hermes"})]
   (check "broker 再起動の後、前のアップロードは 404 no_such_upload" (and (= 404 (:status r)) (= "no_such_upload" (get-in r [:json "error"]))) (:body r)))

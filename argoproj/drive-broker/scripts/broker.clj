@@ -531,16 +531,38 @@
   (prune-uploads!)
   (let [u (get @uploads uid)] (when (= client (:client u)) u)))
 
-(def upload-keys #{"name" "parentId" "mimeType" "size"})
+(def upload-keys #{"name" "parentId" "mimeType" "size" "clientKey"})
+(def client-key-re #"[0-9a-f]{32}")
+;; spec 2-19: the quota check and the registration of a new upload happen under one lock,
+;; so that two starts cannot both count the same free space.
+(def upload-start-lock (Object.))
 
 (defn parse-long* [v] (cond (integer? v) (long v) (string? v) (parse-long v) :else nil))
+
+(defn reserved-bytes
+  "spec 2-19: sizes of unfinished uploads (all callers). Drive counts them in usage only when complete."
+  []
+  (prune-uploads!)
+  (reduce + 0 (keep #(when-not (:done %) (:size %)) (vals @uploads))))
+
+(defn find-finished-upload
+  "spec 2-19: a non-trashed file carrying appProperties.driveBrokerUpload = key and the same size,
+  i.e. an earlier upload with this clientKey whose completion record was lost (broker restart).
+  Returns the public file map, nil when there is none, or [:failed resp]."
+  [key size]
+  (let [r (gapi {:path "/drive/v3/files"
+                 :query {:q (str "appProperties has { key='driveBrokerUpload' and value='" key "' } and trashed=false")
+                         :pageSize 10 :fields (str "files(" file-fields ")")}})]
+    (if (not= 200 (:status r))
+      [:failed r]
+      (some #(when (= size (parse-long* (:size %))) (pub %)) (get-in r [:body :files])))))
 
 (defn h-upload-start [req client]
   (let [body (read-json-body req)]
     (if (= ::bad body)
       (err 400 "invalid_json")
       (let [bad (forbidden-keys body upload-keys)
-            {:strs [name parentId mimeType size]} body]
+            {:strs [name parentId mimeType size clientKey]} body]
         (cond
           (seq bad) (err 400 "forbidden_field" {:fields bad})
           (not (and (string? name) (seq (str/trim name)))) (err 400 "name_required")
@@ -549,34 +571,45 @@
           (> size (:max-upload-bytes config)) (err 413 "too_large" {:maxBytes (:max-upload-bytes config)})
           (and (some? mimeType) (not (and (string? mimeType) (re-matches #"[\w.+-]+/[\w.+-]+" mimeType)))) (err 400 "invalid_mime")
           (and mimeType (str/starts-with? mimeType "application/vnd.google-apps.")) (err 400 "unsupported_mime")
-          (>= (count (filter #(and (= client (:client %)) (not (:done %))) (do (prune-uploads!) (vals @uploads))))
-              (:max-active-uploads config))
-          (err 429 "too_many_uploads")
+          (and (some? clientKey) (not (and (string? clientKey) (re-matches client-key-re clientKey)))) (err 400 "invalid_client_key")
           :else
-          (let [q (gapi {:path "/drive/v3/about" :query {:fields "storageQuota"}})
-                limit (parse-long* (get-in q [:body :storageQuota :limit]))
-                usage (or (parse-long* (get-in q [:body :storageQuota :usage])) 0)]
+          (let [found (when clientKey (find-finished-upload clientKey size))]
             (cond
-              (not= 200 (:status q)) (google-error-resp q)
-              (and limit (< (- limit usage size) (:quota-reserve-bytes config)))
-              (err 507 "insufficient_storage" {:freeBytes (max 0 (- limit usage)) :reserveBytes (:quota-reserve-bytes config)})
-              (not (take-write-slot! client)) (err 429 "write_rate_limited")
+              (vector? found) (google-error-resp (second found))
+              (map? found)
+              ;; already uploaded with this clientKey: hand back that file, start nothing (no write slot, no quota)
+              (json-resp 200 {:uploadId "" :size size :offset size :complete true :chunkBytes (:chunk-bytes config) :file found})
               :else
-              (let [mime (or mimeType "application/octet-stream")
-                    r (gapi {:method :post :path "/upload/drive/v3/files"
-                             :query {:uploadType "resumable" :fields file-fields}
-                             :headers {"X-Upload-Content-Length" (str size) "X-Upload-Content-Type" mime}
-                             :json (cond-> {:name name :mimeType mime} parentId (assoc :parents [parentId]))
-                             :timeout (:transfer-timeout-ms config)})
-                    loc (get-in r [:headers "location"])]
-                (cond
-                  (not= 200 (:status r)) (google-error-resp r)
-                  (not (and (string? loc) (str/starts-with? loc (str (:google-api config) "/")))) (err 502 "upstream_failed")
-                  :else
-                  (let [uid (random-token 24)]
-                    (swap! uploads assoc uid {:client client :session loc :size size :offset 0
-                                              :touched (now-ms) :lock (Object.)})
-                    (json-resp 200 {:uploadId uid :size size :offset 0 :chunkBytes (:chunk-bytes config)})))))))))))
+              (locking upload-start-lock
+                (let [active (count (filter #(and (= client (:client %)) (not (:done %))) (do (prune-uploads!) (vals @uploads))))
+                      q (when (< active (:max-active-uploads config)) (gapi {:path "/drive/v3/about" :query {:fields "storageQuota"}}))
+                      limit (parse-long* (get-in q [:body :storageQuota :limit]))
+                      usage (or (parse-long* (get-in q [:body :storageQuota :usage])) 0)
+                      reserved (reserved-bytes)]
+                  (cond
+                    (nil? q) (err 429 "too_many_uploads")
+                    (not= 200 (:status q)) (google-error-resp q)
+                    (and limit (< (- limit usage reserved size) (:quota-reserve-bytes config)))
+                    (err 507 "insufficient_storage" {:freeBytes (max 0 (- limit usage reserved)) :reserveBytes (:quota-reserve-bytes config)})
+                    (not (take-write-slot! client)) (err 429 "write_rate_limited")
+                    :else
+                    (let [mime (or mimeType "application/octet-stream")
+                          r (gapi {:method :post :path "/upload/drive/v3/files"
+                                   :query {:uploadType "resumable" :fields file-fields}
+                                   :headers {"X-Upload-Content-Length" (str size) "X-Upload-Content-Type" mime}
+                                   :json (cond-> {:name name :mimeType mime}
+                                           parentId (assoc :parents [parentId])
+                                           clientKey (assoc :appProperties {:driveBrokerUpload clientKey}))
+                                   :timeout (:transfer-timeout-ms config)})
+                          loc (get-in r [:headers "location"])]
+                      (cond
+                        (not= 200 (:status r)) (google-error-resp r)
+                        (not (and (string? loc) (str/starts-with? loc (str (:google-api config) "/")))) (err 502 "upstream_failed")
+                        :else
+                        (let [uid (random-token 24)]
+                          (swap! uploads assoc uid {:client client :session loc :size size :offset 0
+                                                    :touched (now-ms) :lock (Object.)})
+                          (json-resp 200 {:uploadId uid :size size :offset 0 :chunkBytes (:chunk-bytes config)}))))))))))))))
 
 (defn upload-view [uid u]
   (cond-> {:uploadId uid :size (:size u) :offset (if (:done u) (:size u) (:offset u)) :complete (boolean (:done u))

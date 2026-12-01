@@ -20,3 +20,9 @@
 1. `bb tests/drive-broker/broker-test.bb`（既存）・`bb tests/drive-broker/transfer-test.bb`（新規、実装前に 57 件失敗→実装後 ALL OK）。
 2. merge・配備後、runner からテスト専用フォルダへ数 GB の合成ファイルを upload → download → sha256 一致、途中で中断して再実行で続きから、broker のメモリ・CPU を確認。
 3. BOXP-878 に使い方と結果を返す（端末データには書き込み・削除しない）。
+
+## レビュー指摘への対応（2026-12-01, 再試行 1）
+
+- download: `OUT.part`・`.meta` は drive.sh 自身の `OUT.part.info`（`drive.sh-download fileId=ID ...`、同じ FILE_ID）があるときだけ触る。無い・別 ID なら終了 2。新規は noclobber で作り、最後は `ln` で `OUT` を作る（途中で現れた `OUT` を上書きしない）。
+- upload: 状態ファイルに乱数の `clientKey` を残し、broker は作るファイルの `appProperties.driveBrokerUpload` に入れる。開始時に同じ鍵・同じ大きさの完了済みファイルがあればそれを返す（broker 再起動で完了記録を失っても 2 つ目を作らない）。
+- 容量: 未完了アップロード（全呼び名）の `size` 合計を予約として空きから引き、容量確認から登録までを 1 つの鍵で囲む。
