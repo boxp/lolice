@@ -9,6 +9,8 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
+  # BOXP-865 CD-07: CLI 試験の追加 1 回のための一時的な Pod ログ読み取り（試験後に削除）。
+  - rbac-codex-workspace-podlog.yaml
 
 # boxp/arch の .github/workflows/build-vrchat-unity-image.yml が main で push するタグに固定する。
 images:
