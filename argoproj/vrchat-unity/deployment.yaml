@@ -49,6 +49,10 @@ spec:
       terminationGracePeriodSeconds: 60
       initContainers:
         # HOME の PVC に machine-id が無ければ 1 回だけ作る（以後は同じ値を使い続ける）。
+        # あわせて、Pod を作り直す前から HOME の PVC に残っているライセンスの有無を
+        # termination message に書く（kubectl get pod で読める。pods/log の権限が無くても
+        # 保持を確かめられるように）。出すのはファイル名・大きさ・更新時刻と machine-id の
+        # sha256 の先頭 12 文字だけで、ライセンスの中身や Hub のサインイン情報は出さない。
         - name: machine-id
           image: ghcr.io/boxp/arch/vrchat-unity
           imagePullPolicy: IfNotPresent
@@ -59,11 +63,30 @@ spec:
               set -eu
               mkdir -p /home/unity/.vrchat-unity
               f=/home/unity/.vrchat-unity/machine-id
+              mid=kept
               if ! grep -Eq '^[0-9a-f]{32}$' "$f" 2>/dev/null; then
                 tr -d '-' < /proc/sys/kernel/random/uuid > "$f"
+                mid=created
                 echo "created machine-id"
               fi
               chmod 0444 "$f"
+              {
+                echo "machine-id: $mid sha256:$(sha256sum < "$f" | cut -c1-12)"
+                lic=/home/unity/.local/share/unity3d/Unity
+                found=0
+                for p in "$lic/Unity_lic.ulf" "$lic"/licenses/*; do
+                  [ -f "$p" ] || continue
+                  found=1
+                  echo "license: ${p#/home/unity/} $(stat -c '%s bytes, mtime %y' "$p")"
+                done
+                if [ "$found" = 0 ]; then
+                  echo "license: none"
+                  # 置き場所が想定と違うときのために、名前に lic を含むファイルの場所だけ出す。
+                  find /home/unity/.local/share/unity3d /home/unity/.config/unity3d -maxdepth 4 \
+                    -type f -iname '*lic*' -printf 'license-like: %p %s bytes\n' 2>/dev/null | head -n 10 || true
+                fi
+              } > /dev/termination-log 2>&1 || true
+              cat /dev/termination-log 2>/dev/null || true
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
