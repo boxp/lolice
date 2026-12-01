@@ -22,3 +22,15 @@ ooedo の Obsidian Git プラグインが担っていた `boxp/obsidian-vault`�
 ## 切り戻し
 
 この PR を revert して sidecar を消す。repo の履歴は残る。
+
+## 段階2 の記録（2026-12-01）
+
+- 2026-12-01 10:03 UTC、家経由で本人から「ooedo の Obsidian Git プラグインを停止済み」と報告（CD-03 の停止確認）。
+- 切替前の確認: origin/main=111b0947（2026-11-24 以降 push なし）、Pod 上の dry-run は changed=2137（追加1792・変更345・削除0）。
+  変更先の最上位フォルダはすべて既存 repo にあるもの。鍵・トークン形式の文字列の走査で実秘密の検出なし（仕様書内の例示 2 件のみ）。
+- `OBSIDIAN_GIT_MIRROR_MODE` を `push` に変更。
+
+### 段階2 の切り戻し
+
+- `OBSIDIAN_GIT_MIRROR_MODE` を `dry-run` に戻す PR（または sidecar 削除）。
+- main に入った commit は force push せず、必要なら `git revert` の commit で戻す。
