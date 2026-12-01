@@ -1,0 +1,84 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: consent
+spec:
+  # spec 2-4: the single pending consent lives in this process only.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: longhorn-gdrive-consent
+  template:
+    metadata:
+      labels:
+        app: longhorn-gdrive-consent
+    spec:
+      automountServiceAccountToken: false
+      # Same as drive-broker (BOXP-815 / BOXP-634): the Pod CIDR (192.178.0.0/16)
+      # overlaps Google public IPs, so the token exchange can hang when
+      # oauth2.googleapis.com resolves to 192.178.x. Pin it outside that range.
+      hostAliases:
+        - ip: 172.217.221.95
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.112.4
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.119.4
+          hostnames: [oauth2.googleapis.com]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: consent
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/consent.clj"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: PORT
+              value: "8081"
+          envFrom:
+            - secretRef:
+                name: token-writer
+          ports:
+            - name: http
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 10m
+              memory: 96Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: longhorn-gdrive-consent-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

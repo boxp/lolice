@@ -1,0 +1,19 @@
+# BOXP-869: Longhorn -> rclone -> Google Drive isolation test (test only).
+# 仕様: Obsidian Projects/longhorn-gdrive-test/spec.md（現行仕様）。
+# Stage 1: Owner-only consent page that stores the drive.file rclone token in
+# SSM. The rclone relay / BackupTarget / test PVCs come after the consent.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: longhorn-gdrive-test
+
+resources:
+  - namespace.yaml
+  - external-secret.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+
+configMapGenerator:
+  - name: longhorn-gdrive-consent-script
+    files:
+      - scripts/consent.clj

@@ -1,0 +1,241 @@
+#!/usr/bin/env bb
+;; BOXP-869: 同意ページ（argoproj/longhorn-gdrive-test/scripts/consent.clj）の振る舞いテスト。
+;; 期待値は Obsidian Projects/longhorn-gdrive-test/spec.md（現行仕様）§2 の規則と例の表から書いている。
+;; 相手は模擬 Google（token / revoke / about）と模擬 SSM（1 つの http-kit サーバ）で、実 Google・実 AWS の挙動ではない。
+;; 署名（SigV4）は AWS 文書の例（IAM ListUsers, 2015-08-30）の既知の署名と比べる。
+(require '[clojure.string :as str] '[cheshire.core :as json]
+         '[babashka.process :as p] '[babashka.http-client :as http] '[org.httpkit.server :as srv])
+(import '(java.net URI URLDecoder) '(java.security MessageDigest) '(java.util Base64))
+
+(def script "argoproj/longhorn-gdrive-test/scripts/consent.clj")
+(def failures (atom 0))
+(defn check [label ok? & [detail]]
+  (if ok? (println "ok  " label)
+      (do (swap! failures inc) (println "FAIL" label (or detail "")))))
+
+;; ---------------------------------------------------------------- SigV4 known vector
+(load-file script)
+(let [auth (longhorn-gdrive-consent/sigv4-headers
+            {:method "GET" :path "/" :query "Action=ListUsers&Version=2010-05-08"
+             :headers {"content-type" "application/x-www-form-urlencoded; charset=utf-8"
+                       "host" "iam.amazonaws.com" "x-amz-date" "20150830T123600Z"}
+             :payload "" :access-key "AKIDEXAMPLE" :secret-key "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+             :region "us-east-1" :service "iam" :amz-date "20150830T123600Z"})]
+  (check "SigV4: AWS 文書の例と同じ署名"
+         (str/ends-with? auth "Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7") auth))
+(check "rclone の既定 client secret を復号できる（難読化文字列のままではない）"
+       (let [s (longhorn-gdrive-consent/reveal longhorn-gdrive-consent/rclone-obscured-secret)]
+         (and (seq s) (not= s longhorn-gdrive-consent/rclone-obscured-secret) (re-matches #"[\x21-\x7e]+" s))))
+
+;; ---------------------------------------------------------------- mock
+(def token-scope (atom "https://www.googleapis.com/auth/drive.file"))
+(def ssm-fail (atom false))
+(def visible-files (atom []))  ;; drive.file で既に見えるファイル（2-9）
+(def files-fail (atom false))
+(def files-incomplete (atom false)) ;; incompleteSearch（2-9）
+(def files-next (atom nil))         ;; nextPageToken（2-9）
+(def files-queries (atom []))
+(def param (atom nil))       ;; {:value :version}
+(def puts (atom 0))
+(def revoked (atom []))
+(def challenges (atom {}))   ;; code -> expected verifier check
+(def ssm-auth (atom []))
+(def n (atom 0))
+(defn issue! [] (let [i (swap! n inc)] {:access (str "AT-SECRET-" i) :refresh (str "RT-SECRET-" i)}))
+(def issued (atom []))
+
+(defn jresp [status body & [ctype]] {:status status :headers {"Content-Type" (or ctype "application/json")} :body (json/generate-string body)})
+(defn parse-form [s] (into {} (for [kv (str/split (or s "") #"&") :when (seq kv) :let [[k v] (str/split kv #"=" 2)]]
+                                [(URLDecoder/decode k "UTF-8") (URLDecoder/decode (or v "") "UTF-8")])))
+(defn s256 [v] (.encodeToString (.withoutPadding (Base64/getUrlEncoder))
+                                (.digest (MessageDigest/getInstance "SHA-256") (.getBytes ^String v "US-ASCII"))))
+
+(defn handler [req]
+  (let [body (some-> (:body req) slurp) uri (:uri req)]
+    (cond
+      (= uri "/token")
+      (let [f (parse-form body)]
+        (if (and (= "authorization_code" (get f "grant_type"))
+                 (= "http://127.0.0.1:53682/" (get f "redirect_uri"))
+                 (= "202264815644.apps.googleusercontent.com" (get f "client_id"))
+                 (seq (get f "client_secret"))
+                 (= (get @challenges (get f "code")) (s256 (str (get f "code_verifier")))))
+          (let [t (issue!)] (swap! issued conj t)
+            (jresp 200 {:access_token (:access t) :refresh_token (:refresh t) :expires_in 3599
+                        :token_type "Bearer" :scope @token-scope}))
+          (jresp 400 {:error "invalid_grant"})))
+      (= uri "/revoke") (do (swap! revoked conj (get (parse-form body) "token")) (jresp 200 {}))
+      (= uri "/drive/v3/files")
+      (do (swap! files-queries conj [(get-in req [:headers "authorization"]) (parse-form (:query-string req))])
+          (if @files-fail (jresp 500 {:error "backendError"})
+              (jresp 200 (cond-> {:files (vec (take (Integer/parseInt (get (parse-form (:query-string req)) "pageSize" "100")) @visible-files))
+                                  :incompleteSearch @files-incomplete}
+                           @files-next (assoc :nextPageToken @files-next)))))
+      (= uri "/drive/v3/about") (jresp 200 {:user {:emailAddress "owner@example.com"}})
+      (= uri "/") ;; SSM
+      (let [target (get-in req [:headers "x-amz-target"]) b (json/parse-string body true)
+            ctype "application/x-amz-json-1.1"]
+        (swap! ssm-auth conj (get-in req [:headers "authorization"]))
+        (case target
+          "AmazonSSM.PutParameter"
+          (if @ssm-fail (jresp 400 {:__type "AccessDeniedException"} ctype)
+              (do (swap! puts inc)
+                  (if (and (= "SecureString" (:Type b)) (true? (:Overwrite b))
+                           (= "/lolice/longhorn-gdrive-test/rclone-drive-token" (:Name b)))
+                    (do (swap! param (fn [p] {:value (:Value b) :version (inc (or (:version p) 0))}))
+                        (jresp 200 {:Version (:version @param) :Tier "Standard"} ctype))
+                    (jresp 400 {:__type "ValidationException"} ctype))))
+          "AmazonSSM.GetParameter"
+          (if-let [p @param]
+            (jresp 200 {:Parameter {:Name (:Name b) :Version (:version p) :LastModifiedDate 1.7648E9
+                                    :Value (if (:WithDecryption b) (:value p) "ENCRYPTED")}} ctype)
+            (jresp 400 {:__type "ParameterNotFound"} ctype))
+          "AmazonSSM.DeleteParameter" (do (reset! param nil) (jresp 200 {} ctype))
+          (jresp 400 {:__type "UnknownOperationException"} ctype)))
+      :else {:status 404})))
+
+(def mock (srv/run-server #'handler {:port 0 :legacy-return-value? false}))
+(def mport (srv/server-port mock))
+(def base-mock (str "http://127.0.0.1:" mport))
+(def app-port 18869)
+(def app-url (str "http://127.0.0.1:" app-port))
+
+(def env {"PORT" (str app-port) "PENDING_TTL_SECONDS" "2"
+          "GOOGLE_TOKEN_URL" (str base-mock "/token") "GOOGLE_REVOKE_URL" (str base-mock "/revoke")
+          "GOOGLE_AUTH_URL" "https://accounts.example/auth" "GOOGLE_API_BASE" base-mock
+          "SSM_ENDPOINT" base-mock "AWS_ACCESS_KEY_ID" "AKIATESTWRITER" "AWS_SECRET_ACCESS_KEY" "aws-secret-xyz"})
+
+(def proc (p/process ["bb" script] {:extra-env env :out :string :err :string}))
+(loop [i 0] (when (and (< i 100) (not (try (= 200 (:status (http/get (str app-url "/healthz") {:throw false}))) (catch Exception _ false))))
+              (Thread/sleep 100) (recur (inc i))))
+
+(.addShutdownHook (Runtime/getRuntime) (Thread. (fn [] (p/destroy proc))))
+(def no-redirect (http/client {:follow-redirects :never}))
+(def access {"Cf-Access-Jwt-Assertion" "jwt"})
+(defn get-page [] (http/get (str app-url "/") {:throw false :headers access}))
+(def csrf (second (re-find #"name=csrf value=([A-Za-z0-9_-]+)" (:body (get-page)))))
+(defn post [path form & [hdrs]]
+  (http/post (str app-url path) {:throw false :client no-redirect :headers (merge access {"Content-Type" "application/x-www-form-urlencoded"} hdrs)
+                                 :body (str/join "&" (for [[k v] form] (str k "=" (java.net.URLEncoder/encode (str v) "UTF-8"))))}))
+
+(defn start! []
+  (let [r (post "/consent/start" {"csrf" csrf})
+        loc (get-in r [:headers "location"])
+        q (parse-form (.getRawQuery (URI. loc)))]
+    {:resp r :q q}))
+(defn redirect-url [q code & [extra]]
+  (swap! challenges assoc code (get q "code_challenge"))
+  (str "http://127.0.0.1:53682/?state=" (get q "state") "&code=" code "&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file" extra))
+(defn finish! [url] (post "/consent/finish" {"csrf" csrf "redirect" url}))
+
+;; 2-1
+(check "2-1 Access ヘッダなし GET / は 403" (= 403 (:status (http/get (str app-url "/") {:throw false}))))
+(check "2-1 /healthz はヘッダなしで 200" (= 200 (:status (http/get (str app-url "/healthz") {:throw false}))))
+(check "初期表示は未保存" (str/includes? (:body (get-page)) "未保存"))
+;; 2-8
+(check "2-8 csrf 不一致は 403" (= 403 (:status (post "/consent/start" {"csrf" "bad"}))))
+
+;; 2-2 / 2-3 / 2-6 正常
+(let [{:keys [resp q]} (start!)]
+  (check "2-2 開始は 303 で Google 同意画面へ" (and (= 303 (:status resp)) (str/starts-with? (get-in resp [:headers "location"]) "https://accounts.example/auth?")))
+  (check "2-2 scope は drive.file だけ・rclone client・戻り先 127.0.0.1:53682・PKCE S256・offline"
+         (and (= "https://www.googleapis.com/auth/drive.file" (get q "scope"))
+              (= "202264815644.apps.googleusercontent.com" (get q "client_id"))
+              (= "http://127.0.0.1:53682/" (get q "redirect_uri"))
+              (= "S256" (get q "code_challenge_method")) (seq (get q "code_challenge"))
+              (= "offline" (get q "access_type")) (seq (get q "state"))) q)
+  ;; 2-4: 読めない URL は待ちを残す
+  (let [r (finish! "not a url")]
+    (check "2-4 読めない URL は 400 invalid_redirect_url" (and (= 400 (:status r)) (str/includes? (:body r) "URL が読めません"))))
+  (let [url (redirect-url q "CODE-OK")
+        r (finish! url)
+        body (:body r)
+        stored (some-> @param :value (json/parse-string true))]
+    (check "2-6 正しい URL で保存し「保存しました（version 1」" (and (= 200 (:status r)) (str/includes? body "保存しました（version 1")) (:status r))
+    (check "2-6 SSM の値は rclone 形式の token JSON"
+           (and (= "RT-SECRET-1" (:refresh_token stored)) (= "AT-SECRET-1" (:access_token stored))
+                (= "Bearer" (:token_type stored)) (re-find #"^\d{4}-\d\d-\d\dT" (str (:expiry stored)))) stored)
+    (check "2-7 画面にトークン・コードを出さない" (not (re-find #"RT-SECRET|AT-SECRET|CODE-OK" body)))
+    (check "2-7 画面にアカウントと保存状態を出す" (and (str/includes? body "owner@example.com") (str/includes? (:body (get-page)) "保存済み（version 1")))
+    (check "SSM 呼び出しは SigV4 で署名されている"
+           (every? #(and (str/starts-with? (str %) "AWS4-HMAC-SHA256 Credential=AKIATESTWRITER/") (str/includes? % "/ap-northeast-1/ssm/aws4_request")) @ssm-auth))
+    ;; 例: 同じ URL をもう一度
+    (let [before @puts r2 (finish! url)]
+      (check "例: 同じ URL の二度目は 400 no_pending_consent、SSM 変わらず"
+             (and (= 400 (:status r2)) (str/includes? (:body r2) "すでに使われた URL") (= before @puts))))))
+
+;; 2-5 scope 違い
+(reset! token-scope "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive")
+(let [{:keys [q]} (start!) before @puts r (finish! (redirect-url q "CODE-WIDE"))]
+  (check "2-5/2-10 drive を含むと 400 scope_not_drive_file・取り消さない・保存なし"
+         (and (= 400 (:status r)) (str/includes? (:body r) "drive.file 以外") (= before @puts)
+              (empty? @revoked) (not (str/includes? (:body r) "取り消して保存"))) @revoked))
+(reset! token-scope "https://www.googleapis.com/auth/drive.file")
+
+;; 2-4 state 違い / 前の待ちを捨てる
+(let [{q1 :q} (start!) {q2 :q} (start!) r (finish! (redirect-url q1 "CODE-OLD"))]
+  (check "2-4 新しい開始で前の待ちは捨てる（前の state は 400 state_mismatch）"
+         (and (= 400 (:status r)) (str/includes? (:body r) "今の同意のものではありません")))
+  (let [r2 (finish! (redirect-url q2 "CODE-AFTER"))]
+    (check "2-4 どの結果でも待ちは消える（state 違いの後は no_pending_consent）" (str/includes? (:body r2) "すでに使われた URL"))))
+
+;; 例: access_denied
+(let [{:keys [q]} (start!) r (finish! (str "http://127.0.0.1:53682/?state=" (get q "state") "&error=access_denied"))]
+  (check "例: error=access_denied は 400 consent_denied" (and (= 400 (:status r)) (str/includes? (:body r) "同意が拒否されました"))))
+
+;; 例: 期限切れ（テストでは TTL 2 秒）
+(let [{:keys [q]} (start!)] (Thread/sleep 2300)
+  (let [r (finish! (redirect-url q "CODE-LATE"))]
+    (check "例: 期限後は 400 state_expired" (and (= 400 (:status r)) (str/includes? (:body r) "期限")))))
+
+;; 2-9 既存ファイルが見える許可は保存しない（共有 rclone client 対策）
+(reset! visible-files [{:id "old-rclone-file"}])
+(let [{:keys [q]} (start!) before @puts rv (count @revoked) r (finish! (redirect-url q "CODE-SEES-OLD"))]
+  (check "2-9 既存ファイルが 1 件でも見えれば 400 existing_files_visible・保存なし・取り消さない"
+         (and (= 400 (:status r)) (str/includes? (:body r) "既存の Drive ファイル") (= before @puts) (= rv (count @revoked))) (:status r))
+  (let [[auth qs] (last @files-queries)]
+    (check "2-9 確認はそのトークンで、ゴミ箱・共有ドライブも含めて行う"
+           (and (= (str "Bearer " (:access (last @issued))) auth) (= "allDrives" (get qs "corpora"))
+                (= "true" (get qs "includeItemsFromAllDrives")) (not (str/includes? (str (get qs "q")) "trashed"))) qs)))
+(reset! visible-files [])
+(reset! files-fail true)
+(let [{:keys [q]} (start!) before @puts rv (count @revoked) r (finish! (redirect-url q "CODE-CHECKFAIL"))]
+  (check "2-9 確認できなければ 400 visibility_check_failed・保存なし・取り消さない"
+         (and (= 400 (:status r)) (str/includes? (:body r) "確認できなかった") (= before @puts) (= rv (count @revoked)))))
+(reset! files-fail false)
+(reset! files-incomplete true)
+(let [{:keys [q]} (start!) before @puts r (finish! (redirect-url q "CODE-INCOMPLETE"))]
+  (check "2-9 files=[] でも incompleteSearch=true なら 400 visibility_check_failed・保存なし"
+         (and (= 400 (:status r)) (str/includes? (:body r) "確認できなかった") (= before @puts)) (:status r)))
+(reset! files-incomplete false)
+(reset! files-next "NEXT")
+(let [{:keys [q]} (start!) before @puts r (finish! (redirect-url q "CODE-NEXTPAGE"))]
+  (check "2-9 files=[] でも nextPageToken があれば 400 visibility_check_failed・保存なし"
+         (and (= 400 (:status r)) (str/includes? (:body r) "確認できなかった") (= before @puts)) (:status r)))
+(reset! files-next nil)
+
+;; 2-6 SSM 失敗
+(reset! ssm-fail true)
+(let [{:keys [q]} (start!) r (finish! (redirect-url q "CODE-SSMFAIL"))]
+  (check "2-6/2-10 SSM 失敗は 400 ssm_failed・取り消さない"
+         (and (= 400 (:status r)) (str/includes? (:body r) "SSM への保存に失敗") (empty? @revoked)
+              (not (str/includes? (:body r) "取り消しました"))) @revoked))
+(reset! ssm-fail false)
+(check "SSM は version 1 のまま（失敗した保存は残らない）" (= 1 (:version @param)))
+
+(p/destroy proc)
+(let [{:keys [out err]} @proc logs (str out err)]
+  (check "2-7 ログにトークン・コード・AWS 鍵を出さない" (not (re-find #"RT-SECRET|AT-SECRET|CODE-|aws-secret-xyz|state=" logs)) logs))
+
+;; cleanup
+(let [c @(p/process ["bb" script] {:extra-env (assoc env "MODE" "cleanup") :out :string :err :string})]
+  (check "cleanup/2-10: Google の取り消しは呼ばず、パラメータだけ消す（exit 0）"
+         (and (zero? (:exit c)) (empty? @revoked) (nil? @param)) (str (:exit c) (:out c) (:err c) @revoked))
+  (check "cleanup: ログにトークンを出さない" (not (re-find #"RT-SECRET|AT-SECRET" (str (:out c) (:err c))))))
+(let [c @(p/process ["bb" script] {:extra-env (assoc env "MODE" "cleanup") :out :string :err :string})]
+  (check "cleanup: パラメータが無ければ何もせず exit 0" (zero? (:exit c))))
+
+(check "2-10 どの経路でも Google の revoke を一度も呼ばない" (empty? @revoked) @revoked)
+(srv/server-stop! mock)
+(println (if (zero? @failures) "ALL OK" (str @failures " FAILED")))
+(System/exit (if (zero? @failures) 0 1))
