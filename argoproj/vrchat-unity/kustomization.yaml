@@ -36,3 +36,8 @@ configMapGenerator:
       - sdk-probe.sh=ops/sdk-probe.sh
       - sdk-probe-id=ops/sdk-probe-id
       - BoxpSdkProbe.cs=ops/BoxpSdkProbe.cs
+      # BOXP-884 段階 2 の搬入: intake-id が none 以外で結果が無いときだけ、TCP 6090 で 1 接続だけ受け、
+      # staging のプロジェクトを照合（件数・バイト数・sha256 一覧）してから /work/projects/<name> に置く。
+      # 6090 の ingress は networkpolicy.yaml の一時ルール（codex-workspace からだけ）。搬入後に消す。
+      - intake.sh=ops/intake.sh
+      - intake-id=ops/intake-id

@@ -20,8 +20,11 @@
    - 出口: パネルが開き、コンパイルエラー 0。Build はログイン無しで通る/通らない（ソース上 `_builder` はパネルの
      `PopulateSdkBuilders` で入り、Build 自体はログインを見ないので通る見込み。Builder タブの表示だけがログイン前提）。
    - 止まる: パネルが SDK 改変なしに開かない → 計画 §6 段階 1.5 の中止条件として Owner に報告。
-2. **搬入（次の PR）**: 受け取り口（vrchat-unity の Pod 側）と一時 NetworkPolicy（codex-workspace からだけ）を git で足し、
-   runner が staging を `tar` で流す。終わったら件数・バイト数・sha256 一覧のハッシュを照合し、受け取り口と一時 policy を消す。
+2. **搬入**: 受け取り口 `ops/intake.sh`（本体コンテナの ops、TCP 6090 で 1 接続だけ）と一時 NetworkPolicy
+   （codex-workspace からだけ）を git で足し、runner が `scripts/vrchat-unity/intake-send.sh` で staging を非圧縮 tar で流す。
+   受け手が件数・バイト数・sha256 一覧のハッシュ・名前を送り手の値と照合し、一致したときだけ `/work/projects/<name>` に置く。
+   仕様は vault `Projects/vrchat-avatar-on-lolice/intake-spec.md`、試験 `tests/vrchat-unity/intake-test.sh`。
+   - 出口: `result: ok`（31935 files / 6,881,521,875 bytes と一致）。終わったら id を none に戻し一時ルールを消す PR。
 3. **取り込み前スナップショット**: project PVC の Longhorn スナップショット（クラスタ内のみ。バックアップ先へは出さない）。
 4. **取り込み**: コピー上の `manifest.json` から unity-mcp を外し（差分を記録）、sdk-probe と同じ仕組みで
    batch import → コンパイルエラー一覧 → 代表 prefab と SDK パネル（画面付き）。所要時間・メモリのピーク・Library の大きさを記録。

@@ -201,7 +201,7 @@ ln -sfn /opt/unity "$EDITOR_LINK"
 watch() {
   local t0=$SECONDS
   while sleep 30; do
-    echo "  +$((SECONDS - t0))s mem=$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo 0) prompter=$(pgrep -c gcr-prompter 2>/dev/null) editors=$(pgrep -fc '/opt/unity/Editor/Unity' 2>/dev/null)" >> "$PROGRESS"
+    echo "  +$((SECONDS - t0))s mem=$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo 0) prompter=$(pgrep -c gcr-prompter 2>/dev/null) editors=$(pgrep -fc 'Editor/Unity ' 2>/dev/null)" >> "$PROGRESS"
   done
 }
 watch &
@@ -234,7 +234,8 @@ timeout $((GUI_HOLD + 3000)) unity --non-interactive open "$PROJECT" --editor-pa
   --args "-logFile $OUT/gui-editor.log" \
   > "$OUT/gui.out" 2> "$OUT/gui.err"
 rc=$?
-if pgrep -f "/opt/unity/Editor/Unity.*$ID" >/dev/null 2>&1; then
+# Editor は ~/.vrchat-unity/editors/<版>/Editor/Unity（/opt/unity へのリンク）で起動されるので、パスの末尾と id で探す。
+if pgrep -f "Editor/Unity .*$ID" >/dev/null 2>&1; then
   unity --non-interactive close "$PROJECT" --force --timeout 60 >/dev/null 2>&1 || true
   say "gui: editor was still running; closed"
 fi
