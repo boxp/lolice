@@ -9,8 +9,9 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
-  # BOXP-884 TD-05（CD-06）: 初回取り込み前の短期スナップショット（longhorn-system。sync-wave -1）
-  - snapshot-pre-import.yaml
+  # BOXP-884 TD-05（CD-06・CD-07）: 初回取り込み前の短期スナップショット vrchat-unity-project-pre-import-20261201-1 は、
+  # 取り込み結果（import-20261201-1）を確かめたので git から外した（Prune=false のため Argo は消さない。
+  # Longhorn の trim/cleanup で消えたあと selfHeal が同名で撮り直さないように外す）。以後の戻し先は staging 原本。
 
 # boxp/arch の .github/workflows/build-vrchat-unity-image.yml が main で push するタグに固定する。
 images:
