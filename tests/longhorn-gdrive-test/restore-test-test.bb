@@ -376,6 +376,9 @@
       (is (= ["failed" "error"] (out {:backup {:status {:state "Error"}}})))
       (is (= ["failed" "error"] (out {:backup :missing})))
       (is (= ["t5_unconfirmed" "unconfirmed"] (out {:backup nil}))))
+    (testing "b1, its BackupVolume or the BackupTarget being deleted is a failure, Completed or not"
+      (doseq [k [:backup :bv :target]]
+        (is (= ["failed" "error"] (out {k (assoc-in (base k) [:metadata :deletionTimestamp] "2026-12-03T10:00:06Z")})) (name k))))
     (is (= "failed" (:result (rr/report (assoc res :result "failed") base))))
     (is (= "unconfirmed" (get-in (rr/report {:result "failed" :stages {}} base) [:stages :t5 :sync])))
     (is (= {:errors ["2026-12-03T09:59:00.500Z" "2026-12-03T10:22:00Z"]

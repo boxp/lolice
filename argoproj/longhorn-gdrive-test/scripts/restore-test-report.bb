@@ -73,10 +73,12 @@
   "backup: b1's Backup, :missing, or nil (unreadable). errors: error lines of the
   window, nil when unreadable. nodes: all Longhorn nodes. before, after: [node log file] of
   the managers with lines in that part of the window. The last three nil when unreadable."
-  [res {:keys [target backup errors] :as seen}]
+  [res {:keys [target bv backup errors] :as seen}]
   (let [r (requested-at res)]
     (cond (nil? r) "unconfirmed"
           (or (seq errors) (= :missing backup)
+              ;; Longhorn deletes the CR of a backup that is not in the target; until then it stays Completed
+              (some #(get-in % [:metadata :deletionTimestamp]) [target bv backup])
               (and (map? backup) (not= "Completed" (get-in backup [:status :state])))) "error"
           (and (requested-sync? res seen)
                (true? (get-in target [:status :available]))
