@@ -90,7 +90,7 @@
   (testing "the 403/429 count never changes the T3 result; not read -> unconfirmed, not 0"
     (let [run (fn [relay-pod k8s]
                 (with-redefs [rt/restart-relay! (constantly nil)
-                              rt/b1 (constantly {:url "s3://b1" :size (str size)})
+                              rt/source-hashes! (constantly h30)
                               ct/create-volume! (constantly nil)
                               ct/wait-until (constantly true)
                               ct/secs-since (constantly 15810.0)
@@ -98,7 +98,7 @@
                               rt/verify-hashes! (constantly {:value h30 :pod-deleted true})
                               ct/relay-ready-pod relay-pod
                               ct/k8s k8s]
-                  (get-in (rt/run-stages (constantly nil) [[:t3 #(rt/t3! (atom {:hashes h30}))]]) [:stages :t3])))
+                  (get-in (rt/run-stages (constantly nil) [[:t3 #(rt/t3! (atom {:b1 {:url "s3://b1" :size (str size)}}))]]) [:stages :t3])))
           throws (fn [& _] (throw (java.io.IOException. "reset")))
           relay (constantly "rclone-s3-1")
           log (fn [status raw] (constantly {:status status :raw raw}))]
@@ -130,13 +130,13 @@
                             ct/wait-until (fn [step _ f] (if (= step "t3_restore_timeout") (ct/fail! step) (or (f) (ct/fail! step))))
                             ct/secs-since (constantly 601.0)
                             ct/sleep! (constantly nil)
-                            ct/data-stored (constantly 33155973120)
-                            ct/src-backup-volume (constantly {:name "bv-1"})
+                            rt/source-hashes! (constantly h30)
+                            ct/src-backup-volume (constantly {:name "bv-1" :dataStored (str size)})
                             ct/lh (fn [m path & _]
                                     (cond (= path "/v1/volumes") (vols)
                                           (= m :post) (do (swap! posts inc) {:status 200 :body {}})
                                           :else {:status 200 :body {:pollInterval "0s" :available true}}))]
-                (let [st (atom {:hashes h30})
+                (let [st (atom {:b1 {:name "b1" :url "s3://b1" :size (str size)}})
                       r (rt/run-stages (constantly nil) [[:t3 #(rt/t3! st)] [:t5 #(rt/t5! st)]])]
                   [@posts (get-in r [:stages :t3 :step]) (get-in r [:stages :t5 :step]) (get-in r [:stages :t5 :cluster_ok])])))
         listed (fn [& vs] (constantly {:status 200 :body {:data (vec vs)}}))
@@ -173,8 +173,8 @@
                               ct/sleep! (fn [] (swap! clock + 15000))
                               rt/b1 (constantly {:name "b1" :url "s3://b1" :size (str size)})
                               ct/create-volume! (fn [& _] (swap! created conj @clock) (ct/fail! "volume_create"))
-                              ct/data-stored (constantly 33155973120)
-                              ct/src-backup-volume (constantly {:name "bv-1"})
+                              rt/source-hashes! (constantly h30)
+                              ct/src-backup-volume (constantly {:name "bv-1" :dataStored (str size)})
                               ct/k8s (fn [m path & [body]]
                                        (if (= m :delete)
                                          (do (swap! deletes conj [(last (str/split path #"/")) (get-in body [:preconditions :uid])])
@@ -188,7 +188,7 @@
                                             {:status 200 :body {:data [{:name "boxp891-c1-restore" :state "detached" :robustness "faulted"}]}}
                                             (= m :post) (do (swap! posts conj @clock) {:status 200 :body {}})
                                             :else {:status 200 :body {:pollInterval "0s" :available true}}))]
-                  (let [st (atom {:hashes h30})
+                  (let [st (atom {:b1 {:name "b1" :url "s3://b1" :size (str size)}})
                         r (rt/run-stages (constantly nil) [[:t3 #(rt/t3! st)] [:t5 #(rt/t5! st)]])]
                     {:t3 (get-in r [:stages :t3 :step]) :t5 (get-in r [:stages :t5 :step])
                      :posts (count @posts) :at (first @posts) :created @created :deletes @deletes}))))
@@ -223,6 +223,78 @@
     (testing "no Ready relay: nothing is deleted and no resync"
       (is (= (assoc refused :deletes []) (dissoc (run {:start [(relay-pod "new" "False")]}) :at))))))
 
+(deftest source-hashes-belong-to-t3
+  (let [run (fn [log]
+              (let [clock (atom 0) restarts (atom 0) n (atom -1)]
+                (with-redefs [ct/now-ms (fn [] @clock)
+                              ct/sleep! (fn [] (swap! clock + 15000))
+                              rt/wait-sync-quiet! (constantly nil)
+                              rt/b1 (constantly {:name "b1" :state "Completed" :url "s3://b1"})
+                              ct/lh-ok! (constantly {:data []})
+                              rt/restart-relay! (fn [_] (swap! restarts inc) (ct/fail! "relay_restart"))
+                              ct/k8s (fn [_ path & _]
+                                       (cond (str/ends-with? path "/log") (log (swap! n inc))
+                                             (str/ends-with? path "/pods") {:status 200 :body {:items []}}
+                                             :else {:status 404}))]
+                  (let [st (atom {})
+                        r (rt/run-stages #(rt/preflight! st) [[:t3 #(rt/t3! st)] [:t5 (constantly {:cluster_ok true})]])]
+                    [(get-in r [:stages :t3 :step]) @restarts (get-in r [:stages :t5 :cluster_ok])]))))
+        text {:status 200 :raw (str "BEGIN-SHA\n" (str/join "\n" h30) "\nEND-SHA\n")}]
+    (testing "the log of the writer is gone: T3 fails before the relay is touched, T5 still runs"
+      (is (= ["source_hashes" 0 true] (run (constantly {:status 404 :raw "not found"}))))
+      (is (= ["source_hashes" 0 true] (run (fn [_] (throw (java.io.IOException. "reset")))))))
+    (testing "one failed read is read again"
+      (is (= ["relay_restart" 1 true] (run #(if (zero? %) {:status 503 :raw ""} text))))
+      (is (= ["relay_restart" 1 true] (run #(if (zero? %) (throw (java.io.IOException. "reset")) text)))))))
+
+(deftest t5-one-failed-read
+  ;; target, bv and listed get [synced? n]: n-th read before or after the sync request
+  (let [io #(throw (java.io.IOException. "reset"))
+        off {:status 200 :body {:pollInterval "0s" :available true}}
+        run (fn [{:keys [target bv listed post]}]
+              (let [clock (atom 0) posts (atom 0) n (atom {})
+                    nth-read (fn [k] (let [k [k (pos? @posts)]] [(second k) (dec (get (swap! n update k (fnil inc 0)) k))]))
+                    call (fn [k f dflt] (let [[s i] (nth-read k)] (if f (f s i) dflt)))]
+                (with-redefs [ct/now-ms (fn [] @clock)
+                              ct/sleep! (fn [] (swap! clock + 15000))
+                              rt/wait-restore-ended! (constantly true)
+                              rt/wait-relay-settled! (constantly true)
+                              rt/b1 (fn [] (call :listed listed {:name "b1"}))
+                              ct/src-backup-volume (fn [] (call :bv bv {:name "bv-1" :dataStored (str size)}))
+                              ct/lh (fn [m path & _]
+                                      (if (= m :post)
+                                        (do (swap! posts inc) ((or post (constantly {:status 200 :body {}}))))
+                                        (call :target target off)))]
+                  (let [r (get-in (rt/run-stages (constantly nil) [[:t5 #(rt/t5! (atom {:b1 {:name "b1"}}))]]) [:stages :t5])]
+                    [@posts (or (:step r) (:cluster_ok r)) (:backup_volume r) (:b1 r) (some? (:requested_at r)) (:unread_polls r)]))))
+        ok [1 true "bv-1" "b1" true 0]]
+    (is (= ok (run {})))
+    (testing "the BackupVolume is read before the sync and kept"
+      (is (= ok (run {:bv (fn [synced _] (when-not synced {:name "bv-1" :dataStored (str size)}))})))
+      (is (= ok (run {:bv (fn [synced i] (when (and (not synced) (pos? i)) {:name "bv-1" :dataStored (str size)}))})))
+      (is (= ok (run {:bv (fn [_ i] (if (zero? i) (io) {:name "bv-1" :dataStored (str size)}))})))
+      (is (= [0 "t5_backup_volume" nil nil false nil] (run {:bv (constantly nil)}))))
+    (testing "the answer of the sync request was lost: sent once, the report decides"
+      (is (= ok (run {:post io})))
+      (is (= ok (run {:post (constantly {:status 504})})))
+      (is (= [1 "t5_sync" nil nil false nil] (run {:post (constantly {:status 400 :body {}})}))))
+    (testing "polls: not read is counted, read and not true is a failure"
+      (is (= [1 true "bv-1" "b1" true 1] (run {:target (fn [s i] (if (and s (= i 5)) (io) off))})))
+      (is (= [1 true "bv-1" "b1" true 1] (run {:target (fn [s i] (if (and s (= i 5)) {:status 503} off))})))
+      (is (= [1 true "bv-1" "b1" true 4] (run {:target (fn [s i] (if (and s (< i 4)) {:status 503} off))})))
+      (is (= [1 false "bv-1" "b1" true 5] (run {:target (fn [s i] (if (and s (< i 5)) {:status 503} off))})))
+      (is (= [1 false "bv-1" "b1" true 0]
+             (run {:target (fn [s i] (if (and s (= i 5)) (assoc-in off [:body :available] false) off))})))
+      (is (= [1 "t5_poll" nil nil false nil]
+             (run {:target (fn [s _] (if s (assoc-in off [:body :pollInterval] "10m0s") off))}))))
+    (testing "the last reads are repeated; never read -> not ok, the names and the time stay"
+      ;; 40 polls come before the last read
+      (is (= ok (run {:target (fn [s i] (if (and s (= i 40)) {:status 503} off))})))
+      (is (= ok (run {:listed (fn [_ i] (when (pos? i) {:name "b1"}))})))
+      (is (= ok (run {:listed (fn [_ i] (if (zero? i) (io) {:name "b1"}))})))
+      (is (= [1 false "bv-1" "b1" true 0] (run {:target (fn [s i] (if (and s (>= i 40)) {:status 503} off))})))
+      (is (= [1 false "bv-1" "b1" true 0] (run {:listed (constantly nil)}))))))
+
 (deftest sync-quiet-before-restart
   (let [mins (fn [m] (* m 60 1000))
         run (fn [{:keys [target setting]}]
@@ -232,7 +304,7 @@
                               rt/restart-relay! (fn [_] (swap! restarted conj @clock) (ct/fail! "relay_restart"))
                               rt/k8s-items! (fn [& _] (is (empty? @restarted)) [])
                               rt/b1 (constantly {:state "Completed"})
-                              rt/source-hashes (constantly h30)
+                              rt/source-hashes! (constantly h30)
                               ct/k8s (constantly {:status 404})
                               ct/lh-ok! (constantly {:data []})
                               ct/lh (fn [_ path & _]

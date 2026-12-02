@@ -20,6 +20,7 @@
 (def restore-secs (* 16 3600))
 (def min-blocks 15000)
 (def t5-secs 600)
+(def max-unread 4) ;; polls, about 1 minute of the 10
 
 ;; ---------------------------------------------------------------- pure (tested)
 
@@ -84,11 +85,11 @@
 (defn t5-verdict
   "§9.5 T5, the part seen in the cluster. It never means the sync itself ended:
   :sync stays \"unconfirmed\" until restore-test-report.bb."
-  [{:keys [unavailable listed? stored]}]
+  [{:keys [unavailable unread listed? stored] :or {unread 0}}]
   (let [blocks (some-> (ct/->long stored) (quot ct/block-bytes))]
-    {:cluster_ok (boolean (and (zero? unavailable) listed? blocks (>= blocks min-blocks)))
+    {:cluster_ok (boolean (and (zero? unavailable) (<= unread max-unread) listed? blocks (>= blocks min-blocks)))
      :sync "unconfirmed"
-     :unavailable_polls unavailable :b1_listed (boolean listed?) :est_blocks blocks}))
+     :unavailable_polls unavailable :unread_polls unread :b1_listed (boolean listed?) :est_blocks blocks}))
 
 (defn overall [stages]
   (if (and (true? (get-in stages [:t3 :ok])) (true? (get-in stages [:t5 :cluster_ok])))
@@ -166,8 +167,19 @@
         items (get-in r [:body :items])]
     (if (and (= 200 (:status r)) (sequential? items)) items (ct/fail! step {:http (:status r)}))))
 
-(defn source-hashes []
-  (ct/parse-hashes (:raw (ct/k8s :get (ct/ns-path "/pods/" (:write-1 @ct/names) "/log")))))
+(defn read-again
+  "(f), read again for up to 2 minutes until it gives a value; nil when it never did (§9.5:
+  one failed read must not lose the result of a stage)."
+  [f]
+  (try (ct/wait-until "read" 120 (quiet f))
+       (catch clojure.lang.ExceptionInfo _ nil)))
+
+(defn source-hashes!
+  "Hashes the writer Pod logged; only T3 needs them."
+  []
+  (or (read-again #(let [h (ct/parse-hashes (:raw (ct/k8s :get (ct/ns-path "/pods/" (:write-1 @ct/names) "/log"))))]
+                     (when (source-hashes-ok? h) h)))
+      (ct/fail! "source_hashes")))
 
 (defn target!
   "The test BackupTarget, nil when it could not be read."
@@ -203,14 +215,13 @@
                               :consent-label (ct/env "CONSENT_LABEL" "app=longhorn-gdrive-consent")
                               :writer (:write-1 @ct/names)})]
     (when (seq busy) (ct/fail! "busy" {:detail (str/join " " (map #(get-in % [:metadata :name]) busy))})))
-  (when-not (= :completed (ct/backup-state (b1))) (ct/fail! "b1_not_ready"))
+  (let [b (b1)]
+    (when-not (= :completed (ct/backup-state b)) (ct/fail! "b1_not_ready"))
+    (swap! st assoc :b1 b))
   (let [vols (:data (ct/lh-ok! "volume_list" :get "/v1/volumes"))]
     (when-not (sequential? vols) (ct/fail! "volume_list"))
     (when (some #(= (:restore @ct/names) (:name %)) vols) (ct/fail! "restore_exists")))
-  (when-not (= 404 (:status (ct/k8s :get (ct/ns-path "/pods/" (:verify @ct/names))))) (ct/fail! "verify_exists"))
-  (let [h (source-hashes)]
-    (when-not (source-hashes-ok? h) (ct/fail! "source_hashes"))
-    (swap! st assoc :hashes h)))
+  (when-not (= 404 (:status (ct/k8s :get (ct/ns-path "/pods/" (:verify @ct/names))))) (ct/fail! "verify_exists")))
 
 (defn relay-pods
   "All relay Pods, nil when they could not be listed."
@@ -253,22 +264,33 @@
   (let [t (:target ct/config)
         ;; Argo CD turns the periodic sync off; until then it could be taken for ours.
         _ (ct/wait-until "t5_poll" 900 (quiet #(poll-off? (target!))))
-        stored (ct/data-stored)
+        ;; kept: the report needs the name, so it must not depend on a read after the sync
+        bv (ct/wait-until "t5_backup_volume" 600
+                          (quiet #(let [v (ct/src-backup-volume)]
+                                    (when (and (string? (:name v)) (ct/->long (:dataStored v))) v))))
         _ (wait-restore-ended! st)
         _ (wait-relay-settled! st)
         requested (ct/now)]
     (ct/log "sync target" t)
-    (ct/lh-ok! "t5_sync" :post (str "/v1/backuptargets/" t "?action=backupTargetSync") {:syncBackupTarget true})
+    ;; no answer or a 5xx: it may have arrived, the report tells (never sent twice)
+    (let [{:keys [status]} (try (ct/lh :post (str "/v1/backuptargets/" t "?action=backupTargetSync") {:syncBackupTarget true})
+                                (catch Exception _ nil))]
+      (when (and status (<= 300 status 499)) (ct/fail! "t5_sync" {:http status})))
     (let [t0 (ct/now-ms)
-          unavailable (atom 0)]
+          unavailable (atom 0)
+          unread (atom 0)]
       (while (< (ct/secs-since t0) t5-secs)
-        (when-not (true? (:available (target!)))
-          (swap! unavailable inc))
+        (let [seen (try (target!) (catch Exception _ nil))]
+          (cond (nil? seen) (swap! unread inc)
+                (not (true? (:available seen))) (swap! unavailable inc)))
         (ct/sleep!))
-      (when-not (poll-off? (target!)) (ct/fail! "t5_poll"))
-      (let [b (b1)]
-        (assoc (t5-verdict {:unavailable @unavailable :listed? (some? b) :stored stored})
-               :requested_at requested :b1 (:name b) :backup_volume (:name (ct/src-backup-volume)))))))
+      (let [end (read-again target!)
+            _ (when (and end (not (poll-off? end))) (ct/fail! "t5_poll"))]
+        (when (and end (not (true? (:available end)))) (swap! unavailable inc))
+        (assoc (t5-verdict {:unavailable @unavailable :unread @unread
+                            :listed? (and (some? end) (some? (read-again b1)))
+                            :stored (:dataStored bv)})
+               :requested_at requested :b1 (:name (:b1 @st)) :backup_volume (:name bv))))))
 
 (defn verify-hashes! [verify restore]
   (let [path (ct/ns-path "/pods/" (ct/guard-name! verify))
@@ -309,8 +331,9 @@
 
 (defn t3! [st]
   (let [{:keys [restore verify]} @ct/names
+        hashes (source-hashes!)
         _ (restart-relay! st)
-        b (b1)
+        b (:b1 @st)
         url (or (:url b) (ct/fail! "t3_backup_url"))
         t0 (ct/now-ms)]
     (swap! st assoc :restore-sent true)
@@ -321,7 +344,7 @@
       (swap! st assoc :restore-secs (Math/round (double secs)))
       (ct/expose-volume! restore)
       (let [{:keys [value pod-deleted]} (verify-hashes! verify restore)]
-        (assoc (t3-verdict {:expected (:hashes @st) :actual value :size (:size b) :secs secs :pod-deleted pod-deleted})
+        (assoc (t3-verdict {:expected hashes :actual value :size (:size b) :secs secs :pod-deleted pod-deleted})
                :relay_restarted true :rate_limit (relay-rate-limits))))))
 
 (defn -main []
