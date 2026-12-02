@@ -7,6 +7,8 @@
 #
 # 既定は dry-run（commit/push しない）。OBSIDIAN_GIT_MIRROR_MODE=push のときだけ main へ書く。
 # 削除は伝播しない。force push しない。ファイル本文・鍵はログに出さない。
+# BOXP-909（spec 7 章）: flock 取得後に中断の残りの git lock を消す。SIGTERM は周期の終わりを待って終了。
+# 周期ごとに $STATE/metrics.prom（数値と結果の種類だけ）を置き換え、ai-ops-metrics が配信する。
 set -uo pipefail
 
 VAULT="${OBSIDIAN_VAULT_PATH:?OBSIDIAN_VAULT_PATH is required}"
@@ -29,10 +31,46 @@ export GIT_TERMINAL_PROMPT=0
 
 log() { printf '%s obsidian-git-mirror: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 
+# 結果の種類（metrics.prom の last_result に全部出す）
+RESULTS="idle pushed dry-run error push-rejected conflict stopped"
+
+# metrics.prom を置き換える（spec 7 章 規則 12）。$1=result, $2=epoch 秒
+write_metrics() {
+  local result="$1" now="$2" failures=0 success=0 r v
+  [ -s "$STATE/failures" ] && failures="$(cat "$STATE/failures")"
+  [ -s "$STATE/last_success" ] && success="$(cat "$STATE/last_success")"
+  [[ "$failures" =~ ^[0-9]+$ ]] || failures=0
+  [[ "$success" =~ ^[0-9]+$ ]] || success=0
+  case "$result" in
+    idle|pushed|dry-run) failures=0; success="$now" ;;
+    error|push-rejected) failures=$((failures + 1)) ;;
+  esac
+  echo "$failures" >"$STATE/failures"
+  echo "$success" >"$STATE/last_success"
+  {
+    echo '# HELP obsidian_git_mirror_last_cycle_timestamp_seconds Unix time the last mirror cycle wrote its result.'
+    echo '# TYPE obsidian_git_mirror_last_cycle_timestamp_seconds gauge'
+    echo "obsidian_git_mirror_last_cycle_timestamp_seconds $now"
+    echo '# HELP obsidian_git_mirror_last_success_timestamp_seconds Unix time of the last successful cycle (idle, pushed or dry-run); 0 if never.'
+    echo '# TYPE obsidian_git_mirror_last_success_timestamp_seconds gauge'
+    echo "obsidian_git_mirror_last_success_timestamp_seconds $success"
+    echo '# HELP obsidian_git_mirror_consecutive_failures Consecutive failed cycles (error or push-rejected); reset by a success.'
+    echo '# TYPE obsidian_git_mirror_consecutive_failures gauge'
+    echo "obsidian_git_mirror_consecutive_failures $failures"
+    echo '# HELP obsidian_git_mirror_last_result 1 for the result of the last cycle, 0 for the others.'
+    echo '# TYPE obsidian_git_mirror_last_result gauge'
+    for r in $RESULTS; do
+      v=0; [ "$r" = "$result" ] && v=1
+      echo "obsidian_git_mirror_last_result{result=\"$r\"} $v"
+    done
+  } >"$STATE/metrics.prom.tmp" && mv "$STATE/metrics.prom.tmp" "$STATE/metrics.prom"
+}
+
 # status.json に結果を書く。$1=result, 残りは key=value（数値または文字列）
 write_status() {
   local result="$1"; shift
-  local args=(--arg result "$result" --arg mode "$MODE" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+  local now; now="$(date -u +%s)"
+  local args=(--arg result "$result" --arg mode "$MODE" --arg at "$(date -u -d "@$now" +%Y-%m-%dT%H:%M:%SZ)")
   local filter='{result:$result, mode:$mode, at:$at}'
   local kv k v
   for kv in "$@"; do
@@ -41,6 +79,7 @@ write_status() {
     filter="$filter + {$k:\$$k}"
   done
   jq -n "${args[@]}" "$filter" >"$STATE/status.json.tmp" && mv "$STATE/status.json.tmp" "$STATE/status.json"
+  write_metrics "$result" "$now" || log "metrics write failed"
   log "result=$result mode=$MODE $*"
 }
 
@@ -102,6 +141,12 @@ once() {
   mkdir -p "$STATE"
   exec 9>"$STATE/lock"
   if ! flock -n 9; then log "another run holds the lock"; return 0; fi
+  # flock を取れた = この状態の git を動かしているプロセスは他に無い。残っている lock は
+  # 前の周期が途中で殺された残り（BOXP-909）なので消す。vault・origin には触れない。
+  local stale
+  stale="$( { [ -f "$GIT_INDEX_FILE.lock" ] && rm -f "$GIT_INDEX_FILE.lock" && echo x
+             [ -d "$GIT_DIR" ] && find "$GIT_DIR" -type f -name '*.lock' -print -delete; } 2>/dev/null | wc -l | tr -d ' ')"
+  [ "$stale" -gt 0 ] && log "removed stale git lock files: $stale"
 
   if [ -f "$STATE/conflict" ]; then
     write_status stopped reason="conflict marker present"
@@ -195,10 +240,25 @@ once() {
 case "${1:-once}" in
   once) once ;;
   loop)
-    while true; do
-      ( once ) || log "cycle failed"
-      sleep "$INTERVAL"
+    # SIGTERM/SIGINT: 周期の途中なら終わるまで待ち、待機中なら直ちに終わる（spec 7 章 規則 11）。
+    stop=0; sp=""
+    trap 'stop=1; [ -n "$sp" ] && kill "$sp" 2>/dev/null' TERM INT
+    while [ "$stop" = 0 ]; do
+      ( trap - TERM INT; once ) &
+      cp=$!
+      while :; do
+        wait "$cp"; rc=$?
+        kill -0 "$cp" 2>/dev/null || break
+      done
+      [ "$rc" = 0 ] || log "cycle failed"
+      [ "$stop" = 0 ] || break
+      sleep "$INTERVAL" &
+      sp=$!
+      wait "$sp" 2>/dev/null
+      sp=""
     done
+    log "stopping on signal"
+    exit 0
     ;;
   *) echo "usage: $0 once|loop" >&2; exit 2 ;;
 esac

@@ -15,6 +15,10 @@ BOXP-883: also serves the Task Board Waiting observation (ai-ops/wait.prom writt
 runner: record counts by state, oldest age, due-but-unprocessed count, expired by category; no
 IDs) with codex_task_board_wait_metrics_file_present / _age_seconds.
 
+BOXP-909: also serves the obsidian-git-mirror cycle observation (~/.obsidian-git-mirror/metrics.prom:
+last cycle/success timestamps, consecutive failures, last result enum; no paths or bodies) with
+obsidian_git_mirror_metrics_file_present / _age_seconds.
+
 BOXP-570: also serves ai_ops_ticket_title_info{ticket,title} so the authenticated Grafana
 dashboard can show each ticket ID with its current title. Every ticket file and every ticket
 with a run directory is listed (so no ticket in the Langfuse usage drops out of the selector),
@@ -39,6 +43,7 @@ PATH = os.environ.get("AI_OPS_METRICS_FILE", "/data/ai-ops/metrics.prom")
 SUBSCRIPTION_PATH = os.environ.get("AI_SUBSCRIPTION_METRICS_FILE", "")
 AGENT_AUTH_PATH = os.environ.get("AI_AGENT_AUTH_METRICS_FILE", "")
 WAIT_PATH = os.environ.get("AI_WAIT_METRICS_FILE", "")
+OBSIDIAN_GIT_MIRROR_PATH = os.environ.get("OBSIDIAN_GIT_MIRROR_METRICS_FILE", "")
 PREPAID_DIR = os.environ.get("AI_PREPAID_DIR", "")
 PORT = int(os.environ.get("PORT", "9464"))
 MAX_BYTES = 1024 * 1024
@@ -691,6 +696,9 @@ class Handler(BaseHTTPRequestHandler):
         if WAIT_PATH:
             wait_body, wait_present, wait_age = read_exposition(WAIT_PATH)
             out += wait_body + file_metrics("codex_task_board_wait_metrics", "task board wait", wait_present, wait_age)
+        if OBSIDIAN_GIT_MIRROR_PATH:
+            mirror_body, mirror_present, mirror_age = read_exposition(OBSIDIAN_GIT_MIRROR_PATH)
+            out += mirror_body + file_metrics("obsidian_git_mirror_metrics", "obsidian git mirror", mirror_present, mirror_age)
         if PREPAID_DIR:
             out += prepaid_metrics(PREPAID_DIR)
         if TICKETS_DIR:
