@@ -70,6 +70,17 @@
              (and (= "faulted" (:robustness v)) (= "detached" (:state v))))
          (not create-sent?))))
 
+(defn relay-settled?
+  "§9.5: the relay is up and the restart is over: exactly one Pod is listed (also
+  counting those being deleted), Ready and not the one whose delete was asked for."
+  [pods old-uid]
+  (boolean
+   (and (sequential? pods) (= 1 (count pods))
+        (let [{:keys [uid deletionTimestamp]} (:metadata (first pods))]
+          (and (string? uid) (not= uid old-uid) (nil? deletionTimestamp)
+               (some #(and (= "Ready" (:type %)) (= "True" (:status %)))
+                     (get-in (first pods) [:status :conditions])))))))
+
 (defn t5-verdict
   "§9.5 T5, the part seen in the cluster. It never means the sync itself ended:
   :sync stays \"unconfirmed\" until restore-test-report.bb."
@@ -198,6 +209,35 @@
     (when-not (source-hashes-ok? h) (ct/fail! "source_hashes"))
     (swap! st assoc :hashes h)))
 
+(defn relay-pods
+  "All relay Pods, nil when they could not be listed."
+  []
+  (let [r (ct/k8s :get (ct/ns-path "/pods?labelSelector=" (:relay-label ct/config)))]
+    (when (= 200 (:status r)) (get-in r [:body :items]))))
+
+(defn restart-relay!
+  "§9.5 T3: delete exactly the running relay Pod (by uid, also when an answer is
+  lost) and wait for the new one. The uid is kept before the delete is sent."
+  [st]
+  (let [pods (relay-pods)
+        {:keys [name uid]} (:metadata (first pods))]
+    (when-not (relay-settled? pods nil) (ct/fail! "relay_restart"))
+    (swap! st assoc :relay-old uid)
+    (ct/log "restart relay" name)
+    (ct/wait-until "relay_restart" 900
+                   (quiet #(let [ps (relay-pods)
+                                 old (first (filter (fn [p] (= uid (get-in p [:metadata :uid]))) ps))]
+                             (when (and old (nil? (get-in old [:metadata :deletionTimestamp])))
+                               (ct/k8s :delete (ct/ns-path "/pods/" name)
+                                       {:apiVersion "v1" :kind "DeleteOptions" :preconditions {:uid uid}}))
+                             (relay-settled? ps uid))))
+    (ct/wait-until "relay_not_ready" 900 (quiet #(true? (:available (target!)))))))
+
+(defn wait-relay-settled!
+  "Also after a failed T3: the relay may still be restarting (CD-04)."
+  [st]
+  (ct/wait-until "t5_relay_active" 600 (quiet #(relay-settled? (relay-pods) (:relay-old @st)))))
+
 (defn wait-restore-ended!
   "Also after a T3 timeout: Longhorn goes on restoring through the relay (CD-04)."
   [st]
@@ -212,6 +252,7 @@
         _ (ct/wait-until "t5_poll" 900 (quiet #(poll-off? (target!))))
         stored (ct/data-stored)
         _ (wait-restore-ended! st)
+        _ (wait-relay-settled! st)
         requested (ct/now)]
     (ct/log "sync target" t)
     (ct/lh-ok! "t5_sync" :post (str "/v1/backuptargets/" t "?action=backupTargetSync") {:syncBackupTarget true})
@@ -265,7 +306,7 @@
 
 (defn t3! [st]
   (let [{:keys [restore verify]} @ct/names
-        _ (ct/restart-relay!)
+        _ (restart-relay! st)
         b (b1)
         url (or (:url b) (ct/fail! "t3_backup_url"))
         t0 (ct/now-ms)]

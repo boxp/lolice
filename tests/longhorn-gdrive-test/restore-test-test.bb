@@ -86,7 +86,7 @@
 (deftest t3-relay-log
   (testing "the 403/429 count never changes the T3 result; not read -> unconfirmed, not 0"
     (let [run (fn [relay-pod k8s]
-                (with-redefs [ct/restart-relay! (constantly nil)
+                (with-redefs [rt/restart-relay! (constantly nil)
                               rt/b1 (constantly {:url "s3://b1" :size (str size)})
                               ct/create-volume! (constantly nil)
                               ct/wait-until (constantly true)
@@ -111,12 +111,17 @@
           (is (= 1.0 (:blocks_per_sec r)))
           (is (= expected (:rate_limit r))))))))
 
+(defn relay-pod [uid ready & [deleting]]
+  {:metadata (cond-> {:name (str "rclone-s3-" uid) :uid uid} deleting (assoc :deletionTimestamp "2026-12-03T10:00:00Z"))
+   :status {:conditions [{:type "Ready" :status ready}]}})
+
 (deftest t5-needs-the-restore-ended
   (let [posts (atom 0)
         vol (fn [m] (merge {:name "boxp891-c1-restore"} m))
         run (fn [{:keys [create vols relay]}]
               (reset! posts 0)
-              (with-redefs [ct/restart-relay! (or relay (constantly nil))
+              (with-redefs [rt/restart-relay! (or relay (constantly nil))
+                            ct/k8s (constantly {:status 200 :body {:items [(relay-pod "new" "True")]}})
                             rt/b1 (constantly {:name "b1" :url "s3://b1" :size (str size)})
                             ct/create-volume! (or create (constantly nil))
                             ct/wait-until (fn [step _ f] (if (= step "t3_restore_timeout") (ct/fail! step) (or (f) (ct/fail! step))))
@@ -154,7 +159,66 @@
       (is (= [0 "error" "t5_restore_active" nil]
              (run {:create (fn [& _] (throw (java.io.IOException. "reset"))) :vols (listed other)})))
       (is (= [1 "relay_restart" nil true]
-             (run {:relay #(ct/fail! "relay_restart") :vols (listed other)}))))))
+             (run {:relay (fn [_] (ct/fail! "relay_restart")) :vols (listed other)}))))))
+
+(deftest t5-needs-the-relay-restarted
+  ;; after-ms of the applied delete -> the Pods that are listed
+  (let [old (relay-pod "old" "True")
+        run (fn [{:keys [pods applies lost list-status start]}]
+              (let [clock (atom 0) gone (atom nil) deletes (atom []) posts (atom []) created (atom [])]
+                (with-redefs [ct/now-ms (fn [] @clock)
+                              ct/sleep! (fn [] (swap! clock + 15000))
+                              rt/b1 (constantly {:name "b1" :url "s3://b1" :size (str size)})
+                              ct/create-volume! (fn [& _] (swap! created conj @clock) (ct/fail! "volume_create"))
+                              ct/data-stored (constantly 33155973120)
+                              ct/src-backup-volume (constantly {:name "bv-1"})
+                              ct/k8s (fn [m path & [body]]
+                                       (if (= m :delete)
+                                         (do (swap! deletes conj [(last (str/split path #"/")) (get-in body [:preconditions :uid])])
+                                             (when (and applies (nil? @gone)) (reset! gone @clock))
+                                             (if lost (throw (java.io.IOException. "reset")) {:status 200}))
+                                         (if (and list-status @gone)
+                                           {:status list-status :body nil}
+                                           {:status 200 :body {:items (if @gone (pods (- @clock @gone)) (or start [old]))}})))
+                              ct/lh (fn [m path & _]
+                                      (cond (= path "/v1/volumes")
+                                            {:status 200 :body {:data [{:name "boxp891-c1-restore" :state "detached" :robustness "faulted"}]}}
+                                            (= m :post) (do (swap! posts conj @clock) {:status 200 :body {}})
+                                            :else {:status 200 :body {:pollInterval "0s" :available true}}))]
+                  (let [st (atom {:hashes h30})
+                        r (rt/run-stages (constantly nil) [[:t3 #(rt/t3! st)] [:t5 #(rt/t5! st)]])]
+                    {:t3 (get-in r [:stages :t3 :step]) :t5 (get-in r [:stages :t5 :step])
+                     :posts (count @posts) :at (first @posts) :created @created :deletes @deletes}))))
+        ready-after (fn [ms] #(if (< % ms) [(relay-pod "new" "False")] [(relay-pod "new" "True")]))
+        own ["rclone-s3-old" "old"]
+        refused {:t3 "relay_restart" :t5 "t5_relay_active" :posts 0 :created []}
+        result #(select-keys % (keys refused))]
+    (testing "the answer of an applied delete was lost: T3 goes on when the new Pod is Ready, the new Pod is never deleted"
+      (doseq [lost [true false]]
+        (let [r (run {:applies true :lost lost :pods (ready-after 45000)})]
+          (is (= [45000] (:created r)))
+          (is (= 1 (:posts r)))
+          (is (= [own] (:deletes r))))))
+    (testing "the new Pod never Ready: no resync"
+      (doseq [pods [(ready-after Long/MAX_VALUE) (constantly []) (constantly nil)
+                    (constantly [(relay-pod "old" "True" true)])
+                    (constantly [(relay-pod "old" "True" true) (relay-pod "new" "True")])
+                    (constantly [(relay-pod "new" "True") (relay-pod "new2" "True")])
+                    (constantly [(relay-pod nil "True")])]]
+        (is (= refused (result (run {:applies true :lost true :pods pods}))))))
+    (testing "the Pods cannot be listed"
+      (is (= refused (result (run {:applies true :lost true :pods (constantly []) :list-status 500})))))
+    (testing "the delete was never applied: asked again with the same uid, no resync"
+      (let [r (run {:lost true})]
+        (is (= refused (result r)))
+        (is (< 1 (count (:deletes r))))
+        (is (= #{own} (set (:deletes r))))))
+    (testing "Ready only after the T3 limit: resync then"
+      (let [r (run {:applies true :pods (ready-after (* 1200 1000))})]
+        (is (= ["relay_restart" nil 1] ((juxt :t3 :t5 :posts) r)))
+        (is (<= (* 1200 1000) (:at r)))))
+    (testing "no Ready relay: nothing is deleted and no resync"
+      (is (= (assoc refused :deletes []) (dissoc (run {:start [(relay-pod "new" "False")]}) :at))))))
 
 (deftest sync-quiet-before-restart
   (let [mins (fn [m] (* m 60 1000))
@@ -162,7 +226,7 @@
               (let [clock (atom 0) restarted (atom []) st (atom {})]
                 (with-redefs [ct/now-ms (fn [] @clock)
                               ct/sleep! (fn [] (swap! clock + 15000))
-                              ct/restart-relay! (fn [] (swap! restarted conj @clock) (ct/fail! "relay_restart"))
+                              rt/restart-relay! (fn [_] (swap! restarted conj @clock) (ct/fail! "relay_restart"))
                               rt/k8s-items! (fn [& _] (is (empty? @restarted)) [])
                               rt/b1 (constantly {:state "Completed"})
                               rt/source-hashes (constantly h30)
