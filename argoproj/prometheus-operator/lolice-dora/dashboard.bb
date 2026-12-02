@@ -263,7 +263,7 @@
                                            "commit_to_merge" {:text "1. commit → merge"} "merge_to_ci" {:text "2. merge → CI 開始"}
                                            "ci_queue" {:text "3. CI キュー"} "ci_run" {:text "4. CI 実行"} "ci_gap" {:text "4b. CI の job なし（作成待ち）"} "deploy_wait" {:text "5. 配備待ち"}
                                            "deploy_queue" {:text "6. 配備キュー"} "deploy_run" {:text "7. 配備の実行"}
-                                           "already_live" {:text "空振り"} "delivered" {:text "届いた"} "not_delivered" {:text "失敗（届いていない）"}
+                                           "already_live" {:text "空振り"} "delivered" {:text "届いた"} "not_delivered" {:text "失敗（届いていない）"} "cancelled" {:text "取り消し"}
                                            "no_bundle" {:text "配布物なし"} "unverified" {:text "判定不能"} "log_unavailable" {:text "ログなし"}}}])
 
 (defn diag-table [id title x y w h by metric & {:keys [extra count-metric]}]

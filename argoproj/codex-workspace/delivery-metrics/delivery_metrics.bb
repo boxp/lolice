@@ -41,16 +41,17 @@
 ;; ---- GitHub ----
 
 (defn gh-bytes
-  "404 / 410 は :missing。ほかの失敗は投げる（次の収集で読み直す）。"
+  "404 は :missing、410（期限切れ）は :gone。ほかの失敗は投げる（次の収集で読み直す）。"
   [path & flags]
   (let [r @(p/process (concat ["timeout" "120" "gh" "api" path] flags) {:out :bytes :err :string})]
     (cond (zero? (:exit r)) (:out r)
-          (re-find #"HTTP (404|410)" (:err r)) :missing
+          (re-find #"HTTP 404" (:err r)) :missing
+          (re-find #"HTTP 410" (:err r)) :gone
           :else (throw (ex-info "gh api failed" {:err (str/trim (:err r))})))))
 
 (defn gh [path]
   (let [b (gh-bytes path)]
-    (if (= :missing b) (throw (ex-info "gh api not found" {})) (json/parse-string (String. ^bytes b "UTF-8") true))))
+    (if (keyword? b) (throw (ex-info "gh api not found" {})) (json/parse-string (String. ^bytes b "UTF-8") true))))
 
 (defn list-runs [repo workflow [from to]]
   (loop [page 1 acc []]
@@ -72,15 +73,28 @@
   {:id (:id r) :attempt (:run_attempt r) :event (:event r) :head-sha (:head_sha r) :conclusion (:conclusion r)
    :created (epoch (if (= 1 (:run_attempt r)) (:created_at r) (:run_started_at r))) :completed (epoch (:updated_at r))})
 
+(defn retry-later!
+  "まだそろわないものは台帳に固定せず未読にする。終了から 31 日（どの期間にも入らない）を過ぎたら、あるもので固定する。"
+  [r why]
+  (when (<= (- (now) (epoch (:updated_at r))) (* 31 dora/day))
+    (throw (ex-info why {}))))
+
 (defn read-deploy [r]
   (let [repo (:deploy-repo product)
         js (raw-jobs repo (:id r) (:run_attempt r))
         ;; 実行全体の ZIP は job のログが抜けることがあるので、job ごとに取る。
         ;; 端末には出さず読むだけなので、ログの中の制御文字を許す
-        logs (for [j js :when (seq (:steps j))
-                   :let [b (gh-bytes (str "repos/" repo "/actions/jobs/" (:id j) "/logs") "--allow-escape-sequences")]]
-               (if (= :missing b) "" (String. ^bytes b "UTF-8")))
-        o (dl/parse-run {:conclusion (:conclusion r) :log (str/join "\n" logs) :log-incomplete? (boolean (some str/blank? logs))})]
+        logs (vec (for [j js :when (seq (:steps j))
+                        :let [b (gh-bytes (str "repos/" repo "/actions/jobs/" (:id j) "/logs") "--allow-escape-sequences")]]
+                    (cond (= :gone b) :gone
+                          (= :missing b) ""
+                          :else (String. ^bytes b "UTF-8"))))
+        blank? #(and (string? %) (str/blank? %))
+        o (dl/parse-run {:conclusion (:conclusion r) :log (str/join "\n" (filter string? logs))
+                         :log-incomplete? (boolean (some #(or (= :gone %) (blank? %)) logs))})
+        missing? (or (some blank? logs) (and (= "success" (:conclusion r)) (empty? logs)))]
+    (when (and missing? (not= :delivered (:outcome o)))
+      (retry-later! r "job log not available yet"))
     (cond-> (merge (attempt-base r) o)
       (= :delivered (:outcome o)) (assoc :job-started (:started (first (->jobs js)))))))
 
@@ -91,7 +105,11 @@
            {:job (:name j) :started (epoch (:started_at st)) :completed (epoch (:completed_at st))})))
 
 (defn read-ci [r]
-  (let [js (raw-jobs (:source-repo product) (:id r) (:run_attempt r)) pub (publish-step js)]
+  (let [all (raw-jobs (:source-repo product) (:id r) (:run_attempt r))
+        js (filter :completed_at all)
+        pub (publish-step js)]
+    (when (or (not= (count js) (count all)) (and (= "success" (:conclusion r)) (empty? js)))
+      (retry-later! r "job list not complete yet"))
     (cond-> (assoc (attempt-base r) :jobs (->jobs js)) pub (assoc :publish pub))))
 
 (defn sync-runs!
@@ -223,10 +241,10 @@
         sg (source-git (mirror! (:source-repo product) true))
         r (analyze t deploy-runs pending ci bundles sg)
         recent (fn [xs] (vec (filter #(> (:completed %) (- t (* 7 dora/day))) xs)))]
-    ;; review が読むのはこの 1 ファイルだけ（台帳は収集の途中で先に進む）
+    (atomic! prom-file (exposition (assoc r :t t :deploy-runs deploy-runs :pending pending :ci-pending ci-pending :last-success t)))
+    ;; review が読むのはこの 1 ファイルだけ（台帳は収集の途中で先に進む）。出力を保存できた収集の結果だけを公開する
     (write-edn! "review-input.edn" {:last-success t :steps (:steps r) :windows (:windows r) :ci-pending ci-pending
                                     :ci (recent ci) :deploy-runs (recent deploy-runs)})
-    (atomic! prom-file (exposition (assoc r :t t :deploy-runs deploy-runs :pending pending :ci-pending ci-pending :last-success t)))
     (println "collect ok: deploy runs" (count deploy-runs) "unread" (count pending) "ci unread" (count ci-pending)
              "delivered events" (frequencies (map :class (:events r))))))
 

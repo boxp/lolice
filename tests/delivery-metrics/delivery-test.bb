@@ -31,6 +31,10 @@
     (is (= :unverified (:outcome (dl/parse-run {:conclusion "failure" :log (line "Uploading... (96/109)")}))))
     (is (= :log-unavailable (:outcome (dl/parse-run {:conclusion "success" :log :missing}))))
     (is (= :no-bundle (:outcome (dl/parse-run {:conclusion "success" :log (line (str "the bundle repository has no site yet (rev " A ")"))}))))
+    (testing "取り消し・skip は失敗ではない"
+      (is (= [:cancelled :cancelled :not-delivered :not-delivered]
+             (map #(:outcome (dl/parse-run {:conclusion % :log (line "npm ci")})) ["cancelled" "skipped" "failure" "timed_out"])))
+      (is (= :unverified (:outcome (dl/parse-run {:conclusion "cancelled" :log (line "Uploading... (96/109)")})))))
     (testing "成功でも決まった行がなければ判定不能"
       (is (= :log-unavailable (:outcome (dl/parse-run {:conclusion "success" :log ""}))))
       (is (= :log-unavailable (:outcome (dl/parse-run {:conclusion "success" :log (line "something else")}))))))
@@ -211,6 +215,13 @@
   (testing "失敗 2 件でも 5% 未満なら出さない"
     (is (= #{} (ks (dl/findings (base :ci [] :deploy-runs (concat [(run 1 (- now 500) :not-delivered) (run 2 (- now 200) :not-delivered)]
                                                                    (for [i (range 3 60)] (run i (- now 900) :already-live)))) {:now now})))))
+  (testing "取り消した配備は失敗に数えず、割合の分母にも入れない"
+    (let [c (fn [i] (assoc (run i (- now 900) :cancelled) :conclusion "cancelled"))
+          go #(dl/findings (base :ci [] :deploy-runs %) {:now now})]
+      (is (= [] (go [(c 1) (c 2)])))
+      (is (= ["配備の実行の失敗 2 件 / 2 件"]
+             (map :text (go (into [(run 1 (- now 500) :not-delivered) (run 2 (- now 200) :not-delivered)] (map c (range 3 63)))))))
+      (is (= #{"deploy-failure"} (ks (go [(assoc (run 1 (- now 500) :not-delivered) :conclusion "timed_out") (run 2 (- now 200) :not-delivered)]))))))
   (testing "3 件未満では出さない"
     (is (= #{} (ks (dl/findings (base :ci (take 2 (:ci (base)))) {:now now})))))
   (testing "queue が長いのは別の所見"
@@ -314,6 +325,10 @@
       (testing "収集が終われば、新しい未読で読めないと判断する"
         (collect slow [{:created (- t 5000) :completed (- t 100)}] t)
         (is (= #{"metrics-unreadable"} (review))))
+      (testing "metrics の出力に失敗した収集の結果は使わない"
+        (collect [] [] t)
+        (is (thrown? Exception (with-redefs [dm/exposition (fn [& _] (throw (ex-info "read-only" {})))] (collect slow [] t))))
+        (is (= #{} (review))))
       (testing "止まった収集は古いと判断する"
         (collect slow [] (- t 10900))
         (is (= #{"metrics-unreadable"} (review))))
@@ -351,21 +366,38 @@
 
 (deftest deploy-log-per-job
   (let [live (line (str "live: bundle " A " (deployment 1-2)"))
-        go (fn [conclusion jobs logs]
-             (with-redefs [dm/raw-jobs (fn [& _] (for [[id steps] jobs] {:id id :name "deploy" :conclusion conclusion :steps steps :labels [] :started_at "2026-12-01T00:00:10Z"}))
+        ended (.getEpochSecond (java.time.Instant/parse "2026-12-01T01:00:00Z"))
+        go (fn [conclusion jobs logs & [at]]
+             (with-redefs [dm/now (constantly (or at (+ ended 60)))
+                           dm/raw-jobs (fn [& _] (for [[id steps] jobs] {:id id :name "deploy" :conclusion conclusion :steps steps :labels [] :started_at "2026-12-01T00:00:10Z" :completed_at "2026-12-01T01:00:00Z"}))
                            dm/gh-bytes (fn [path & _] (let [l (get logs (parse-long (second (re-find #"jobs/(\d+)/logs$" path))) :missing)] (if (string? l) (.getBytes ^String l "UTF-8") l)))]
-               (:outcome (dm/read-deploy (assoc (gh-run 1 "completed") :conclusion conclusion)))))
+               (try (:outcome (dm/read-deploy (assoc (gh-run 1 "completed") :conclusion conclusion)))
+                    (catch clojure.lang.ExceptionInfo _ :unread))))
         st [{:name "x" :conclusion "success"}]]
     (is (= :delivered (go "success" {1 st} {1 live})))
-    (testing "工程を動かした job のログが空・取れないなら判定不能（no-bundle / not-delivered に固定しない）"
-      (is (= :log-unavailable (go "success" {1 st} {1 ""})))
-      (is (= :log-unavailable (go "failure" {1 st} {1 ""})))
-      (is (= :log-unavailable (go "failure" {1 st} {})))
-      (is (= :log-unavailable (go "failure" {1 st 2 st} {1 (line "npm error")}))))
+    (testing "工程を動かした job のログが空・404、成功したのに job やログがないなら未読のまま（次に読み直す）"
+      (doseq [at [nil (+ ended (* 31 D))]]
+        (is (= [:unread :unread :unread :unread :unread :unread]
+               [(go "success" {1 st} {1 ""} at) (go "failure" {1 st} {1 ""} at) (go "failure" {1 st} {} at)
+                (go "failure" {1 st 2 st} {1 (line "npm error")} at) (go "success" {} {} at) (go "success" {1 []} {} at)])))
+      (is (= :delivered (go "success" {1 st} {1 live}))))
+    (testing "終了から 31 日を過ぎても取れない・期限切れ（410）なら判定不能に固定する"
+      (is (= :log-unavailable (go "success" {1 st} {1 ""} (+ ended (* 31 D) 1))))
+      (is (= :log-unavailable (go "success" {1 []} {} (+ ended (* 31 D) 1))))
+      (is (= :log-unavailable (go "failure" {1 st} {1 :gone}))))
+    (testing "ログがそろっていて決まった行がなければ、読み直さず判定不能"
+      (is (= :log-unavailable (go "success" {1 st} {1 (line "something else")}))))
     (testing "読めた job に live の行があれば届いた"
       (is (= :delivered (go "success" {1 st 2 st} {1 live}))))
     (testing "工程を動かしていない job にはログを求めない"
-      (is (= :not-delivered (go "cancelled" {1 []} {}))))))
+      (is (= :cancelled (go "cancelled" {1 []} {}))))))
+
+(deftest ci-jobs-must-be-complete
+  (let [go (fn [js] (with-redefs [dm/raw-jobs (constantly js)]
+                      (try (count (:jobs (dm/read-ci (gh-run 1 "completed")))) (catch clojure.lang.ExceptionInfo _ :unread))))
+        j {:name "test" :conclusion "success" :labels [] :created_at "2026-12-01T00:00:00Z" :started_at "2026-12-01T00:00:10Z"}]
+    (testing "成功したのに job がない・終了時刻のない job があるなら未読"
+      (is (= [:unread :unread 1] (map go [[] [j] [(assoc j :completed_at "2026-12-01T01:00:00Z")]]))))))
 
 (deftest exposition-has-no-private-text
   (let [text (dl/render-rows [{:n "ci_runs" :labels [["app" "hitohako-gbc"] ["event" "pr"]] :v 3}])]

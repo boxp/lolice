@@ -22,6 +22,7 @@
                       (re-find #"(?m)^﻿?\S+Z bundle [0-9a-f]{40} is already live" log) :already-live
                       (re-find #"(?m)^﻿?\S+Z the bundle repository has no site yet" log) :no-bundle
                       (= "success" conclusion) :log-unavailable
+                      (#{"cancelled" "skipped"} conclusion) :cancelled
                       :else :not-delivered)})))
 
 ;; ---- 増分収集の範囲（仕様 2 の 3） ----
@@ -222,7 +223,8 @@
     (let [w (* 7 dora/day)
           rs (in-window now w ci)
           dep (in-window now w deploy-runs)
-          failed (filter #(not= "success" (:conclusion %)) dep)
+          ended (remove #(#{"cancelled" "skipped"} (:conclusion %)) dep)
+          failed (filter #(#{"failure" "timed_out" "startup_failure"} (:conclusion %)) ended)
           waits (when (empty? ci-pending) (keep :deploy_wait steps))
           used (reduce + (for [r rs j (ran r)] (job-s j)))
           canc (cancelled-s rs)]
@@ -251,9 +253,9 @@
         (when (and (>= (count waits) min-n) (>= (dora/nearest-rank 0.5 waits) 1200))
           [{:key "deploy-wait" :value (dora/nearest-rank 0.5 waits)
             :text (str "配布物の送信から配備の開始までの中央値 " (mins (dora/nearest-rank 0.5 waits)) "（n=" (count waits) "）")}])
-        (when (and (>= (count failed) 2) (>= (count failed) (* 0.05 (count dep))))
+        (when (and (>= (count failed) 2) (>= (count failed) (* 0.05 (count ended))))
           [{:key "deploy-failure" :value (count failed)
-            :text (str "配備の実行の失敗 " (count failed) " 件 / " (count dep) " 件")}])
+            :text (str "配備の実行の失敗 " (count failed) " 件 / " (count ended) " 件")}])
         (when (and (>= canc 3600) (>= canc (* 0.2 used)))
           [{:key "ci-cancelled" :value canc
             :text (str "取り消した CI に使った時間 " (mins canc) "（CI の job 時間の " (format "%.0f" (/ (* 100.0 canc) used)) "%）")}]))))))

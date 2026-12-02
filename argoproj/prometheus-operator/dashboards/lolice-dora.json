@@ -2309,6 +2309,9 @@
             "no_bundle" : {
               "text" : "配布物なし"
             },
+            "cancelled" : {
+              "text" : "取り消し"
+            },
             "self_hosted" : {
               "text" : "自前 runner"
             },
@@ -2475,6 +2478,9 @@
             },
             "no_bundle" : {
               "text" : "配布物なし"
+            },
+            "cancelled" : {
+              "text" : "取り消し"
             },
             "self_hosted" : {
               "text" : "自前 runner"
@@ -2643,6 +2649,9 @@
             "no_bundle" : {
               "text" : "配布物なし"
             },
+            "cancelled" : {
+              "text" : "取り消し"
+            },
             "self_hosted" : {
               "text" : "自前 runner"
             },
@@ -2796,6 +2805,9 @@
             "no_bundle" : {
               "text" : "配布物なし"
             },
+            "cancelled" : {
+              "text" : "取り消し"
+            },
             "self_hosted" : {
               "text" : "自前 runner"
             },
@@ -2933,6 +2945,9 @@
             },
             "no_bundle" : {
               "text" : "配布物なし"
+            },
+            "cancelled" : {
+              "text" : "取り消し"
             },
             "self_hosted" : {
               "text" : "自前 runner"
