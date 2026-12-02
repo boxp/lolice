@@ -5,5 +5,4 @@ metadata:
 spec:
   backupTargetURL: s3://boxp891@us-east-1/
   credentialSecret: gdrive-test-891-backup-secret
-  # 0 = no periodic sync: BOXP-891 T5 has to tell the requested sync from the periodic one.
-  pollInterval: 0s
+  pollInterval: 10m0s

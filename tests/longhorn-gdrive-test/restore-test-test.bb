@@ -47,8 +47,11 @@
   (is (true? (rt/poll-off? {:pollInterval "0s"})))
   (is (false? (rt/poll-off? {:pollInterval "10m0s"})))
   (is (false? (rt/poll-off? {})))
-  (testing "the test target itself has no periodic sync"
-    (is (str/includes? (slurp "argoproj/longhorn-gdrive-test/target/backup-target.yaml") "\n  pollInterval: 0s\n"))))
+  (testing "applying the manifests starts nothing and keeps the periodic sync; the start PR changes both (CD-05)"
+    (let [value (fn [f k] (second (re-find (re-pattern (str "(?m)^  " k ": (\\S+)$"))
+                                           (slurp (str "argoproj/longhorn-gdrive-test/" f)))))]
+      (is (= ["true" "10m0s"]
+             [(value "restore-test-job.yaml" "suspend") (value "target/backup-target.yaml" "pollInterval")])))))
 
 (defn pod [n app phase] {:metadata {:name n :labels {:app app}} :status {:phase phase}})
 (def allow {:self "restore-1-abc" :relay-label "app=boxp891-rclone-s3" :consent-label "app=longhorn-gdrive-consent" :writer "boxp891-c1-write-1"})

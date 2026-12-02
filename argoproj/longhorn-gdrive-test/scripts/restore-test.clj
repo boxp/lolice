@@ -192,7 +192,10 @@
                         (>= (ct/secs-since (swap! since (fn [s] (or s (ct/now-ms))))) need)
                         (reset! since nil))))))
 
-(defn preflight! [st]
+(defn preflight!
+  "Checks of what can be seen in the cluster. They do not replace CD-05: the Job is
+  suspended until the start PR (§9.5)."
+  [st]
   (wait-sync-quiet!) ;; first: the checks below are done right before the restart
   (ct/log "preflight")
   (let [pods (k8s-items! "pod_list" (ct/ns-path "/pods"))
