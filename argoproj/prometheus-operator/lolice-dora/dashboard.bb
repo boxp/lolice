@@ -253,15 +253,15 @@
    ["**Kubernetes 外の配信と工程別の時間（BOXP-924）**。仕様: Obsidian `Projects/lolice-dora-metrics/delivery-spec.md`。DORA 5 指標は上の表の行（`hitohako-gbc / trial-web / trial`）、ここから下は **診断で DORA ではありません**。"
     ""
     "- 試遊の配信 = 配備の実行ログの `live: bundle …`（読み戻し後）だけ。PR の merge・CI の成功・30 分ごとの空振りは数えません。**試遊（trial）と本番（production）は別**で、GBC の本番は配信経路がないので未観測（0 ではない）。"
-    "- **CI は queue（runner を待つ）と run（実行）を分けます**。runner の種類（自前 / GitHub）も混ぜません。`deploy_wait` は配布物の送信から配備の実行が始まるまでの待ちです。"
+    "- **CI は queue（runner を待つ）と run（実行）と gap（job がまだない時間）を分けます**。runner の種類（自前 / GitHub）も混ぜません。`deploy_wait` は配布物の送信の終わりから配備の実行が始まるまでの待ちです。"
     "- 判定できない実行があると 5 指標は値を出しません。変更失敗率・復旧・手直しは、GBC に失敗を記録する決まりがないため未計測です。"]))
 
 (def dsel "app=~\"$app\",window=\"$window\"")
-(def phase-names [{:type "value" :options {"queue" {:text "キュー（runner 待ち）"} "run" {:text "実行"} "total" {:text "全体"}
+(def phase-names [{:type "value" :options {"queue" {:text "キュー（runner 待ち）"} "run" {:text "実行"} "gap" {:text "job なし（作成待ち）"} "total" {:text "全体"}
                                            "main" {:text "main"} "pr" {:text "PR"} "other" {:text "その他"}
                                            "self_hosted" {:text "自前 runner"} "github" {:text "GitHub-hosted"} "mixed" {:text "混在"}
                                            "commit_to_merge" {:text "1. commit → merge"} "merge_to_ci" {:text "2. merge → CI 開始"}
-                                           "ci_queue" {:text "3. CI キュー"} "ci_run" {:text "4. CI 実行"} "deploy_wait" {:text "5. 配備待ち"}
+                                           "ci_queue" {:text "3. CI キュー"} "ci_run" {:text "4. CI 実行"} "ci_gap" {:text "4b. CI の job なし（作成待ち）"} "deploy_wait" {:text "5. 配備待ち"}
                                            "deploy_queue" {:text "6. 配備キュー"} "deploy_run" {:text "7. 配備の実行"}
                                            "already_live" {:text "空振り"} "delivered" {:text "届いた"} "not_delivered" {:text "失敗（届いていない）"}
                                            "no_bundle" {:text "配布物なし"} "unverified" {:text "判定不能"} "log_unavailable" {:text "ログなし"}}}])
@@ -319,7 +319,7 @@
    (count-table 70 "診断: CI の結果" 18 "app, event, conclusion" "delivery_diag_ci_runs")
    {:id 68 :type "timeseries" :title "診断: CI 実行全体の中央値の推移（キューと実行）" :gridPos {:h 9 :w 24 :x 0 :y 98} :datasource ds
     :targets [{:refId "A" :datasource ds :legendFormat "{{app}} {{event}} {{runner}} {{phase}}"
-               :expr (str "max by (app, event, runner, phase) (delivery_diag_ci_run_seconds{" dsel ",quantile=\"0.5\",phase=~\"queue|run\"})")}]
+               :expr (str "max by (app, event, runner, phase) (delivery_diag_ci_run_seconds{" dsel ",quantile=\"0.5\",phase=~\"queue|run|gap\"})")}]
     :fieldConfig {:defaults {:unit "s" :custom {:drawStyle "line" :lineWidth 1 :fillOpacity 0}} :overrides []}
     :options {:legend {:displayMode "table" :placement "right" :calcs ["lastNotNull"]} :tooltip {:mode "multi"}}}])
 

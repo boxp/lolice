@@ -10,14 +10,18 @@
 
 (def ^:private live-line #"(?m)^﻿?(\d{4}-\d{2}-\d{2}T[\d:.]+Z) live: bundle ([0-9a-f]{40}) \(deployment ")
 
-(defn parse-run [{:keys [conclusion log]}]
+(defn parse-run
+  "log は読めた job のログをつないだもの。log-incomplete? は、工程を動かしたのにログが読めない job があること。"
+  [{:keys [conclusion log log-incomplete?]}]
   (if (= :missing log)
     {:outcome :log-unavailable}
     (if-let [[_ ts bundle] (re-find live-line log)]
       {:outcome :delivered :bundle bundle :t (.getEpochSecond (java.time.Instant/parse ts))}
-      {:outcome (cond (re-find #"Uploading\.\.\.|Deployment complete" log) :unverified
+      {:outcome (cond log-incomplete? :log-unavailable
+                      (re-find #"Uploading\.\.\.|Deployment complete" log) :unverified
                       (re-find #"(?m)^﻿?\S+Z bundle [0-9a-f]{40} is already live" log) :already-live
-                      (= "success" conclusion) :no-bundle
+                      (re-find #"(?m)^﻿?\S+Z the bundle repository has no site yet" log) :no-bundle
+                      (= "success" conclusion) :log-unavailable
                       :else :not-delivered)})))
 
 ;; ---- 増分収集の範囲（仕様 2 の 3） ----
@@ -29,6 +33,13 @@
   (if (seq ledger)
     (apply min (- (apply max (map :created ledger)) rerun-s) (map :created pending))
     default))
+
+(defn missing-attempts
+  "終わった attempt のうち台帳にないもの（最新の attempt が台帳にあっても、前の attempt を見る）。"
+  [ledger r]
+  (for [a (range 1 (cond-> (:run_attempt r) (= "completed" (:status r)) inc))
+        :when (not (contains? ledger [(:id r) a]))]
+    a))
 
 (defn search-ranges [from to]
   (for [a (range from (inc to) range-s)]
@@ -77,15 +88,21 @@
 
 (defn- secs [a b] (when (and a b) (max 0 (- b a))))
 (defn- ran [r] (remove #(= "skipped" (:conclusion %)) (:jobs r)))
-(defn- path-queue
-  "end の job に至る道筋（その job の作成以前に最後に終わった job へさかのぼる）の待ちの合計。並列の待ちは二重に数えない。"
-  [r end]
-  (loop [j end q 0 seen #{}]
-    (let [q (+ q (or (secs (max (:created r) (:created j)) (:started j)) 0))
+(defn- path-times
+  "end の job に至る道筋（その job の作成以前に最後に終わった job へさかのぼる）の、実行の作成から until までの
+  queue・run・gap（どの job もない時間）・total。並列の待ちは二重に数えない。"
+  [r end until]
+  (loop [j end til until q 0 run 0 seen #{}]
+    (let [from (max (:created r) (:created j))
+          start (max from (or (:started j) from))
+          q (+ q (- start from)) run (+ run (secs start til))
           seen (conj seen j)
           prev (->> (ran r) (remove seen) (filter #(<= (:completed %) (:created j)))
                     (sort-by (juxt :completed :created)) last)]
-      (if prev (recur prev q seen) q))))
+      (if prev
+        (recur prev (:completed prev) q run seen)
+        (let [total (secs (:created r) until)]
+          {:queue q :run run :gap (max 0 (- total q run)) :total total})))))
 
 (defn steps [{:keys [t run published source change-time commit-time]} ci-runs]
   (let [cands (filter #(and published (= "push" (:event %)) (= "success" (:conclusion %)) (= source (:head-sha %))
@@ -93,13 +110,15 @@
                       ci-runs)
         ci (when (= 1 (count cands)) (first cands))
         ends (when ci (filter #(= (:job (:publish ci)) (:name %)) (ran ci)))
-        q (when (= 1 (count ends)) (path-queue ci (first ends)))]
+        sent (:completed (:publish ci)) ; 配布物の commit の時刻（published）は push の前なので、突き合わせにだけ使う
+        p (when (= 1 (count ends)) (path-times ci (first ends) sent))]
     (into {} (filter (comp some? val))
           {:commit_to_merge (secs change-time commit-time)
            :merge_to_ci (when ci (secs commit-time (:created ci)))
-           :ci_queue q
-           :ci_run (when q (max 0 (- (secs (:created ci) published) q)))
-           :deploy_wait (secs published (:created run))
+           :ci_queue (:queue p)
+           :ci_run (:run p)
+           :ci_gap (:gap p)
+           :deploy_wait (secs sent (:created run))
            :deploy_queue (secs (:created run) (:job-started run))
            :deploy_run (secs (:job-started run) t)})))
 
@@ -111,12 +130,11 @@
 (defn- unread-in [{:keys [now window-s pending]}] (seq (in-window now window-s pending)))
 
 (defn- run-totals
-  "成功した実行 1 本の queue・run・total。"
+  "成功した実行 1 本の queue・run・gap・total。"
   [r]
   (when-let [js (seq (ran r))]
-    (let [end (last (sort-by (juxt :completed :created) js))
-          total (secs (:created r) (:completed end)) q (min total (path-queue r end))]
-      {:queue q :run (- total q) :total total})))
+    (let [end (last (sort-by (juxt :completed :created) js))]
+      (path-times r end (:completed end)))))
 
 (defn- runner-of [r] (let [rs (set (map :runner (ran r)))] (if (= 1 (count rs)) (first rs) "mixed")))
 
@@ -138,7 +156,7 @@
        {:n "ci_runs" :labels [["event" e] ["conclusion" c]] :v (count xs)})
      (when (seq rs) [{:n "ci_cancelled_seconds" :labels [] :v (cancelled-s rs)}])
      (for [[[e rn] xs] (sort-by key (group-by (juxt kind runner-of) ok))
-           p [:queue :run :total]
+           p [:queue :run :gap :total]
            row (quantiles "ci_run_seconds" [["event" e] ["runner" rn] ["phase" (name p)]] (keep #(get (run-totals %) p) xs))]
        row)
      (for [[[e jn rn] xs] (sort-by key (group-by (juxt first #(:name (second %)) #(:runner (second %)))
@@ -150,7 +168,7 @@
                            (keep #(when (= "success" (:conclusion %)) (secs (:started %) (:completed %))) js)))]
        row))))
 
-(def ^:private ci-steps #{:merge_to_ci :ci_queue :ci_run})
+(def ^:private ci-steps #{:merge_to_ci :ci_queue :ci_run :ci_gap :deploy_wait})
 
 (defn step-rows [step-maps {:keys [ci-pending incomplete?]}]
   (for [[k xs] (when-not incomplete? (sort-by key (group-by first (mapcat seq step-maps))))
@@ -194,7 +212,7 @@
           rs (in-window now w ci)
           dep (in-window now w deploy-runs)
           failed (filter #(not= "success" (:conclusion %)) dep)
-          waits (keep :deploy_wait steps)
+          waits (when (empty? ci-pending) (keep :deploy_wait steps))
           used (reduce + (for [r rs j (ran r)] (job-s j)))
           canc (cancelled-s rs)]
       (vec
@@ -212,6 +230,9 @@
                       :text (str "CI（" e "、" rn "）の実行全体の中央値 " (mins (p 0.5 :total)) "（n=" n "）。queue の中央値 " (mins (p 0.5 :queue))
                                  "、run " (mins (p 0.5 :run)) "。最長の job は " (first slow) " 中央値 " (mins (second slow))
                                  "。待ち行列ではなく実行時間が詰まり")}]))
+                (when (>= (p 0.9 :gap) 300)
+                  [{:key (str "ci-gap:" e ":" rn) :value (p 0.9 :gap)
+                    :text (str "CI（" e "、" rn "）の job がない時間の p90 " (mins (p 0.9 :gap)) "（n=" n "）。job の作成待ちが詰まり（実行でも runner 待ちでもない）")}])
                 (when (>= (p 0.9 :queue) 300)
                   [{:key (str "ci-queue:" e ":" rn) :value (p 0.9 :queue)
                     :text (str "CI（" e "、" rn "）の queue の p90 " (mins (p 0.9 :queue)) "（n=" n "）。runner の空き待ちが詰まり")}])))))

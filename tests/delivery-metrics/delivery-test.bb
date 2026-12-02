@@ -12,6 +12,9 @@
 (load-file (str (fs/path root "argoproj/codex-workspace/delivery-metrics/delivery.clj")))
 (alias 'dora 'lolice.dora)
 (alias 'dl 'lolice.delivery)
+(ns dm)
+(clojure.core/load-file (clojure.core/str user/root "/argoproj/codex-workspace/delivery-metrics/delivery_metrics.bb"))
+(ns user)
 
 (def D 86400)
 (def A (apply str (repeat 40 "a")))
@@ -27,7 +30,10 @@
     (is (= :not-delivered (:outcome (dl/parse-run {:conclusion "failure" :log (line "npm error code EIDLETIMEOUT")}))))
     (is (= :unverified (:outcome (dl/parse-run {:conclusion "failure" :log (line "Uploading... (96/109)")}))))
     (is (= :log-unavailable (:outcome (dl/parse-run {:conclusion "success" :log :missing}))))
-    (is (= :no-bundle (:outcome (dl/parse-run {:conclusion "success" :log (line "the bundle is not ready")})))))
+    (is (= :no-bundle (:outcome (dl/parse-run {:conclusion "success" :log (line (str "the bundle repository has no site yet (rev " A ")"))}))))
+    (testing "成功でも決まった行がなければ判定不能"
+      (is (= :log-unavailable (:outcome (dl/parse-run {:conclusion "success" :log ""}))))
+      (is (= :log-unavailable (:outcome (dl/parse-run {:conclusion "success" :log (line "something else")}))))))
   (testing "行の途中に似た文字があっても届いた記録にしない（script の表示など）"
     (is (not= :delivered (:outcome (dl/parse-run {:conclusion "success" :log (line (str "echo \"live: bundle " A " (deployment x)\""))}))))))
 
@@ -94,7 +100,7 @@
                    {:name "test" :created 1501 :started 1511 :completed 2000 :conclusion "success" :runner "self_hosted"}]}
         d {:t 4000 :run {:created 3500 :job-started 3520} :published 1990 :source "sb" :change-time 400 :commit-time 1000}]
     (testing "仕様 3 の表"
-      (is (= {:commit_to_merge 600 :merge_to_ci 10 :ci_queue 20 :ci_run 960 :deploy_wait 1510 :deploy_queue 20 :deploy_run 480}
+      (is (= {:commit_to_merge 600 :merge_to_ci 10 :ci_queue 20 :ci_run 964 :ci_gap 1 :deploy_wait 1505 :deploy_queue 20 :deploy_run 480}
              (dl/steps d [ci]))))
     (testing "同じ SHA に失敗した実行があっても、順序によらず送った実行に帰属する"
       (let [bad (-> ci (assoc :id 8 :conclusion "failure") (assoc-in [:jobs 0 :started] 1500))]
@@ -102,14 +108,17 @@
         (is (nil? (:ci_queue (dl/steps d [bad]))))))
     (testing "送る工程がない・送信時刻がその外・候補が 2 件なら出さない"
       (doseq [cs [[(dissoc ci :publish)] [(assoc ci :publish {:job "test" :started 1991 :completed 1995})] [ci (assoc ci :id 7)]]]
-        (is (= {:commit_to_merge 600 :deploy_wait 1510 :deploy_queue 20 :deploy_run 480} (dl/steps d cs)))))
+        (is (= {:commit_to_merge 600 :deploy_queue 20 :deploy_run 480} (dl/steps d cs)))))
+    (testing "送信の終わりは送る工程の終了（配布物の commit から push まで 20 分かかっても配備待ちにしない）"
+      (let [slow (-> ci (assoc :publish {:job "test" :started 1980 :completed 3190}) (assoc-in [:jobs 1 :completed] 3200))]
+        (is (= [60 2159] ((juxt :deploy_wait :ci_run) (dl/steps (assoc d :published 1990 :run {:created 3250 :job-started 3260}) [slow]))))))
     (testing "並列の job があっても、送った job の道筋だけを数える"
       (let [par (assoc ci :jobs [{:name "action" :created 1010 :started 1800 :completed 2100 :conclusion "success" :runner "self_hosted"}
                                  {:name "test" :created 1010 :started 1040 :completed 2000 :conclusion "success" :runner "self_hosted"}])]
-        (is (= [30 950] ((juxt :ci_queue :ci_run) (dl/steps d [par]) )))))
+        (is (= [30 955] ((juxt :ci_queue :ci_run) (dl/steps d [par]) )))))
     (testing "取れない step は出さない"
-      (is (= {:commit_to_merge 600 :deploy_wait 1510 :deploy_queue 20 :deploy_run 480} (dl/steps d [])))
-      (is (= {:commit_to_merge 600 :deploy_wait 1510} (dl/steps (update d :run dissoc :job-started) []))))))
+      (is (= {:commit_to_merge 600 :deploy_queue 20 :deploy_run 480} (dl/steps d [])))
+      (is (= {:commit_to_merge 600} (dl/steps (update d :run dissoc :job-started) []))))))
 
 (deftest incremental-search
   (let [iso #(str (java.time.Instant/ofEpochSecond %))]
@@ -135,14 +144,16 @@
 
 (deftest critical-path
   (testing "仕様 3 の例: 並列の待ちを二重に数えない"
-    (doseq [[js q r t] [[[[0 5 10] [0 5 10]] 5 5 10]
-                        [[[0 1 10] [10 12 20]] 3 17 20]
-                        [[[0 0 40] [0 30 35]] 0 40 40]
-                        [[[0 0 30] [0 30 35]] 30 5 35]]]
+    (doseq [[js q r g t] [[[[0 5 10] [0 5 10]] 5 5 0 10]
+                          [[[0 1 10] [10 12 20]] 3 17 0 20]
+                          [[[0 0 40] [0 30 35]] 0 40 0 40]
+                          [[[0 0 30] [0 30 35]] 30 5 0 35]
+                          [[[20 21 25]] 1 4 20 25]
+                          [[[0 1 10] [15 16 20]] 2 13 5 20]]]
       (let [x (ci-run 1 "push" (for [[c s e] js] (job (* 60 s) (* 60 (- e s)) :created (* 60 c))))
             rows (dl/ci-rows [x] {:now now :window-s (* 7 D)})]
-        (is (= (map #(* 60 %) [q r t])
-               (for [p ["queue" "run" "total"]]
+        (is (= (map #(* 60 %) [q r g t])
+               (for [p ["queue" "run" "gap" "total"]]
                  (some #(when (and (= "ci_run_seconds" (:n %)) (some #{["phase" p]} (:labels %))) (:v %)) rows))))))))
 
 (deftest unread-suppresses-diagnostics
@@ -160,10 +171,10 @@
     (testing "未読の件数は 0 も出す"
       (is (= [1 0] (map :v (dl/unread-rows {:ci-pending in :deploy-pending out} opts)))))
     (testing "CI の未読があれば CI 由来の工程を出さない。incomplete なら工程を全部出さない"
-      (let [s [{:merge_to_ci 1 :ci_queue 2 :ci_run 3 :deploy_wait 4}]
+      (let [s [{:merge_to_ci 1 :ci_queue 2 :ci_run 3 :ci_gap 3 :deploy_wait 4 :deploy_run 5}]
             step-names (fn [o] (set (map #(second (first (:labels %))) (dl/step-rows s o))))]
-        (is (= #{"merge_to_ci" "ci_queue" "ci_run" "deploy_wait"} (step-names {})))
-        (is (= #{"deploy_wait"} (step-names {:ci-pending out})))
+        (is (= #{"merge_to_ci" "ci_queue" "ci_run" "ci_gap" "deploy_wait" "deploy_run"} (step-names {})))
+        (is (= #{"deploy_run"} (step-names {:ci-pending out})))
         (is (= #{} (step-names {:incomplete? true})))))))
 
 (deftest ci-separation
@@ -201,6 +212,10 @@
     (is (= #{} (ks (dl/findings (base :ci (take 2 (:ci (base)))) {:now now})))))
   (testing "queue が長いのは別の所見"
     (is (= #{"ci-queue:main:self_hosted"} (ks (dl/findings (base :ci (for [i (range 3)] (ci-run i "push" [(job 600 1000)]))) {:now now})))))
+  (testing "job がない時間は実行の詰まりにしない"
+    (is (= #{"ci-gap:main:self_hosted"} (ks (dl/findings (base :ci (for [i (range 3)] (ci-run i "push" [(job 1260 1500 :created 1200)]))) {:now now})))))
+  (testing "CI の未読があれば配備待ちを判断しない（期間外の未読でも）"
+    (is (not (contains? (ks (dl/findings (base :steps (repeat 3 {:deploy_wait 1200}) :ci-pending [{:created 0 :completed 1}]) {:now now})) "deploy-wait"))))
   (testing "配備待ち・配備の失敗・取り消し"
     (is (contains? (ks (dl/findings (base :steps (repeat 3 {:deploy_wait 1200})) {:now now})) "deploy-wait"))
     (is (not (contains? (ks (dl/findings (base :steps (repeat 3 {:deploy_wait 1199})) {:now now})) "deploy-wait")))
@@ -270,6 +285,54 @@
             (is (= 0 (:exit (go "--ack" (:ack (:json r2))))))
             (is (= [[] nil] ((juxt keys* #(:ack (:json %))) (go)))))))
       (finally (fs/delete-tree tmp)))))
+
+(defn gh-run [attempt status]
+  {:id 7 :run_attempt attempt :status status :conclusion "success" :event "push" :head_sha "s"
+   :created_at "2026-12-01T00:00:00Z" :run_started_at "2026-12-01T00:00:00Z" :updated_at "2026-12-01T01:00:00Z"})
+
+(deftest attempts-are-read-one-by-one
+  (let [tmp (str (fs/create-temp-dir)) meta-ok (atom true)
+        go (fn [latest bad]
+             (with-redefs [dm/root tmp
+                           dm/list-runs (fn [& _] [latest])
+                           dm/now (fn [] (.getEpochSecond (java.time.Instant/parse "2026-12-01T02:00:00Z")))
+                           dm/gh (fn [path] (if @meta-ok (gh-run (parse-long (second (re-find #"attempts/(\d+)$" path))) "completed") (throw (ex-info "502" {}))))]
+               (binding [*err* (java.io.StringWriter.)]
+                 (let [[l p] (dm/sync-runs! "x.edn" "r" "w" (fn [a] (if (bad (:run_attempt a)) (throw (ex-info "502" {})) (dm/attempt-base a))))]
+                   [(set (map :attempt l)) (count p)]))))]
+    (try
+      (with-redefs [dm/product (assoc dm/product :since "2026-11-30T00:00:00Z")
+                    dl/search-ranges (fn [& _] [[:a :b]])]
+        (testing "attempt 1 が未読で attempt 2 を保存しても、attempt 1 は未読のまま"
+          (is (= [#{2} 1] (go (gh-run 2 "completed") #{1})))
+          (is (= [#{2} 1] (go (gh-run 2 "completed") #{1}))))
+        (testing "attempt 3 が進行中でも、終わった attempt 1 の未読は消えない"
+          (is (= [#{2} 1] (go (gh-run 3 "in_progress") #{1}))))
+        (testing "attempt の情報が取れなくても未読として残す"
+          (reset! meta-ok false)
+          (is (= [#{2} 1] (go (gh-run 2 "completed") #{})))
+          (reset! meta-ok true))
+        (testing "次に読めたら台帳に入り、未読が消える"
+          (is (= [#{1 2} 0] (go (gh-run 2 "completed") #{})))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest deploy-log-per-job
+  (let [live (line (str "live: bundle " A " (deployment 1-2)"))
+        go (fn [conclusion jobs logs]
+             (with-redefs [dm/raw-jobs (fn [& _] (for [[id steps] jobs] {:id id :name "deploy" :conclusion conclusion :steps steps :labels [] :started_at "2026-12-01T00:00:10Z"}))
+                           dm/gh-bytes (fn [path & _] (let [l (get logs (parse-long (second (re-find #"jobs/(\d+)/logs$" path))) :missing)] (if (string? l) (.getBytes ^String l "UTF-8") l)))]
+               (:outcome (dm/read-deploy (assoc (gh-run 1 "completed") :conclusion conclusion)))))
+        st [{:name "x" :conclusion "success"}]]
+    (is (= :delivered (go "success" {1 st} {1 live})))
+    (testing "工程を動かした job のログが空・取れないなら判定不能（no-bundle / not-delivered に固定しない）"
+      (is (= :log-unavailable (go "success" {1 st} {1 ""})))
+      (is (= :log-unavailable (go "failure" {1 st} {1 ""})))
+      (is (= :log-unavailable (go "failure" {1 st} {})))
+      (is (= :log-unavailable (go "failure" {1 st 2 st} {1 (line "npm error")}))))
+    (testing "読めた job に live の行があれば届いた"
+      (is (= :delivered (go "success" {1 st 2 st} {1 live}))))
+    (testing "工程を動かしていない job にはログを求めない"
+      (is (= :not-delivered (go "cancelled" {1 []} {}))))))
 
 (deftest exposition-has-no-private-text
   (let [text (dl/render-rows [{:n "ci_runs" :labels [["app" "hitohako-gbc"] ["event" "pr"]] :v 3}])]

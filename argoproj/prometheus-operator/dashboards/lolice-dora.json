@@ -1992,7 +1992,7 @@
     },
     "options" : {
       "mode" : "markdown",
-      "content" : "**Kubernetes 外の配信と工程別の時間（BOXP-924）**。仕様: Obsidian `Projects/lolice-dora-metrics/delivery-spec.md`。DORA 5 指標は上の表の行（`hitohako-gbc / trial-web / trial`）、ここから下は **診断で DORA ではありません**。\n\n- 試遊の配信 = 配備の実行ログの `live: bundle …`（読み戻し後）だけ。PR の merge・CI の成功・30 分ごとの空振りは数えません。**試遊（trial）と本番（production）は別**で、GBC の本番は配信経路がないので未観測（0 ではない）。\n- **CI は queue（runner を待つ）と run（実行）を分けます**。runner の種類（自前 / GitHub）も混ぜません。`deploy_wait` は配布物の送信から配備の実行が始まるまでの待ちです。\n- 判定できない実行があると 5 指標は値を出しません。変更失敗率・復旧・手直しは、GBC に失敗を記録する決まりがないため未計測です。"
+      "content" : "**Kubernetes 外の配信と工程別の時間（BOXP-924）**。仕様: Obsidian `Projects/lolice-dora-metrics/delivery-spec.md`。DORA 5 指標は上の表の行（`hitohako-gbc / trial-web / trial`）、ここから下は **診断で DORA ではありません**。\n\n- 試遊の配信 = 配備の実行ログの `live: bundle …`（読み戻し後）だけ。PR の merge・CI の成功・30 分ごとの空振りは数えません。**試遊（trial）と本番（production）は別**で、GBC の本番は配信経路がないので未観測（0 ではない）。\n- **CI は queue（runner を待つ）と run（実行）と gap（job がまだない時間）を分けます**。runner の種類（自前 / GitHub）も混ぜません。`deploy_wait` は配布物の送信の終わりから配備の実行が始まるまでの待ちです。\n- 判定できない実行があると 5 指標は値を出しません。変更失敗率・復旧・手直しは、GBC に失敗を記録する決まりがないため未計測です。"
     }
   }, {
     "id" : 61,
@@ -2264,6 +2264,9 @@
             "total" : {
               "text" : "全体"
             },
+            "gap" : {
+              "text" : "job なし（作成待ち）"
+            },
             "github" : {
               "text" : "GitHub-hosted"
             },
@@ -2311,6 +2314,9 @@
             },
             "unverified" : {
               "text" : "判定不能"
+            },
+            "ci_gap" : {
+              "text" : "4b. CI の job なし（作成待ち）"
             },
             "other" : {
               "text" : "その他"
@@ -2425,6 +2431,9 @@
             "total" : {
               "text" : "全体"
             },
+            "gap" : {
+              "text" : "job なし（作成待ち）"
+            },
             "github" : {
               "text" : "GitHub-hosted"
             },
@@ -2472,6 +2481,9 @@
             },
             "unverified" : {
               "text" : "判定不能"
+            },
+            "ci_gap" : {
+              "text" : "4b. CI の job なし（作成待ち）"
             },
             "other" : {
               "text" : "その他"
@@ -2586,6 +2598,9 @@
             "total" : {
               "text" : "全体"
             },
+            "gap" : {
+              "text" : "job なし（作成待ち）"
+            },
             "github" : {
               "text" : "GitHub-hosted"
             },
@@ -2633,6 +2648,9 @@
             },
             "unverified" : {
               "text" : "判定不能"
+            },
+            "ci_gap" : {
+              "text" : "4b. CI の job なし（作成待ち）"
             },
             "other" : {
               "text" : "その他"
@@ -2733,6 +2751,9 @@
             "total" : {
               "text" : "全体"
             },
+            "gap" : {
+              "text" : "job なし（作成待ち）"
+            },
             "github" : {
               "text" : "GitHub-hosted"
             },
@@ -2780,6 +2801,9 @@
             },
             "unverified" : {
               "text" : "判定不能"
+            },
+            "ci_gap" : {
+              "text" : "4b. CI の job なし（作成待ち）"
             },
             "other" : {
               "text" : "その他"
@@ -2865,6 +2889,9 @@
             "total" : {
               "text" : "全体"
             },
+            "gap" : {
+              "text" : "job なし（作成待ち）"
+            },
             "github" : {
               "text" : "GitHub-hosted"
             },
@@ -2912,6 +2939,9 @@
             },
             "unverified" : {
               "text" : "判定不能"
+            },
+            "ci_gap" : {
+              "text" : "4b. CI の job なし（作成待ち）"
             },
             "other" : {
               "text" : "その他"
@@ -2965,7 +2995,7 @@
         "uid" : "${datasource}"
       },
       "legendFormat" : "{{app}} {{event}} {{runner}} {{phase}}",
-      "expr" : "max by (app, event, runner, phase) (delivery_diag_ci_run_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.5\",phase=~\"queue|run\"})"
+      "expr" : "max by (app, event, runner, phase) (delivery_diag_ci_run_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.5\",phase=~\"queue|run|gap\"})"
     } ],
     "fieldConfig" : {
       "defaults" : {

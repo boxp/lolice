@@ -42,8 +42,8 @@
 
 (defn gh-bytes
   "404 / 410 は :missing。ほかの失敗は投げる（次の収集で読み直す）。"
-  [path]
-  (let [r @(p/process ["timeout" "120" "gh" "api" path] {:out :bytes :err :string})]
+  [path & flags]
+  (let [r @(p/process (concat ["timeout" "120" "gh" "api" path] flags) {:out :bytes :err :string})]
     (cond (zero? (:exit r)) (:out r)
           (re-find #"HTTP (404|410)" (:err r)) :missing
           :else (throw (ex-info "gh api failed" {:err (str/trim (:err r))})))))
@@ -60,18 +60,6 @@
             (< (count workflow_runs) 100) acc
             :else (recur (inc page) acc)))))
 
-(defn unzip-text [b]
-  (with-open [z (java.util.zip.ZipInputStream. (java.io.ByteArrayInputStream. b))]
-    (loop [out ""]
-      (if-let [e (.getNextEntry z)]
-        (let [top? (and (not (str/includes? (.getName e) "/")) (str/ends-with? (.getName e) ".txt"))]
-          (recur (if top? (str out (slurp (java.io.InputStreamReader. (java.io.ByteArrayInputStream. (.readAllBytes z)) "UTF-8"))) out)))
-        out))))
-
-(defn attempts [repo r]
-  (for [a (range 1 (inc (:run_attempt r)))]
-    (if (= a (:run_attempt r)) r (gh (str "repos/" repo "/actions/runs/" (:id r) "/attempts/" a)))))
-
 (defn raw-jobs [repo id a] (:jobs (gh (str "repos/" repo "/actions/runs/" id "/attempts/" a "/jobs?per_page=100"))))
 
 (defn ->jobs [js]
@@ -86,10 +74,15 @@
 
 (defn read-deploy [r]
   (let [repo (:deploy-repo product)
-        b (gh-bytes (str "repos/" repo "/actions/runs/" (:id r) "/attempts/" (:run_attempt r) "/logs"))
-        o (dl/parse-run {:conclusion (:conclusion r) :log (if (= :missing b) :missing (unzip-text b))})]
+        js (raw-jobs repo (:id r) (:run_attempt r))
+        ;; 実行全体の ZIP は job のログが抜けることがあるので、job ごとに取る。
+        ;; 端末には出さず読むだけなので、ログの中の制御文字を許す
+        logs (for [j js :when (seq (:steps j))
+                   :let [b (gh-bytes (str "repos/" repo "/actions/jobs/" (:id j) "/logs") "--allow-escape-sequences")]]
+               (if (= :missing b) "" (String. ^bytes b "UTF-8")))
+        o (dl/parse-run {:conclusion (:conclusion r) :log (str/join "\n" logs) :log-incomplete? (boolean (some str/blank? logs))})]
     (cond-> (merge (attempt-base r) o)
-      (= :delivered (:outcome o)) (assoc :job-started (:started (first (->jobs (raw-jobs repo (:id r) (:run_attempt r)))))))))
+      (= :delivered (:outcome o)) (assoc :job-started (:started (first (->jobs js)))))))
 
 (defn publish-step
   "配布物を送る工程が成功していれば、その開始と終了。"
@@ -109,21 +102,25 @@
         pend (read-edn (str "pending-" n) [])
         runs (->> (dl/search-ranges (dl/search-from (vals ledger) pend (epoch (:since product))) (now))
                   (mapcat #(list-runs repo workflow %))
-                  (filter #(= "completed" (:status %)))
                   doall)
-        todo (sort-by :created_at (for [r runs :when (not (contains? ledger [(:id r) (:run_attempt r)]))] r))
-        read1 (fn [a] (try [:ok [(:id a) (:run_attempt a)] (read-fn a)]
-                           (catch Exception e
-                             (binding [*out* *err*] (println "read failed:" (:id a) (ex-message e)))
-                             [:unread {:created (epoch (:created_at a)) :completed (epoch (:updated_at a))}])))
+        todo (sort-by :created_at (filter #(seq (dl/missing-attempts ledger %)) runs))
+        unread (fn [r e]
+                 (binding [*out* *err*] (println "read failed:" (:id r) (ex-message e)))
+                 [:unread {:created (epoch (:created_at r)) :completed (epoch (:updated_at r))}])
+        ;; attempt の情報も取れないときは、その実行の最新の更新時刻を終了の上限として未読にする
+        read1 (fn [[r n]]
+                (try (let [a (if (= n (:run_attempt r)) r (gh (str "repos/" repo "/actions/runs/" (:id r) "/attempts/" n)))]
+                       (try [:ok [(:id a) (:run_attempt a)] (read-fn a)] (catch Exception e (unread a e))))
+                     (catch Exception e (unread r e))))
+        old-pend pend
         ;; 古い順に小分けで保存するので、途中で止まっても次は続きから読める
         [ledger pend]
         (reduce (fn [[l pd] batch]
-                  (let [res (doall (pmap read1 (remove #(contains? l [(:id %) (:run_attempt %)]) (mapcat #(attempts repo %) batch))))
+                  (let [res (doall (pmap read1 (for [r batch n (dl/missing-attempts l r)] [r n])))
                         l (into l (for [[k id v] res :when (= :ok k)] [id v]))
                         pd (into pd (for [[k c] res :when (= :unread k)] c))]
                     (write-edn! n l)
-                    (write-edn! (str "pending-" n) (vec pd))
+                    (write-edn! (str "pending-" n) (into (vec old-pend) pd)) ; 途中で止まっても前の未読を失わない
                     [l pd]))
                 [ledger []] (partition-all 20 todo))]
     (write-edn! (str "pending-" n) (vec pend))
