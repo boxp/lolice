@@ -83,6 +83,34 @@
   (is (= 2 (rt/http-rate-limit-count "Error 403: x\nHTTP response code 429\npacer: Rate limited, increasing sleep\nError 500")))
   (is (= 0 (rt/http-rate-limit-count nil))))
 
+(deftest t3-relay-log
+  (testing "the 403/429 count never changes the T3 result; not read -> unconfirmed, not 0"
+    (let [run (fn [relay-pod k8s]
+                (with-redefs [ct/restart-relay! (constantly nil)
+                              rt/b1 (constantly {:url "s3://b1" :size (str size)})
+                              ct/create-volume! (constantly nil)
+                              ct/wait-until (constantly true)
+                              ct/secs-since (constantly 15810.0)
+                              ct/expose-volume! (constantly nil)
+                              rt/verify-hashes! (constantly {:value h30 :pod-deleted true})
+                              ct/relay-ready-pod relay-pod
+                              ct/k8s k8s]
+                  (get-in (rt/run-stages (constantly nil) [[:t3 #(rt/t3! (atom {:hashes h30}))]]) [:stages :t3])))
+          throws (fn [& _] (throw (java.io.IOException. "reset")))
+          relay (constantly "rclone-s3-1")
+          log (fn [status raw] (constantly {:status status :raw raw}))]
+      (doseq [[relay-pod k8s expected] [[relay throws "unconfirmed"]
+                                        [throws throws "unconfirmed"]
+                                        [(constantly nil) throws "unconfirmed"]
+                                        [relay (log 500 "x") "unconfirmed"]
+                                        [relay (log 200 "Error 403: x") 1]
+                                        [relay (log 200 "ok") 0]]]
+        (let [r (run relay-pod k8s)]
+          (is (true? (:ok r)))
+          (is (true? (:hash_match r)))
+          (is (= 1.0 (:blocks_per_sec r)))
+          (is (= expected (:rate_limit r))))))))
+
 (deftest own-pod
   (let [deleted (atom [])
         run (fn [resp f] (try (rt/with-own-pod {:step "t3_verify" :create! (constantly resp) :delete! #(swap! deleted conj %)} f)

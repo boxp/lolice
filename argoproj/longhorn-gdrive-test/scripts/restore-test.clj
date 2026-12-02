@@ -192,11 +192,14 @@
                                            (fn [] (:raw (ct/k8s :get (str path "/log")))))))))))
 
 (defn relay-rate-limits
-  "HTTP 403/429 lines in the log of the one Ready relay Pod, or nil."
+  "HTTP 403/429 lines in the log of the one Ready relay Pod, or \"unconfirmed\"
+  when the log could not be read. Only a note: it never fails the stage."
   []
-  (when-let [pod (ct/relay-ready-pod)]
-    (let [r (ct/k8s :get (ct/ns-path "/pods/" pod "/log"))]
-      (when (= 200 (:status r)) (http-rate-limit-count (:raw r))))))
+  (or (try (when-let [pod (ct/relay-ready-pod)]
+             (let [r (ct/k8s :get (ct/ns-path "/pods/" pod "/log"))]
+               (when (= 200 (:status r)) (http-rate-limit-count (:raw r)))))
+           (catch Exception _ nil))
+      "unconfirmed"))
 
 (defn t3! [st]
   (let [{:keys [restore verify]} @ct/names
