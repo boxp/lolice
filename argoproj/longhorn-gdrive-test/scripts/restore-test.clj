@@ -90,12 +90,12 @@
                      (get-in (first pods) [:status :conditions])))))))
 
 (defn unobserved-secs
-  "§9.5 T5: seconds of the window without an observation. `seen` are the ms after its
-  start at which an answer was received; those after the window do not count. A gap
-  over two poll intervals counts without the one interval that is normal."
-  [seen]
-  (let [end (* 1000 t5-secs)
-        ts (concat [0] (filter #(<= 0 % end) seen) [end])]
+  "§9.5 T5: seconds of the window [0, end] (ms, 0 = right before the sync request is
+  sent) without an observation. `seen` are the ms at which an answer was received;
+  those after the window do not count. A gap over two poll intervals counts without
+  the one interval that is normal."
+  [seen end]
+  (let [ts (concat [0] (filter #(<= 0 % end) seen) [end])]
     (/ (->> (map - (rest ts) ts)
             (filter #(> % 30000))
             (map #(- % 15000))
@@ -292,17 +292,18 @@
                                     (when (and (string? (:name v)) (ct/->long (:dataStored v))) v))))
         _ (wait-restore-ended! st)
         _ (wait-relay-settled! st)
+        t0 (ct/now-ms) ;; before the request: the wait for its answer is not observed
         requested (ct/now)]
     (ct/log "sync target" t)
     ;; no answer or a 5xx: it may have arrived, the report tells (never sent twice)
     (let [{:keys [status]} (try (ct/lh :post (str "/v1/backuptargets/" t "?action=backupTargetSync") {:syncBackupTarget true})
                                 (catch Exception _ nil))]
       (when (and status (<= 300 status 499)) (ct/fail! "t5_sync" {:http status})))
-    (let [t0 (ct/now-ms)
+    (let [answered (ct/now-ms)
           unavailable (atom 0)
           unread (atom 0)
           seen-at (atom [])]
-      (while (< (ct/secs-since t0) t5-secs)
+      (while (< (ct/secs-since answered) t5-secs)
         (let [seen (try (target!) (catch Exception _ nil))]
           (if (nil? seen)
             (swap! unread inc)
@@ -312,7 +313,7 @@
       (let [end (read-again target!)
             _ (when (and end (not (poll-off? end))) (ct/fail! "t5_poll"))]
         (when (and end (not (true? (:available end)))) (swap! unavailable inc))
-        (assoc (t5-verdict {:unavailable @unavailable :unread @unread :unobserved (unobserved-secs @seen-at)
+        (assoc (t5-verdict {:unavailable @unavailable :unread @unread :unobserved (unobserved-secs @seen-at (+ (- answered t0) (* 1000 t5-secs)))
                             :listed? (and (some? end) (some? (read-again b1)))
                             :stored (:dataStored bv)})
                :requested_at requested :b1 (:name (:b1 @st)) :backup_volume (:name bv))))))

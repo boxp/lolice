@@ -312,14 +312,14 @@
 (deftest t5-unobserved-time
   (testing "gaps between observations in the window; over 30 s they count without one poll interval"
     (let [every (fn [ms xs] (map #(* ms %) xs))]
-      (is (= 0.0 (rt/unobserved-secs (every 15000 (range 40)))))
-      (is (= 585.0 (rt/unobserved-secs [])))
-      (is (= 585.0 (rt/unobserved-secs [615000])) "the first answer came after the window")
-      (is (= 60.0 (rt/unobserved-secs (every 15000 (remove #{3 4 5 6} (range 40))))))
-      (is (= 120.0 (rt/unobserved-secs (remove #(< 100000 % 225000) (every 15000 (range 40)))))
+      (is (= 0.0 (rt/unobserved-secs (every 15000 (range 40)) 600000)))
+      (is (= 585.0 (rt/unobserved-secs [] 600000)))
+      (is (= 585.0 (rt/unobserved-secs [615000] 600000)) "the first answer came after the window")
+      (is (= 60.0 (rt/unobserved-secs (every 15000 (remove #{3 4 5 6} (range 40))) 600000)))
+      (is (= 120.0 (rt/unobserved-secs (remove #(< 100000 % 225000) (every 15000 (range 40))) 600000))
           "100 s..225 s: from 90 s to 225 s")))
   (testing "through t5!: each read may take long"
-    (let [run (fn [reads]
+    (let [run (fn [reads & [[post-secs post-ok] state]]
                 (let [clock (atom 0) posts (atom 0) n (atom -1)]
                   (with-redefs [ct/now-ms (fn [] @clock)
                                 ct/sleep! (fn [] (swap! clock + 15000))
@@ -329,11 +329,15 @@
                                 ct/src-backup-volume (constantly {:name "bv-1" :dataStored (str size)})
                                 ct/lh (fn [m _ & _]
                                         (if (= m :post)
-                                          (do (swap! posts inc) {:status 200 :body {}})
+                                          (do (swap! posts inc)
+                                              (swap! clock + (* 1000 (or post-secs 0)))
+                                              (if (false? post-ok)
+                                                (throw (java.net.http.HttpTimeoutException. "timeout"))
+                                                {:status 200 :body {}}))
                                           (let [[secs ok] (if (pos? @posts) (get reads (swap! n inc) [0 true]) [0 true])]
                                             (swap! clock + (* 1000 secs))
                                             (if ok
-                                              {:status 200 :body {:pollInterval "0s" :available true}}
+                                              {:status 200 :body {:pollInterval "0s" :available (if state (state @clock) true)}}
                                               (throw (java.net.http.HttpTimeoutException. "timeout"))))))]
                     (let [r (rt/t5! (atom {:b1 {:name "b1"}}))]
                       [(:cluster_ok r) (:unread_polls r) (:unobserved_secs r)]))))]
@@ -341,7 +345,14 @@
       (is (= [false 4 585] (run {0 [120 false] 1 [120 false] 2 [120 false] 3 [120 false] 4 [75 true]})))
       (is (= [false 1 135] (run {5 [120 false]})))
       (is (= [true 0 60] (run {5 [60 true]})))
-      (is (= [false 0 120] (run {5 [60 true] 9 [60 true]}))))))
+      (is (= [false 0 120] (run {5 [60 true] 9 [60 true]})))
+      (testing "the window starts before the request is sent and ends 10 minutes after its answer"
+        (is (= [false 0 105] (run {} [120 false])))
+        (is (= [false 0 105] (run {} [120 true])))
+        (is (= [true 0 45] (run {} [60 true])))
+        (is (= [true 0 75] (run {} [90 true])))
+        (is (= [false 0 105] (run {5 [60 true]} [60 true])))
+        (is (= [false 0 45] (run {} [60 true] #(not= 630000 %))))))))
 
 (deftest sync-quiet-before-restart
   (let [mins (fn [m] (* m 60 1000))
