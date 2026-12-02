@@ -169,7 +169,7 @@ class KohakoBoardProjectionTest(unittest.TestCase):
 
     def test_orders_lanes_limits_items_and_skips_old_done(self):
         cards = {'Ready': [], 'In Progress': [], 'Done': []}
-        for n in range(100, 140):
+        for n in range(100, 170):
             cards['Ready'].append(self.card(n, f'R{n}', 'ready'))
             self.write_ticket(f'BOXP-{n}', ticket('ready', 'codex', []), age=timedelta(minutes=n))
         cards['In Progress'].append(self.card(200, 'Active', 'in-progress'))
@@ -179,8 +179,9 @@ class KohakoBoardProjectionTest(unittest.TestCase):
         self.write_ticket('BOXP-301', ticket('done', 'codex', []), age=timedelta(hours=49))
         self.write_board(cards)
         result = self.project()
-        self.assertEqual(result['total'], 42)
-        self.assertEqual(len(result['items']), 30)
+        self.assertEqual(result['total'], 72)
+        # BOXP-912: the limit is 60 so Waiting cards behind ~35 Blocked/Ready cards still reach Kohako.
+        self.assertEqual(len(result['items']), 60)
         self.assertTrue(result['truncated'])
         self.assertEqual(result['items'][0]['id'], 'BOXP-200')
         # Within a lane the most recently updated ticket comes first.
@@ -188,6 +189,25 @@ class KohakoBoardProjectionTest(unittest.TestCase):
         ids = {item['id'] for item in result['items']}
         self.assertNotIn('BOXP-301', ids)
         self.assertNotIn('BOXP-1', ids)
+
+    def test_waiting_cards_follow_ready_within_the_limit(self):
+        # BOXP-912: Kohako shows Waiting tickets as resting dolls; lane order stays In Progress, Blocked, Ready, Waiting.
+        cards = {'In Progress': [self.card(1, 'Active', 'in-progress')], 'Blocked': [], 'Ready': [],
+                 'Waiting': [self.card(400, 'Wait', 'waiting')]}
+        self.write_ticket('BOXP-1', ticket('in-progress', 'codex', []))
+        for n in range(100, 125):
+            cards['Blocked'].append(self.card(n, f'B{n}', 'blocked'))
+            self.write_ticket(f'BOXP-{n}', ticket('blocked', 'codex', []))
+        for n in range(200, 212):
+            cards['Ready'].append(self.card(n, f'R{n}', 'ready'))
+            self.write_ticket(f'BOXP-{n}', ticket('ready', 'codex', []))
+        self.write_ticket('BOXP-400', ticket('waiting', 'claude-opus', []))
+        self.write_board(cards)
+        result = self.project()
+        self.assertFalse(result['truncated'])
+        self.assertEqual([i['lane'] for i in result['items']][-1], 'Waiting')
+        waiting = result['items'][-1]
+        self.assertEqual((waiting['id'], waiting['status'], waiting['laneStatusMismatch']), ('BOXP-400', 'waiting', False))
 
     def test_missing_ticket_is_reported_not_hidden(self):
         self.write_board({'In Progress': [self.card(14, 'Gone', 'in-progress')]})

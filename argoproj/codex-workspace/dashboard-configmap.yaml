@@ -402,7 +402,8 @@ data:
     # BOXP-883: Waiting (automatic wait for a time or another ticket) ranks below Ready.
     LANE_ORDER = ("In Progress", "Blocked", "Ready", "Waiting", "Done")
     LANE_STATUS = {"Ready": "ready", "In Progress": "in-progress", "Waiting": "waiting", "Blocked": "blocked", "Done": "done"}
-    ITEM_LIMIT = 30
+    # BOXP-912: Kohako shows Waiting tickets as resting dolls; 60 keeps them behind ~35 Blocked/Ready cards.
+    ITEM_LIMIT = 60
     EXCERPT_CHARS = 80
     TITLE_CHARS = 120
     DONE_WINDOW = timedelta(hours=48)
