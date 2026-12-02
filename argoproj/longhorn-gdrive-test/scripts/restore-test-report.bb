@@ -30,14 +30,15 @@
 (defn window
   "Parts of the manager log to look at, or nil when a time is not known. :errors runs to
   the end of the observation: lastSyncedAt is cut to the second, so a timeout and the
-  retry that succeeded can share it. :nodes ends with the sync: lines after it do not
-  show that a node was logging during it."
+  retry that succeeded can share it. :before and :after enclose the sync."
   [res {:keys [target bv now]}]
   (let [r (requested-at res)
         ends (map synced-at [target bv])]
     (when (and r now (every? some? ends))
-      (let [start (str (.minus r margin))]
-        {:errors [start now] :nodes [start (str (last (sort ends)))]}))))
+      (let [start (.minus r margin)]
+        {:errors [(str start) now]
+         :before [(str (.minus r settle)) (str start)]
+         :after [(str (.plus (last (sort ends)) margin)) now]}))))
 
 (defn requested-sync?
   "The last sync of target and bv is the one the Job asked for at R: request near
@@ -56,10 +57,22 @@
           (= started handed)
           (not (.isBefore done handed))))))
 
+(defn observed?
+  "The lines of every manager of the window have arrived: on each node one Pod has lines
+  both before and after the sync (the lines of a Pod arrive in order). No error line
+  says nothing without this."
+  [{:keys [target bv nodes before after]}]
+  (let [both (filter (set after) before)]
+    (boolean
+     (and (seq nodes)
+          (every? #(contains? (set nodes) (get-in % [:status :ownerID])) [target bv])
+          (every? (set (map first both)) nodes)))))
+
 (defn sync-state
   "backup: b1's Backup, :missing, or nil (unreadable). errors: error lines of the
-  window, nil when unreadable. nodes: nodes with manager lines in the window."
-  [res {:keys [target bv backup errors nodes] :as seen}]
+  window, nil when unreadable. nodes: all Longhorn nodes. before, after: [node pod] of
+  the managers with lines in that part of the window. The last three nil when unreadable."
+  [res {:keys [target backup errors] :as seen}]
   (let [r (requested-at res)]
     (cond (nil? r) "unconfirmed"
           (or (seq errors) (= :missing backup)
@@ -67,7 +80,7 @@
           (and (requested-sync? res seen)
                (true? (get-in target [:status :available]))
                (map? backup) (some? errors)
-               (every? #(contains? (set nodes) (get-in % [:status :ownerID])) [target bv])) "confirmed"
+               (observed? seen)) "confirmed"
           :else "unconfirmed")))
 
 (defn report [res seen]
@@ -104,11 +117,15 @@
            (mapcat :values)
            (mapv second)))
 
-(defn manager-nodes [[start end]]
-  (let [secs (inc (.getSeconds (Duration/between (Instant/parse start) (Instant/parse end))))]
-    (some->> (loki "query" {"query" (str "sum by (node) (count_over_time(" manager "[" secs "s]))") "time" end})
-             (keep #(get-in % [:metric :node]))
-             set)))
+(defn manager-pods
+  "#{[node pod]} with manager lines in (start, end], nil when unreadable or empty."
+  [[start end]]
+  (let [secs (.getSeconds (Duration/between (Instant/parse start) (Instant/parse end)))]
+    (when (pos? secs)
+      (some->> (loki "query" {"query" (str "sum by (node,pod) (count_over_time(" manager "[" secs "s]))") "time" end})
+               (map (juxt (comp :node :metric) (comp :pod :metric)))
+               (filter #(every? some? %))
+               set))))
 
 (defn -main [file]
   (let [res (json/parse-string (slurp file) true)
@@ -116,15 +133,19 @@
         target (kubectl-json "backuptargets.longhorn.io" target-name)
         bv (when backup_volume (kubectl-json "backupvolumes.longhorn.io" backup_volume))
         backups (:items (kubectl-json "backups.longhorn.io"))
+        nodes (some->> (kubectl-json "nodes.longhorn.io") :items (map #(get-in % [:metadata :name])) set)
         now (str (Instant/now))
         w (window res {:target target :bv bv :now now})
+        before (when w (manager-pods (:before w)))
+        after (when w (manager-pods (:after w)))
+        ;; last: a line that arrived after this query must not vouch for it
+        errors (when w (error-lines (:errors w) backup_volume))
         seen {:target target :bv bv :now now
               :backup (when (and b1 (sequential? backups))
                         (or (first (filter #(= b1 (get-in % [:metadata :name])) backups)) :missing))
-              :errors (when w (error-lines (:errors w) backup_volume))
-              :nodes (when w (manager-nodes (:nodes w)))}
+              :errors errors :nodes nodes :before before :after after}
         out (report res seen)]
-    (println (json/generate-string (assoc out :t5_window w :t5_errors (some-> (:errors seen) count)) {:pretty true}))
+    (println (json/generate-string (assoc out :t5_window w :t5_errors (some-> errors count) :t5_log_observed (observed? seen)) {:pretty true}))
     (System/exit (if (= "ok" (:result out)) 0 1))))
 
 (when (= *file* (System/getProperty "babashka.file"))

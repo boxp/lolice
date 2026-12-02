@@ -102,9 +102,11 @@
                       :t5 {:cluster_ok true :requested_at "2026-12-03T10:00:00.5Z" :b1 "backup-1" :backup_volume "bv-1"}}}
         tgt (fn [req at] {:spec {:pollInterval "0s" :syncRequestedAt req} :status {:available true :lastSyncedAt at :ownerID "n1"}})
         bv (fn [req at] {:spec {:syncRequestedAt req} :status {:lastSyncedAt at :ownerID "n2"}})
+        lines #{["n1" "m1"] ["n2" "m2"] ["n3" "m3"]}
         good (tgt "2026-12-03T10:00:00Z" "2026-12-03T10:00:02Z")
         base {:target good :bv (bv "2026-12-03T10:00:02Z" "2026-12-03T10:00:05Z") :now "2026-12-03T10:22:00Z"
-              :backup {:status {:state "Completed"}} :errors [] :nodes #{"n1" "n2" "n3"}}
+              :backup {:status {:state "Completed"}} :errors [] :nodes #{"n1" "n2" "n3"}
+              :before lines :after lines}
         out (fn [m] (let [r (rr/report res (merge base m))] [(:result r) (get-in r [:stages :t5 :sync])]))]
     (is (= ["ok" "confirmed"] (out {})))
     (testing "a later (periodic or other) sync is not the requested one"
@@ -126,9 +128,18 @@
         (is (= ["t5_unconfirmed" "unconfirmed"] (out m)) (pr-str m))))
     (testing "a sync error is a failure even when a later sync succeeded"
       (is (= ["failed" "error"] (out {:errors ["Failed to list backups from backup target"]}))))
-    (testing "Loki unreadable or without lines of an owner node: not known"
-      (is (= ["t5_unconfirmed" "unconfirmed"] (out {:errors nil})))
-      (is (= ["t5_unconfirmed" "unconfirmed"] (out {:nodes #{"n1"}}))))
+    (testing "the log of the whole window is not shown to have arrived: not known"
+      (doseq [m [{:errors nil}
+                 {:after #{}} ;; lines before the sync only, then the ingestion stopped
+                 {:after #{["n1" "m1"] ["n2" "m2"]}} ;; one node stopped, not an owner
+                 {:before #{["n1" "m1"] ["n3" "m3"]}}
+                 {:before #{}} {:before nil} {:after nil}
+                 {:after #{["n1" "m1"] ["n2" "new"] ["n3" "m3"]}} ;; another Pod after the sync
+                 {:nodes nil} {:nodes #{}}
+                 {:nodes #{"n1" "n3"}}]] ;; an owner is not one of the known nodes
+        (is (= ["t5_unconfirmed" "unconfirmed"] (out m)) (pr-str m))))
+    (testing "an error line is a failure even when the log is incomplete"
+      (is (= ["failed" "error"] (out {:errors ["timeout"] :after #{}}))))
     (testing "b1 no longer Completed is a failure; unreadable is not known"
       (is (= ["failed" "error"] (out {:backup {:status {:state "Error"}}})))
       (is (= ["failed" "error"] (out {:backup :missing})))
@@ -136,7 +147,8 @@
     (is (= "failed" (:result (rr/report (assoc res :result "failed") base))))
     (is (= "unconfirmed" (get-in (rr/report {:result "failed" :stages {}} base) [:stages :t5 :sync])))
     (is (= {:errors ["2026-12-03T09:59:00.500Z" "2026-12-03T10:22:00Z"]
-            :nodes ["2026-12-03T09:59:00.500Z" "2026-12-03T10:00:05Z"]}
+            :before ["2026-12-03T09:49:00.500Z" "2026-12-03T09:59:00.500Z"]
+            :after ["2026-12-03T10:01:05Z" "2026-12-03T10:22:00Z"]}
            (rr/window res base)))
     (is (nil? (rr/window res (assoc base :bv nil))))
     (is (nil? (rr/window res (assoc base :now nil))))
