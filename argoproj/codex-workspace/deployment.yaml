@@ -443,6 +443,10 @@ spec:
             - name: kubernetes-api-token
               mountPath: /var/run/secrets/codex-workspace/k8s
               readOnly: true
+            # BOXP-924: 配信の収集とレビューの CLI（cron の command job が動かす）
+            - name: delivery-metrics-app
+              mountPath: /opt/delivery-metrics
+              readOnly: true
         - name: task-board-runner
           image: ghcr.io/boxp/arch/codex-workspace:latest
           imagePullPolicy: Always
@@ -962,6 +966,9 @@ spec:
             # BOXP-909: obsidian-git-mirror の周期の観測（時刻・連続失敗数・結果の種類だけ）
             - name: OBSIDIAN_GIT_MIRROR_METRICS_FILE
               value: /home/boxp/.obsidian-git-mirror/metrics.prom
+            # BOXP-924: Kubernetes 外の配信の指標（数値と列挙だけ）
+            - name: DELIVERY_METRICS_FILE
+              value: /home/boxp/.codex-task-board/ai-ops/delivery.prom
             # BOXP-570: ticket titles for the Grafana ticket usage dashboard (all ticket files + run dirs)
             - name: TICKET_RUNS_DIR
               value: /home/boxp/.codex-task-board/runs
@@ -1193,6 +1200,9 @@ spec:
         - name: incident-app
           configMap:
             name: codex-workspace-incident
+        - name: delivery-metrics-app
+          configMap:
+            name: codex-workspace-delivery-metrics
         - name: obsidian-git-mirror-app
           configMap:
             name: codex-workspace-obsidian-git-mirror

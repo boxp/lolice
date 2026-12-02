@@ -220,6 +220,9 @@ jobs:
         run: |
           bb tests/lolice-dora/dora-test.bb
           bb tests/lolice-dora/collector-git-test.bb
+          # BOXP-924: Kubernetes 外の配信の判定（仕様の例）と、判定の写しが正本と同じであること。
+          bb tests/delivery-metrics/delivery-test.bb
+          diff -u argoproj/prometheus-operator/lolice-dora/dora.clj argoproj/codex-workspace/delivery-metrics/dora.clj
           bb tests/incident/incident-cli-test.bb
           # BOXP-785: 自動起票・起票後の流れ・runner 側サイドカー・Hermes 側の受信 script（一時 vault だけを使う）。
           bb tests/incident/incident-auto-test.bb

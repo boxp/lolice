@@ -18,8 +18,15 @@
 (defn q [ref expr & {:as o}]
   (merge {:refId ref :datasource ds :expr expr :instant true :range false :format "table"} o))
 
+(defn union-of
+  "Argo CD の系列（target=argocd、stage=production）と Kubernetes 外の配信の系列（BOXP-924）を並べる。足さない。"
+  [metric extra]
+  (str "label_replace(label_replace(lolice_dora_" metric "{" sel extra "}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\")"
+       " or delivery_dora_" metric "{" sel extra "}"))
+(defn union [metric extra] (str "max by (app, target, stage) (" (union-of metric extra) ")"))
+
 (defn status-q [ref metric col]
-  (q ref (str "max by (app, " col ") (label_replace(lolice_dora_metric_status{" sel ",metric=\"" metric "\"}, \"" col "\", \"$1\", \"status\", \"(.*)\"))")))
+  (q ref (str "max by (app, target, stage, " col ") (label_replace(" (union-of "metric_status" (str ",metric=\"" metric "\"")) ", \"" col "\", \"$1\", \"status\", \"(.*)\"))")))
 
 (def text-intro
   (str/join "\n"
@@ -55,30 +62,30 @@
    {:id 6 :type "stat" :title "期間内の本番配備（選択サービス合計）" :gridPos {:h 3 :w 8 :x 16 :y 6} :datasource ds
     :targets [(q "A" (str "sum(lolice_dora_deployments{" sel "})") :format "time_series")]
     :options {:reduceOptions {:calcs ["lastNotNull"]}}}
-   {:id 10 :type "table" :title "サービス別 DORA 5 指標（期間 $window）" :gridPos {:h 16 :w 24 :x 0 :y 9} :datasource ds
-    :targets [(q "A" (str "max by (app) (lolice_dora_deployments{" sel "})"))
-              (q "B" (str "max by (app) (lolice_dora_deployments_per_day{" sel "})"))
+   {:id 10 :type "table" :title "製品・配信先・段階別 DORA 5 指標（期間 $window。本番と試遊は別の行）" :gridPos {:h 16 :w 24 :x 0 :y 9} :datasource ds
+    :targets [(q "A" (union "deployments" ""))
+              (q "B" (union "deployments_per_day" ""))
               (status-q "C" "deployment_frequency" "df_status")
-              (q "D" (str "max by (app) (lolice_dora_lead_time_seconds{" sel ",quantile=\"0.5\"})"))
-              (q "E" (str "max by (app) (lolice_dora_lead_time_seconds{" sel ",quantile=\"0.9\"})"))
+              (q "D" (union "lead_time_seconds" ",quantile=\"0.5\""))
+              (q "E" (union "lead_time_seconds" ",quantile=\"0.9\""))
               (status-q "F" "lead_time" "lt_status")
-              (q "G" (str "max by (app) (lolice_dora_change_fail_ratio{" sel "})"))
-              (q "H" (str "max by (app) (lolice_dora_failed_deployments{" sel "})"))
+              (q "G" (union "change_fail_ratio" ""))
+              (q "H" (union "failed_deployments" ""))
               (status-q "I" "change_fail_rate" "cfr_status")
-              (q "J" (str "max by (app) (lolice_dora_recovery_time_seconds{" sel ",quantile=\"0.5\"})"))
+              (q "J" (union "recovery_time_seconds" ",quantile=\"0.5\""))
               (status-q "K" "recovery_time" "rt_status")
-              (q "L" (str "max by (app) (lolice_dora_rework_ratio{" sel "})"))
+              (q "L" (union "rework_ratio" ""))
               (status-q "M" "rework_rate" "rw_status")
-              (q "N" (str "max by (app) (lolice_dora_observed_days{" sel "})"))]
+              (q "N" (union "observed_days" ""))]
     :transformations [{:id "merge" :options {}}
                       {:id "organize"
                        :options {:excludeByName {"Time" true "__name__" true "window" true "quantile" true
                                                  "container" true "endpoint" true "instance" true "job" true
                                                  "namespace" true "pod" true "service" true}
-                                 :indexByName {"app" 0 "Value #N" 1 "Value #A" 2 "Value #B" 3 "df_status" 4
+                                 :indexByName {"app" 0 "target" 0.1 "stage" 0.2 "Value #N" 1 "Value #A" 2 "Value #B" 3 "df_status" 4
                                                "Value #D" 5 "Value #E" 6 "lt_status" 7 "Value #G" 8 "Value #H" 9
                                                "cfr_status" 10 "Value #J" 11 "rt_status" 12 "Value #L" 13 "rw_status" 14}
-                                 :renameByName {"app" "サービス" "Value #N" "観測日数" "Value #A" "配備数" "Value #B" "配備/日"
+                                 :renameByName {"app" "製品・サービス" "target" "配信先" "stage" "段階" "Value #N" "観測日数" "Value #A" "配備数" "Value #B" "配備/日"
                                                 "df_status" "頻度の状態" "Value #D" "LT 中央値" "Value #E" "LT p90"
                                                 "lt_status" "LT の状態" "Value #G" "変更失敗率" "Value #H" "失敗配備"
                                                 "cfr_status" "失敗率の状態" "Value #J" "復旧時間 中央値"
@@ -89,7 +96,9 @@
                                 {:matcher {:id "byName" :options c}
                                  :properties [{:id "mappings" :value status-map}
                                               {:id "custom.cellOptions" :value {:type "color-text"}}]})
-                              [{:matcher {:id "byName" :options "観測日数"} :properties [{:id "decimals" :value 1}]}
+                              [{:matcher {:id "byName" :options "段階"}
+                                :properties [{:id "mappings" :value [{:type "value" :options {"production" {:text "本番"} "trial" {:text "試遊"}}}]}]}
+                               {:matcher {:id "byName" :options "観測日数"} :properties [{:id "decimals" :value 1}]}
                                {:matcher {:id "byName" :options "配備/日"} :properties [{:id "decimals" :value 2}]}
                                {:matcher {:id "byName" :options "LT 中央値"} :properties [{:id "unit" :value "s"}]}
                                {:matcher {:id "byName" :options "LT p90"} :properties [{:id "unit" :value "s"}]}
@@ -237,10 +246,76 @@
                                 :properties [{:id "mappings" :value [{:type "value" :options {"true" {:text "あり"} "false" {:text "なし"} "unknown" {:text "不明"}}}]}]}])}
     :options {:showHeader true :sortBy [{:displayName "検知" :desc true}]}}])
 
+;; ---- BOXP-924: Kubernetes 外の配信（数値は codex-workspace の delivery_metrics.bb collect が書く） ----
+
+(def text-delivery
+  (str/join "\n"
+   ["**Kubernetes 外の配信と工程別の時間（BOXP-924）**。仕様: Obsidian `Projects/lolice-dora-metrics/delivery-spec.md`。DORA 5 指標は上の表の行（`hitohako-gbc / trial-web / trial`）、ここから下は **診断で DORA ではありません**。"
+    ""
+    "- 試遊の配信 = 配備の実行ログの `live: bundle …`（読み戻し後）だけ。PR の merge・CI の成功・30 分ごとの空振りは数えません。**試遊（trial）と本番（production）は別**で、GBC の本番は配信経路がないので未観測（0 ではない）。"
+    "- **CI は queue（runner を待つ）と run（実行）を分けます**。runner の種類（自前 / GitHub）も混ぜません。`deploy_wait` は配布物の送信から配備の実行が始まるまでの待ちです。"
+    "- 判定できない実行があると 5 指標は値を出しません。変更失敗率・復旧・手直しは、GBC に失敗を記録する決まりがないため未計測です。"]))
+
+(def dsel "app=~\"$app\",window=\"$window\"")
+(def phase-names [{:type "value" :options {"queue" {:text "キュー（runner 待ち）"} "run" {:text "実行"} "total" {:text "全体"}
+                                           "main" {:text "main"} "pr" {:text "PR"} "other" {:text "その他"}
+                                           "self_hosted" {:text "自前 runner"} "github" {:text "GitHub-hosted"} "mixed" {:text "混在"}
+                                           "commit_to_merge" {:text "1. commit → merge"} "merge_to_ci" {:text "2. merge → CI 開始"}
+                                           "ci_queue" {:text "3. CI キュー"} "ci_run" {:text "4. CI 実行"} "deploy_wait" {:text "5. 配備待ち"}
+                                           "deploy_queue" {:text "6. 配備キュー"} "deploy_run" {:text "7. 配備の実行"}
+                                           "already_live" {:text "空振り"} "delivered" {:text "届いた"} "not_delivered" {:text "失敗（届いていない）"}
+                                           "no_bundle" {:text "配布物なし"} "unverified" {:text "判定不能"} "log_unavailable" {:text "ログなし"}}}])
+
+(defn diag-table [id title x y w h by metric & {:keys [extra count-metric]}]
+  {:id id :type "table" :title title :gridPos {:h h :w w :x x :y y} :datasource ds
+   :targets (cond-> [(q "A" (str "max by (" by ") (" metric "{" dsel ",quantile=\"0.5\"" extra "})"))
+                     (q "B" (str "max by (" by ") (" metric "{" dsel ",quantile=\"0.9\"" extra "})"))]
+              count-metric (conj (q "C" (str "max by (" by ") (" count-metric "{" dsel "})"))))
+   :transformations [{:id "merge" :options {}}
+                     {:id "organize" :options {:excludeByName {"Time" true}
+                                               :renameByName {"Value #A" "中央値" "Value #B" "p90" "Value #C" "件数" "step" "工程" "event" "種類"
+                                                              "ci_job" "job" "runner" "runner" "phase" "区分" "app" "製品"}}}]
+   :fieldConfig {:defaults {:mappings phase-names :noValue "対象なし"}
+                 :overrides (for [c ["中央値" "p90"]] {:matcher {:id "byName" :options c} :properties [{:id "unit" :value "s"} {:id "mappings" :value []}]})}
+   :options {:showHeader true}})
+
+(def delivery-panels
+  [{:id 60 :type "text" :title "Kubernetes 外の配信の読み方" :gridPos {:h 8 :w 16 :x 0 :y 71} :options {:mode "markdown" :content text-delivery}}
+   {:id 61 :type "stat" :title "配信の収集の最終成功からの経過" :gridPos {:h 4 :w 4 :x 16 :y 71} :datasource ds
+    :targets [(q "A" "time() - max(delivery_dora_collector_last_success_timestamp_seconds)" :format "time_series")]
+    :fieldConfig {:defaults {:unit "s" :noValue "未取得（値を信じない）"
+                             :thresholds {:mode "absolute" :steps [{:color "green" :value nil} {:color "red" :value 10800}]}} :overrides []}
+    :options {:reduceOptions {:calcs ["lastNotNull"]} :colorMode "background"}}
+   {:id 62 :type "stat" :title "配信の直近の収集" :gridPos {:h 4 :w 4 :x 20 :y 71} :datasource ds
+    :targets [(q "A" "max(delivery_dora_collector_last_run_ok)" :format "time_series")]
+    :fieldConfig {:defaults {:noValue "収集なし"
+                             :mappings [{:type "value" :options {"1" {:text "成功" :color "green"} "0" {:text "失敗" :color "red"}}}]} :overrides []}
+    :options {:reduceOptions {:calcs ["lastNotNull"]} :colorMode "background"}}
+   {:id 63 :type "stat" :title "期間内の試遊の配信（本番とは足さない）" :gridPos {:h 4 :w 8 :x 16 :y 75} :datasource ds
+    :targets [(q "A" (str "sum(delivery_dora_deployments{" dsel ",stage=\"trial\"})") :format "time_series")]
+    :fieldConfig {:defaults {:noValue "値なし（未観測か判定不能）"} :overrides []}
+    :options {:reduceOptions {:calcs ["lastNotNull"]}}}
+   (diag-table 64 "診断: 届いた配信の工程別の時間（期間 $window）" 0 79 12 9 "app, target, step" "delivery_diag_step_seconds" :count-metric "delivery_diag_step_deliveries")
+   (diag-table 65 "診断: CI の実行全体（runner 別、キューと実行を分ける）" 12 79 12 9 "app, event, runner, phase" "delivery_diag_ci_run_seconds")
+   (diag-table 66 "診断: CI の job 別（キューと実行）" 0 88 12 10 "app, ci_job, event, runner, phase" "delivery_diag_ci_job_seconds")
+   {:id 67 :type "table" :title "診断: 配備の実行の結果 と CI の結果" :gridPos {:h 10 :w 12 :x 12 :y 88} :datasource ds
+    :targets [(q "A" (str "max by (app, target, trigger, outcome) (delivery_diag_deploy_runs{" dsel "})"))
+              (q "B" (str "max by (app, event, conclusion) (delivery_diag_ci_runs{" dsel "})"))]
+    :transformations [{:id "merge" :options {}}
+                      {:id "organize" :options {:excludeByName {"Time" true}
+                                                :renameByName {"Value #A" "配備の実行" "Value #B" "CI の実行" "trigger" "起動" "outcome" "結果"
+                                                               "event" "CI の種類" "conclusion" "CI の結果" "app" "製品" "target" "配信先"}}}]
+    :fieldConfig {:defaults {:mappings phase-names} :overrides []} :options {:showHeader true}}
+   {:id 68 :type "timeseries" :title "診断: CI 実行全体の中央値の推移（キューと実行）" :gridPos {:h 9 :w 24 :x 0 :y 98} :datasource ds
+    :targets [{:refId "A" :datasource ds :legendFormat "{{app}} {{event}} {{runner}} {{phase}}"
+               :expr (str "max by (app, event, runner, phase) (delivery_diag_ci_run_seconds{" dsel ",quantile=\"0.5\",phase=~\"queue|run\"})")}]
+    :fieldConfig {:defaults {:unit "s" :custom {:drawStyle "line" :lineWidth 1 :fillOpacity 0}} :overrides []}
+    :options {:legend {:displayMode "table" :placement "right" :calcs ["lastNotNull"]} :tooltip {:mode "multi"}}}])
+
 (def dashboard
   {:uid "lolice-dora"
-   :title "lolice 本番デリバリー DORA 指標（BOXP-762）"
-   :tags ["dora" "lolice" "boxp-762" "boxp-769"]
+   :title "配信の DORA 指標（lolice 本番・Kubernetes 外の試遊）"
+   :tags ["dora" "lolice" "boxp-762" "boxp-769" "boxp-924"]
    :timezone "browser"
    :editable false
    :schemaVersion 39
@@ -253,14 +328,14 @@
                         :current {:selected true :text "28d" :value "28d"}
                         :options [{:selected false :text "7d" :value "7d"} {:selected true :text "28d" :value "28d"}]}
                        {:name "app" :label "サービス" :type "query" :datasource ds
-                        :query {:query "label_values(lolice_dora_app_info, app)" :refId "app"}
-                        :definition "label_values(lolice_dora_app_info, app)"
+                        :query {:query "label_values({__name__=~\"lolice_dora_app_info|delivery_dora_app_info\"}, app)" :refId "app"}
+                        :definition "label_values({__name__=~\"lolice_dora_app_info|delivery_dora_app_info\"}, app)"
                         :refresh 2 :multi true :includeAll true :allValue ".*"
                         :current {:selected true :text "All" :value "$__all"}}
                        {:name "synthetic" :label "障害記録" :type "custom" :query "false,true|false"
                         :current {:selected true :text "本番のみ" :value "false"}
                         :options [{:selected true :text "本番のみ" :value "false"}
                                   {:selected false :text "合成事例を含む" :value "true|false"}]}]}
-   :panels (vec (concat panels incident-panels))})
+   :panels (vec (concat panels incident-panels delivery-panels))})
 
 (println (json/generate-string dashboard {:pretty true}))

@@ -42,3 +42,9 @@ configMapGenerator:
     files:
       - obsidian-git-mirror/obsidian-git-mirror.sh
       - obsidian-git-mirror/notify.sh
+  # BOXP-924: Kubernetes 外の配信の収集とレビュー。dora.clj の正本は argoproj/prometheus-operator/lolice-dora/（CI が写しとの一致を確かめる）。
+  - name: codex-workspace-delivery-metrics
+    files:
+      - delivery-metrics/delivery.clj
+      - delivery-metrics/delivery_metrics.bb
+      - delivery-metrics/dora.clj

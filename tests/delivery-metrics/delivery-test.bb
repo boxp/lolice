@@ -1,0 +1,172 @@
+#!/usr/bin/env bb
+;; BOXP-924: Kubernetes 外の配信の判定（仕様: Obsidian Projects/lolice-dora-metrics/delivery-spec.md）。
+;; 期待値は仕様の例と規則から書いたもので、実装の出力を写していない。
+(require '[clojure.test :refer [deftest is testing run-tests]]
+         '[clojure.string :as str]
+         '[babashka.fs :as fs])
+
+(def root (-> *file* fs/absolutize fs/parent fs/parent fs/parent))
+(load-file (str (fs/path root "argoproj/codex-workspace/delivery-metrics/dora.clj")))
+(load-file (str (fs/path root "argoproj/codex-workspace/delivery-metrics/delivery.clj")))
+(alias 'dora 'lolice.dora)
+(alias 'dl 'lolice.delivery)
+
+(def D 86400)
+(def A (apply str (repeat 40 "a")))
+(def B (apply str (repeat 40 "b")))
+(def B2 (apply str (repeat 40 "c")))
+(defn line [s] (str "2026-12-02T13:46:10.1477816Z " s "\n"))
+
+(deftest run-outcome
+  (testing "仕様 2 の 1〜3: live の行だけが届いた記録"
+    (is (= {:outcome :delivered :bundle A :t (.getEpochSecond (java.time.Instant/parse "2026-12-02T13:46:10Z"))}
+           (dl/parse-run {:conclusion "success" :log (str (line "Uploading... (1/2)") (line (str "live: bundle " A " (deployment 1-2)")))})))
+    (is (= :already-live (:outcome (dl/parse-run {:conclusion "success" :log (line (str "bundle " A " is already live; nothing to deploy"))}))))
+    (is (= :not-delivered (:outcome (dl/parse-run {:conclusion "failure" :log (line "npm error code EIDLETIMEOUT")}))))
+    (is (= :unverified (:outcome (dl/parse-run {:conclusion "failure" :log (line "Uploading... (96/109)")}))))
+    (is (= :log-unavailable (:outcome (dl/parse-run {:conclusion "success" :log :missing}))))
+    (is (= :no-bundle (:outcome (dl/parse-run {:conclusion "success" :log (line "the bundle is not ready")})))))
+  (testing "行の途中に似た文字があっても届いた記録にしない（script の表示など）"
+    (is (not= :delivered (:outcome (dl/parse-run {:conclusion "success" :log (line (str "echo \"live: bundle " A " (deployment x)\""))}))))))
+
+(defn run [id t outcome & [bundle]]
+  {:id id :created t :completed (+ t 60) :conclusion (if (= outcome :not-delivered) "failure" "success")
+   :event "schedule" :outcome outcome :bundle bundle :t (when bundle (+ t 60))})
+
+(def fns {:fingerprint {A "f1" B "f2" B2 "f3"}
+          :source {A "sa" B "sb" B2 "sb"}
+          :changes (fn [_ _] [{:sha "sb" :subject "x (#1)" :body "" :time (* 30 D)}])
+          :ancestor? (fn [a b] (if (= a b) true (= [a b] ["sa" "sb"])))})
+(defn classes [runs & [f]] (mapv :class (dl/events runs (merge fns f))))
+
+(deftest classification
+  (is (= [:baseline :deployment] (classes [(run 1 100 :delivered A) (run 2 200 :already-live) (run 3 300 :not-delivered) (run 4 400 :delivered B)])))
+  (is (= [:baseline :resync] (classes [(run 1 100 :delivered A) (run 2 200 :delivered A)])))
+  (is (= [:baseline :no-change] (classes [(run 1 100 :delivered A) (run 2 200 :delivered B)] {:fingerprint {A "f" B "f"}})))
+  (testing "判定不能の実行と、その次は比べられない"
+    (is (= [:baseline :unknown :unknown] (classes [(run 1 100 :delivered A) (run 2 200 :unverified) (run 3 300 :delivered B)]))))
+  (testing "同じ配布元 commit の違う配布物は rollback ではない"
+    (let [ev (dl/events [(run 1 100 :delivered B) (run 2 200 :delivered B2)] fns)]
+      (is (= :deployment (:class (last ev))))
+      (is (nil? (:rework (last ev))))))
+  (testing "古い配布元へ戻したら rollback（失敗と手当て）"
+    (let [ev (dl/events [(run 1 100 :delivered A) (run 2 200 :delivered B) (run 3 800 :delivered A)] fns)]
+      (is (= :rollback (:rework (last ev))))
+      (is (:failed? (second ev)))
+      (is (= 600 (:recovery-s (second ev)))))))
+
+(def now (* 100 D))
+(deftest windows
+  (let [ok [(run 1 (* 30 D) :delivered A) (run 2 (- now D) :delivered B)]
+        m (fn [runs pending] (dl/windows (dl/events runs fns) runs {:now now :pending pending}))]
+    (testing "観測起点が期間より前で読み落としがなければ計測済み"
+      (is (= 1 (get-in (m ok []) ["7d" :deployments])))
+      (is (= :measured (get-in (m ok []) ["7d" :status :deployment-frequency]))))
+    (testing "判定不能が期間内にあると 5 指標とも incomplete で値を出さない（0 にしない）"
+      (let [w (get (m (conj ok (run 3 (- now 100) :unverified)) []) "7d")]
+        (is (= #{:incomplete} (set (vals (:status w)))))
+        (is (nil? (:deployments w)))
+        (is (nil? (:lead w)))))
+    (testing "まだ読んでいない実行も同じ。期間の外なら影響しない"
+      (is (= #{:incomplete} (set (vals (:status (get (m ok [(- now 10)]) "7d"))))))
+      (let [w (m ok [(- now (* 10 D))])]
+        (is (= :measured (get-in w ["7d" :status :deployment-frequency])))
+        (is (= #{:incomplete} (set (vals (:status (get w "28d"))))))))
+    (testing "配信経路なしは unobserved で値なし"
+      (let [w (get (dl/windows [] [] {:now now :pending []}) "28d")]
+        (is (= #{:unobserved} (set (vals (:status w)))))
+        (is (nil? (:deployments w)))))))
+
+(deftest failure-recording
+  (let [runs [(run 1 (* 30 D) :delivered A) (run 2 (- now D) :delivered B)]
+        w (get (dl/windows (dl/events runs fns) runs {:now now :pending [] :failure-recorded? false}) "7d")]
+    (testing "失敗を記録する決まりがない製品は 3 指標が unmeasured で値なし。頻度とリードタイムは出す"
+      (is (= [:measured :measured :unmeasured :unmeasured :unmeasured]
+             (map (:status w) [:deployment-frequency :lead-time :change-fail-rate :recovery-time :rework-rate])))
+      (is (every? nil? (map w [:failed :change-fail-ratio :rework :rework-ratio :recovery])))
+      (is (= 1 (:deployments w))))))
+
+(deftest pipeline-steps
+  (let [ci {:id 9 :event "push" :head-sha "sb" :created 1010 :conclusion "success"
+            :jobs [{:name "action" :created 1010 :started 1020 :completed 1500 :conclusion "success" :runner "self_hosted"}
+                   {:name "test" :created 1501 :started 1511 :completed 2000 :conclusion "success" :runner "self_hosted"}]}
+        d {:t 4000 :run {:created 3500 :job-started 3520} :published 1990 :source "sb" :change-time 400 :commit-time 1000}]
+    (testing "仕様 3 の表"
+      (is (= {:commit_to_merge 600 :merge_to_ci 10 :ci_queue 20 :ci_run 960 :deploy_wait 1510 :deploy_queue 20 :deploy_run 480}
+             (dl/steps d [ci]))))
+    (testing "取れない step は出さない"
+      (is (= {:commit_to_merge 600 :deploy_wait 1510 :deploy_queue 20 :deploy_run 480} (dl/steps d [])))
+      (is (= {:commit_to_merge 600 :deploy_wait 1510} (dl/steps (update d :run dissoc :job-started) []))))))
+
+(defn job [q r & {:as o}] (merge {:name "action" :created 0 :started q :completed (+ q r) :conclusion "success" :runner "self_hosted"} o))
+(defn ci-run [id event jobs & {:as o}]
+  (merge {:id id :event event :created (- now 5000) :completed (- now 100) :conclusion "success"
+          :jobs (mapv #(-> % (update :created + (- now 5000)) (update :started + (- now 5000)) (update :completed + (- now 5000))) jobs)} o))
+
+(deftest ci-separation
+  (let [rows (dl/ci-rows [(ci-run 1 "pull_request" [(job 10 2000)]) (ci-run 2 "push" [(job 300 1000)])
+                          (ci-run 3 "pull_request" [(job 10 600 :conclusion "cancelled")] :conclusion "cancelled")] {:now now :window-s (* 7 D)})
+        v (fn [m] (:v (first (filter #(= m (select-keys (into {} (:labels %)) (keys m))) rows))))
+        get* (fn [n ls] (some #(when (and (= n (:n %)) (= ls (select-keys (into {} (:labels %)) (keys ls)))) (:v %)) rows))]
+    (testing "queue と run を event・runner で分け、混ぜない"
+      (is (= 10 (get* "ci_job_seconds" {"ci_job" "action" "event" "pr" "phase" "queue" "runner" "self_hosted" "quantile" "0.5"})))
+      (is (= 2000 (get* "ci_job_seconds" {"ci_job" "action" "event" "pr" "phase" "run" "quantile" "0.5"})))
+      (is (= 300 (get* "ci_job_seconds" {"ci_job" "action" "event" "main" "phase" "queue" "quantile" "0.5"}))))
+    (testing "実行全体 = queue + run"
+      (is (= 2010 (get* "ci_run_seconds" {"event" "pr" "phase" "total" "quantile" "0.5"})))
+      (is (= 2000 (get* "ci_run_seconds" {"event" "pr" "phase" "run" "quantile" "0.5"}))))
+    (testing "取り消しは別に数え、run の時間に混ぜない"
+      (is (= 1 (get* "ci_runs" {"event" "pr" "conclusion" "cancelled"})))
+      (is (= 600 (get* "ci_cancelled_seconds" {}))))
+    (testing "対象 0 件は出さない"
+      (is (nil? (get* "ci_run_seconds" {"event" "other"}))))))
+
+(defn base [& {:as o}]
+  (merge {:ci (for [i (range 3)] (ci-run i "push" [(job 10 2400)])) :deploy-runs [] :steps [] :incomplete? false :age-s 60} o))
+(defn ks [f] (set (map :key f)))
+
+(deftest review-findings
+  (testing "CI の実行が長い（queue は短い）"
+    (is (= #{"ci-run:main:self_hosted"} (ks (dl/findings (base) {:now now})))))
+  (testing "速い runner が多くても、遅い runner の詰まりを隠さない"
+    (is (= #{"ci-run:main:self_hosted"}
+           (ks (dl/findings (base :ci (concat (:ci (base)) (for [i (range 20 40)] (ci-run i "push" [(job 3 300 :runner "github")])))) {:now now})))))
+  (testing "失敗 2 件でも 5% 未満なら出さない"
+    (is (= #{} (ks (dl/findings (base :ci [] :deploy-runs (concat [(run 1 (- now 500) :not-delivered) (run 2 (- now 200) :not-delivered)]
+                                                                   (for [i (range 3 60)] (run i (- now 900) :already-live)))) {:now now})))))
+  (testing "3 件未満では出さない"
+    (is (= #{} (ks (dl/findings (base :ci (take 2 (:ci (base)))) {:now now})))))
+  (testing "queue が長いのは別の所見"
+    (is (= #{"ci-queue:main:self_hosted"} (ks (dl/findings (base :ci (for [i (range 3)] (ci-run i "push" [(job 600 1000)]))) {:now now})))))
+  (testing "配備待ち・配備の失敗・取り消し"
+    (is (contains? (ks (dl/findings (base :steps (repeat 3 {:deploy_wait 1200})) {:now now})) "deploy-wait"))
+    (is (not (contains? (ks (dl/findings (base :steps (repeat 3 {:deploy_wait 1199})) {:now now})) "deploy-wait")))
+    (is (contains? (ks (dl/findings (base :deploy-runs [(run 1 (- now 500) :not-delivered) (run 2 (- now 200) :not-delivered)]) {:now now})) "deploy-failure"))
+    (is (contains? (ks (dl/findings (base :ci (concat (:ci (base)) (for [i (range 10 13)] (ci-run i "pull_request" [(job 1 1500 :conclusion "cancelled")] :conclusion "cancelled")))) {:now now})) "ci-cancelled")))
+  (testing "読めないときは 1 件の所見にし、ほかの数字で判断しない"
+    (is (= #{"metrics-unreadable"} (ks (dl/findings (base :incomplete? true) {:now now}))))
+    (is (= #{"metrics-unreadable"} (ks (dl/findings (base :age-s 10801) {:now now}))))))
+
+(deftest review-triage
+  (let [f [{:key "ci-run:main:self_hosted" :value 2400 :words ["CI"]}]
+        t (fn [fs state tickets] (dl/triage fs state tickets))]
+    (testing "対応中の票があれば知らせない"
+      (is (= [:tracked "BOXP-922"] ((juxt :disposition :ticket) (first (:items (t f {} [{:id "BOXP-922" :title "hitohako-gbcのCI待ち時間を追加短縮する"}])))))))
+    (testing "新しい → notify、同じ値で 2 回目 → known、1.5 倍 → notify"
+      (let [r1 (t f {} [])
+            r2 (t f (:state r1) [])
+            r3 (t [(assoc (first f) :value 3600)] (:state r2) [])]
+        (is (= [:notify :known :notify] (map #(:disposition (first (:items %))) [r1 r2 r3])))))
+    (testing "消えて戻ったら notify"
+      (let [r1 (t f {} []) gone (t [] (:state r1) []) back (t f (:state gone) [])]
+        (is (= :notify (:disposition (first (:items back)))))))
+    (testing "票が終わっても残っていれば 1 回知らせる"
+      (let [r1 (t f {} [{:id "BOXP-922" :title "CI"}]) r2 (t f (:state r1) [])]
+        (is (= :notify (:disposition (first (:items r2)))))))))
+
+(deftest exposition-has-no-private-text
+  (let [text (dl/render-rows [{:n "ci_runs" :labels [["app" "hitohako-gbc"] ["event" "pr"]] :v 3}])]
+    (is (str/includes? text "# TYPE delivery_diag_ci_runs gauge\ndelivery_diag_ci_runs{app=\"hitohako-gbc\",event=\"pr\"} 3\n"))))
+
+(let [{:keys [fail error]} (run-tests)]
+  (System/exit (if (zero? (+ fail error)) 0 1)))
