@@ -8,6 +8,10 @@
 ;; only by a listing that succeeded, read with kubectl, read only) must be later
 ;; than the deletion, and none of our backup volumes may be listed after it.
 ;; Run it at least 11 minutes (poll interval 10m) after the Job.
+;; The API does not show a whole BackupVolume being deleted, so it also checks
+;; that the others' backup volumes seen at the start are still there.
+;;   bb block-compare-report.bb --before   (right before the merge: exit 0 only when
+;;                                          no backup volume or backup is being deleted)
 ;;   bb block-compare-report.bb RESULT.json   (GRAFANA_URL, GRAFANA_SERVICE_ACCOUNT_TOKEN,
 ;;                                             LOKI_UID = uid of the Grafana Loki datasource)
 (ns block-compare-report
@@ -67,14 +71,43 @@
                        (= "clean" drive) "ok"
                        :else "drive_unconfirmed")))
 
+(defn exclusive?
+  "No whole-BackupVolume deletion of others overlapped the run: every one seen at
+  the start is still there, older than the run and not being deleted (a
+  deletionTimestamp is never taken back)."
+  [{:keys [at foreign_bvs]} bvs]
+  (boolean
+   (and at (sequential? foreign_bvs) (sequential? (:items bvs))
+        (every? (fn [n]
+                  (let [{:keys [creationTimestamp deletionTimestamp]}
+                        (:metadata (first (filter #(= n (get-in % [:metadata :name])) (:items bvs))))]
+                    (and creationTimestamp (nil? deletionTimestamp)
+                         (neg? (compare (Instant/parse creationTimestamp) (Instant/parse at))))))
+                foreign_bvs))))
+
+(defn with-exclusive [res ok?]
+  (cond-> (assoc res :exclusive ok?)
+    (not ok?) (assoc :verdict "incomplete" :result "failed")))
+
+(defn ready-before? [bvs backups]
+  (boolean (every? #(and (sequential? (:items %))
+                         (not-any? (fn [i] (get-in i [:metadata :deletionTimestamp])) (:items %)))
+                   [bvs backups])))
+
 (defn kubectl-json [& args]
   (let [r (apply p/shell {:out :string :continue true} "kubectl" "get" "-n" "longhorn-system" "-o" "json" args)]
     (when (zero? (:exit r)) (json/parse-string (:out r) true))))
 
 (when (= *file* (System/getProperty "babashka.file"))
-  (let [res (json/parse-string (slurp (first *command-line-args*)) true)
-        target (kubectl-json "backuptargets.longhorn.io" target-name)
-        bvs (kubectl-json "backupvolumes.longhorn.io")
-        out (with-drive (report res (engine-lines res)) (drive-check res target bvs))]
-    (println (json/generate-string out {:pretty true}))
-    (System/exit (if (and (= "ok" (:result out)) (not= "incomplete" (:verdict out))) 0 1))))
+  (if (= "--before" (first *command-line-args*))
+    (let [ok (ready-before? (kubectl-json "backupvolumes.longhorn.io") (kubectl-json "backups.longhorn.io"))]
+      (println (if ok "ready" "not ready: a deletion is running or the lists are not readable"))
+      (System/exit (if ok 0 1)))
+    (let [res (json/parse-string (slurp (first *command-line-args*)) true)
+          target (kubectl-json "backuptargets.longhorn.io" target-name)
+          bvs (kubectl-json "backupvolumes.longhorn.io")
+          out (-> (report res (engine-lines res))
+                  (with-drive (drive-check res target bvs))
+                  (with-exclusive (exclusive? res bvs)))]
+      (println (json/generate-string out {:pretty true}))
+      (System/exit (if (and (= "ok" (:result out)) (not= "incomplete" (:verdict out))) 0 1)))))

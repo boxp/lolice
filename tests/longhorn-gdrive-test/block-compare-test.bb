@@ -214,6 +214,79 @@
       (is (= "failed" (:result (bc/summary {} {:step "done" :cleanup {:ok false}}))))
       (is (= "failed" (:result (bc/summary {} {:step "a_timeout" :cleanup {:ok true}})))))))
 
+(deftest time-budget
+  (testing "§2: 8 h of the Job = 5 h 45 min of work + 2 h 15 min kept for the cleanup"
+    (is (= 28800 (+ bc/work-secs bc/cleanup-reserve-secs)))
+    (is (str/includes? (slurp "argoproj/longhorn-gdrive-test/block-compare-job.yaml")
+                       (str "activeDeadlineSeconds: " bc/job-secs)))
+    (is (< bc/cleanup-phase-secs (- bc/cleanup-reserve-secs bc/cleanup-end-margin-secs))))
+  (testing "the start is the creation of our own Pod; not readable = nothing is created"
+    (is (= 1796245261000 (bc/pod-start-ms {:metadata {:creationTimestamp "2026-12-02T21:01:01Z"}})))
+    (is (nil? (bc/pod-start-ms nil)))
+    (is (nil? (bc/pod-start-ms {:metadata {}}))))
+  (testing "past the limit no request leaves any more, whatever step is waiting"
+    (let [calls (atom 0) t (atom 0) limit (* 1000 bc/work-secs)]
+      (with-redefs [ct/now-ms (fn [] @t) ct/lh (fn [& _] (swap! calls inc) {:status 200 :body {}}) ct/k8s (fn [& _] (swap! calls inc) {:status 200})
+                    ct/sleep! (fn [] (swap! t + 60000))]
+        (is (= {:step "work_deadline"}
+               (bc/attempt #(bc/with-work-deadline 0 (fn [] (ct/wait-until "never" 999999 (fn [] (ct/lh :get "/x") nil)))))))
+        (is (<= (quot limit 60000) @calls (inc (quot limit 60000))))
+        (reset! calls 0)
+        (is (= {:step "work_deadline"} (bc/attempt #(bc/with-work-deadline 0 (fn [] (ct/k8s :get "/x"))))))
+        (is (= 0 @calls))
+        (testing "the cleanup afterwards is not cut"
+          (is (= 200 (:status (ct/lh :get "/x")))))))))
+
+(defn fake-cluster
+  "A cluster of our 3 volumes, 3 backup volumes and Pod. `fail?` [method path n-th]
+  -> true: that request gets 503. Returns [state cleanup-result]."
+  [fail?]
+  (let [s (atom {:t 0 :pod true :vols (set bc/volumes) :bvs (set (map #(str % "-11") bc/volumes)) :n {}})
+        answer (fn [method path]
+                 (swap! s update-in [:n [method path]] (fnil inc 0))
+                 (let [nm (last (str/split path #"/"))]
+                   (if (fail? method path (get-in @s [:n [method path]]))
+                     {:status 503}
+                     (case method
+                       :delete (do (swap! s (fn [x] (cond (str/includes? path "/pods/") (assoc x :pod false)
+                                                          (str/includes? path "/backupvolumes/") (update x :bvs disj nm)
+                                                          :else (update x :vols disj nm))))
+                                   {:status 200 :body {}})
+                       :post {:status 200 :body {}}
+                       (cond (str/includes? path "/pods/") {:status (if (:pod @s) 200 404)}
+                             (str/includes? path "/persistentvolumeclaims/") {:status (if ((:vols @s) nm) 200 404)}
+                             (str/includes? path "/backupvolumes")
+                             {:status 200 :body {:data (for [n (:bvs @s)] {:name n :volumeName (subs n 0 12) :backupTargetName "gdrive-test-891"})}}
+                             :else {:status 200 :body {:data (for [n (:vols @s)] {:name n})}})))))]
+    (with-redefs [ct/now-ms (fn [] (:t @s)) bc/pause! (fn [ms] (swap! s update :t + ms))
+                  ct/lh (fn [m p & _] (answer m p)) ct/k8s (fn [m p & _] (answer m p))]
+      [s (bc/cleanup! 0)])))
+
+(deftest cleanup-goes-on
+  (let [gone? (fn [s] (= [false #{} #{}] ((juxt :pod :vols :bvs) @s)))]
+    (testing "no error"
+      (let [[s r] (fake-cluster (constantly false))]
+        (is (:ok r)) (is (string? (:deleted_at r))) (is (gone? s))))
+    (testing "any single request answered 503 once (delete, list, sync): all is still removed"
+      (let [[s0 _] (fake-cluster (constantly false))]
+        (doseq [req (keys (:n @s0))]
+          (let [[s r] (fake-cluster (fn [m p n] (and (= [m p] req) (= 1 n))))]
+            (is (:ok r) (str req)) (is (gone? s) (str req))))))
+    (testing "one object that never goes: everything else is removed, the phase is reported"
+      (doseq [[path step left] [["/v1/volumes/boxp891-b1-a" "cleanup_volume" [false #{"boxp891-b1-a"} #{}]]
+                                ["/v1/backupvolumes/boxp891-b1-b-11" "cleanup_backup_volume" [false #{} #{"boxp891-b1-b-11"}]]
+                                ["/pods/boxp891-b1-write" "cleanup_pod" [true #{} #{}]]]]
+        (let [[s r] (fake-cluster (fn [m p _] (and (= :delete m) (str/ends-with? p path))))]
+          (is (= {:ok false :step step} r))
+          (is (= left ((juxt :pod :vols :bvs) @s))))))
+    (testing "a list that cannot be read is never taken as empty"
+      (let [[_ r] (fake-cluster (fn [m p _] (and (= :get m) (= p "/v1/volumes"))))]
+        (is (= {:ok false :step "cleanup_volume"} r))))
+    (testing "everything fails: it ends before the Job is killed"
+      (let [[s r] (fake-cluster (constantly true))]
+        (is (false? (:ok r)))
+        (is (< (:t @s) (* 1000 (- bc/job-secs bc/work-secs))))))))
+
 (load-file "argoproj/longhorn-gdrive-test/scripts/block-compare-report.bb")
 (alias 'br 'block-compare-report)
 
@@ -263,6 +336,35 @@
       (is (= "failed" (:result (br/with-drive res "remains"))))
       (is (= "drive_unconfirmed" (:result (br/with-drive res "unconfirmed"))))
       (is (= "failed" (:result (br/with-drive (assoc res :result "failed") "clean")))))))
+
+(deftest whole-backup-volume-deletion
+  (let [res {:at "2026-12-02T21:00:00Z" :foreign_bvs ["boxp891-c1-src-27d8c37d"]}
+        bv (fn [m] {:metadata (merge {:name "boxp891-c1-src-27d8c37d" :creationTimestamp "2026-12-02T04:03:55Z"} m)
+                    :spec {:backupTargetName "gdrive-test-891" :volumeName "boxp891-c1-src"}})
+        deleting (bv {:deletionTimestamp "2026-12-02T20:59:00Z"})]
+    (testing "after the Job: still there, not deleting, not made again"
+      (is (true? (br/exclusive? res {:items [(bv {})]})))
+      (is (true? (br/exclusive? (assoc res :foreign_bvs []) {:items []})))
+      (doseq [items [[deleting] [] [(bv {:creationTimestamp "2026-12-02T21:30:00Z"})]]]
+        (is (false? (br/exclusive? res {:items items}))))
+      (is (false? (br/exclusive? res nil)))
+      (is (false? (br/exclusive? (dissoc res :foreign_bvs) {:items [(bv {})]}))))
+    (testing "not exclusive: no conclusion and not ok"
+      (is (= {:exclusive false :verdict "incomplete" :result "failed"}
+             (br/with-exclusive {:verdict "fixed_wait" :result "ok"} false)))
+      (is (= {:exclusive true :verdict "fixed_wait" :result "ok"}
+             (br/with-exclusive {:verdict "fixed_wait" :result "ok"} true))))
+    (testing "before the start: nothing on the target is being deleted, both lists readable"
+      (is (true? (br/ready-before? {:items [(bv {})]} {:items [(bv {})]})))
+      (is (false? (br/ready-before? {:items [deleting]} {:items []})))
+      (is (false? (br/ready-before? {:items []} {:items [{:metadata {:deletionTimestamp "x"}}]})))
+      (is (false? (br/ready-before? nil {:items []})))
+      (is (false? (br/ready-before? {:items []} nil)))))
+  (is (= ["boxp891-c1-src-27"]
+         (bc/foreign-backup-volumes [{:name "boxp891-c1-src-27" :volumeName "boxp891-c1-src" :backupTargetName "t"}
+                                     {:name "pvc-1-x" :volumeName "pvc-1" :backupTargetName "default"}
+                                     {:name "boxp891-b1-a-1" :volumeName "boxp891-b1-a" :backupTargetName "t"}] "t")))
+  (is (= ["x"] (:foreign_bvs (bc/summary {:foreign_bvs ["x"]} {:step "done" :cleanup {:ok true}})))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

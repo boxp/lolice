@@ -10,7 +10,8 @@
 (ns block-compare
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
-            [clojure.string :as str]))
+            [clojure.string :as str])
+  (:import (java.time Instant)))
 
 (load-file (str (io/file (.getParent (io/file *file*)) "capacity-test.clj")))
 (alias 'ct 'capacity-test)
@@ -25,6 +26,16 @@
 (def guard-secs 60)
 (def metadata-secs 1800)
 (def rate-limit-stop 20)
+;; §2 time budget, from the creation of our Pod. job-secs = activeDeadlineSeconds.
+(def job-secs 28800)
+(def cleanup-reserve-secs 8100)
+(def work-secs (- job-secs cleanup-reserve-secs))
+(def cleanup-end-margin-secs 900) ;; also for requests that hang until their 120 s timeout
+(def phase-secs {:pod 600 :volume 900 :sync 300 :backup-volume 3600 :check 180})
+(def cleanup-phase-secs
+  "Longest cleanup: the phases, the 60 s after each sync, two final checks."
+  (+ (:pod phase-secs) (:volume phase-secs) (:sync phase-secs) 60 (:backup-volume phase-secs)
+     (* 2 (+ (:sync phase-secs) 60 (:check phase-secs)))))
 (def capacity-limit 45000000000)
 (def planned-bytes (long (* 3.5 ct/gib)))
 
@@ -76,6 +87,16 @@
   (->> bvs
        (filter #(and (= target (:backupTargetName %)) ((set volumes) (:volumeName %))))
        (map #(ct/guard-name! (:name %)))))
+
+(defn foreign-backup-volumes
+  "Names of the others' backup volumes on our target. The API does not tell when
+  one is being deleted: block-compare-report.bb checks these afterwards."
+  [bvs target]
+  (vec (for [b bvs :when (and (= target (:backupTargetName b)) (not ((set volumes) (:volumeName b))))]
+         (:name b))))
+
+(defn pod-start-ms [pod]
+  (some-> (get-in pod [:metadata :creationTimestamp]) Instant/parse .toEpochMilli))
 
 (defn own-volumes [vols] (filter (set volumes) (map :name vols)))
 
@@ -232,15 +253,30 @@
                (map #(assoc % :volumeName v) d)))
            (distinct (concat (map :name (all-volumes)) (map :volumeName (all-backup-volumes)))))))
 
+(defn with-work-deadline
+  "Run f; past work-secs no Longhorn / Kubernetes request leaves any more, in
+  whatever step: the rest of the Job's time belongs to the cleanup."
+  [start-ms f]
+  (let [lh ct/lh k8s ct/k8s
+        bounded (fn [request]
+                  (fn [& args]
+                    (when (>= (- (ct/now-ms) start-ms) (* 1000 work-secs)) (ct/fail! "work_deadline"))
+                    (apply request args)))]
+    (with-redefs [ct/lh (bounded lh) ct/k8s (bounded k8s)]
+      (f))))
+
 (defn preflight! [st]
   (ct/log "preflight")
+  (swap! st assoc :start-ms (or (pod-start-ms (:body (ct/k8s :get (ct/ns-path "/pods/" (System/getenv "HOSTNAME")))))
+                                (ct/fail! "pod_start_unknown")))
   (when-not (and (available? (target)) (available? "default")) (ct/fail! "target_unavailable"))
   (let [vols (all-volumes)
         bvs (all-backup-volumes)
         stored (stored-total bvs (target))]
     (when (or (seq (own-volumes vols)) (seq (own-backup-volumes bvs (target)))) (ct/fail! "leftover"))
     (when (some #(true? (:restoreRequired %)) vols) (ct/fail! "restore_running"))
-    (swap! st assoc :stored_before stored :healthy (healthy-production vols))
+    (swap! st assoc :stored_before stored :foreign_bvs (foreign-backup-volumes bvs (target))
+           :healthy (healthy-production vols))
     (when-not (capacity-ok? stored) (ct/fail! "capacity_45gb")))
   (when (seq (other-test-pods)) (ct/fail! "busy"))
   (let [f (foreign-now)]
@@ -326,35 +362,69 @@
 
 ;; ---------------------------------------------------------------- cleanup
 
-(defn sync-target! []
-  (ct/lh-ok! "cleanup_sync" :post (str "/v1/backuptargets/" (target) "?action=backupTargetSync") {:syncBackupTarget true})
-  (Thread/sleep 60000))
+(defn pause! [ms] (Thread/sleep (long ms)))
+
+(defn attempted
+  "Value of f, or nil when it threw: one failed request never ends the cleanup."
+  [f]
+  (try (f) (catch Exception e (ct/log "cleanup retry" (or (:step (ex-data e)) "error")) nil)))
+
+(defn repeat-until
+  "Run every action (each on its own) and then look at done?, every 15 s, until
+  done? was seen true -> true, or nil at the end of the phase or of the cleanup."
+  [secs end-ms actions done?]
+  (let [until (min end-ms (+ (ct/now-ms) (* 1000 secs)))]
+    (loop []
+      (doseq [a (attempted actions) :while (< (ct/now-ms) end-ms)] (attempted a))
+      (cond (and (< (ct/now-ms) end-ms) (attempted done?)) true
+            (>= (ct/now-ms) until) nil
+            :else (do (pause! 15000) (recur))))))
+
+(defn sync-target! [end-ms]
+  (let [ok (repeat-until (:sync phase-secs) end-ms (constantly [])
+                         #(do (ct/lh-ok! "cleanup_sync" :post (str "/v1/backuptargets/" (target) "?action=backupTargetSync")
+                                         {:syncBackupTarget true})
+                              true))]
+    (when ok (pause! 60000))
+    ok))
 
 (defn pvcs-gone? []
   (every? #(= 404 (:status (ct/k8s :get (ct/ns-path "/persistentvolumeclaims/" %)))) volumes))
 
-(defn cleanup! []
+(defn volumes-gone? [] (and (empty? (own-volumes (all-volumes))) (pvcs-gone?)))
+(defn own-bvs [] (own-backup-volumes (all-backup-volumes) (target)))
+
+(defn cleanup!
+  "Every phase runs whatever the earlier ones did; :step is the first one that
+  left something. Only requests that were answered count as gone."
+  [start-ms]
   (ct/log "cleanup")
-  (try
-    (ct/delete-pod! pod-name)
-    (doseq [v (own-volumes (all-volumes))]
-      (ct/log "delete volume" v)
-      (ct/lh-ok! "cleanup_volume" :delete (str "/v1/volumes/" (ct/guard-name! v))))
-    (ct/wait-until "cleanup_volume" 900 #(and (empty? (own-volumes (all-volumes))) (pvcs-gone?)))
-    (sync-target!)
-    (doseq [bv (own-backup-volumes (all-backup-volumes) (target))]
-      (ct/log "delete backup volume" bv)
-      (ct/lh-ok! "cleanup_backup_volume" :delete (str "/v1/backupvolumes/" bv)))
-    (ct/wait-until "cleanup_backup_volume" 3600 #(empty? (own-backup-volumes (all-backup-volumes) (target))))
-    ;; The Longhorn API only requests a listing of Drive and does not tell when it
-    ;; ended. Cluster side only here: block-compare-report.bb confirms Drive.
-    (let [deleted-at (ct/now)]
-      (dotimes [_ 2]
-        (sync-target!)
-        (when (seq (own-backup-volumes (all-backup-volumes) (target))) (ct/fail! "cleanup_remains")))
-      {:ok true :deleted_at deleted-at})
-    (catch clojure.lang.ExceptionInfo e {:ok false :step (or (:step (ex-data e)) "error")})
-    (catch Exception _ {:ok false :step "error"})))
+  (let [end-ms (+ start-ms (* 1000 (- job-secs cleanup-end-margin-secs)))
+        pod-path (ct/ns-path "/pods/" (ct/guard-name! pod-name))
+        pod (repeat-until (:pod phase-secs) end-ms
+                          (fn [] [#(ct/k8s :delete pod-path)])
+                          #(= 404 (:status (ct/k8s :get pod-path))))
+        vols (repeat-until (:volume phase-secs) end-ms
+                           (fn [] (for [v volumes] #(ct/lh :delete (str "/v1/volumes/" (ct/guard-name! v)))))
+                           volumes-gone?)
+        synced (sync-target! end-ms)
+        bvs (repeat-until (:backup-volume phase-secs) end-ms
+                          (fn [] (for [bv (own-bvs)] #(ct/lh :delete (str "/v1/backupvolumes/" bv))))
+                          #(empty? (own-bvs)))
+        deleted-at (ct/now)
+        failed (cond (not pod) "cleanup_pod"
+                     (not vols) "cleanup_volume"
+                     (not synced) "cleanup_sync"
+                     (not bvs) "cleanup_backup_volume")
+        ;; The Longhorn API only requests a listing of Drive and does not tell when it
+        ;; ended. Cluster side only here: block-compare-report.bb confirms Drive.
+        failed (or failed
+                   (some (fn [_]
+                           (cond (not (sync-target! end-ms)) "cleanup_sync"
+                                 (not (repeat-until (:check phase-secs) end-ms (constantly [])
+                                                    #(and (volumes-gone?) (empty? (own-bvs))))) "cleanup_remains"))
+                         (range 2)))]
+    (if failed {:ok false :step failed} {:ok true :deleted_at deleted-at})))
 
 (defn attempt
   "Run f; {:step \"done\"} or the failing step."
@@ -378,15 +448,16 @@
   (let [m (into {} (for [k ["a" "b" "c"]] [(keyword k) (get-in st [:trials k :mib_s])]))]
     (cond-> {:result (if (and (= "done" (:step r)) (:ok (:cleanup r))) "drive_unconfirmed" "failed")
              :step (:step r) :verdict (verdict m) :trials (:trials st) :placement (:placement st)
-             :stored_before (:stored_before st) :cleanup (:cleanup r) :at (:at st) :end (ct/now)}
+             :stored_before (:stored_before st) :foreign_bvs (:foreign_bvs st) :cleanup (:cleanup r) :at (:at st) :end (ct/now)}
       (:http r) (assoc :http (:http r))
       (:detail r) (assoc :detail (ct/safe-detail (:detail r))))))
 
 (defn -main []
   (let [st (atom {:at (ct/now) :trials {}})
         r (run-steps {:preflight #(preflight! st)
-                      :work #(do (setup! st) (doseq [t trials] (trial! st t)))
-                      :cleanup cleanup!})
+                      :work #(with-work-deadline (:start-ms @st)
+                                                 (fn [] (setup! st) (doseq [t trials] (trial! st t))))
+                      :cleanup #(cleanup! (:start-ms @st))})
         res (summary @st r)
         out (json/generate-string res)]
     (ct/log "RESULT" out)
