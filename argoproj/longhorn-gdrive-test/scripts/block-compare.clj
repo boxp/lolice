@@ -252,17 +252,22 @@
                (map #(assoc % :volumeName v) d)))
            (distinct (concat (map :name (all-volumes)) (map :volumeName (all-backup-volumes)))))))
 
-(defn with-work-deadline
-  "Run f; past work-secs no Longhorn / Kubernetes request leaves any more, in
-  whatever step: the rest of the Job's time belongs to the cleanup."
-  [start-ms f]
+(defn with-deadline
+  "Run f; from end-ms on no Longhorn / Kubernetes request leaves any more (fails
+  with `step`), in whatever step."
+  [end-ms step f]
   (let [lh ct/lh k8s ct/k8s
         bounded (fn [request]
                   (fn [& args]
-                    (when (>= (- (ct/now-ms) start-ms) (* 1000 work-secs)) (ct/fail! "work_deadline"))
+                    (when (>= (ct/now-ms) end-ms) (ct/fail! step))
                     (apply request args)))]
     (with-redefs [ct/lh (bounded lh) ct/k8s (bounded k8s)]
       (f))))
+
+(defn with-work-deadline
+  "The rest of the Job's time belongs to the cleanup."
+  [start-ms f]
+  (with-deadline (+ start-ms (* 1000 work-secs)) "work_deadline" f))
 
 (defn preflight! [st]
   (ct/log "preflight")
@@ -399,6 +404,11 @@
   [f]
   (try (f) (catch Exception e (ct/log "cleanup retry" (or (:step (ex-data e)) "error")) nil)))
 
+(defn pause-until!
+  "Pause ms, but not past end-ms."
+  [end-ms ms]
+  (pause! (max 0 (min ms (- end-ms (ct/now-ms))))))
+
 (defn repeat-until
   "Run every action (each on its own) and then look at done?, every 15 s, until
   done? was seen true -> true, or nil at the end of the phase or of the cleanup."
@@ -408,7 +418,7 @@
       (doseq [a (attempted actions) :while (< (ct/now-ms) end-ms)] (attempted a))
       (cond (and (< (ct/now-ms) end-ms) (attempted done?)) true
             (>= (ct/now-ms) until) nil
-            :else (do (pause! 15000) (recur))))))
+            :else (do (pause-until! end-ms 15000) (recur))))))
 
 (defn sync-target! []
   (ct/lh-ok! "cleanup_sync" :post (str "/v1/backuptargets/" (target) "?action=backupTargetSync")
@@ -436,7 +446,7 @@
   (let [until (min end-ms (+ (ct/now-ms) (* 1000 (:settle phase-secs))))]
     (loop [quiet-from nil]
       (let [synced (attempted sync-target!)
-            _ (pause! 60000)
+            _ (pause-until! end-ms 60000)
             left (left-over synced pod-path)
             now (ct/now-ms)
             quiet-from (when-not left (or quiet-from now))]
@@ -451,17 +461,21 @@
 
 (defn cleanup!
   "Every phase runs whatever the earlier ones did. Only requests that were
-  answered count as gone. The Longhorn API only requests a listing of Drive and does
-  not tell when it ended: block-compare-report.bb confirms Drive."
+  answered count as gone, and none leaves after end-ms: the result is written before
+  the Pod's limit. The Longhorn API only requests a listing of Drive and does
+  not tell when it ended, and the PVs are not readable here:
+  block-compare-report.bb confirms Drive and the cluster."
   [start-ms]
   (ct/log "cleanup")
   (let [end-ms (+ start-ms (* 1000 (- job-secs cleanup-end-margin-secs)))
         pod-path (ct/ns-path "/pods/" (ct/guard-name! pod-name))
         delete-pod (fn [] [#(ct/k8s :delete pod-path)])
         delete-volumes (fn [] (for [v volumes] #(ct/lh :delete (str "/v1/volumes/" (ct/guard-name! v)))))]
-    (repeat-until (:pod phase-secs) end-ms delete-pod #(= 404 (:status (ct/k8s :get pod-path))))
-    (repeat-until (:volume phase-secs) end-ms delete-volumes volumes-gone?)
-    (settle! end-ms pod-path delete-pod delete-volumes)))
+    (with-deadline end-ms "cleanup_deadline"
+      (fn []
+        (repeat-until (:pod phase-secs) end-ms delete-pod #(= 404 (:status (ct/k8s :get pod-path))))
+        (repeat-until (:volume phase-secs) end-ms delete-volumes volumes-gone?)
+        (settle! end-ms pod-path delete-pod delete-volumes)))))
 
 (defn attempt
   "Run f; {:step \"done\"} or the failing step."

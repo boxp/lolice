@@ -346,6 +346,27 @@
         (is (false? (:ok r)))
         (is (< (:t @s) (* 1000 (- bc/job-secs bc/work-secs))))))))
 
+(deftest cleanup-is-cut-at-its-end
+  (testing "§2: the last round starts at 27898 s and every request takes 119 s: no request leaves after 27900 s"
+    (doseq [step [1 7 60 119]]
+      (let [end (* 1000 (- bc/job-secs bc/cleanup-end-margin-secs))
+            t (atom (- end 2000 (* 1000 step)))
+            late (atom 0)
+            slow (fn [& _] (when (>= @t end) (swap! late inc)) (swap! t + 119000) {:status 503})]
+        (with-redefs [ct/now-ms (fn [] @t) bc/pause! (fn [ms] (assert (<= 0 ms)) (swap! t + ms))
+                      ct/lh slow ct/k8s slow]
+          (is (false? (:ok (bc/cleanup! 0))))
+          (is (= 0 @late))
+          (is (<= @t 28100000)))))
+    (testing "only the settle rounds: something is left to delete just before the end"
+      (let [end 27900000 t (atom (- end 61000)) late (atom 0)
+            slow (fn [& _] (when (>= @t end) (swap! late inc)) (swap! t + 119000) {:status 503})
+            quick-pod (fn [] [(fn [] (ct/k8s :delete "/p"))])]
+        (with-redefs [ct/now-ms (fn [] @t) bc/pause! (fn [ms] (swap! t + ms)) ct/lh slow ct/k8s slow]
+          (is (false? (:ok (bc/with-deadline end "cleanup_deadline" (fn [] (bc/settle! end "/p" quick-pod (fn [] []))))))))
+        (is (= 0 @late))
+        (is (<= @t 28100000))))))
+
 (load-file "argoproj/longhorn-gdrive-test/scripts/block-compare-report.bb")
 (alias 'br 'block-compare-report)
 
@@ -395,6 +416,31 @@
       (is (= "failed" (:result (br/with-drive res "remains"))))
       (is (= "drive_unconfirmed" (:result (br/with-drive res "unconfirmed"))))
       (is (= "failed" (:result (br/with-drive (assoc res :result "failed") "clean")))))))
+
+(deftest cluster-cleanup-confirmation
+  (let [item (fn [n & [m]] (merge {:metadata {:name n}} m))
+        foreign [(item "boxp891-c1-src" {:spec {:claimRef {:name "boxp891-c1-src"}}}) (item "pvc-1")
+                 (item "backup-3ba3fd6b60ae433a" {:status {:volumeName "boxp891-c1-src"}})]
+        lists (fn [m] (merge (zipmap br/cluster-kinds (repeat {:items foreign})) m))]
+    (testing "others only"
+      (is (= ["clean" []] (br/cluster-check (lists {})))))
+    (testing "every kind counts, also while it is being deleted"
+      (is (some #{["persistentvolumes"]} br/cluster-kinds))
+      (doseq [k br/cluster-kinds]
+        (is (= "remains" (first (br/cluster-check (lists {k {:items [(item "boxp891-b1-a" {:metadata {:name "boxp891-b1-a" :deletionTimestamp "x"}})]}})))))))
+    (testing "objects with a random name are ours by their volume"
+      (doseq [m [{:spec {:volume "boxp891-b1-a"}} {:spec {:volumeName "boxp891-b1-b"}} {:status {:volumeName "boxp891-b1-c"}}
+                 {:spec {:source {:persistentVolumeName "boxp891-b1-a"}}} {:spec {:claimRef {:name "boxp891-b1-a"}}}]]
+        (is (= "remains" (first (br/cluster-check (lists {(first br/cluster-kinds) {:items [(item "random-1" m)]}})))))))
+    (testing "one kind that cannot be read: not known"
+      (doseq [k br/cluster-kinds]
+        (is (= "unconfirmed" (first (br/cluster-check (lists {k nil})))))))
+    (testing "result ok only when clean"
+      (is (= "ok" (:result (br/with-cluster {:result "ok"} ["clean" []]))))
+      (is (= "failed" (:result (br/with-cluster {:result "ok"} ["remains" ["x"]]))))
+      (is (= "drive_unconfirmed" (:result (br/with-cluster {:result "drive_unconfirmed"} ["clean" []]))))
+      (is (= "cluster_unconfirmed" (:result (br/with-cluster {:result "ok"} ["unconfirmed" []]))))
+      (is (= "failed" (:result (br/with-cluster {:result "failed"} ["unconfirmed" []])))))))
 
 (deftest whole-backup-volume-deletion
   (let [res {:at "2026-12-02T21:00:00Z" :foreign_bvs ["boxp891-c1-src-27d8c37d"]}

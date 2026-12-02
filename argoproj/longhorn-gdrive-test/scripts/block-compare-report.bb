@@ -7,6 +7,8 @@
 ;; It also confirms the cleanup on Drive: the BackupTarget's lastSyncedAt (moved
 ;; only by a listing that succeeded, read with kubectl, read only) must be later
 ;; than the deletion, and none of our backup volumes may be listed after it.
+;; And that nothing of ours is left in the cluster (kubectl, read only), PVs included:
+;; the Job may not read PVs.
 ;; Run it at least 11 minutes (poll interval 10m) after the Job.
 ;; The API does not show a whole BackupVolume being deleted, so it also checks
 ;; that the others' backup volumes seen at the start are still there.
@@ -71,6 +73,37 @@
                        (= "clean" drive) "ok"
                        :else "drive_unconfirmed")))
 
+(def cluster-kinds
+  "kubectl get arguments: every kind a volume of ours has objects of. Longhorn
+  does not wait for the PV before its Volume is gone."
+  (into [["persistentvolumes"]
+         ["volumeattachments.storage.k8s.io"]
+         ["persistentvolumeclaims" "-n" "longhorn-gdrive-test"]
+         ["pods" "-n" "longhorn-gdrive-test"]]
+        (for [k ["volumes" "engines" "replicas" "snapshots" "backups" "backupvolumes" "volumeattachments"]]
+          [(str k ".longhorn.io") "-n" "longhorn-system"])))
+
+(defn own-item? [{:keys [metadata spec status]}]
+  (or (str/starts-with? (str (:name metadata)) "boxp891-b1-")
+      (some own-volumes [(:volume spec) (:volumeName spec) (:volumeName status)
+                         (get-in spec [:source :persistentVolumeName]) (get-in spec [:claimRef :name])])))
+
+(defn cluster-check
+  "lists: kind -> kubectl list (nil when not readable). [state names-left]"
+  [lists]
+  (let [left (vec (for [k cluster-kinds, i (get-in lists [k :items]) :when (own-item? i)]
+                    (str (first k) "/" (get-in i [:metadata :name]))))]
+    [(cond (seq left) "remains"
+           (every? #(sequential? (get-in lists [% :items])) cluster-kinds) "clean"
+           :else "unconfirmed")
+     left]))
+
+(defn with-cluster [res [state left]]
+  (assoc res :cluster state :cluster_left left
+         :result (cond (= "remains" state) "failed"
+                       (and (= "unconfirmed" state) (= "ok" (:result res))) "cluster_unconfirmed"
+                       :else (:result res))))
+
 (defn exclusive?
   "No whole-BackupVolume deletion of others overlapped the run: every one seen at
   the start is still there, older than the run and not being deleted (a
@@ -95,19 +128,22 @@
                    [bvs backups])))
 
 (defn kubectl-json [& args]
-  (let [r (apply p/shell {:out :string :continue true} "kubectl" "get" "-n" "longhorn-system" "-o" "json" args)]
+  (let [r (apply p/shell {:out :string :continue true} "kubectl" "get" "-o" "json" args)]
     (when (zero? (:exit r)) (json/parse-string (:out r) true))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (if (= "--before" (first *command-line-args*))
-    (let [ok (ready-before? (kubectl-json "backupvolumes.longhorn.io") (kubectl-json "backups.longhorn.io"))]
+    (let [ok (ready-before? (kubectl-json "backupvolumes.longhorn.io" "-n" "longhorn-system")
+                            (kubectl-json "backups.longhorn.io" "-n" "longhorn-system"))]
       (println (if ok "ready" "not ready: a deletion is running or the lists are not readable"))
       (System/exit (if ok 0 1)))
     (let [res (json/parse-string (slurp (first *command-line-args*)) true)
-          target (kubectl-json "backuptargets.longhorn.io" target-name)
-          bvs (kubectl-json "backupvolumes.longhorn.io")
+          target (kubectl-json "backuptargets.longhorn.io" target-name "-n" "longhorn-system")
+          bvs (kubectl-json "backupvolumes.longhorn.io" "-n" "longhorn-system")
+          lists (into {} (for [k cluster-kinds] [k (apply kubectl-json k)]))
           out (-> (report res (engine-lines res))
                   (with-drive (drive-check res target bvs))
+                  (with-cluster (cluster-check lists))
                   (with-exclusive (exclusive? res bvs)))]
       (println (json/generate-string out {:pretty true}))
       (System/exit (if (and (= "ok" (:result out)) (not= "incomplete" (:verdict out))) 0 1)))))
