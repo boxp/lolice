@@ -183,7 +183,7 @@
                                                                        (map #(str % " low level retry 1/10 (error googleapi: Error 403: x)") (range rl))))})
                               bc/available? (constantly true) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
                               bc/other-test-pods (constantly []) bc/metadata-secs 1 ct/sleep! (fn [] (Thread/sleep 2))
-                              ct/snapshot! (fn [& _]) ct/start-backup-of! (fn [& _]) ct/backups-of-src (constantly [])
+                              ct/snapshot! (fn [& _]) ct/lh (fn [& _] {:status 200 :body {:data []}}) ct/backups-of-src (constantly [])
                               ct/backup-for (fn [& _] (let [b (first @backups)] (when (next @backups) (swap! backups next)) b))]
                   (assoc (bc/attempt #(bc/trial! st (first bc/trials))) :trial (get-in @st [:trials "a"])))))]
     (testing "completed, but 20 lines of 403/429 since the last check: stopped, not recorded"
@@ -196,6 +196,48 @@
     (testing "completed without sizes: waits for them, and is never recorded without"
       (is (= gib (get-in (run 0 [empty-b empty-b full]) [:trial :newly])))
       (is (= {:step "a_result_unknown" :trial nil} (run 0 [empty-b]))))))
+
+(defn start-run
+  "Trial a on a simulated clock. Returns [start requests, seconds, result]."
+  [{:keys [snapshot! start backups listing done-at] :or {snapshot! (fn [_]) start (fn [_ _] 200) listing 200}}]
+  (let [t (atom 0) up (atom true) calls (atom 0) st (atom {:healthy #{} :foreign #{}})
+        full {:name "bk" :state "Completed" :size (str gib) :newlyUploadDataSize (str gib)
+              :snapshotName "boxp891-b1-a-s1" :backupTargetName "gdrive-test-891"}
+        env {:t t :up up}]
+    (with-redefs [ct/now-ms (fn [] @t) ct/sleep! (fn [] (swap! t + 5000)) bc/pause! (fn [ms] (swap! t + ms))
+                  bc/relay-log (fn [] {:id ["r" "1"] :lines ["0 start"]})
+                  bc/available? (fn [_] @up) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
+                  bc/other-test-pods (constantly [])
+                  ct/snapshot! (fn [& _] (snapshot! env))
+                  ct/backups-of-src (fn [] (if backups (backups env) (if (and done-at (>= @t (* 1000 done-at))) [full] [])))
+                  ct/lh (fn [_ path & _]
+                          (if (str/includes? path "snapshotBackup")
+                            {:status (start env (swap! calls inc))}
+                            {:status listing :body {:data []}}))]
+      (let [r (bc/attempt #(bc/trial! st (first bc/trials)))]
+        [@calls (get-in @st [:trials "a" :secs]) (:step r)]))))
+
+(deftest start-is-checked-and-timed
+  (testing "a stop condition that appears while the snapshot is made: no start request"
+    (is (= [0 nil "a_production_impact"] (start-run {:snapshot! #(reset! (:up %) false) :done-at 100}))))
+  (testing "it appears between a rejected start and the next one: no second request"
+    (is (= [1 nil "a_production_impact"] (start-run {:start (fn [e _] (reset! (:up e) false) 500) :done-at 100}))))
+  (testing "cannot read whether it already started: no second request"
+    (is (= 1 (first (start-run {:start (fn [_ _] 500) :listing 503 :done-at 100})))))
+  (testing "60 min from the first request, retries of the request included"
+    (is (= [1 3600 "done"] (start-run {:done-at 3600})))
+    (is (= [1 nil "a_timeout"] (start-run {:done-at 3605})))
+    (is (= [2 3600 "done"] (start-run {:start (fn [_ n] (if (= n 1) 500 200)) :done-at 3600})))
+    (is (= [2 nil "a_timeout"] (start-run {:start (fn [_ n] (if (= n 1) 500 200)) :done-at 3605}))))
+  (testing "the time the snapshot took is not part of it"
+    (is (= [1 3500 "done"] (start-run {:snapshot! #(swap! (:t %) + 500000) :done-at 4000}))))
+  (testing "a slow answer that arrives after the limit is not accepted"
+    (is (= [1 nil "a_timeout"]
+           (start-run {:backups (fn [{:keys [t]}] (swap! t + 3601000)
+                                  [{:name "bk" :state "Completed" :size "1" :newlyUploadDataSize "1"
+                                    :snapshotName "boxp891-b1-a-s1" :backupTargetName "gdrive-test-891"}])}))))
+  (testing "a start request that hangs past the limit"
+    (is (= [1 nil "a_timeout"] (start-run {:start (fn [{:keys [t]} _] (swap! t + 3601000) 500) :done-at 0})))))
 
 (deftest cleanup-rule
   (let [calls (atom [])
@@ -219,7 +261,8 @@
     (is (= 28800 (+ bc/work-secs bc/cleanup-reserve-secs)))
     (is (str/includes? (slurp "argoproj/longhorn-gdrive-test/block-compare-job.yaml")
                        (str "activeDeadlineSeconds: " bc/job-secs)))
-    (is (< bc/cleanup-phase-secs (- bc/cleanup-reserve-secs bc/cleanup-end-margin-secs))))
+    (is (< bc/cleanup-phase-secs (- bc/cleanup-reserve-secs bc/cleanup-end-margin-secs)))
+    (is (< 600 bc/quiet-secs)))
   (testing "the start is the creation of our own Pod; not readable = nothing is created"
     (is (= 1796245261000 (bc/pod-start-ms {:metadata {:creationTimestamp "2026-12-02T21:01:01Z"}})))
     (is (nil? (bc/pod-start-ms nil)))
@@ -240,8 +283,11 @@
 (defn fake-cluster
   "A cluster of our 3 volumes, 3 backup volumes and Pod. `fail?` [method path n-th]
   -> true: that request gets 503. Returns [state cleanup-result]."
-  [fail?]
-  (let [s (atom {:t 0 :pod true :vols (set bc/volumes) :bvs (set (map #(str % "-11") bc/volumes)) :n {}})
+  [fail? & [late]] ;; late: [seconds k name]: that object appears only then
+  (let [s (atom {:t 0 :pod true :vols (set bc/volumes) :bvs (if late #{} (set (map #(str % "-11") bc/volumes))) :n {}})
+        tick (fn [ms] (let [[at k nm] late t0 (:t @s)]
+                        (swap! s update :t + ms)
+                        (when (and late (< t0 (* 1000 at)) (>= (:t @s) (* 1000 at))) (swap! s update k conj nm))))
         answer (fn [method path]
                  (swap! s update-in [:n [method path]] (fnil inc 0))
                  (let [nm (last (str/split path #"/"))]
@@ -258,7 +304,7 @@
                              (str/includes? path "/backupvolumes")
                              {:status 200 :body {:data (for [n (:bvs @s)] {:name n :volumeName (subs n 0 12) :backupTargetName "gdrive-test-891"})}}
                              :else {:status 200 :body {:data (for [n (:vols @s)] {:name n})}})))))]
-    (with-redefs [ct/now-ms (fn [] (:t @s)) bc/pause! (fn [ms] (swap! s update :t + ms))
+    (with-redefs [ct/now-ms (fn [] (:t @s)) bc/pause! tick
                   ct/lh (fn [m p & _] (answer m p)) ct/k8s (fn [m p & _] (answer m p))]
       [s (bc/cleanup! 0)])))
 
@@ -279,6 +325,16 @@
         (let [[s r] (fake-cluster (fn [m p _] (and (= :delete m) (str/ends-with? p path))))]
           (is (= {:ok false :step step} r))
           (is (= left ((juxt :pod :vols :bvs) @s))))))
+    (testing "objects that appear late are deleted and the quiet time starts again"
+      (doseq [[at k nm] [[95 :bvs "boxp891-b1-b-11"] [650 :bvs "boxp891-b1-c-11"] [300 :vols "boxp891-b1-a"]]]
+        (let [[s r] (fake-cluster (constantly false) [at k nm])]
+          (is (:ok r) (str nm)) (is (gone? s) (str nm))
+          (is (<= (* 1000 (+ at bc/quiet-secs)) (:t @s)) (str nm)))))
+    (testing "the sync request or the list never answers: not ok"
+      (is (= {:ok false :step "cleanup_sync"}
+             (second (fake-cluster (fn [m _ _] (= :post m))))))
+      (is (= {:ok false :step "cleanup_backup_volume"}
+             (second (fake-cluster (fn [m p _] (and (= :get m) (= p "/v1/backupvolumes"))))))))
     (testing "a list that cannot be read is never taken as empty"
       (let [[_ r] (fake-cluster (fn [m p _] (and (= :get m) (= p "/v1/volumes"))))]
         (is (= {:ok false :step "cleanup_volume"} r))))

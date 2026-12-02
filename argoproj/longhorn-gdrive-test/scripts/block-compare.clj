@@ -31,11 +31,9 @@
 (def cleanup-reserve-secs 8100)
 (def work-secs (- job-secs cleanup-reserve-secs))
 (def cleanup-end-margin-secs 900) ;; also for requests that hang until their 120 s timeout
-(def phase-secs {:pod 600 :volume 900 :sync 300 :backup-volume 3600 :check 180})
-(def cleanup-phase-secs
-  "Longest cleanup: the phases, the 60 s after each sync, two final checks."
-  (+ (:pod phase-secs) (:volume phase-secs) (:sync phase-secs) 60 (:backup-volume phase-secs)
-     (* 2 (+ (:sync phase-secs) 60 (:check phase-secs)))))
+(def phase-secs {:pod 600 :volume 900 :settle 5400})
+(def quiet-secs 660) ;; > the BackupTarget's poll interval (10 min)
+(def cleanup-phase-secs "Longest cleanup." (reduce + (vals phase-secs)))
 (def capacity-limit 45000000000)
 (def planned-bytes (long (* 3.5 ct/gib)))
 
@@ -327,42 +325,73 @@
       (ct/fail! (str k "_" why)))
     (reset! relay l)))
 
-(defn trial! [st {:keys [k vol snap block]}]
+(defn pause! [ms] (Thread/sleep (long ms)))
+
+(defn wait-by
+  "Poll f until it returns truthy, or fail with `step`. A value that arrives after
+  deadline-ms is not accepted. Returns [value ms-of-its-arrival]."
+  [step deadline-ms f]
+  (loop []
+    (let [v (f) at (ct/now-ms)]
+      (cond (> at deadline-ms) (ct/fail! step)
+            v [v at]
+            :else (do (ct/sleep!) (recur))))))
+
+(defn start-trial-backup!
+  "Every start request, also a repeated one, leaves only after the stop conditions
+  were looked at, and within trial-secs of the first one. Returns its ms."
+  [{:keys [k vol snap]} check!]
+  (let [t0 (atom nil)]
+    (ct/start-backup!
+     {:call! (fn []
+               (check!)
+               (let [now (ct/now-ms)]
+                 (when (> now (+ (or @t0 now) (* 1000 trial-secs))) (ct/fail! (str k "_timeout")))
+                 (swap! t0 #(or % now)))
+               (ct/log "backup" snap)
+               (ct/lh :post (str "/v1/volumes/" (ct/guard-name! vol) "?action=snapshotBackup") {:name snap}))
+      ;; not readable = not known = no second request
+      :exists? #(let [d (:data (ct/lh-ok! "backup_list" :post (str "/v1/backupvolumes/" vol "?action=backupListByVolume") {:name vol}))]
+                  (when-not (sequential? d) (ct/fail! "backup_list"))
+                  (some? (ct/backup-for d snap (target))))
+      :sleep! #(pause! (:retry-ms ct/config))
+      :step k})
+    @t0))
+
+(defn trial! [st {:keys [k vol snap block] :as trial}]
   (with-redefs [ct/names (delay {:src vol})]
     (let [relay (atom (relay-start!))
           _ (guard! k st relay)
           _ (ct/snapshot! snap k)
-          start (ct/now)
-          t0 (ct/now-ms)
-          last-guard (atom t0)
+          last-guard (atom (ct/now-ms))
+          check! #(do (guard! k st relay) (reset! last-guard (ct/now-ms)))
           poll (fn [done]
                  (let [b (ct/backup-for (ct/backups-of-src) snap (target))
                        s (ct/backup-state b)]
                    (cond (= :error s) (ct/fail! (str k "_error") {:detail (ct/safe-detail (:error b))})
                          (done b) b
-                         (>= (- (ct/now-ms) @last-guard) (* 1000 guard-secs))
-                         (do (reset! last-guard (ct/now-ms)) (guard! k st relay) nil))))]
-      (ct/start-backup-of! snap k)
-      (ct/wait-until (str k "_timeout") trial-secs (fn [] (poll #(= :completed (ct/backup-state %)))))
-      (let [secs (ct/secs-since t0) ;; the transfer ends here, not when the sizes are read
-            end (ct/now)
-            l (guard! k st relay)
-            b (ct/wait-until (str k "_result_unknown") metadata-secs (fn [] (poll backup-result)))]
-        ;; A finished trial is accepted only after the same stop check.
-        (guard! k st relay)
-        (swap! st assoc-in [:trials k]
-               {:block block :snap snap :start start :end end :secs (Math/round (double secs)) :backup (:name b)
-                ;; The engine's new block count is not in the Longhorn API (and this Job
-                ;; may not read its log): block-compare-report.bb adds it from Loki.
-                :blocks (quot (ct/->long (:size b)) (parse-long block))
-                :newly (ct/->long (:newlyUploadDataSize b)) :size (ct/->long (:size b))
-                :mib_s (mib-per-sec (:newlyUploadDataSize b) secs)
-                :e403_429 (:rl l) :e5xx (:err5 l) :retries (:retries l)})
-        (ct/log "trial" k (json/generate-string (get-in @st [:trials k])))))))
+                         (>= (- (ct/now-ms) @last-guard) (* 1000 guard-secs)) (do (check!) nil))))
+          t0 (start-trial-backup! trial check!)
+          ;; the transfer ends here, not when the sizes are read
+          [_ t1] (wait-by (str k "_timeout") (+ t0 (* 1000 trial-secs)) (fn [] (poll #(= :completed (ct/backup-state %)))))
+          secs (/ (- t1 t0) 1000.0)
+          _ (check!)
+          l @relay
+          [b _] (wait-by (str k "_result_unknown") (+ t1 (* 1000 metadata-secs)) (fn [] (poll backup-result)))]
+      ;; A finished trial is accepted only after the same stop check.
+      (check!)
+      (swap! st assoc-in [:trials k]
+             {:block block :snap snap :start (str (Instant/ofEpochMilli t0)) :end (str (Instant/ofEpochMilli t1))
+              :secs (Math/round (double secs)) :backup (:name b)
+              ;; The engine's new block count is not in the Longhorn API (and this Job
+              ;; may not read its log): block-compare-report.bb adds it from Loki.
+              :blocks (quot (ct/->long (:size b)) (parse-long block))
+              :newly (ct/->long (:newlyUploadDataSize b)) :size (ct/->long (:size b))
+              :mib_s (mib-per-sec (:newlyUploadDataSize b) secs)
+              :e403_429 (:rl l) :e5xx (:err5 l) :retries (:retries l)})
+      (ct/log "trial" k (json/generate-string (get-in @st [:trials k]))))))
 
 ;; ---------------------------------------------------------------- cleanup
-
-(defn pause! [ms] (Thread/sleep (long ms)))
 
 (defn attempted
   "Value of f, or nil when it threw: one failed request never ends the cleanup."
@@ -380,13 +409,10 @@
             (>= (ct/now-ms) until) nil
             :else (do (pause! 15000) (recur))))))
 
-(defn sync-target! [end-ms]
-  (let [ok (repeat-until (:sync phase-secs) end-ms (constantly [])
-                         #(do (ct/lh-ok! "cleanup_sync" :post (str "/v1/backuptargets/" (target) "?action=backupTargetSync")
-                                         {:syncBackupTarget true})
-                              true))]
-    (when ok (pause! 60000))
-    ok))
+(defn sync-target! []
+  (ct/lh-ok! "cleanup_sync" :post (str "/v1/backuptargets/" (target) "?action=backupTargetSync")
+             {:syncBackupTarget true})
+  true)
 
 (defn pvcs-gone? []
   (every? #(= 404 (:status (ct/k8s :get (ct/ns-path "/persistentvolumeclaims/" %)))) volumes))
@@ -394,37 +420,47 @@
 (defn volumes-gone? [] (and (empty? (own-volumes (all-volumes))) (pvcs-gone?)))
 (defn own-bvs [] (own-backup-volumes (all-backup-volumes) (target)))
 
+(defn left-over
+  "One look: the first of ours that is left or could not be asked about, or nil."
+  [synced pod-path]
+  (cond (not (attempted #(= 404 (:status (ct/k8s :get pod-path))))) "cleanup_pod"
+        (not (attempted volumes-gone?)) "cleanup_volume"
+        (not synced) "cleanup_sync"
+        (not (attempted #(empty? (own-bvs)))) "cleanup_backup_volume"))
+
+(defn settle!
+  "Sync, wait, look and delete again whatever is left, until every look of
+  quiet-secs found nothing. Also what a late sync brings back is deleted."
+  [end-ms pod-path delete-pod delete-volumes]
+  (let [until (min end-ms (+ (ct/now-ms) (* 1000 (:settle phase-secs))))]
+    (loop [quiet-from nil]
+      (let [synced (attempted sync-target!)
+            _ (pause! 60000)
+            left (left-over synced pod-path)
+            now (ct/now-ms)
+            quiet-from (when-not left (or quiet-from now))]
+        (cond (and quiet-from (<= now end-ms) (>= (- now quiet-from) (* 1000 quiet-secs))) {:ok true :deleted_at (ct/now)}
+              (>= now until) {:ok false :step (or left "cleanup_not_settled")}
+              :else (do (when left
+                          (doseq [a (concat (delete-pod) (delete-volumes)
+                                            (attempted #(for [bv (own-bvs)] (fn [] (ct/lh :delete (str "/v1/backupvolumes/" bv))))))
+                                  :while (< (ct/now-ms) end-ms)]
+                            (attempted a)))
+                        (recur quiet-from)))))))
+
 (defn cleanup!
-  "Every phase runs whatever the earlier ones did; :step is the first one that
-  left something. Only requests that were answered count as gone."
+  "Every phase runs whatever the earlier ones did. Only requests that were
+  answered count as gone. The Longhorn API only requests a listing of Drive and does
+  not tell when it ended: block-compare-report.bb confirms Drive."
   [start-ms]
   (ct/log "cleanup")
   (let [end-ms (+ start-ms (* 1000 (- job-secs cleanup-end-margin-secs)))
         pod-path (ct/ns-path "/pods/" (ct/guard-name! pod-name))
-        pod (repeat-until (:pod phase-secs) end-ms
-                          (fn [] [#(ct/k8s :delete pod-path)])
-                          #(= 404 (:status (ct/k8s :get pod-path))))
-        vols (repeat-until (:volume phase-secs) end-ms
-                           (fn [] (for [v volumes] #(ct/lh :delete (str "/v1/volumes/" (ct/guard-name! v)))))
-                           volumes-gone?)
-        synced (sync-target! end-ms)
-        bvs (repeat-until (:backup-volume phase-secs) end-ms
-                          (fn [] (for [bv (own-bvs)] #(ct/lh :delete (str "/v1/backupvolumes/" bv))))
-                          #(empty? (own-bvs)))
-        deleted-at (ct/now)
-        failed (cond (not pod) "cleanup_pod"
-                     (not vols) "cleanup_volume"
-                     (not synced) "cleanup_sync"
-                     (not bvs) "cleanup_backup_volume")
-        ;; The Longhorn API only requests a listing of Drive and does not tell when it
-        ;; ended. Cluster side only here: block-compare-report.bb confirms Drive.
-        failed (or failed
-                   (some (fn [_]
-                           (cond (not (sync-target! end-ms)) "cleanup_sync"
-                                 (not (repeat-until (:check phase-secs) end-ms (constantly [])
-                                                    #(and (volumes-gone?) (empty? (own-bvs))))) "cleanup_remains"))
-                         (range 2)))]
-    (if failed {:ok false :step failed} {:ok true :deleted_at deleted-at})))
+        delete-pod (fn [] [#(ct/k8s :delete pod-path)])
+        delete-volumes (fn [] (for [v volumes] #(ct/lh :delete (str "/v1/volumes/" (ct/guard-name! v)))))]
+    (repeat-until (:pod phase-secs) end-ms delete-pod #(= 404 (:status (ct/k8s :get pod-path))))
+    (repeat-until (:volume phase-secs) end-ms delete-volumes volumes-gone?)
+    (settle! end-ms pod-path delete-pod delete-volumes)))
 
 (defn attempt
   "Run f; {:step \"done\"} or the failing step."
