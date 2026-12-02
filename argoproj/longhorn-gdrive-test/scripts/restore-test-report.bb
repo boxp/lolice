@@ -58,8 +58,9 @@
           (not (.isBefore done handed))))))
 
 (defn observed?
-  "The lines of every manager of the window have arrived: on each node one Pod has lines
-  both before and after the sync (the lines of a Pod arrive in order). No error line
+  "The lines of every manager of the window have arrived: on each node one log file
+  (one container, a restart writes another) has lines both before and after the sync
+  (the lines of a file arrive in order). No error line
   says nothing without this."
   [{:keys [target bv nodes before after]}]
   (let [both (filter (set after) before)]
@@ -70,7 +71,7 @@
 
 (defn sync-state
   "backup: b1's Backup, :missing, or nil (unreadable). errors: error lines of the
-  window, nil when unreadable. nodes: all Longhorn nodes. before, after: [node pod] of
+  window, nil when unreadable. nodes: all Longhorn nodes. before, after: [node log file] of
   the managers with lines in that part of the window. The last three nil when unreadable."
   [res {:keys [target backup errors] :as seen}]
   (let [r (requested-at res)]
@@ -117,13 +118,14 @@
            (mapcat :values)
            (mapv second)))
 
-(defn manager-pods
-  "#{[node pod]} with manager lines in (start, end], nil when unreadable or empty."
+(defn manager-logs
+  "#{[node filename]} with manager lines in (start, end], nil when unreadable or empty.
+  filename (label of Loki) has the container ID."
   [[start end]]
   (let [secs (.getSeconds (Duration/between (Instant/parse start) (Instant/parse end)))]
     (when (pos? secs)
-      (some->> (loki "query" {"query" (str "sum by (node,pod) (count_over_time(" manager "[" secs "s]))") "time" end})
-               (map (juxt (comp :node :metric) (comp :pod :metric)))
+      (some->> (loki "query" {"query" (str "sum by (node,filename) (count_over_time(" manager "[" secs "s]))") "time" end})
+               (map (juxt (comp :node :metric) (comp :filename :metric)))
                (filter #(every? some? %))
                set))))
 
@@ -136,8 +138,8 @@
         nodes (some->> (kubectl-json "nodes.longhorn.io") :items (map #(get-in % [:metadata :name])) set)
         now (str (Instant/now))
         w (window res {:target target :bv bv :now now})
-        before (when w (manager-pods (:before w)))
-        after (when w (manager-pods (:after w)))
+        before (when w (manager-logs (:before w)))
+        after (when w (manager-logs (:after w)))
         ;; last: a line that arrived after this query must not vouch for it
         errors (when w (error-lines (:errors w) backup_volume))
         seen {:target target :bv bv :now now

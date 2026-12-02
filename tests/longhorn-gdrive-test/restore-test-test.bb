@@ -207,7 +207,19 @@
                                            []))]
                    (out (assoc same :errors (rr/error-lines (:errors (rr/window res same)) "bv-1")))))]
         (is (= ["failed" "error"] (at "2026-12-03T10:00:05.400Z")))
-        (is (= ["ok" "confirmed"] (at "2026-12-03T09:50:00.000Z")))))))
+        (is (= ["ok" "confirmed"] (at "2026-12-03T09:50:00.000Z")))))
+    (testing "a manager container restarted in the same Pod writes another log file"
+      (let [w (rr/window res base)
+            seen (fn [file-of]
+                   (with-redefs [rr/loki (fn [_ {:strs [time]}]
+                                           (for [[n p] lines]
+                                             {:metric (cond-> {:node n :pod p}
+                                                        (file-of n time) (assoc :filename (file-of n time)))}))]
+                     (out {:before (rr/manager-logs (:before w)) :after (rr/manager-logs (:after w))})))]
+        (is (= ["ok" "confirmed"] (seen (fn [n _] (str n "-1.log")))))
+        (is (= ["t5_unconfirmed" "unconfirmed"]
+               (seen (fn [n t] (if (and (= n "n2") (= t (second (:after w)))) "n2-2.log" (str n "-1.log"))))))
+        (is (= ["t5_unconfirmed" "unconfirmed"] (seen (fn [n _] (when (not= n "n3") (str n "-1.log"))))))))))
 
 (deftest names
   (let [n (ct/run-names "c1")]
