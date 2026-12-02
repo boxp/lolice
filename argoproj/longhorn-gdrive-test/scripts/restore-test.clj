@@ -21,6 +21,7 @@
 (def min-blocks 15000)
 (def t5-secs 600)
 (def max-unread 4) ;; polls, about 1 minute of the 10
+(def max-unobserved-secs 75)
 
 ;; ---------------------------------------------------------------- pure (tested)
 
@@ -61,9 +62,15 @@
   (let [m (ct/->long setting)]
     (when (and m (pos? m)) (* 30 60 m))))
 
+(defn create-refused?
+  "The answer says the volume was not created (Longhorn v1.12.2 gives no 4xx after a
+  create). No answer, 408 and 5xx do not tell."
+  [status]
+  (boolean (and status (<= 400 status 499) (not= 408 status))))
+
 (defn restore-ended?
   "§9.5 T5: no restore can still read through the relay. `vols` is the Longhorn
-  volume list; a missing volume is only fine when its create was never sent."
+  volume list; a missing volume is only fine when its create was never sent or refused."
   [vols n create-sent?]
   (and (sequential? vols)
        (if-let [v (first (filter #(= n (:name %)) vols))]
@@ -82,14 +89,29 @@
                (some #(and (= "Ready" (:type %)) (= "True" (:status %)))
                      (get-in (first pods) [:status :conditions])))))))
 
+(defn unobserved-secs
+  "§9.5 T5: seconds of the window without an observation. `seen` are the ms after its
+  start at which an answer was received; those after the window do not count. A gap
+  over two poll intervals counts without the one interval that is normal."
+  [seen]
+  (let [end (* 1000 t5-secs)
+        ts (concat [0] (filter #(<= 0 % end) seen) [end])]
+    (/ (->> (map - (rest ts) ts)
+            (filter #(> % 30000))
+            (map #(- % 15000))
+            (reduce + 0))
+       1000.0)))
+
 (defn t5-verdict
   "§9.5 T5, the part seen in the cluster. It never means the sync itself ended:
   :sync stays \"unconfirmed\" until restore-test-report.bb."
-  [{:keys [unavailable unread listed? stored] :or {unread 0}}]
+  [{:keys [unavailable unread unobserved listed? stored] :or {unread 0 unobserved 0}}]
   (let [blocks (some-> (ct/->long stored) (quot ct/block-bytes))]
-    {:cluster_ok (boolean (and (zero? unavailable) (<= unread max-unread) listed? blocks (>= blocks min-blocks)))
+    {:cluster_ok (boolean (and (zero? unavailable) (<= unread max-unread)
+                              (<= unobserved max-unobserved-secs) listed? blocks (>= blocks min-blocks)))
      :sync "unconfirmed"
-     :unavailable_polls unavailable :unread_polls unread :b1_listed (boolean listed?) :est_blocks blocks}))
+     :unavailable_polls unavailable :unread_polls unread
+     :unobserved_secs (Math/round (double unobserved)) :b1_listed (boolean listed?) :est_blocks blocks}))
 
 (defn overall [stages]
   (if (and (true? (get-in stages [:t3 :ok])) (true? (get-in stages [:t5 :cluster_ok])))
@@ -278,16 +300,19 @@
       (when (and status (<= 300 status 499)) (ct/fail! "t5_sync" {:http status})))
     (let [t0 (ct/now-ms)
           unavailable (atom 0)
-          unread (atom 0)]
+          unread (atom 0)
+          seen-at (atom [])]
       (while (< (ct/secs-since t0) t5-secs)
         (let [seen (try (target!) (catch Exception _ nil))]
-          (cond (nil? seen) (swap! unread inc)
-                (not (true? (:available seen))) (swap! unavailable inc)))
+          (if (nil? seen)
+            (swap! unread inc)
+            (do (swap! seen-at conj (- (ct/now-ms) t0))
+                (when-not (true? (:available seen)) (swap! unavailable inc)))))
         (ct/sleep!))
       (let [end (read-again target!)
             _ (when (and end (not (poll-off? end))) (ct/fail! "t5_poll"))]
         (when (and end (not (true? (:available end)))) (swap! unavailable inc))
-        (assoc (t5-verdict {:unavailable @unavailable :unread @unread
+        (assoc (t5-verdict {:unavailable @unavailable :unread @unread :unobserved (unobserved-secs @seen-at)
                             :listed? (and (some? end) (some? (read-again b1)))
                             :stored (:dataStored bv)})
                :requested_at requested :b1 (:name (:b1 @st)) :backup_volume (:name bv))))))
@@ -337,7 +362,10 @@
         url (or (:url b) (ct/fail! "t3_backup_url"))
         t0 (ct/now-ms)]
     (swap! st assoc :restore-sent true)
-    (ct/create-volume! restore {:fromBackup url})
+    (try (ct/create-volume! restore {:fromBackup url})
+         (catch clojure.lang.ExceptionInfo e
+           (when (create-refused? (:http (ex-data e))) (swap! st assoc :restore-sent false))
+           (throw e)))
     (ct/wait-until "t3_restore_timeout" restore-secs
                    (quiet #(ct/restore-done? (:body (ct/lh :get (str "/v1/volumes/" (ct/guard-name! restore)))))))
     (let [secs (ct/secs-since t0)]
