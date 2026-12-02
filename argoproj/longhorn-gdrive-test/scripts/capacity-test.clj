@@ -126,11 +126,38 @@
 (defn restore-done? [v]
   (and (map? v) (false? (:restoreRequired v)) (= "detached" (:state v))))
 
+(defn interrupted?
+  "§9.2 T4: b3 was listed and had not ended when the relay Pods were gone."
+  [b3-at-stop]
+  (and (some? b3-at-stop) (= :pending (backup-state b3-at-stop))))
+
 (defn t4-verdict
-  "§9.2 T4: b3 ended (Error or Completed), b4 Completed, restore of b4 matches."
-  [{:keys [b3-state b4-state hash-match]}]
-  {:ok (boolean (and (#{:error :completed} b3-state) (= :completed b4-state) hash-match))
-   :b3 (some-> b3-state name) :b4 (some-> b4-state name) :hash_match (boolean hash-match)})
+  "§9.2 T4: b3 still running at relay stop, b3 ended (Error or Completed),
+  b4 Completed, restore of b4 matches."
+  [{:keys [b3-at-stop b3-state b4-state hash-match]}]
+  (let [intr (interrupted? b3-at-stop)]
+    {:ok (boolean (and intr (#{:error :completed} b3-state) (= :completed b4-state) hash-match))
+     :interrupted intr :b3_at_stop (some-> b3-at-stop :state str)
+     :b3 (some-> b3-state name) :b4 (some-> b4-state name) :hash_match (boolean hash-match)}))
+
+(defn t2-ok?
+  "§9.2 T2: incremental, speed and dataStored decrease after deleting b1."
+  [{:keys [incremental speed-ok gc]}]
+  (boolean (and incremental speed-ok gc)))
+
+(def stage-orders
+  "§9.2: the writer Pod keeps the volume attached until snapshot and backup end."
+  {:t1 [:write :snapshot :backup :delete-writer]
+   :t2 [:write :snapshot :backup :delete-writer]
+   :t4 [:write :snapshot-b3 :backup-b3 :relay-stop :relay-start :snapshot-b4 :backup-b4 :delete-writer]})
+
+(defn stage-order [k] (get stage-orders k))
+
+(defn run-order!
+  "Run the steps of stage k in stage-order, each from step-fns."
+  [k step-fns]
+  (doseq [s (stage-order k)]
+    ((or (get step-fns s) (fail! "stage_order")))))
 
 (defn overall [stages]
   (if (every? #(true? (get-in stages [% :ok])) [:t1 :t2 :t3 :t5 :t4]) "ok" "failed"))
@@ -285,7 +312,8 @@
           :volumes [{:name "data" :persistentVolumeClaim {:claimName (guard-name! pvc) :readOnly read-only?}}]}})
 
 (def hash-cmd "cd /data && echo BEGIN-SHA && sha256sum *.bin && echo END-SHA")
-(def hold "; sleep 7200")
+;; the writer Pod holds the volume attached until the stage deletes it (§9.2).
+(def hold "; sleep 86400")
 
 ;; §9.2: 1GiB x 30 files (f01..f30); T2 overwrites f01..f10 in place (<> opens
 ;; without truncating); T4 adds g01, g02 (1GiB each).
@@ -351,9 +379,8 @@
                    nil))))
 
 (defn timed-backup!
-  "snapshot + backup; -> {:backup b :secs s}; fails with <step>_error."
+  "backup of an existing snapshot; -> {:backup b :secs s}; fails with <step>_error."
   [snap step secs]
-  (snapshot! snap step)
   (let [t0 (now-ms)]
     (start-backup-of! snap step)
     (let [b (wait-backup-end snap step secs)]
@@ -387,13 +414,16 @@
 
 (defn t1! [st]
   (let [{:keys [src write-1 s1]} @names
-        rl0 (relay-rate-limits)]
+        rl0 (relay-rate-limits)
+        r (atom nil)]
     (create-volume! src {})
     (wait-volume src #(= "detached" (:state %)) "volume_create" 600)
     (expose-volume! src)
-    (swap! st assoc :hashes-1 (run-pod-until-hashes! write-1 src write-1-script false "t1_write"))
-    (delete-pod! write-1)
-    (let [{:keys [backup secs]} (timed-backup! s1 "t1_backup" 21600)
+    (run-order! :t1 {:write #(swap! st assoc :hashes-1 (run-pod-until-hashes! write-1 src write-1-script false "t1_write"))
+                     :snapshot #(snapshot! s1 "t1_backup")
+                     :backup #(reset! r (timed-backup! s1 "t1_backup" 21600))
+                     :delete-writer #(delete-pod! write-1)})
+    (let [{:keys [backup secs]} @r
           sp (stage-speed (:newlyUploadDataSize backup) secs)]
       (swap! st assoc :b1 backup)
       (swap! st assoc-in [:stages :t1]
@@ -402,10 +432,13 @@
 
 (defn t2! [st]
   (let [{:keys [src write-2 s2]} @names
-        rl0 (relay-rate-limits)]
-    (swap! st assoc :hashes-2 (run-pod-until-hashes! write-2 src write-2-script false "t2_write"))
-    (delete-pod! write-2)
-    (let [{:keys [backup secs]} (timed-backup! s2 "t2_backup" 21600)
+        rl0 (relay-rate-limits)
+        r (atom nil)]
+    (run-order! :t2 {:write #(swap! st assoc :hashes-2 (run-pod-until-hashes! write-2 src write-2-script false "t2_write"))
+                     :snapshot #(snapshot! s2 "t2_backup")
+                     :backup #(reset! r (timed-backup! s2 "t2_backup" 21600))
+                     :delete-writer #(delete-pod! write-2)})
+    (let [{:keys [backup secs]} @r
           _ (swap! st assoc :b2 backup)
           inc? (t2-incremental? (:b1 @st) backup)
           before (data-stored)
@@ -415,11 +448,12 @@
                                     (lh :post (str "/v1/backupvolumes/" (:name (src-backup-volume)) "?action=backupVolumeSync") {:syncBackupVolume true})
                                     (when (gc-decreased? before d) d)))
                      (catch clojure.lang.ExceptionInfo _ (data-stored)))
+          gc? (gc-decreased? before after)
           sp (stage-speed (:newlyUploadDataSize backup) secs)]
       (swap! st assoc-in [:stages :t2]
-             (assoc sp :ok (and inc? (speed-ok? (:blocks_per_sec sp)))
+             (assoc sp :ok (t2-ok? {:incremental inc? :speed-ok (speed-ok? (:blocks_per_sec sp)) :gc gc?})
                     :incremental inc? :b1_newly (->long (:newlyUploadDataSize (:b1 @st)))
-                    :gc (gc-decreased? before after) :stored_before before :stored_after after
+                    :gc gc? :stored_before before :stored_after after
                     :rate_limit (rate-limit-delta rl0 (relay-rate-limits)))))))
 
 (defn t3! [st]
@@ -454,34 +488,42 @@
 
 (defn t4! [st]
   (let [{:keys [src write-4 s3 s4 restore4 verify4]} @names
-        rl0 (relay-rate-limits)]
-    (swap! st assoc :hashes-4 (run-pod-until-hashes! write-4 src write-4-script false "t4_write"))
-    (delete-pod! write-4)
-    (snapshot! s3 "t4_backup3")
-    (start-backup-of! s3 "t4_backup3")
-    ;; wait until b3 is running (or already ended), then stop the relay.
-    (wait-until "t4_backup3_start" 600
-                #(let [b (backup-for (backups-of-src) s3 (:target config))]
-                   (or (not= :pending (backup-state b)) (pos? (or (:progress b) 0)))))
-    (scale-relay! 0)
-    (Thread/sleep (* 1000 (long (:outage-secs config))))
-    (scale-relay! 1)
-    (wait-until "relay_not_ready" 900 relay-ready-pod)
-    (wait-target! 900)
-    (let [b3 (try (wait-backup-end s3 "t4_backup3" 7200)
-                  (catch clojure.lang.ExceptionInfo _ (fail! "t4_stuck")))
-          b3-state (if (:error? b3) :error :completed)
-          r4 (try (timed-backup! s4 "t4_backup4" 21600)
-                  (catch clojure.lang.ExceptionInfo e {:failed (:step (ex-data e))}))]
-      (if (:failed r4)
-        (swap! st assoc-in [:stages :t4] (assoc (t4-verdict {:b3-state b3-state :b4-state :error})
-                                                :step (:failed r4)))
-        (let [{:keys [secs hash-match files]} (timed-restore! restore4 (:backup r4) verify4 (:hashes-4 @st) "t4")]
+        rl0 (relay-rate-limits)
+        b3-at-stop (atom nil)
+        b3 (atom nil)
+        r4 (atom nil)
+        b3-now #(backup-for (backups-of-src) s3 (:target config))]
+    (run-order!
+     :t4
+     {:write #(swap! st assoc :hashes-4 (run-pod-until-hashes! write-4 src write-4-script false "t4_write"))
+      :snapshot-b3 #(snapshot! s3 "t4_backup3")
+      ;; start b3 and stop the relay as soon as b3 is listed.
+      :backup-b3 #(do (start-backup-of! s3 "t4_backup3")
+                      (wait-until "t4_backup3_start" 600 (fn [] (some? (b3-now)))))
+      ;; the state of b3 when no relay Pod (not even a terminating one) is left decides `interrupted`.
+      :relay-stop #(do (scale-relay! 0)
+                       (wait-until "relay_stop" 600 (fn [] (empty? (get-in (k8s :get (ns-path "/pods?labelSelector=" (:relay-label config))) [:body :items]))))
+                       (reset! b3-at-stop (b3-now))
+                       (log "b3 at relay stop" (str (:state @b3-at-stop))))
+      :relay-start #(do (Thread/sleep (* 1000 (long (:outage-secs config))))
+                        (scale-relay! 1)
+                        (wait-until "relay_not_ready" 900 relay-ready-pod)
+                        (wait-target! 900)
+                        (reset! b3 (try (wait-backup-end s3 "t4_backup3" 7200)
+                                        (catch clojure.lang.ExceptionInfo _ (fail! "t4_stuck")))))
+      :snapshot-b4 #(snapshot! s4 "t4_backup4")
+      :backup-b4 #(reset! r4 (try (timed-backup! s4 "t4_backup4" 21600)
+                                  (catch clojure.lang.ExceptionInfo e {:failed (:step (ex-data e))})))
+      :delete-writer #(delete-pod! write-4)})
+    (let [base {:b3-at-stop @b3-at-stop :b3-state (if (:error? @b3) :error :completed)}]
+      (if (:failed @r4)
+        (swap! st assoc-in [:stages :t4] (assoc (t4-verdict (assoc base :b4-state :error)) :step (:failed @r4)))
+        (let [{:keys [secs hash-match files]} (timed-restore! restore4 (:backup @r4) verify4 (:hashes-4 @st) "t4")]
           (delete-pod! verify4)
           (swap! st assoc-in [:stages :t4]
-                 (assoc (t4-verdict {:b3-state b3-state :b4-state :completed :hash-match hash-match})
+                 (assoc (t4-verdict (assoc base :b4-state :completed :hash-match hash-match))
                         :files files :restore_secs (Math/round (double secs))
-                        :b4_newly (->long (:newlyUploadDataSize (:backup r4)))
+                        :b4_newly (->long (:newlyUploadDataSize (:backup @r4)))
                         :rate_limit (rate-limit-delta rl0 (relay-rate-limits)))))))))
 
 (defn summary

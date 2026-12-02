@@ -71,12 +71,36 @@
   (is (= :error (ct/backup-state {:state "Error"})))
   (is (= :pending (ct/backup-state {:state "InProgress"}))))
 
+(deftest t2-verdict
+  (testing "§9.2 T2: incremental, speed and dataStored decrease are all required"
+    (is (true? (ct/t2-ok? {:incremental true :speed-ok true :gc true})))
+    (is (false? (ct/t2-ok? {:incremental true :speed-ok true :gc false})))
+    (is (false? (ct/t2-ok? {:incremental false :speed-ok true :gc true})))
+    (is (false? (ct/t2-ok? {:incremental true :speed-ok false :gc true})))))
+
 (deftest t4-verdict
-  (testing "§9.2 T4: b4 Completed and restored hashes match; b3 must have ended"
-    (is (true? (:ok (ct/t4-verdict {:b3-state :error :b4-state :completed :hash-match true}))))
-    (is (true? (:ok (ct/t4-verdict {:b3-state :completed :b4-state :completed :hash-match true}))))
-    (is (false? (:ok (ct/t4-verdict {:b3-state :error :b4-state :completed :hash-match false}))))
-    (is (false? (:ok (ct/t4-verdict {:b3-state :error :b4-state :error :hash-match true}))))))
+  (testing "§9.2 T4 examples"
+    (testing "b3 InProgress at stop, b3 Error after, b4 Completed, hashes match -> ok"
+      (let [v (ct/t4-verdict {:b3-at-stop {:state "InProgress"} :b3-state :error :b4-state :completed :hash-match true})]
+        (is (true? (:ok v)))
+        (is (true? (:interrupted v)))
+        (is (= "InProgress" (:b3_at_stop v)))))
+    (testing "b3 already Completed before the relay stopped -> interrupted=false, not ok"
+      (let [v (ct/t4-verdict {:b3-at-stop {:state "Completed"} :b3-state :completed :b4-state :completed :hash-match true})]
+        (is (false? (:ok v)))
+        (is (false? (:interrupted v)))))
+    (testing "b3 not listed at stop -> not interrupted"
+      (is (false? (:ok (ct/t4-verdict {:b3-at-stop nil :b3-state :error :b4-state :completed :hash-match true})))))
+    (testing "b3 completed after resume is fine when it was running at stop"
+      (is (true? (:ok (ct/t4-verdict {:b3-at-stop {:state "InProgress"} :b3-state :completed :b4-state :completed :hash-match true})))))
+    (is (false? (:ok (ct/t4-verdict {:b3-at-stop {:state "InProgress"} :b3-state :error :b4-state :completed :hash-match false}))))
+    (is (false? (:ok (ct/t4-verdict {:b3-at-stop {:state "InProgress"} :b3-state :error :b4-state :error :hash-match true}))))))
+
+(deftest writer-pod-order
+  (testing "§9.2: the writer Pod is deleted only after snapshot and backup of each stage"
+    (is (= [:write :snapshot :backup :delete-writer] (ct/stage-order :t1)))
+    (is (= [:write :snapshot :backup :delete-writer] (ct/stage-order :t2)))
+    (is (= [:write :snapshot-b3 :backup-b3 :relay-stop :relay-start :snapshot-b4 :backup-b4 :delete-writer] (ct/stage-order :t4)))))
 
 (deftest overall
   (testing "ok only when every stage is ok"
