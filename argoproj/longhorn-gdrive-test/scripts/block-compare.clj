@@ -286,7 +286,8 @@
   (let [f (foreign-now)]
     (when-not (all-idle? f) (ct/fail! "backup_running"))
     (swap! st assoc :foreign f))
-  (relay-start!))
+  ;; taken once: the same relay for the setup and all trials
+  (swap! st assoc :relay (relay-start!)))
 
 (def data-script
   (str "set -e; head -c " ct/gib " /dev/urandom > /data/a/f.bin; cp /data/a/f.bin /data/b/f.bin; cp /data/a/f.bin /data/c/f.bin; sync; "
@@ -300,7 +301,40 @@
                 (vec (for [{:keys [k vol]} trials]
                        {:name k :persistentVolumeClaim {:claimName (ct/guard-name! vol)}})))))
 
+(defn guard!
+  "Fails on a stop condition, named after the current phase; moves the one relay
+  position on and returns its counts."
+  [st]
+  (let [l (relay-next (:relay @st) (relay-log))
+        vols (all-volumes)]
+    (when-let [why (stop-reason {:relay-changed (nil? l)
+                                 :rate-limit (:rl l)
+                                 :default-available (available? "default")
+                                 :impacted (impacted (:healthy @st) vols)
+                                 :others (other-test-pods)
+                                 :foreign (foreign-activity? (:foreign @st) (foreign-now) vols)})]
+      (ct/fail! (str (:phase @st) "_" why)))
+    (swap! st assoc :relay l :guarded-ms (ct/now-ms))
+    l))
+
+(defn start-phase!
+  "Counts start at zero; the relay and the place in its log stay the same."
+  [st phase]
+  (swap! st #(-> % (assoc :phase phase) (update :relay assoc :rl 0 :err5 0 :retries 0)))
+  (guard! st))
+
+(defn with-watch
+  "Every wait of f, in whatever step, looks at the stop conditions each guard-secs."
+  [st f]
+  (let [sleep! ct/sleep!]
+    (with-redefs [ct/sleep! (fn []
+                              (sleep!)
+                              (when (>= (- (ct/now-ms) (:guarded-ms @st)) (* 1000 guard-secs))
+                                (guard! st)))]
+      (f))))
+
 (defn setup! [st]
+  (start-phase! st "setup")
   (doseq [{:keys [vol block]} trials]
     (ct/create-volume! vol {:size volume-bytes :backupBlockSize block})
     (let [v (ct/wait-volume vol #(= "detached" (:state %)) "volume_create" 600)]
@@ -309,27 +343,15 @@
     (swap! st assoc :placement ps)
     (when-not (same-placement? ps) (ct/fail! "placement_mismatch")))
   (doseq [v volumes] (ct/expose-volume! v))
+  (guard! st)
   (let [r (ct/k8s :post (ct/ns-path "/pods") (writer-pod))]
     (when-not (<= 200 (:status r) 299) (ct/fail! "data_write" {:http (:status r)})))
   (let [h (ct/wait-until "data_write" 3600
                          #(let [phase (get-in (ct/k8s :get (ct/ns-path "/pods/" pod-name)) [:body :status :phase])]
                             (when (= "Failed" phase) (ct/fail! "data_write"))
                             (ct/parse-hashes (:raw (ct/k8s :get (ct/ns-path "/pods/" pod-name "/log"))))))]
-    (when-not (same-data? h) (ct/fail! "data_mismatch"))))
-
-(defn guard!
-  "Fails on a stop condition; moves `relay` (atom) on and returns its counts."
-  [k st relay]
-  (let [l (relay-next @relay (relay-log))
-        vols (all-volumes)]
-    (when-let [why (stop-reason {:relay-changed (nil? l)
-                                 :rate-limit (:rl l)
-                                 :default-available (available? "default")
-                                 :impacted (impacted (:healthy @st) vols)
-                                 :others (other-test-pods)
-                                 :foreign (foreign-activity? (:foreign @st) (foreign-now) vols)})]
-      (ct/fail! (str k "_" why)))
-    (reset! relay l)))
+    (when-not (same-data? h) (ct/fail! "data_mismatch")))
+  (guard! st))
 
 (defn pause! [ms] (Thread/sleep (long ms)))
 
@@ -366,23 +388,19 @@
 
 (defn trial! [st {:keys [k vol snap block] :as trial}]
   (with-redefs [ct/names (delay {:src vol})]
-    (let [relay (atom (relay-start!))
-          _ (guard! k st relay)
+    (let [_ (start-phase! st k)
           _ (ct/snapshot! snap k)
-          last-guard (atom (ct/now-ms))
-          check! #(do (guard! k st relay) (reset! last-guard (ct/now-ms)))
+          check! #(guard! st)
           poll (fn [done]
                  (let [b (ct/backup-for (ct/backups-of-src) snap (target))
                        s (ct/backup-state b)]
                    (cond (= :error s) (ct/fail! (str k "_error") {:detail (ct/safe-detail (:error b))})
-                         (done b) b
-                         (>= (- (ct/now-ms) @last-guard) (* 1000 guard-secs)) (do (check!) nil))))
+                         (done b) b)))
           t0 (start-trial-backup! trial check!)
           ;; the transfer ends here, not when the sizes are read
           [_ t1] (wait-by (str k "_timeout") (+ t0 (* 1000 trial-secs)) (fn [] (poll #(= :completed (ct/backup-state %)))))
           secs (/ (- t1 t0) 1000.0)
-          _ (check!)
-          l @relay
+          l (check!)
           [b _] (wait-by (str k "_result_unknown") (+ t1 (* 1000 metadata-secs)) (fn [] (poll backup-result)))]
       ;; A finished trial is accepted only after the same stop check.
       (check!)
@@ -477,6 +495,9 @@
         (repeat-until (:volume phase-secs) end-ms delete-volumes volumes-gone?)
         (settle! end-ms pod-path delete-pod delete-volumes)))))
 
+(defn work! [st]
+  (with-watch st (fn [] (setup! st) (doseq [t trials] (trial! st t)))))
+
 (defn attempt
   "Run f; {:step \"done\"} or the failing step."
   [f]
@@ -506,8 +527,7 @@
 (defn -main []
   (let [st (atom {:at (ct/now) :trials {}})
         r (run-steps {:preflight #(preflight! st)
-                      :work #(with-work-deadline (:start-ms @st)
-                                                 (fn [] (setup! st) (doseq [t trials] (trial! st t))))
+                      :work #(with-work-deadline (:start-ms @st) (fn [] (work! st)))
                       :cleanup #(cleanup! (:start-ms @st))})
         res (summary @st r)
         out (json/generate-string res)]

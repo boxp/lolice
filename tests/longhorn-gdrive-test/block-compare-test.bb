@@ -176,7 +176,7 @@
   (let [full {:name "bk" :state "Completed" :size (str gib) :newlyUploadDataSize (str gib)}
         empty-b (assoc full :size "" :newlyUploadDataSize "")
         run (fn [rl bs]
-              (let [st (atom {:healthy #{} :foreign #{}}) looks (atom 0) backups (atom bs)
+              (let [st (atom {:healthy #{} :foreign #{} :relay {:id ["r" "1"] :cursor "0 NOTICE: start" :rl 0 :err5 0 :retries 0}}) looks (atom 0) backups (atom bs)
                     l0 "0 NOTICE: start"]
                 (with-redefs [bc/relay-log (fn [] {:id ["r" "1"]
                                                    :lines (into [l0] (when (> (swap! looks inc) 2)
@@ -200,7 +200,7 @@
 (defn start-run
   "Trial a on a simulated clock. Returns [start requests, seconds, result]."
   [{:keys [snapshot! start backups listing done-at] :or {snapshot! (fn [_]) start (fn [_ _] 200) listing 200}}]
-  (let [t (atom 0) up (atom true) calls (atom 0) st (atom {:healthy #{} :foreign #{}})
+  (let [t (atom 0) up (atom true) calls (atom 0) st (atom {:healthy #{} :foreign #{} :relay {:id ["r" "1"] :cursor "0 start" :rl 0 :err5 0 :retries 0}})
         full {:name "bk" :state "Completed" :size (str gib) :newlyUploadDataSize (str gib)
               :snapshotName "boxp891-b1-a-s1" :backupTargetName "gdrive-test-891"}
         env {:t t :up up}]
@@ -238,6 +238,70 @@
                                     :snapshotName "boxp891-b1-a-s1" :backupTargetName "gdrive-test-891"}])}))))
   (testing "a start request that hangs past the limit"
     (is (= [1 nil "a_timeout"] (start-run {:start (fn [{:keys [t]} _] (swap! t + 3601000) 500) :done-at 0})))))
+
+(defn whole-run
+  "Setup and the 3 trials on a simulated clock, through the Job's own waits. `event`
+  [env where] is called when the writer Pod is made (:write), the data is there (:written),
+  and a trial ends (\"a\" \"b\" \"c\"). The write takes 1800 s, each transfer 600 s."
+  [event]
+  (let [t (atom 0) id (atom ["r" "1"]) robust (atom "healthy") lines (atom ["0 start"])
+        env {:t t :id id :robust robust :lines lines}
+        writer (atom nil) written (atom false) starts (atom []) started (atom {}) ended (atom #{})
+        h (apply str (repeat 64 "a"))
+        st (atom {:healthy #{"pvc-1"} :foreign #{} :relay (bc/relay-start {:id ["r" "1"] :lines @lines})})
+        blocks (into {} (map (juxt :vol :block) bc/trials))]
+    (with-redefs [ct/now-ms (fn [] @t) ct/sleep! (fn [] (swap! t + 15000)) bc/pause! (fn [ms] (swap! t + ms))
+                  bc/relay-log (fn [] {:id @id :lines @lines})
+                  bc/available? (constantly true) bc/all-backup-volumes (constantly []) bc/other-test-pods (constantly [])
+                  bc/all-volumes (fn [] [{:name "pvc-1" :robustness @robust}])
+                  ct/create-volume! (fn [& _]) ct/expose-volume! (fn [& _]) ct/snapshot! (fn [& _])
+                  ct/wait-volume (fn [n & _] {:backupBlockSize (blocks n) :replicas [{:hostId "n" :diskID "d"}]})
+                  ct/k8s (fn [m path & _]
+                           (cond (= :post m) (do (reset! writer @t) (event env :write) {:status 201})
+                                 (and (str/ends-with? path "/log") (>= (- @t @writer) 1800000))
+                                 (do (when-not @written (reset! written true) (event env :written))
+                                     {:raw (str "BEGIN-SHA\n" (str/join "\n" (for [k ["a" "b" "c"]] (str h "  " k "/f.bin"))) "\nEND-SHA\n")})
+                                 :else {:status 200 :body {:status {:phase "Running"}}}))
+                  ct/lh (fn [_ path & _]
+                          (if (str/includes? path "snapshotBackup")
+                            (let [vol (second (re-find #"volumes/([^?]+)" path))]
+                              (swap! starts conj vol) (swap! started assoc vol @t) {:status 200})
+                            {:status 200 :body {:data []}}))
+                  ct/backups-of-src (fn []
+                                      (let [vol (:src @ct/names) s (@started vol)]
+                                        (when (and s (>= (- @t s) 600000))
+                                          [{:name "bk" :state "Completed" :size (str gib) :newlyUploadDataSize (str gib)
+                                            :snapshotName (str vol "-s1") :backupTargetName "gdrive-test-891"}])))]
+      (add-watch st :end (fn [_ _ _ n]
+                           (doseq [k (keys (:trials n)) :when (not (@ended k))]
+                             (swap! ended conj k) (event env k))))
+      (let [r (bc/attempt #(bc/work! st))]
+        {:step (:step r) :starts (count @starts) :trials (:trials @st) :after-write (some->> @writer (- @t))}))))
+
+(deftest watched-all-the-time
+  (testing "nothing happens: 3 trials"
+    (let [r (whole-run (fn [& _]))]
+      (is (= ["done" 3 ["a" "b" "c"]] [(:step r) (:starts r) (sort (keys (:trials r)))]))))
+  (testing "production degrades just after the write began: stopped at the next look, no transfer"
+    (let [r (whole-run (fn [e w] (when (= :write w) (reset! (:robust e) "degraded"))))]
+      (is (= ["setup_production_impact" 0] [(:step r) (:starts r)]))
+      (is (<= (:after-write r) 75000))))
+  (testing "the relay restarts during the write"
+    (let [r (whole-run (fn [e w] (when (= :write w) (reset! (:id e) ["r" "2"]))))]
+      (is (= ["setup_relay_changed" 0] [(:step r) (:starts r)]))))
+  (testing "production degrades as the data is ready"
+    (is (= ["setup_production_impact" 0]
+           ((juxt :step :starts) (whole-run (fn [e w] (when (= :written w) (reset! (:robust e) "degraded"))))))))
+  (testing "the relay restarts between two trials: the next one does not start"
+    (is (= ["b_relay_changed" 1] ((juxt :step :starts) (whole-run (fn [e w] (when (= "a" w) (reset! (:id e) ["r" "2"])))))))
+    (is (= ["c_relay_changed" 2] ((juxt :step :starts) (whole-run (fn [e w] (when (= "b" w) (reset! (:id e) ["r" "2"]))))))))
+  (testing "its log was replaced between two trials"
+    (is (= "b_relay_changed" (:step (whole-run (fn [e w] (when (= "a" w) (reset! (:lines e) ["9 start"]))))))))
+  (testing "counts are per trial: 19 lines before a and 19 before b do not add up"
+    (let [errs (fn [e] (swap! (:lines e) into (map #(str (count @(:lines e)) "-" % " low level retry 1/10 (error googleapi: Error 403: x)") (range 19))))
+          r (whole-run (fn [e w] (when (#{:written "a"} w) (errs e))))]
+      (is (= "done" (:step r)))
+      (is (= [0 19 0] (map #(get-in r [:trials % :e403_429]) ["a" "b" "c"]))))))
 
 (deftest cleanup-rule
   (let [calls (atom [])
