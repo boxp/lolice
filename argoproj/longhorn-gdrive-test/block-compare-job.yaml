@@ -1,0 +1,61 @@
+# BOXP-926 (Obsidian Projects/longhorn-gdrive-test/block-size-compare-BOXP-926.md):
+# one-shot comparison of backupBlockSize 2MiB -> 16MiB -> 2MiB with the same 1GiB.
+# backoffLimit 0: never retried. Reuses the ServiceAccount capacity-test (no new
+# permission) and the label of its NetworkPolicy. Cleans up its own objects only.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: block-compare-1
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 28800
+  template:
+    metadata:
+      labels:
+        app: boxp891-capacity-test
+    spec:
+      serviceAccountName: capacity-test
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: test
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/block-compare.clj"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+            - name: POLL_MS
+              value: "5000"
+            - name: DATA_IMAGE
+              value: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: longhorn-gdrive-block-compare-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

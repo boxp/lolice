@@ -200,6 +200,10 @@ jobs:
       - name: longhorn-gdrive-test capacity test tests
         run: bb tests/longhorn-gdrive-test/capacity-test-test.bb
 
+      # BOXP-926: 2MiB/16MiB 比較 Job の純粋部分（実 Longhorn・実 Drive は呼ばない）。
+      - name: longhorn-gdrive-test block compare tests
+        run: bb tests/longhorn-gdrive-test/block-compare-test.bb
+
       # BOXP-877: vault を boxp/obsidian-vault へ反映する sidecar（一時の bare repo と一時 vault だけを使う）。
       - name: obsidian-git-mirror tests
         run: bash tests/obsidian-git-mirror/mirror-test.sh

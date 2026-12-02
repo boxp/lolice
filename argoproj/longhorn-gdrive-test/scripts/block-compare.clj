@@ -1,0 +1,292 @@
+#!/usr/bin/env bb
+;; BOXP-926 (Obsidian Projects/longhorn-gdrive-test/block-size-compare-BOXP-926.md §2):
+;; first backup of the same synthetic 1GiB with backupBlockSize 2MiB -> 16MiB ->
+;; 2MiB through the existing relay and BackupTarget gdrive-test-891.
+;; Shared helpers come from capacity-test.clj (loaded, not changed: changing it
+;; would change the finished Job capacity-1).
+;; Only the exact names in `volumes` / `pod-name` are created or deleted, and
+;; only backup volumes of those volumes on our own target. No relay change.
+;; The result JSON goes to /dev/termination-log (no hashes, tokens, queries).
+(ns block-compare
+  (:require [cheshire.core :as json]
+            [clojure.java.io :as io]
+            [clojure.string :as str]))
+
+(load-file (str (io/file (.getParent (io/file *file*)) "capacity-test.clj")))
+(alias 'ct 'capacity-test)
+
+(def volumes ["boxp891-b1-a" "boxp891-b1-b" "boxp891-b1-c"])
+(def pod-name "boxp891-b1-write")
+(def trials [{:k "a" :vol "boxp891-b1-a" :snap "boxp891-b1-a-s1" :block "2097152"}
+             {:k "b" :vol "boxp891-b1-b" :snap "boxp891-b1-b-s1" :block "16777216"}
+             {:k "c" :vol "boxp891-b1-c" :snap "boxp891-b1-c-s1" :block "2097152"}])
+(def volume-bytes (str (* 2 ct/gib)))
+(def trial-secs 3600)
+(def guard-secs 60)
+(def rate-limit-stop 20)
+(def capacity-limit 45000000000)
+(def planned-bytes (long (* 3.5 ct/gib)))
+
+;; ---------------------------------------------------------------- pure (tested)
+
+(defn mib-per-sec [bytes secs]
+  (let [b (ct/->long bytes)]
+    (when (and b secs (pos? secs))
+      (/ (Math/round (* 100.0 (/ (/ b 1048576.0) secs))) 100.0))))
+
+(defn verdict [{:keys [a b c]}]
+  (cond (not (and a b c)) "incomplete"
+        (> (abs (- a c)) (* 0.3 (max a c))) "unstable"
+        (>= b 2.0) "fixed_wait"
+        (< b 1.0) "not_solved"
+        :else "partial"))
+
+(defn same-data?
+  "Three parse-hashes lines, one per volume, with one sha256."
+  [hashes]
+  (let [cols (map #(str/split % #"\s+") hashes)]
+    (boolean (and (= 3 (count cols))
+                  (= 3 (count (set (map second cols))))
+                  (= 1 (count (set (map first cols))))))))
+
+(defn placement
+  "[node disk] of the single replica, or nil."
+  [volume]
+  (let [rs (:replicas volume)
+        {:keys [hostId diskID]} (first rs)]
+    (when (and (= 1 (count rs)) (not (str/blank? hostId)) (not (str/blank? diskID)))
+      [hostId diskID])))
+
+(defn same-placement? [ps] (boolean (and (seq ps) (every? some? ps) (apply = ps))))
+
+(defn capacity-ok? [stored]
+  (boolean (and stored (<= (+ stored planned-bytes) capacity-limit))))
+
+(defn stored-total
+  "Sum of dataStored of the backup volumes on our target; nil when unreadable."
+  [bvs target]
+  (when (sequential? bvs)
+    (let [xs (map #(ct/->long (:dataStored %)) (filter #(= target (:backupTargetName %)) bvs))]
+      (when (every? some? xs) (reduce + 0 xs)))))
+
+(defn own-backup-volumes [bvs target]
+  (->> bvs
+       (filter #(and (= target (:backupTargetName %)) ((set volumes) (:volumeName %))))
+       (map #(ct/guard-name! (:name %)))))
+
+(defn own-volumes [vols] (filter (set volumes) (map :name vols)))
+
+(defn production? [n] (not (str/starts-with? (str n) ct/prefix)))
+
+(defn healthy-production [vols]
+  (set (map :name (filter #(and (production? (:name %)) (= "healthy" (:robustness %))) vols))))
+
+(defn impacted [healthy-before vols]
+  (filter #(and (healthy-before (:name %)) (#{"degraded" "faulted"} (:robustness %))) vols))
+
+(defn server-error-count [log-text]
+  (->> (str/split-lines (str log-text))
+       (filter #(re-find #"Error 5\d\d" %))
+       count))
+
+(defn active-test-pods
+  "Other test Job Pods that are not finished."
+  [pods self]
+  (remove #(or (= self (get-in % [:metadata :name]))
+               (#{"Succeeded" "Failed"} (get-in % [:status :phase])))
+          pods))
+
+(defn backup-busy? [backup] (contains? #{"InProgress" "Pending" "New" ""} (str (:state backup))))
+
+(defn stop-reason
+  "§2 stop conditions 1-4, or nil."
+  [{:keys [rate-limit default-available impacted relay-changed others]}]
+  (cond relay-changed "relay_changed"
+        (and rate-limit (>= rate-limit rate-limit-stop)) "rate_limit"
+        (or (not default-available) (seq impacted)) "production_impact"
+        (seq others) "busy"))
+
+;; ---------------------------------------------------------------- io
+
+(defn lh-list! [step path]
+  (let [d (:data (ct/lh-ok! step :get path))]
+    (if (sequential? d) d (ct/fail! step))))
+
+(defn k8s-list! [step path]
+  (let [r (ct/k8s :get path)
+        items (get-in r [:body :items])]
+    (if (and (= 200 (:status r)) (sequential? items)) items (ct/fail! step {:http (:status r)}))))
+
+(defn all-volumes [] (lh-list! "volume_list" "/v1/volumes"))
+(defn all-backup-volumes [] (lh-list! "backup_volume_list" "/v1/backupvolumes"))
+(defn target [] (:target ct/config))
+(defn available? [t] (true? (:available (ct/lh-ok! "target_get" :get (str "/v1/backuptargets/" t)))))
+
+(defn other-test-pods []
+  (active-test-pods (k8s-list! "pod_list" (ct/ns-path "/pods?labelSelector=app%3Dboxp891-capacity-test"))
+                    (System/getenv "HOSTNAME")))
+
+(defn relay-log
+  "{:pod :rl :err5} of the one Ready relay Pod."
+  []
+  (let [pod (or (ct/relay-ready-pod) (ct/fail! "relay_not_ready"))
+        r (ct/k8s :get (ct/ns-path "/pods/" pod "/log"))]
+    (when-not (= 200 (:status r)) (ct/fail! "relay_log" {:http (:status r)}))
+    {:pod pod :rl (ct/rate-limit-count (:raw r)) :err5 (server-error-count (:raw r))}))
+
+(defn busy-backups []
+  (mapcat (fn [v]
+            (let [d (:data (ct/lh-ok! "backup_list" :post (str "/v1/backupvolumes/" v "?action=backupListByVolume") {:name v}))]
+              (when-not (sequential? d) (ct/fail! "backup_list"))
+              (filter backup-busy? d)))
+          (distinct (map :volumeName (all-backup-volumes)))))
+
+(defn preflight! [st]
+  (ct/log "preflight")
+  (when-not (and (available? (target)) (available? "default")) (ct/fail! "target_unavailable"))
+  (let [vols (all-volumes)
+        bvs (all-backup-volumes)
+        stored (stored-total bvs (target))]
+    (when (or (seq (own-volumes vols)) (seq (own-backup-volumes bvs (target)))) (ct/fail! "leftover"))
+    (when (some #(true? (:restoreRequired %)) vols) (ct/fail! "restore_running"))
+    (swap! st assoc :stored_before stored :healthy (healthy-production vols))
+    (when-not (capacity-ok? stored) (ct/fail! "capacity_45gb")))
+  (when (seq (other-test-pods)) (ct/fail! "busy"))
+  (when (seq (busy-backups)) (ct/fail! "backup_running"))
+  (relay-log))
+
+(def data-script
+  (str "set -e; head -c " ct/gib " /dev/urandom > /data/a/f.bin; cp /data/a/f.bin /data/b/f.bin; cp /data/a/f.bin /data/c/f.bin; sync; "
+       "cd /data && echo BEGIN-SHA && sha256sum a/f.bin b/f.bin c/f.bin && echo END-SHA; sleep 86400"))
+
+(defn writer-pod []
+  (-> (ct/data-pod pod-name (first volumes) data-script false)
+      (assoc-in [:spec :containers 0 :volumeMounts]
+                (vec (for [{:keys [k]} trials] {:name k :mountPath (str "/data/" k)})))
+      (assoc-in [:spec :volumes]
+                (vec (for [{:keys [k vol]} trials]
+                       {:name k :persistentVolumeClaim {:claimName (ct/guard-name! vol)}})))))
+
+(defn setup! [st]
+  (doseq [{:keys [vol block]} trials]
+    (ct/create-volume! vol {:size volume-bytes :backupBlockSize block})
+    (let [v (ct/wait-volume vol #(= "detached" (:state %)) "volume_create" 600)]
+      (when-not (= block (str (:backupBlockSize v))) (ct/fail! "block_size_mismatch"))))
+  (let [ps (mapv #(placement (ct/wait-volume % placement "placement_unknown" 300)) volumes)]
+    (swap! st assoc :placement ps)
+    (when-not (same-placement? ps) (ct/fail! "placement_mismatch")))
+  (doseq [v volumes] (ct/expose-volume! v))
+  (let [r (ct/k8s :post (ct/ns-path "/pods") (writer-pod))]
+    (when-not (<= 200 (:status r) 299) (ct/fail! "data_write" {:http (:status r)})))
+  (let [h (ct/wait-until "data_write" 3600
+                         #(let [phase (get-in (ct/k8s :get (ct/ns-path "/pods/" pod-name)) [:body :status :phase])]
+                            (when (= "Failed" phase) (ct/fail! "data_write"))
+                            (ct/parse-hashes (:raw (ct/k8s :get (ct/ns-path "/pods/" pod-name "/log"))))))]
+    (when-not (same-data? h) (ct/fail! "data_mismatch"))))
+
+(defn guard! [k st log0]
+  (let [changed (not= (:pod log0) (ct/relay-ready-pod))
+        l (when-not changed (relay-log))]
+    (when-let [why (stop-reason {:relay-changed changed
+                                 :rate-limit (when l (- (:rl l) (:rl log0)))
+                                 :default-available (available? "default")
+                                 :impacted (impacted (:healthy @st) (all-volumes))
+                                 :others (other-test-pods)})]
+      (ct/fail! (str k "_" why)))))
+
+(defn trial! [st {:keys [k vol snap block]}]
+  (with-redefs [ct/names (delay {:src vol})]
+    (let [log0 (relay-log)
+          _ (guard! k st log0)
+          _ (ct/snapshot! snap k)
+          start (ct/now)
+          t0 (ct/now-ms)
+          last-guard (atom t0)]
+      (ct/start-backup-of! snap k)
+      (let [b (ct/wait-until (str k "_timeout") trial-secs
+                             (fn []
+                               (let [b (ct/backup-for (ct/backups-of-src) snap (target))
+                                     s (ct/backup-state b)]
+                                 (cond (= :completed s) b
+                                       (= :error s) (ct/fail! (str k "_error") {:detail (ct/safe-detail (:error b))})
+                                       (>= (- (ct/now-ms) @last-guard) (* 1000 guard-secs))
+                                       (do (reset! last-guard (ct/now-ms)) (guard! k st log0) nil)))))
+            secs (ct/secs-since t0)
+            end (ct/now)
+            log1 (relay-log)]
+        (when-not (= (:pod log0) (:pod log1)) (ct/fail! (str k "_relay_changed")))
+        (swap! st assoc-in [:trials k]
+               {:block block :start start :end end :secs (Math/round (double secs)) :backup (:name b)
+                :newly (ct/->long (:newlyUploadDataSize b)) :size (ct/->long (:size b))
+                :mib_s (mib-per-sec (:newlyUploadDataSize b) secs)
+                :e403_429 (- (:rl log1) (:rl log0)) :e5xx (- (:err5 log1) (:err5 log0))})
+        (ct/log "trial" k (json/generate-string (get-in @st [:trials k])))))))
+
+;; ---------------------------------------------------------------- cleanup
+
+(defn sync-target! []
+  (ct/lh-ok! "cleanup_sync" :post (str "/v1/backuptargets/" (target) "?action=backupTargetSync") {:syncBackupTarget true})
+  (Thread/sleep 60000))
+
+(defn pvcs-gone? []
+  (every? #(= 404 (:status (ct/k8s :get (ct/ns-path "/persistentvolumeclaims/" %)))) volumes))
+
+(defn cleanup! []
+  (ct/log "cleanup")
+  (try
+    (ct/delete-pod! pod-name)
+    (doseq [v (own-volumes (all-volumes))]
+      (ct/log "delete volume" v)
+      (ct/lh-ok! "cleanup_volume" :delete (str "/v1/volumes/" (ct/guard-name! v))))
+    (ct/wait-until "cleanup_volume" 900 #(and (empty? (own-volumes (all-volumes))) (pvcs-gone?)))
+    (sync-target!)
+    (doseq [bv (own-backup-volumes (all-backup-volumes) (target))]
+      (ct/log "delete backup volume" bv)
+      (ct/lh-ok! "cleanup_backup_volume" :delete (str "/v1/backupvolumes/" bv)))
+    (ct/wait-until "cleanup_backup_volume" 3600 #(empty? (own-backup-volumes (all-backup-volumes) (target))))
+    (dotimes [_ 2]
+      (sync-target!)
+      (when (seq (own-backup-volumes (all-backup-volumes) (target))) (ct/fail! "cleanup_remains")))
+    {:ok true}
+    (catch clojure.lang.ExceptionInfo e {:ok false :step (or (:step (ex-data e)) "error")})
+    (catch Exception _ {:ok false :step "error"})))
+
+(defn attempt
+  "Run f; {:step \"done\"} or the failing step."
+  [f]
+  (try (f) {:step "done"}
+       (catch clojure.lang.ExceptionInfo e
+         (merge {:step (or (:step (ex-data e)) "error")} (select-keys (ex-data e) [:http :detail])))
+       (catch Exception _ {:step "error"})))
+
+(defn run-steps
+  "preflight -> work -> cleanup. Cleanup always runs once work was started, and
+  never when preflight stopped (nothing of ours exists then)."
+  [{:keys [preflight work cleanup]}]
+  (let [p (attempt preflight)]
+    (if (not= "done" (:step p))
+      p
+      (let [w (attempt work)]
+        (assoc w :cleanup (cleanup))))))
+
+(defn summary [st r]
+  (let [m (into {} (for [k ["a" "b" "c"]] [(keyword k) (get-in st [:trials k :mib_s])]))]
+    (cond-> {:result (if (and (= "done" (:step r)) (:ok (:cleanup r))) "ok" "failed")
+             :step (:step r) :verdict (verdict m) :trials (:trials st) :placement (:placement st)
+             :stored_before (:stored_before st) :cleanup (:cleanup r) :at (:at st) :end (ct/now)}
+      (:http r) (assoc :http (:http r))
+      (:detail r) (assoc :detail (ct/safe-detail (:detail r))))))
+
+(defn -main []
+  (let [st (atom {:at (ct/now) :trials {}})
+        r (run-steps {:preflight #(preflight! st)
+                      :work #(do (setup! st) (doseq [t trials] (trial! st t)))
+                      :cleanup cleanup!})
+        res (summary @st r)
+        out (json/generate-string res)]
+    (ct/log "RESULT" out)
+    (try (spit (:result-file ct/config) out) (catch Exception _ nil))
+    (System/exit (if (= "ok" (:result res)) 0 1))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (-main))
