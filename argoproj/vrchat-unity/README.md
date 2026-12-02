@@ -147,6 +147,7 @@ SDK パネルを開かない。画面付きだと Unity が前回のレイアウ
 Editor 側のスクリプトは `-executeMethod` でだけ動くので、本人が開いた Editor では何もしない。
 開始時に一時パッケージ `Packages/jp.boxp.ops-probe`・同じプロジェクトの Editor があれば、触れずに `precondition failed` で止まる。
 途中で Pod が止まった回は、次の起動でその回が作った一時パッケージだけを消してから `result: interrupted` を書く（シーンは比べて記録するだけ）。やり直すときは id を変える。
+同じプロジェクトの Editor が開いている間は一時パッケージを片付けず（`probe-package=kept-editor-open`）、閉じた後の次の Pod 起動で片付ける。
 結果は Pod の起動のたびに noVNC の xterm `upload-prep <id>` に出る（終わった後の再起動でも）。
 
 ### Owner の手順（noVNC）

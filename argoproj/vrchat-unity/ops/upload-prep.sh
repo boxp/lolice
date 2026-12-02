@@ -5,7 +5,7 @@
 # 仕様: vault Projects/vrchat-avatar-on-lolice/upload-prep-spec.md（BOXP-921 案 B: 読み取りの確認だけ）
 #
 # - 本体コンテナ `unity` の supervisord [program:ops] が run.sh 経由で Pod の起動ごとに 1 回呼ぶ。
-#   まず各回が作った一時パッケージの残りを消し、途中で止まった回（result の無い回）に interrupted を書く（シーンは戻さない）。
+#   まず各回が作った一時パッケージの残りを消し（同じプロジェクトの Editor が開いている間は消さない）、途中で止まった回（result の無い回）に interrupted を書く（シーンは戻さない）。
 #   その後、ops/upload-prep-id が none 以外で、その id の出力がまだ無いときだけ確認する。
 # - Editor は batch mode（unity run -executeMethod）で動かす。画面付きだと Unity がレイアウトを復元して SDK パネルが開き、保存済み
 #   ログインが再開され得るため。SDK パネルを開かない。VRChat ログイン（代理を含む）・Build・BuildAndUpload・アップロード・著作権同意・公開設定の変更・
@@ -110,10 +110,11 @@ probe_pkg_is_ours() { # $1=一時パッケージ $2=その回の出力ディレ�
     ! -path ./package.json ! -path ./Editor/jp.boxp.ops-probe.Editor.asmdef ! -path ./Editor/BoxpUploadPrep.cs | head -n1)
   [ -z "$other" ]
 }
-stale_cleanup() { # $1=その回の出力ディレクトリ $2=プロジェクト → その回が作った一時パッケージだけ消す（何度呼んでもよい。途中で止まっても Packages に消しかけを残さない）
+stale_cleanup() { # $1=その回の出力ディレクトリ $2=プロジェクト $3=/proc → その回が作った一時パッケージだけ消す（同じプロジェクトの Editor が開いている間は消さない。何度呼んでもよい。途中で止まっても Packages に消しかけを残さない）
   local o="${1%/}" pk=absent pkg="$2/Packages/jp.boxp.ops-probe"
   if probe_pkg_is_ours "$pkg" "$o"; then
-    if rm -rf "${o:?}/pkg-removed" && rm -f "$pkg.meta" && mv -T "$pkg" "$o/pkg-removed"; then pk=removed; rm -rf "${o:?}/pkg-removed"; else pk="remove FAILED"; fi
+    if [ -n "$(project_editor_pids "$2" "${3:-/proc}")" ]; then pk=kept-editor-open
+    elif rm -rf "${o:?}/pkg-removed" && rm -f "$pkg.meta" && mv -T "$pkg" "$o/pkg-removed"; then pk=removed; rm -rf "${o:?}/pkg-removed"; else pk="remove FAILED"; fi
   elif [ -e "$pkg" ]; then pk=kept-other; fi
   echo "stale-cleanup: probe-package=$pk"
 }
@@ -126,19 +127,19 @@ scene_compare() { # $1=開始前の sha256 $2=シーン → unchanged | changed 
   now=$(sha256sum < "$2" 2>/dev/null | cut -c1-64)
   if [ -z "$now" ]; then echo unknown; elif [ "$now" = "$1" ]; then echo unchanged; else echo changed; fi
 }
-settle_runs() { # $1=.ops/upload-prep $2=シーン $3=プロジェクト → 各回の一時パッケージの残りを消し、result の無い回には片付けの後に interrupted を書く（シーンは戻さない）
+settle_runs() { # $1=.ops/upload-prep $2=シーン $3=プロジェクト $4=/proc → 各回の一時パッケージの残りを消し、result の無い回には片付けの後に interrupted を書く（シーンは戻さない）
   local d s want c
   for d in "$1"/*/; do
     [ -d "$d" ] || continue
     d="${d%/}"; s="$d/summary.txt"
-    c=$(stale_cleanup "$d" "$3")
+    c=$(stale_cleanup "$d" "$3" "${4:-/proc}")
     if grep -q '^result: ' "$s" 2>/dev/null; then
-      case "$c" in *removed|*FAILED) echo "$c" >> "$s" ;; esac
+      case "$c" in *removed|*FAILED|*kept-editor-open) echo "$c" >> "$s" ;; esac
       continue
     fi
     echo "upload-prep[$(basename "$d")]: interrupted; $c"
     echo "$c" >> "$s"
-    case "$c" in *FAILED) continue ;; esac
+    case "$c" in *FAILED|*kept-editor-open) continue ;; esac
     want=$(sed -n 's/^scene: sha256=\([0-9a-f]\{64\}\).*/\1/p' "$d/scene-sha256" 2>/dev/null | head -n1)
     [ -n "$want" ] && echo "scene-after-interrupt: $(scene_compare "$want" "$2") (not restored; 本人に知らせる) sha256=${want:0:12}" >> "$s"
     echo "result: interrupted (Pod restarted or stopped before the checks finished; not rerun, change upload-prep-id to retry) $(date -u +%FT%TZ)" >> "$s"
@@ -163,7 +164,7 @@ SCENE="$PROJECT/$SCENE_REL"
 PROC_ROOT="${UPLOAD_PREP_PROC:-/proc}"
 
 # 手順 0: id に関係なく、残りの片付けを先に済ませる（シーンは戻さない）。
-settle_runs "$WORK/.ops/upload-prep" "$SCENE" "$PROJECT"
+settle_runs "$WORK/.ops/upload-prep" "$SCENE" "$PROJECT" "$PROC_ROOT"
 if [ -z "$ID" ] || [ "$ID" = "none" ]; then echo "upload-prep: no request"; exit 0; fi
 if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then echo "upload-prep: invalid id"; exit 0; fi
 
@@ -189,7 +190,7 @@ redact() {
 made_pkg=0
 cleanup_ours() { # この実行が作った一時パッケージだけ消す（前提で止まったときは何も消さない）
   [ "$made_pkg" = 1 ] || return 0
-  say "$(stale_cleanup "$OUT" "$PROJECT")"
+  say "$(stale_cleanup "$OUT" "$PROJECT" "$PROC_ROOT")"
   made_pkg=0
 }
 finish() {
