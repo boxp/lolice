@@ -183,8 +183,12 @@ public static class BoxpUploadPrep
                 var rs = r == null ? "" : r.ToString();
                 if (rs == "Medium" || rs == "Poor" || rs == "VeryPoor") W("perf", n + "=" + rs);
             }
-            var poly = statsType.GetField("polyCount", BindingFlags.Public | BindingFlags.Instance);
-            if (poly != null) W("perf-poly-count", poly.GetValue(stats));
+            try
+            {
+                var poly = statsType.GetField("polyCount", BindingFlags.Public | BindingFlags.Instance);
+                if (poly != null) W("perf-poly-count", poly.GetValue(stats));
+            }
+            catch (Exception e) { W("perf-poly-count", "unknown " + Short(e)); }
         }
         catch (Exception e)
         {
