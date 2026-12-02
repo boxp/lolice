@@ -140,10 +140,19 @@ EmptyProject はこの版で開けなくなる（Owner 了承済み）（`ops/ho
 5. 対象を選び、VRChat SDK パネルを開いた Editor を **閉じずに残す**（`result: ready for owner`）。照合できない・パネルが開かないときは保存せずに閉じる。
 
 ログイン・Build・アップロード・著作権同意・公開設定の変更・シーンの保存はしない。Owner が
-`https://vrchat-unity.b0xp.io/vnc.html?autoconnect=1&resize=remote` で自分でログインし、Builder タブで対象と blueprintId を照合してから
-アップロードし、同意の窓を押す。次に Pod が起動したとき、init `cli-build` が Editor の起動前に事後確認（SampleScene が変わっていれば
-開始前のコピーから戻す）を 1 回だけ行い、要約（result・post-check・ランク・プラグイン）を termination message に出す。
-準備をやり直すときは id を変える。
+`https://vrchat-unity.b0xp.io/vnc.html?autoconnect=1&resize=remote` で自分でログインし、上書き先を照合してからアップロードし、同意の窓を押す。
+SDK 3.10.1 の Builder タブには Blueprint ID の表示欄が無いので、照合は次の 2 か所で行う。
+
+- Hierarchy で対象 1 体を選んだ状態の Inspector にある **Pipeline Manager** の Blueprint ID が `avtr_6b1ce8f3` で始まること。
+- SDK パネルの **Content Manager** タブに同じ ID のアバターがあり、名前・サムネイルが現用のものと一致すること（Builder タブの選択もこの 1 体であること）。
+
+どれかが一致しない・見つからない・不明なとき、または Builder タブの検証欄・アップロード中に警告・エラー・制限の表示が出たときは、
+アップロードせずに止めて知らせる（判断できない表示も止める側に倒す）。
+
+次に Pod が起動したとき、init `cli-build` が Editor の起動前に、事後確認の済んでいない回（**id を変えた後の旧 id も含む**、新しい順）について
+一時ファイルの片付けと事後確認（SampleScene が変わっていれば開始前のコピーから戻す）を 1 回ずつ行い、要約（result・post-check・ランク・
+プラグイン）を termination message に出す。準備をやり直すときは id を変える。一時パッケージ `Packages/jp.boxp.ops-probe` や依頼ファイルが
+準備の開始時に既にあれば、ほかの操作のものとして触れずに `precondition failed` で止まる。
 
 ## 守ること
 

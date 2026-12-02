@@ -65,7 +65,11 @@ t "待ち: ready あり・終了は exited" '[ "$(prep_wait_state "$W" no)" = ex
 
 # ---- シェーダーコンパイラプラグイン ----
 t "plugin: mapped=1 errors=0 は loaded" '[ "$(shader_plugin_state 1 0 0)" = loaded ]'
-t "plugin: mapped=0 lines=2 errors=0 は loaded-per-log" '[ "$(shader_plugin_state 0 2 0)" = loaded-per-log ]'
+t "plugin: mapped=0 lines=2 errors=0 は log-mentions-only（読み込み済みとは言わない）" '[ "$(shader_plugin_state 0 2 0)" = log-mentions-only ]'
+L="$TMP/l.log"
+t "plugin log: could not load library は失敗に数える" 'echo "Fallback handler could not load library /x/Plugins/Linux/x86_64/libvrc_shader_compiler_plugin.so" > "$L"; [ "$(plugin_log_counts "$L")" = "1 1" ]' "$(plugin_log_counts "$L" 2>&1)"
+t "plugin log: DllNotFoundException は失敗に数える" 'echo "DllNotFoundException: vrc_shader_compiler_plugin assembly:<unknown assembly> type:<unknown type> member:(null)" > "$L"; [ "$(plugin_log_counts "$L")" = "1 1" ]'
+t "plugin log: 失敗語なしの行は行数だけ" 'echo "Loaded vrc_shader_compiler plugin" > "$L"; [ "$(plugin_log_counts "$L")" = "1 0" ]'
 t "plugin: errors=1 は load-errors（mapped=1 でも）" '[ "$(shader_plugin_state 1 3 1)" = load-errors ]'
 t "plugin: 何も見えなければ not-observed" '[ "$(shader_plugin_state 0 0 0)" = not-observed ]'
 
@@ -76,12 +80,12 @@ run_ops() { # $1=id → upload-prep.sh を一時ディレクトリで実行（ST
     UPLOAD_PREP_START_DELAY=0 DISPLAY= bash "$S" 2>&1
 }
 P="$TMP/work/projects/p"; mkdir -p "$P/Assets/Scenes"; echo orig > "$P/Assets/Scenes/SampleScene.unity"
+t "none で未処理が無ければ何もしない" 'run_ops none | grep -q "no request"'
 O="$TMP/work/.ops/upload-prep/prep-1"; mkdir -p "$O/scene-orig"; cp "$P/Assets/Scenes/SampleScene.unity" "$O/scene-orig/"
 printf 'scene: sha256=%s\n' "$(sha256sum < "$P/Assets/Scenes/SampleScene.unity" | cut -c1-64)" > "$O/scene-sha256"
 touch -d '1 hour ago' "$O/marker"
 printf 'result: ready for owner\n' > "$O/summary.txt"
 echo changed-by-upload > "$P/Assets/Scenes/SampleScene.unity"
-t "none は何もしない" 'run_ops none | grep -q "no request"'
 out=$(run_ops prep-1)
 t "結果ありで post-check なしなら事後確認だけ（シーンを戻す）" '[ "$(cat "$P/Assets/Scenes/SampleScene.unity")" = orig ] && grep -q "^post-check: scene restored" "$O/summary.txt"' "$out$(cat "$O/summary.txt")"
 t "事後確認は Assets の新規・変更数を書く" 'grep -qE "^post-check: .* assets-new-or-changed=[0-9]+" "$O/summary.txt"'
@@ -101,8 +105,31 @@ t "interrupted: 依頼ファイルと BoxpUploadPrep.cs 入りの一時パッケ
 O4="$TMP/work/.ops/upload-prep/prep-4"; mkdir -p "$O4"; : > "$O4/summary.txt"
 mkdir -p "$P/Packages/jp.boxp.ops-probe/Editor"; echo x > "$P/Packages/jp.boxp.ops-probe/Editor/BoxpAvatarBuild.cs"
 out=$(run_ops prep-4)
+echo x > "$P/Packages/jp.boxp.ops-probe/Editor/BoxpUploadPrep.cs"
+O6="$TMP/work/.ops/upload-prep/prep-6"; mkdir -p "$O6"; : > "$O6/summary.txt"
+out=$(run_ops prep-6)
+t "interrupted: BoxpUploadPrep.cs と別の操作のファイルが混在する一時パッケージは残す" '[ -f "$P/Packages/jp.boxp.ops-probe/Editor/BoxpAvatarBuild.cs" ] && grep -q "^stale-cleanup: .*probe-package=kept-other" "$O6/summary.txt"' "$out$(cat "$O6/summary.txt")"
+rm -f "$P/Packages/jp.boxp.ops-probe/Editor/BoxpUploadPrep.cs"
 t "interrupted: 別の操作の一時パッケージは残す" '[ -f "$P/Packages/jp.boxp.ops-probe/Editor/BoxpAvatarBuild.cs" ] && grep -q "^stale-cleanup: request=absent probe-package=kept-other" "$O4/summary.txt"' "$out$(cat "$O4/summary.txt")"
+# 新しい id の準備で、別の操作の一時パッケージが既にあれば前提で止め、触れない（前提の他の項目もここでは欠けるが、パッケージは残ること）。
+out=$(run_ops prep-7)
+t "新しい準備: 既存の一時パッケージは消さず precondition failed" '[ -f "$P/Packages/jp.boxp.ops-probe/Editor/BoxpAvatarBuild.cs" ] && grep -q "pre-fail: .*probe package or request already exists" "$TMP/work/.ops/upload-prep/prep-7/summary.txt" && grep -q "^result: precondition failed" "$TMP/work/.ops/upload-prep/prep-7/summary.txt"' "$out"
 rm -rf "$P/Packages/jp.boxp.ops-probe"
+
+# ---- 旧 id の事後確認を新しい準備より先に（手順 0）----
+echo orig > "$P/Assets/Scenes/SampleScene.unity"
+O8="$TMP/work/.ops/upload-prep/prep-8"; mkdir -p "$O8/scene-orig"; cp "$P/Assets/Scenes/SampleScene.unity" "$O8/scene-orig/"
+printf 'scene: sha256=%s\n' "$(sha256sum < "$P/Assets/Scenes/SampleScene.unity" | cut -c1-64)" > "$O8/scene-sha256"
+touch "$O8/marker"; printf 'result: ready for owner\n' > "$O8/summary.txt"
+echo changed-by-upload > "$P/Assets/Scenes/SampleScene.unity"
+out=$(run_ops prep-5)
+t "id を変えても旧 id の事後確認を先に行いシーンを戻す" '[ "$(cat "$P/Assets/Scenes/SampleScene.unity")" = orig ] && grep -q "^post-check: scene restored" "$O8/summary.txt"' "$out$(cat "$O8/summary.txt")"
+O9="$TMP/work/.ops/upload-prep/prep-9"; mkdir -p "$O9"; printf 'result: ready for owner\n' > "$O9/summary.txt"
+out=$(run_ops none)
+t "id=none でも旧 id の事後確認を行う" 'grep -q "^post-check: " "$O9/summary.txt" && printf %s "$out" | grep -q "no request"' "$out$(cat "$O9/summary.txt")"
+O10="$TMP/work/.ops/upload-prep/prep-10"; mkdir -p "$O10"; printf 'result: ready for owner\n' > "$O10/summary.txt"
+out=$(OPS="$TMP/ops"; printf '%s\n' prep-11 > "$OPS/upload-prep-id"; VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_POST_CHECK_ONLY=1 DISPLAY= timeout 20 bash "$S" 2>&1)
+t "post-check only でも旧 id の事後確認を行う" 'grep -q "^post-check: " "$O10/summary.txt" && [ ! -d "$TMP/work/.ops/upload-prep/prep-11" ]' "$out"
 
 # ---- init cli-build からの事後確認だけのモード ----
 out=$(OPS="$TMP/ops"; printf '%s\n' prep-3 > "$OPS/upload-prep-id"; VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_POST_CHECK_ONLY=1 DISPLAY= timeout 20 bash "$S" 2>&1)

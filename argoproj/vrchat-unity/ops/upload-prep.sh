@@ -5,8 +5,8 @@
 # 開いた Editor を Owner のために残す。仕様: vault Projects/vrchat-avatar-on-lolice/upload-prep-spec.md
 #
 # - 本体コンテナ `unity` の supervisord [program:ops] が run.sh 経由で Pod の起動ごとに 1 回呼ぶ。
-#   ops/upload-prep-id が none 以外で、その id の結果がまだ無いときだけ準備する。結果があって事後確認がまだなら、
-#   事後確認（シーンが変わっていたら開始前のコピーから戻す）だけを行う。
+#   まず事後確認の済んでいない回（旧 id を含む）を新しい順に片付け・事後確認する（シーンが変わっていたら開始前のコピーから戻す）。
+#   その後、ops/upload-prep-id が none 以外で、その id の出力がまだ無いときだけ準備する。
 # - VRChat ログイン（代理を含む）・Build・BuildAndUpload・アップロード・著作権同意・公開設定の変更・シーンの保存・
 #   SDK の改変はしない。それらは Owner が noVNC で自分で行う。
 # - PVC の外へは何も送らない。VRChat の Cookie・認証情報は読まない。
@@ -47,8 +47,17 @@ prep_wait_state() { # $1=gui-result.txt $2=Editor が動いているか yes/no �
 shader_plugin_state() { # $1=maps に載っているプロセス数 $2=ログでプラグイン名を含む行数 $3=そのうち失敗らしい行数
   if [ "${3:-0}" -gt 0 ] 2>/dev/null; then echo load-errors
   elif [ "${1:-0}" -gt 0 ] 2>/dev/null; then echo loaded
-  elif [ "${2:-0}" -gt 0 ] 2>/dev/null; then echo loaded-per-log
+  elif [ "${2:-0}" -gt 0 ] 2>/dev/null; then echo log-mentions-only
   else echo not-observed; fi
+}
+PLUGIN_FAIL_RE="fail|error|unable|cannot|could not|couldn't|not found|exception"
+plugin_log_counts() { # $1=Editor ログ → "<プラグイン名を含む行数> <そのうち失敗らしい行数>"（Unity の could not load library・DllNotFoundException も失敗）
+  local l=0 e=0
+  if [ -f "$1" ]; then
+    l=$(grep -ciF vrc_shader_compiler "$1")
+    e=$(grep -iF vrc_shader_compiler "$1" | grep -ciE "$PLUGIN_FAIL_RE")
+  fi
+  echo "$l $e"
 }
 post_check() { # $1=出力ディレクトリ $2=シーン $3=プロジェクト → post-check の 1 行（必要ならシーンを戻す）
   local o="$1" scene="$2" proj="$3" want now st n
@@ -65,13 +74,37 @@ post_check() { # $1=出力ディレクトリ $2=シーン $3=プロジェクト 
   [ -f "$o/marker" ] && n=$(cd "$proj" 2>/dev/null && find Assets -type f -newer "$o/marker" 2>/dev/null | grep -c .)
   echo "post-check: scene $st sha256=${want:0:12} assets-new-or-changed=$n $(date -u +%FT%TZ)"
 }
-stale_cleanup() { # $1=プロジェクト → stale-cleanup の 1 行（その回の依頼ファイルと、BoxpUploadPrep.cs 入りの一時パッケージだけ消す）
+probe_pkg_is_ours() { # $1=一時パッケージ → .meta を除く中身が upload-prep の作る 3 つだけで BoxpUploadPrep.cs を含めば成功
+  local pkg="$1" other
+  [ -f "$pkg/Editor/BoxpUploadPrep.cs" ] || return 1
+  other=$(cd "$pkg" && find . \( -type f -o -type l \) ! -name '*.meta' \
+    ! -path ./package.json ! -path ./Editor/jp.boxp.ops-probe.Editor.asmdef ! -path ./Editor/BoxpUploadPrep.cs | head -n1)
+  [ -z "$other" ]
+}
+stale_cleanup() { # $1=プロジェクト → stale-cleanup の 1 行（その回の依頼ファイルと、upload-prep のファイルだけの一時パッケージだけ消す）
   local proj="$1" rq=absent pk=absent pkg="$1/Packages/jp.boxp.ops-probe"
   if [ -e "$proj/BoxpUploadPrep.request" ]; then if rm -f "$proj/BoxpUploadPrep.request"; then rq=removed; else rq="remove FAILED"; fi; fi
-  if [ -f "$pkg/Editor/BoxpUploadPrep.cs" ]; then
+  if probe_pkg_is_ours "$pkg"; then
     if rm -rf "${pkg:?}" "${pkg:?}.meta"; then pk=removed; else pk="remove FAILED"; fi
   elif [ -d "$pkg" ]; then pk=kept-other; fi
   echo "stale-cleanup: request=$rq probe-package=$pk"
+}
+settle_one() { # $1=出力ディレクトリ $2=シーン $3=プロジェクト → post-check が無ければ（result が無ければ interrupted を書き）片付けと事後確認
+  local o="${1%/}" s="${1%/}/summary.txt"
+  [ -f "$s" ] && grep -q '^post-check: ' "$s" && return 0
+  grep -q '^result: ' "$s" 2>/dev/null \
+    || echo "result: interrupted (Pod restarted or stopped before the preparation finished; not rerun, change upload-prep-id to retry) $(date -u +%FT%TZ)" >> "$s"
+  stale_cleanup "$3" | tee -a "$s"
+  post_check "$o" "$2" "$3" | tee -a "$s"
+}
+settle_pending() { # $1=.ops/upload-prep $2=シーン $3=プロジェクト → 未処理の回を新しい順にすべて事後確認（最後は最も古い回の開始前のシーン）
+  local d
+  # shellcheck disable=SC2045 # id は [A-Za-z0-9._-] だけなので ls の新しい順で足りる
+  for d in $(ls -dt "$1"/*/ 2>/dev/null); do
+    [ -d "$d" ] || continue
+    echo "upload-prep[$(basename "$d")]: settle"
+    settle_one "$d" "$2" "$3"
+  done
 }
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
@@ -86,24 +119,15 @@ PROBE_PKG="$PROJECT/Packages/jp.boxp.ops-probe"
 REQUEST="$PROJECT/BoxpUploadPrep.request"
 SCENE="$PROJECT/$SCENE_REL"
 
+# 手順 0: id に関係なく、未処理の回（旧 id を含む）の片付けと事後確認を先に済ませる。
+settle_pending "$WORK/.ops/upload-prep" "$SCENE" "$PROJECT"
 if [ -z "$ID" ] || [ "$ID" = "none" ]; then echo "upload-prep: no request"; exit 0; fi
 if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then echo "upload-prep: invalid id"; exit 0; fi
 
 OUT="$WORK/.ops/upload-prep/$ID"
 SUMMARY="$OUT/summary.txt"
 PROGRESS="$OUT/progress.txt"
-if [ -f "$SUMMARY" ] && grep -q '^result: ' "$SUMMARY"; then
-  if grep -q '^post-check: ' "$SUMMARY"; then echo "upload-prep[$ID]: already done and post-checked (not rerun)"; exit 0; fi
-  stale_cleanup "$PROJECT" | tee -a "$SUMMARY"
-  post_check "$OUT" "$SCENE" "$PROJECT" | tee -a "$SUMMARY"
-  exit 0
-fi
-if [ -d "$OUT" ]; then
-  echo "result: interrupted (Pod restarted or stopped before the preparation finished; not rerun, change upload-prep-id to retry) $(date -u +%FT%TZ)" >> "$SUMMARY"
-  stale_cleanup "$PROJECT" | tee -a "$SUMMARY"
-  post_check "$OUT" "$SCENE" "$PROJECT" | tee -a "$SUMMARY"
-  exit 0
-fi
+if [ -d "$OUT" ]; then echo "upload-prep[$ID]: already done and post-checked (not rerun; change upload-prep-id to retry)"; exit 0; fi
 # init `cli-build`（Editor の起動前）からは事後確認だけを呼ぶ（新しい準備は本体コンテナの ops だけが始める）。
 if [ "${UPLOAD_PREP_POST_CHECK_ONLY:-0}" = 1 ]; then echo "upload-prep[$ID]: post-check only (no result yet; preparation starts in the unity container)"; exit 0; fi
 mkdir -p "$OUT"
@@ -118,9 +142,10 @@ redact() {
     | cut -c1-"${2:-200}" | tail -n "$1"
 }
 probe_lines() { [ -f "$1" ] && sed "s/^/  $2: /" "$1" | cut -c1-240 | tee -a "$SUMMARY" >> "$PROGRESS"; }
-cleanup_pkg() {
-  if [ -d "$PROBE_PKG" ]; then rm -rf "${PROBE_PKG:?}" "${PROBE_PKG:?}.meta" && say "probe-package: removed"; fi
-  rm -f "$REQUEST"
+made_pkg=0; made_req=0
+cleanup_pkg() { # この実行が作ったものだけ消す（前提で止まったときは何も消さない）
+  if [ "$made_pkg" = 1 ] && [ -d "$PROBE_PKG" ]; then rm -rf "${PROBE_PKG:?}" "${PROBE_PKG:?}.meta" && say "probe-package: removed"; fi
+  if [ "$made_req" = 1 ]; then rm -f "$REQUEST"; fi
 }
 finish() {
   cleanup_pkg
@@ -144,6 +169,10 @@ mnt_opts=$(findmnt -no OPTIONS --target "$PROJECT" 2>/dev/null | head -n1)
 names=$(scene_name_count "$SCENE")
 say "home avail: ${avail_mb}M license: $lic version: $(printf %s "$ver" | cut -c1-60) mount: $(printf %s "$mnt_opts" | cut -c1-80) target-name-lines: $names"
 prf=$(pre_failures "$avail_mb" "$lic" "$ver" "$mnt_opts" "$so" "$SCENE" "$names")
+if [ -e "$PROBE_PKG" ] || [ -e "$PROBE_PKG.meta" ] || [ -e "$REQUEST" ]; then
+  prf="${prf:+$prf
+}probe package or request already exists (not ours; left as is)"
+fi
 if [ -n "$prf" ]; then
   printf '%s\n' "$prf" | sed 's/^/  pre-fail: /' | tee -a "$SUMMARY" >> "$PROGRESS"
   finish "precondition failed (Editor は起動しない。コピーも変えていない)"
@@ -156,7 +185,7 @@ echo "scene: sha256=$scene_sha" > "$OUT/scene-sha256"
 touch "$OUT/marker"
 say "scene: sha256=${scene_sha:0:12} (開始前。保存しない。次の Pod 起動時に変わっていればコピーから戻す)"
 
-mkdir -p "$PROBE_PKG/Editor"
+made_pkg=1; mkdir -p "$PROBE_PKG/Editor"
 cat > "$PROBE_PKG/package.json" <<'J'
 { "name": "jp.boxp.ops-probe", "version": "0.0.1", "displayName": "boxp ops probe (temporary)", "unity": "2022.3" }
 J
@@ -164,7 +193,7 @@ cat > "$PROBE_PKG/Editor/jp.boxp.ops-probe.Editor.asmdef" <<'J'
 { "name": "jp.boxp.ops-probe.Editor", "includePlatforms": ["Editor"], "autoReferenced": false }
 J
 cp "$OPS_DIR/BoxpUploadPrep.cs" "$PROBE_PKG/Editor/BoxpUploadPrep.cs" || finish "prep script missing"
-printf 'out=%s\nscene=%s\nname=%s\nblueprint=%s\n' \
+made_req=1; printf 'out=%s\nscene=%s\nname=%s\nblueprint=%s\n' \
   "$OUT/gui-result.txt" "$SCENE_REL" "$TARGET_NAME" "$TARGET_BLUEPRINT_PREFIX" > "$REQUEST"
 
 mkdir -p "$(dirname "$EDITOR_LINK")"
@@ -193,13 +222,12 @@ blog=$(ls -t "$WORK"/.ops/avatar-build/*/gui-editor.log 2>/dev/null | head -n1)
 loglines=0; logerr=0; runerr=0
 for lf in $blog "$OUT/gui-editor.log"; do
   [ -f "$lf" ] || continue
-  loglines=$((loglines + $(grep -ciF vrc_shader_compiler "$lf")))
-  e=$(grep -iF vrc_shader_compiler "$lf" | grep -ciE 'fail|error|unable|cannot')
-  logerr=$((logerr + e))
+  read -r l e <<<"$(plugin_log_counts "$lf")"
+  loglines=$((loglines + l)); logerr=$((logerr + e))
   [ "$lf" = "$OUT/gui-editor.log" ] && runerr=$e
 done
 say "shader-plugin: $(shader_plugin_state "$mapped" "$loglines" "$logerr") mapped=$mapped log-lines=$loglines log-errors=$logerr this-run-errors=$runerr (logs: ${blog:+avatar-build $(basename "$(dirname "$blog")")}, this run)"
-[ "$logerr" -gt 0 ] && grep -iF vrc_shader_compiler $blog "$OUT/gui-editor.log" 2>/dev/null | grep -iE 'fail|error|unable|cannot' \
+[ "$logerr" -gt 0 ] && grep -iF vrc_shader_compiler $blog "$OUT/gui-editor.log" 2>/dev/null | grep -iE "$PLUGIN_FAIL_RE" \
   | redact 6 | sed 's/^/  plugin-log: /' | tee -a "$SUMMARY" >> "$PROGRESS"
 
 if [ "$state" = ready ]; then alive=yes; else alive=no; fi
