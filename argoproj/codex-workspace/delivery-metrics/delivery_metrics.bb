@@ -16,8 +16,8 @@
 (alias 'dl 'lolice.delivery)
 
 (def product
-  {:app "hitohako-gbc" :target "trial-web" :stage "trial" :names ["hitohako-gbc" "ひとはこGBC"]
-   :source-repo "boxp/hitohako-gbc" :ci-workflow "ci.yml"
+  {:app "hitohako-gbc" :target "trial-web" :stage "trial" 
+   :source-repo "boxp/hitohako-gbc" :ci-workflow "ci.yml" :publish-step "Publish the site bundle"
    :bundle-repo "boxp/hitohako-gbc-play"
    :deploy-repo "boxp/arch" :deploy-workflow "deploy-hitohako-gbc-play.yml"
    ;; 失敗・手当てを記録する決まり（Hotfix-For）が hitohako-gbc にはないので、失敗系の 3 指標は unmeasured
@@ -51,11 +51,13 @@
   (let [b (gh-bytes path)]
     (if (= :missing b) (throw (ex-info "gh api not found" {})) (json/parse-string (String. ^bytes b "UTF-8") true))))
 
-(defn list-runs [repo workflow since]
+(defn list-runs [repo workflow [from to]]
   (loop [page 1 acc []]
-    (let [xs (:workflow_runs (gh (str "repos/" repo "/actions/workflows/" workflow "/runs?per_page=100&page=" page "&created=%3E%3D" since)))
-          acc (into acc xs)]
-      (if (< (count xs) 100) acc (recur (inc page) acc)))))
+    (let [{:keys [total_count workflow_runs]} (gh (str "repos/" repo "/actions/workflows/" workflow "/runs?per_page=100&page=" page "&created=" from ".." to))
+          acc (into acc workflow_runs)]
+      (cond (> total_count 1000) (throw (ex-info "too many runs in one range" {:from from :to to :total total_count}))
+            (< (count workflow_runs) 100) acc
+            :else (recur (inc page) acc)))))
 
 (defn unzip-text [b]
   (with-open [z (java.util.zip.ZipInputStream. (java.io.ByteArrayInputStream. b))]
@@ -69,8 +71,10 @@
   (for [a (range 1 (inc (:run_attempt r)))]
     (if (= a (:run_attempt r)) r (gh (str "repos/" repo "/actions/runs/" (:id r) "/attempts/" a)))))
 
-(defn attempt-jobs [repo id a]
-  (vec (for [j (:jobs (gh (str "repos/" repo "/actions/runs/" id "/attempts/" a "/jobs?per_page=100")))]
+(defn raw-jobs [repo id a] (:jobs (gh (str "repos/" repo "/actions/runs/" id "/attempts/" a "/jobs?per_page=100"))))
+
+(defn ->jobs [js]
+  (vec (for [j js]
          {:name (:name j) :created (epoch (:created_at j)) :started (epoch (:started_at j)) :completed (epoch (:completed_at j))
           :conclusion (:conclusion j)
           :runner (if (some #(str/starts-with? % "arc-") (:labels j)) "self_hosted" "github")})))
@@ -84,26 +88,33 @@
         b (gh-bytes (str "repos/" repo "/actions/runs/" (:id r) "/attempts/" (:run_attempt r) "/logs"))
         o (dl/parse-run {:conclusion (:conclusion r) :log (if (= :missing b) :missing (unzip-text b))})]
     (cond-> (merge (attempt-base r) o)
-      (= :delivered (:outcome o)) (assoc :job-started (:started (first (attempt-jobs repo (:id r) (:run_attempt r))))))))
+      (= :delivered (:outcome o)) (assoc :job-started (:started (first (->jobs (raw-jobs repo (:id r) (:run_attempt r)))))))))
+
+(defn publish-step
+  "配布物を送る工程が成功していれば、その開始と終了。"
+  [js]
+  (first (for [j js st (:steps j) :when (and (str/starts-with? (:name st) (:publish-step product)) (= "success" (:conclusion st)))]
+           {:started (epoch (:started_at st)) :completed (epoch (:completed_at st))})))
 
 (defn read-ci [r]
-  (assoc (attempt-base r) :jobs (attempt-jobs (:source-repo product) (:id r) (:run_attempt r))))
+  (let [js (raw-jobs (:source-repo product) (:id r) (:run_attempt r)) pub (publish-step js)]
+    (cond-> (assoc (attempt-base r) :jobs (->jobs js)) pub (assoc :publish pub))))
 
 (defn sync-runs!
   "台帳 n に、終わった実行を attempt ごとに足す（書き換えない）。1 回の失敗で止めず、残りは次に読む。
-  返り値は読めなかった終了済みの実行の作成時刻。"
+  返り値は台帳と、読めなかった終了済みの実行の作成・終了時刻。"
   [n repo workflow read-fn]
   (let [ledger (read-edn n {})
         pend (read-edn (str "pending-" n) [])
-        since (if (seq ledger)
-                (str (.minusSeconds (java.time.Instant/ofEpochSecond (apply min (apply max (map :created (vals ledger))) pend)) dora/day))
-                (:since product))
-        runs (for [r (list-runs repo workflow since) :when (= "completed" (:status r))] r)
+        runs (->> (dl/search-ranges (dl/search-from (vals ledger) pend (epoch (:since product))) (now))
+                  (mapcat #(list-runs repo workflow %))
+                  (filter #(= "completed" (:status %)))
+                  doall)
         todo (sort-by :created_at (for [r runs :when (not (contains? ledger [(:id r) (:run_attempt r)]))] r))
         read1 (fn [a] (try [:ok [(:id a) (:run_attempt a)] (read-fn a)]
                            (catch Exception e
                              (binding [*out* *err*] (println "read failed:" (:id a) (ex-message e)))
-                             [:unread (epoch (:created_at a))])))
+                             [:unread {:created (epoch (:created_at a)) :completed (epoch (:updated_at a))}])))
         ;; 古い順に小分けで保存するので、途中で止まっても次は続きから読める
         [ledger pend]
         (reduce (fn [[l pd] batch]
@@ -213,7 +224,7 @@
         sg (source-git (mirror! (:source-repo product) true))
         r (analyze t deploy-runs pending bundles sg)]
     (write-edn! "state.edn" {:last-success t})
-    (write-edn! "review-input.edn" {:steps (:steps r) :windows (:windows r)})
+    (write-edn! "review-input.edn" {:steps (:steps r) :windows (:windows r) :ci-pending ci-pending})
     (atomic! prom-file (exposition (assoc r :t t :deploy-runs deploy-runs :ci-pending ci-pending :last-success t)))
     (println "collect ok: deploy runs" (count deploy-runs) "unread" (count pending) "ci unread" (count ci-pending)
              "delivered events" (frequencies (map :class (:events r))))))
@@ -224,15 +235,15 @@
 
 ;; ---- レビュー ----
 
-(defn open-tickets []
-  (for [f (fs/glob (fs/path vault "Tickets") "BOXP-*.md")
-        :let [s (slurp (str f))
-              fm (second (re-find #"(?s)^---\n(.*?)\n---" s))
-              field (fn [k] (some->> fm (re-find (re-pattern (str "(?m)^" k ":[ \\t]*(.*)$"))) second str/trim))
-              [_ id title] (re-find #"(?m)^# (BOXP-\d+): (.*)$" s)]
-        :when (and id (not (#{"done" "archived" "cancelled"} (field "status")))
-                   (or (= (:source-repo product) (field "repo")) (some #(str/includes? title %) (:names product))))]
-    {:id id :title title}))
+(defn open-ticket? [id]
+  (let [f (fs/path vault "Tickets" (str id ".md"))
+        status (when (fs/exists? f) (second (re-find #"(?m)^status:[ \t]*(\S+)" (slurp (str f)))))]
+    (boolean (and status (not (#{"done" "archived" "cancelled"} status))))))
+
+(defn tracked []
+  (let [f (fs/path vault "Projects" "lolice-dora-metrics" "tracking.md")
+        text (if (fs/exists? f) (slurp (str f)) "")]
+    (dl/tracking text (set (filter open-ticket? (re-seq #"BOXP-\d+" text))))))
 
 (defn fmt-h [s] (if s (format "%.1f 時間" (/ (double s) 3600)) "値なし"))
 
@@ -248,17 +259,17 @@
            (str "| key | 扱い | 根拠 |\n|---|---|---|\n"
                 (str/join (for [{:keys [key disposition ticket text]} items]
                             (str "| " key " | " (name disposition) (when ticket (str "（[[Tickets/" ticket "]]）")) " | " text " |\n")))
-                "\n扱い: tracked=対応中の票がある（知らせない） / notify=新しい・悪化・再発 / known=前回から変わらない。起票はしない（notify の所見が改善候補）。\n")
+                "\n扱い: tracked=tracking.md に同じ key の未完の票がある（知らせない） / notify=新しい・悪化・再発 / known=前回から変わらない。起票はしない（notify の所見が改善候補。起票したら [[Projects/lolice-dora-metrics/tracking]] に key を書く）。\n")
            "所見なし。\n"))))
 
 (defn review! [dry?]
   (let [t (now) day (str (.toLocalDate (.atZone (java.time.Instant/ofEpochSecond t) (java.time.ZoneId/of "Asia/Tokyo"))))
         dir (str (fs/path vault "Projects" "lolice-dora-metrics" "reviews")) sf (str (fs/path dir "state.edn"))
-        {:keys [steps windows]} (read-edn "review-input.edn" {})
-        in {:ci (vals (read-edn "ci-runs.edn" {})) :deploy-runs (vals (read-edn "deploy-runs.edn" {}))
+        {:keys [steps windows ci-pending]} (read-edn "review-input.edn" {})
+        in {:ci (vals (read-edn "ci-runs.edn" {})) :ci-pending ci-pending :deploy-runs (vals (read-edn "deploy-runs.edn" {}))
             :steps (steps-in steps t (* 7 dora/day)) :incomplete? (or (nil? windows) (= :incomplete (get-in windows ["7d" :coverage])))
             :age-s (some->> (:last-success (read-edn "state.edn" {})) (- t))}
-        res (dl/triage (dl/findings in {:now t}) (if (fs/exists? sf) (edn/read-string (slurp sf)) {}) (open-tickets))
+        res (dl/triage (dl/findings in {:now t}) (if (fs/exists? sf) (edn/read-string (slurp sf)) {}) (tracked))
         f (str (fs/path dir (str day ".md")))]
     (when-not dry?
       (atomic! f (report day res windows))

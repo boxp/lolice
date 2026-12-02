@@ -68,8 +68,8 @@
         (is (nil? (:deployments w)))
         (is (nil? (:lead w)))))
     (testing "まだ読んでいない実行も同じ。期間の外なら影響しない"
-      (is (= #{:incomplete} (set (vals (:status (get (m ok [(- now 10)]) "7d"))))))
-      (let [w (m ok [(- now (* 10 D))])]
+      (is (= #{:incomplete} (set (vals (:status (get (m ok [{:created (- now 20) :completed (- now 10)}]) "7d"))))))
+      (let [w (m ok [{:created (- now (* 10 D)) :completed (- now (* 10 D))}])]
         (is (= :measured (get-in w ["7d" :status :deployment-frequency])))
         (is (= #{:incomplete} (set (vals (:status (get w "28d"))))))))
     (testing "配信経路なしは unobserved で値なし"
@@ -87,16 +87,40 @@
       (is (= 1 (:deployments w))))))
 
 (deftest pipeline-steps
-  (let [ci {:id 9 :event "push" :head-sha "sb" :created 1010 :conclusion "success"
+  (let [ci {:id 9 :event "push" :head-sha "sb" :created 1010 :conclusion "success" :publish {:started 1980 :completed 1995}
             :jobs [{:name "action" :created 1010 :started 1020 :completed 1500 :conclusion "success" :runner "self_hosted"}
                    {:name "test" :created 1501 :started 1511 :completed 2000 :conclusion "success" :runner "self_hosted"}]}
         d {:t 4000 :run {:created 3500 :job-started 3520} :published 1990 :source "sb" :change-time 400 :commit-time 1000}]
     (testing "仕様 3 の表"
       (is (= {:commit_to_merge 600 :merge_to_ci 10 :ci_queue 20 :ci_run 960 :deploy_wait 1510 :deploy_queue 20 :deploy_run 480}
              (dl/steps d [ci]))))
+    (testing "同じ SHA に失敗した実行があっても、順序によらず送った実行に帰属する"
+      (let [bad (-> ci (assoc :id 8 :conclusion "failure") (assoc-in [:jobs 0 :started] 1500))]
+        (is (= 20 (:ci_queue (dl/steps d [ci bad])) (:ci_queue (dl/steps d [bad ci]))))
+        (is (nil? (:ci_queue (dl/steps d [bad]))))))
+    (testing "送る工程がない・送信時刻がその外・候補が 2 件なら出さない"
+      (doseq [cs [[(dissoc ci :publish)] [(assoc ci :publish {:started 1991 :completed 1995})] [ci (assoc ci :id 7)]]]
+        (is (= {:commit_to_merge 600 :deploy_wait 1510 :deploy_queue 20 :deploy_run 480} (dl/steps d cs)))))
     (testing "取れない step は出さない"
       (is (= {:commit_to_merge 600 :deploy_wait 1510 :deploy_queue 20 :deploy_run 480} (dl/steps d [])))
       (is (= {:commit_to_merge 600 :deploy_wait 1510} (dl/steps (update d :run dissoc :job-started) []))))))
+
+(deftest incremental-search
+  (let [iso #(str (java.time.Instant/ofEpochSecond %))]
+    (testing "台帳が空なら決めた日から。あれば最後の時刻の 31 日前から（30 日以内の元の実行の再実行を拾う）"
+      (is (= 500 (dl/search-from [] [] 500)))
+      (is (= (- now (* 31 D)) (dl/search-from [{:created (- now (* 2 D))} {:created now}] [] 500)))
+      (is (= (- now (* 40 D)) (dl/search-from [{:created now}] [{:created (- now (* 40 D)) :completed (- now D)}] 500))))
+    (testing "5 日ずつに切り、切れ目なく・重なりなく今まで"
+      (let [rs (dl/search-ranges (- now (* 31 D)) now)]
+        (is (= 7 (count rs)))
+        (is (= (iso (- now (* 31 D))) (ffirst rs)))
+        (is (= (iso now) (second (last rs))))
+        (is (every? (fn [[[_ b] [a _]]] (= 1 (- (.getEpochSecond (java.time.Instant/parse a)) (.getEpochSecond (java.time.Instant/parse b))))) (partition 2 1 rs)))))
+    (testing "古い実行の再実行が未読なら、終了時刻で期間内と判断する"
+      (let [runs [(run 1 (* 30 D) :delivered A) (run 2 (- now D) :delivered B)]
+            w (dl/windows (dl/events runs fns) runs {:now now :pending [{:created (- now (* 9 D)) :completed (- now 10)}]})]
+        (is (= #{:incomplete} (set (vals (:status (get w "7d"))))))))))
 
 (defn job [q r & {:as o}] (merge {:name "action" :created 0 :started q :completed (+ q r) :conclusion "success" :runner "self_hosted"} o))
 (defn ci-run [id event jobs & {:as o}]
@@ -145,23 +169,35 @@
     (is (contains? (ks (dl/findings (base :ci (concat (:ci (base)) (for [i (range 10 13)] (ci-run i "pull_request" [(job 1 1500 :conclusion "cancelled")] :conclusion "cancelled")))) {:now now})) "ci-cancelled")))
   (testing "読めないときは 1 件の所見にし、ほかの数字で判断しない"
     (is (= #{"metrics-unreadable"} (ks (dl/findings (base :incomplete? true) {:now now}))))
-    (is (= #{"metrics-unreadable"} (ks (dl/findings (base :age-s 10801) {:now now}))))))
+    (is (= #{"metrics-unreadable"} (ks (dl/findings (base :age-s 10801) {:now now}))))
+    (testing "CI の未読が直近 7 日にあれば、残りの実行だけで判断しない"
+      (is (= #{"metrics-unreadable"} (ks (dl/findings (base :ci-pending [{:created (- now (* 8 D)) :completed (- now 100)}]) {:now now}))))
+      (is (= #{"ci-run:main:self_hosted"} (ks (dl/findings (base :ci-pending [{:created (- now (* 8 D)) :completed (- now (* 8 D))}]) {:now now})))))))
 
 (deftest review-triage
-  (let [f [{:key "ci-run:main:self_hosted" :value 2400 :words ["CI"]}]
+  (let [f [{:key "ci-run:main:self_hosted" :value 2400}]
         t (fn [fs state tickets] (dl/triage fs state tickets))]
     (testing "対応中の票があれば知らせない"
-      (is (= [:tracked "BOXP-922"] ((juxt :disposition :ticket) (first (:items (t f {} [{:id "BOXP-922" :title "hitohako-gbcのCI待ち時間を追加短縮する"}])))))))
+      (is (= [:tracked "BOXP-922"] ((juxt :disposition :ticket) (first (:items (t f {} {"ci-run:main:self_hosted" "BOXP-922"})))))))
+    (testing "票の範囲が key と一致しなければ対応中にしない（別の runner・別の工程）"
+      (doseq [k ["ci-queue:main:self_hosted" "ci-run:main:github" "ci-cancelled"]]
+        (is (= :notify (:disposition (first (:items (t [{:key k :value 1}] {} {"ci-run:main:self_hosted" "BOXP-922"}))))))))
+    (testing "対応表は完全一致の行だけを読み、完了した票は外す"
+      (is (= {"ci-run:main:self_hosted" "BOXP-922" "deploy-wait" "BOXP-5"}
+             (dl/tracking "本文 ci-cancelled → BOXP-922\n- ci-run:main:self_hosted → [[Tickets/BOXP-922|BOXP-922]]\n- deploy-wait → BOXP-5\n- ci-cancelled → BOXP-1\n" #{"BOXP-922" "BOXP-5"}))))
+    (testing "読めない週は、知らせた値を消さない"
+      (let [r1 (t f {} {}) un (t [{:key "metrics-unreadable" :value 1}] (:state r1) {}) back (t f (:state un) {})]
+        (is (= :known (:disposition (first (:items back)))))))
     (testing "新しい → notify、同じ値で 2 回目 → known、1.5 倍 → notify"
-      (let [r1 (t f {} [])
-            r2 (t f (:state r1) [])
-            r3 (t [(assoc (first f) :value 3600)] (:state r2) [])]
+      (let [r1 (t f {} {})
+            r2 (t f (:state r1) {})
+            r3 (t [(assoc (first f) :value 3600)] (:state r2) {})]
         (is (= [:notify :known :notify] (map #(:disposition (first (:items %))) [r1 r2 r3])))))
     (testing "消えて戻ったら notify"
-      (let [r1 (t f {} []) gone (t [] (:state r1) []) back (t f (:state gone) [])]
+      (let [r1 (t f {} {}) gone (t [] (:state r1) {}) back (t f (:state gone) {})]
         (is (= :notify (:disposition (first (:items back)))))))
     (testing "票が終わっても残っていれば 1 回知らせる"
-      (let [r1 (t f {} [{:id "BOXP-922" :title "CI"}]) r2 (t f (:state r1) [])]
+      (let [r1 (t f {} {"ci-run:main:self_hosted" "BOXP-922"}) r2 (t f (:state r1) {})]
         (is (= :notify (:disposition (first (:items r2)))))))))
 
 (deftest exposition-has-no-private-text
