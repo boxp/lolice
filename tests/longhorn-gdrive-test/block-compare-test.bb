@@ -98,14 +98,50 @@
     (is (= 3 (bc/http-rate-limit-count (str "pacer: low level retry 1/10 (error googleapi: Error 403: Rate Limit Exceeded, rateLimitExceeded)\n"
                                             "pacer: low level retry 2/10 (error googleapi: Error 429: x)\n"
                                             "pacer: low level retry 3/10 (error googleapi: got HTTP response code 429 with body: x)\n")))))
-  (is (= 1 (bc/server-error-count "pacer: googleapi: Error 503: x\npacer: Error 403: y\n"))))
+  (is (= 1 (bc/server-error-count "pacer: googleapi: Error 503: x\npacer: Error 403: y\n")))
+  (testing "retries include those without an HTTP status"
+    (is (= 3 (bc/retry-count (str "DEBUG : pacer: low level retry 1/10 (error googleapi: Error 403: x)\n"
+                                  "DEBUG : pacer: low level retry 1/10 (error Post \"https://x/\": read: connection reset by peer)\n"
+                                  "DEBUG : pacer: low level retry 2/10 (error unexpected EOF)\n"
+                                  "DEBUG : pacer: Rate limited, increasing sleep to 2s\n"
+                                  "DEBUG : pacer: Reducing sleep to 1s\n"))))))
+
+(deftest relay-identity
+  (testing "the relay is its Pod and its container: a restart in the same Pod is a change"
+    (let [pod (fn [id] {:metadata {:name "r"} :status {:containerStatuses [{:containerID id}]}})]
+      (is (= ["r" "cri-o://1"] (bc/relay-id (pod "cri-o://1"))))
+      (is (not= (bc/relay-id (pod "cri-o://1")) (bc/relay-id (pod "cri-o://2"))))
+      (is (nil? (bc/relay-id (pod nil))))
+      (is (nil? (bc/relay-id nil)))))
+  (let [l {:id ["r" "1"] :rl 5 :err5 0 :retries 0}]
+    (is (true? (bc/relay-changed? l (assoc l :id ["r" "2"]))))
+    (is (true? (bc/relay-changed? l nil)))
+    (testing "counts that went down: the earlier log is gone"
+      (is (true? (bc/relay-changed? l (assoc l :rl 4)))))
+    (is (false? (bc/relay-changed? l (assoc l :rl 9 :retries 1)))))
+  (testing "restarted while the log was read: no counts"
+    (let [ids (atom [["r" "1"] ["r" "2"]])]
+      (with-redefs [bc/relay-now (fn [] (let [i (first @ids)] (swap! ids rest) i))
+                    ct/k8s (fn [& _] {:status 200 :raw ""})]
+        (is (nil? (bc/relay-log)))))))
+
+(deftest first-backup-is-seen
+  (testing "a running first backup has no BackupVolume yet: every volume is asked"
+    (let [busy (fn [backups]
+                 (with-redefs [bc/all-volumes (constantly [{:name "pvc-new"} {:name "pvc-1"}])
+                               bc/all-backup-volumes (constantly [{:volumeName "pvc-1"} {:volumeName "pvc-deleted"}])
+                               ct/lh-ok! (fn [_ _ path & _] {:data (get backups (second (re-find #"backupvolumes/([^?]+)" path)) [])})]
+                   (doall (map :name (bc/busy-backups)))))]
+      (is (= ["b1"] (busy {"pvc-new" [{:name "b1" :state "InProgress"}]})))
+      (is (= ["b2"] (busy {"pvc-deleted" [{:name "b2" :state ""}]})))
+      (is (= [] (busy {"pvc-1" [{:name "b3" :state "Completed"}]}))))))
 
 (deftest finished-trial-is-checked
   (let [run (fn [rl]
               (let [st (atom {:healthy #{}}) logs (atom [0 0 rl])]
-                (with-redefs [bc/relay-log (fn [] (let [n (or (first @logs) rl)] (swap! logs rest) {:pod "r" :rl n :err5 0}))
+                (with-redefs [bc/relay-log (fn [] (let [n (or (first @logs) rl)] (swap! logs rest) {:id ["r" "1"] :rl n :err5 0 :retries n}))
                               bc/available? (constantly true) bc/all-volumes (constantly [])
-                              bc/other-test-pods (constantly []) ct/relay-ready-pod (constantly "r")
+                              bc/other-test-pods (constantly [])
                               ct/snapshot! (fn [& _]) ct/start-backup-of! (fn [& _]) ct/backups-of-src (constantly [])
                               ct/backup-for (constantly {:name "bk" :size (str gib) :newlyUploadDataSize (str gib)})
                               ct/backup-state (constantly :completed)]
@@ -115,8 +151,8 @@
     (testing "completed below the limit: recorded with the checked count"
       (let [r (run 19)]
         (is (= "done" (:step r)))
-        (is (= {:e403_429 19 :blocks 512 :snap "boxp891-b1-a-s1" :block "2097152"}
-               (select-keys (:trial r) [:e403_429 :blocks :snap :block])))))))
+        (is (= {:e403_429 19 :retries 19 :blocks 512 :snap "boxp891-b1-a-s1" :block "2097152"}
+               (select-keys (:trial r) [:e403_429 :retries :blocks :snap :block])))))))
 
 (deftest cleanup-rule
   (let [calls (atom [])
@@ -130,8 +166,8 @@
       (is (= [:cleanup] @calls)))
     (testing "work ok"
       (is (= {:step "done" :cleanup {:ok true}} (bc/run-steps (fs (fn []) (fn []))))))
-    (testing "result is ok only with a finished cleanup"
-      (is (= "ok" (:result (bc/summary {} {:step "done" :cleanup {:ok true}}))))
+    (testing "the Job cannot see that Drive was listed: never ok by itself"
+      (is (= "drive_unconfirmed" (:result (bc/summary {} {:step "done" :cleanup {:ok true}}))))
       (is (= "failed" (:result (bc/summary {} {:step "done" :cleanup {:ok false}}))))
       (is (= "failed" (:result (bc/summary {} {:step "a_timeout" :cleanup {:ok true}})))))))
 
@@ -161,6 +197,29 @@
         (is (= "incomplete" (:verdict (br/report res ls))))))
     (testing "a stopped run keeps its trials and stays incomplete"
       (is (= "incomplete" (:verdict (br/report (assoc (update res :trials dissoc :c) :verdict "incomplete") lines)))))))
+
+(deftest drive-cleanup-confirmation
+  (let [res {:result "drive_unconfirmed" :cleanup {:ok true :deleted_at "2026-12-02T22:00:00Z"}}
+        tgt (fn [at avail] {:status {:available avail :lastSyncedAt at}})
+        bv (fn [t v] {:spec {:backupTargetName t :volumeName v}})
+        other {:items [(bv "gdrive-test-891" "boxp891-c1-src") (bv "default" "pvc-1")]}
+        left {:items [(bv "gdrive-test-891" "boxp891-b1-b")]}
+        late "2026-12-02T22:01:01Z"]
+    (testing "a completed listing that began over 60 s after the deletion, and nothing of ours in it"
+      (is (= "clean" (br/drive-check res (tgt late true) other)))
+      (is (= "remains" (br/drive-check res (tgt late true) left))))
+    (testing "the listing failed (lastSyncedAt stays), is too early, or is not readable: not known"
+      (doseq [[t b] [[(tgt "2026-12-02T22:00:30Z" true) other]
+                     [(tgt "2026-12-02T21:59:00Z" true) other]
+                     [(tgt late false) other] [(tgt nil true) other] [nil other] [(tgt late true) nil]]]
+        (is (= "unconfirmed" (br/drive-check res t b)))))
+    (testing "a cleanup that failed in the cluster has no deletion time"
+      (is (= "unconfirmed" (br/drive-check {:cleanup {:ok false :step "cleanup_volume"}} (tgt late true) other))))
+    (testing "result ok needs both"
+      (is (= "ok" (:result (br/with-drive res "clean"))))
+      (is (= "failed" (:result (br/with-drive res "remains"))))
+      (is (= "drive_unconfirmed" (:result (br/with-drive res "unconfirmed"))))
+      (is (= "failed" (:result (br/with-drive (assoc res :result "failed") "clean")))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

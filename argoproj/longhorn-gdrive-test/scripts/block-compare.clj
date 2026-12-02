@@ -99,6 +99,26 @@
        (filter #(re-find #"(Error|HTTP response code) 5\d\d\b" %))
        count))
 
+(defn retry-count
+  "Every pacer retry, with or without an HTTP status."
+  [log-text]
+  (->> (str/split-lines (str log-text))
+       (filter #(str/includes? % "low level retry"))
+       count))
+
+(defn relay-id
+  "[pod container] of a relay Pod, or nil. A restart in the same Pod changes it."
+  [pod]
+  (let [id (get-in pod [:status :containerStatuses 0 :containerID])]
+    (when-not (str/blank? id) [(get-in pod [:metadata :name]) id])))
+
+(defn relay-changed?
+  "l1 is not from the log of l0 any more (other container, or counts went down)."
+  [l0 l1]
+  (boolean (or (nil? l1)
+               (not= (:id l0) (:id l1))
+               (some #(< (% l1) (% l0)) [:rl :err5 :retries]))))
+
 (defn active-test-pods
   "Other test Job Pods that are not finished."
   [pods self]
@@ -136,20 +156,34 @@
   (active-test-pods (k8s-list! "pod_list" (ct/ns-path "/pods?labelSelector=app%3Dboxp891-capacity-test"))
                     (System/getenv "HOSTNAME")))
 
-(defn relay-log
-  "{:pod :rl :err5} of the one Ready relay Pod."
+(defn relay-now
+  "relay-id of the one Ready relay Pod, or nil."
   []
-  (let [pod (or (ct/relay-ready-pod) (ct/fail! "relay_not_ready"))
-        r (ct/k8s :get (ct/ns-path "/pods/" pod "/log"))]
-    (when-not (= 200 (:status r)) (ct/fail! "relay_log" {:http (:status r)}))
-    {:pod pod :rl (http-rate-limit-count (:raw r)) :err5 (server-error-count (:raw r))}))
+  (when-let [pod (ct/relay-ready-pod)]
+    (relay-id (:body (ct/k8s :get (ct/ns-path "/pods/" pod))))))
 
-(defn busy-backups []
+(defn relay-log
+  "{:id :rl :err5 :retries} of the one Ready relay; nil when there is none or it
+  restarted while its log was read."
+  []
+  (when-let [id (relay-now)]
+    (let [r (ct/k8s :get (ct/ns-path "/pods/" (first id) "/log"))]
+      (when-not (= 200 (:status r)) (ct/fail! "relay_log" {:http (:status r)}))
+      (when (= id (relay-now))
+        {:id id :rl (http-rate-limit-count (:raw r)) :err5 (server-error-count (:raw r))
+         :retries (retry-count (:raw r))}))))
+
+(defn relay-log! [] (or (relay-log) (ct/fail! "relay_not_ready")))
+
+(defn busy-backups
+  "Of every volume and every backup volume: the first backup of a volume runs
+  before its BackupVolume exists."
+  []
   (mapcat (fn [v]
             (let [d (:data (ct/lh-ok! "backup_list" :post (str "/v1/backupvolumes/" v "?action=backupListByVolume") {:name v}))]
               (when-not (sequential? d) (ct/fail! "backup_list"))
               (filter backup-busy? d)))
-          (distinct (map :volumeName (all-backup-volumes)))))
+          (distinct (concat (map :name (all-volumes)) (map :volumeName (all-backup-volumes))))))
 
 (defn preflight! [st]
   (ct/log "preflight")
@@ -163,7 +197,7 @@
     (when-not (capacity-ok? stored) (ct/fail! "capacity_45gb")))
   (when (seq (other-test-pods)) (ct/fail! "busy"))
   (when (seq (busy-backups)) (ct/fail! "backup_running"))
-  (relay-log))
+  (relay-log!))
 
 (def data-script
   (str "set -e; head -c " ct/gib " /dev/urandom > /data/a/f.bin; cp /data/a/f.bin /data/b/f.bin; cp /data/a/f.bin /data/c/f.bin; sync; "
@@ -197,10 +231,10 @@
 (defn guard!
   "Fails on a stop condition; returns the relay log counts it looked at."
   [k st log0]
-  (let [changed (not= (:pod log0) (ct/relay-ready-pod))
-        l (when-not changed (relay-log))]
+  (let [l (relay-log)
+        changed (relay-changed? log0 l)]
     (when-let [why (stop-reason {:relay-changed changed
-                                 :rate-limit (when l (- (:rl l) (:rl log0)))
+                                 :rate-limit (when-not changed (- (:rl l) (:rl log0)))
                                  :default-available (available? "default")
                                  :impacted (impacted (:healthy @st) (all-volumes))
                                  :others (other-test-pods)})]
@@ -209,7 +243,7 @@
 
 (defn trial! [st {:keys [k vol snap block]}]
   (with-redefs [ct/names (delay {:src vol})]
-    (let [log0 (relay-log)
+    (let [log0 (relay-log!)
           _ (guard! k st log0)
           _ (ct/snapshot! snap k)
           start (ct/now)
@@ -236,7 +270,8 @@
                 :blocks (quot (or (ct/->long (:size b)) 0) (parse-long block))
                 :newly (ct/->long (:newlyUploadDataSize b)) :size (ct/->long (:size b))
                 :mib_s (mib-per-sec (:newlyUploadDataSize b) secs)
-                :e403_429 (- (:rl log1) (:rl log0)) :e5xx (- (:err5 log1) (:err5 log0))})
+                :e403_429 (- (:rl log1) (:rl log0)) :e5xx (- (:err5 log1) (:err5 log0))
+                :retries (- (:retries log1) (:retries log0))})
         (ct/log "trial" k (json/generate-string (get-in @st [:trials k])))))))
 
 ;; ---------------------------------------------------------------- cleanup
@@ -261,10 +296,13 @@
       (ct/log "delete backup volume" bv)
       (ct/lh-ok! "cleanup_backup_volume" :delete (str "/v1/backupvolumes/" bv)))
     (ct/wait-until "cleanup_backup_volume" 3600 #(empty? (own-backup-volumes (all-backup-volumes) (target))))
-    (dotimes [_ 2]
-      (sync-target!)
-      (when (seq (own-backup-volumes (all-backup-volumes) (target))) (ct/fail! "cleanup_remains")))
-    {:ok true}
+    ;; The Longhorn API only requests a listing of Drive and does not tell when it
+    ;; ended. Cluster side only here: block-compare-report.bb confirms Drive.
+    (let [deleted-at (ct/now)]
+      (dotimes [_ 2]
+        (sync-target!)
+        (when (seq (own-backup-volumes (all-backup-volumes) (target))) (ct/fail! "cleanup_remains")))
+      {:ok true :deleted_at deleted-at})
     (catch clojure.lang.ExceptionInfo e {:ok false :step (or (:step (ex-data e)) "error")})
     (catch Exception _ {:ok false :step "error"})))
 
@@ -288,7 +326,7 @@
 
 (defn summary [st r]
   (let [m (into {} (for [k ["a" "b" "c"]] [(keyword k) (get-in st [:trials k :mib_s])]))]
-    (cond-> {:result (if (and (= "done" (:step r)) (:ok (:cleanup r))) "ok" "failed")
+    (cond-> {:result (if (and (= "done" (:step r)) (:ok (:cleanup r))) "drive_unconfirmed" "failed")
              :step (:step r) :verdict (verdict m) :trials (:trials st) :placement (:placement st)
              :stored_before (:stored_before st) :cleanup (:cleanup r) :at (:at st) :end (ct/now)}
       (:http r) (assoc :http (:http r))
@@ -303,7 +341,7 @@
         out (json/generate-string res)]
     (ct/log "RESULT" out)
     (try (spit (:result-file ct/config) out) (catch Exception _ nil))
-    (System/exit (if (= "ok" (:result res)) 0 1))))
+    (System/exit (if (= "failed" (:result res)) 1 0))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (-main))
