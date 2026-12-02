@@ -313,7 +313,7 @@ spec:
           volumeMounts:
             - name: home
               mountPath: /home/boxp
-        # BOXP-877: vault を非公開 repo boxp/obsidian-vault の main へ 15 分ごとに反映する。
+        # BOXP-877: vault を非公開 repo boxp/obsidian-vault の main へ約 1 分ごと（BOXP-907 で 15 分から短縮）に反映する。
         # 仕様は vault Projects/BOXP-877/spec.md。段階2: ooedo 側 Obsidian Git 停止の本人報告を受けて push を有効化（BOXP-877）。
         # ooedo の Obsidian Git 自動 commit/push/起動時pull の停止を確認するまで MODE を push にしない（BOXP-877 CD-03）。
         - name: obsidian-git-mirror
@@ -343,7 +343,7 @@ spec:
             - name: OBSIDIAN_GIT_MIRROR_MODE
               value: push
             - name: OBSIDIAN_GIT_MIRROR_INTERVAL
-              value: "900"
+              value: "60"
             - name: OBSIDIAN_GIT_MIRROR_NOTIFY_CMD
               value: /opt/obsidian-git-mirror/notify.sh
           securityContext:
