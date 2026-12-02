@@ -37,3 +37,4 @@ run_one log-ingestion-gap-rules.yaml log-ingestion-gap-rules.test.yaml
 
 run_one aws-cost-rules.yaml aws-cost-rules.test.yaml
 run_one obsidian-git-mirror-rules.yaml obsidian-git-mirror-rules.test.yaml
+run_one argocd-sync-status-rules.yaml argocd-sync-status-rules.test.yaml
