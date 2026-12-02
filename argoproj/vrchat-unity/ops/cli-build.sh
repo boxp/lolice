@@ -66,8 +66,18 @@ if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   # BOXP-884 TD-05: 初回取り込み（ops/project-import.sh）の要約がほかのどれより新しければ、そちらを出す（読むだけ）。
   # 成否を決める行（result・total・memory・library・batch・gui・prefabs・manifest）を先に出し、残りは行単位で切る。
   import=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/project-import/*/summary.txt 2>/dev/null | head -n1)
-  newest=$(ls -t $import $intake $probe $last 2>/dev/null | head -n1)
-  if [ -n "$import" ] && [ "$newest" = "$import" ]; then
+  # BOXP-915: 現用アバターのビルド（ops/avatar-build.sh）の要約がほかのどれより新しければ、そちらを出す（読むだけ）。
+  # 成否を決める行（result・total・gui・scene 等）と結果ファイルの要点（target・build・logged-in 等）を先に出す。
+  abuild=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/avatar-build/*/summary.txt 2>/dev/null | head -n1)
+  newest=$(ls -t $abuild $import $intake $probe $last 2>/dev/null | head -n1)
+  if [ -n "$abuild" ] && [ "$newest" = "$abuild" ]; then
+    key='^(result|total|gui|scene|assets-new-or-changed|memory|disk|home avail|probe-package|  pre-fail|  artifact-dir|  gui: (target|target-matches|scene-opened|panel-window|try-get-builder|build[a-z-]*|logged-in|done|[a-z-]*exception[^:]*)): '
+    {
+      echo "avatar-build[$(basename "$(dirname "$abuild")")]: last summary"
+      grep -E "$key" "$abuild" | cut -c1-300
+      grep -vE "$key" "$abuild" | cut -c1-200 | awk '{ n += length($0) + 1; if (n > 1800) exit; print }'
+    } | head -c 4000 | tee "$TERM_LOG"
+  elif [ -n "$import" ] && [ "$newest" = "$import" ]; then
     key='^(result|total|memory|library|disk|batch|gui|prefabs|manifest|home avail|probe-package): '
     {
       echo "project-import[$(basename "$(dirname "$import")")]: last summary"
