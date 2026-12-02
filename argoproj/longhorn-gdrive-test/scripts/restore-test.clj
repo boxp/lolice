@@ -52,6 +52,16 @@
 
 (defn poll-off? [target] (= "0s" (:pollInterval target)))
 
+(defn restore-ended?
+  "§9.5 T5: no restore can still read through the relay. `vols` is the Longhorn
+  volume list; a missing volume is only fine when its create was never sent."
+  [vols n create-sent?]
+  (and (sequential? vols)
+       (if-let [v (first (filter #(= n (:name %)) vols))]
+         (or (and (true? (:restoreInitiated v)) (false? (:restoreRequired v)))
+             (and (= "faulted" (:robustness v)) (= "detached" (:state v))))
+         (not create-sent?))))
+
 (defn t5-verdict
   "§9.5 T5, the part seen in the cluster. It never means the sync itself ended:
   :sync stays \"unconfirmed\" until restore-test-report.bb."
@@ -154,11 +164,20 @@
 
 (defn target! [] (:body (ct/lh :get (str "/v1/backuptargets/" (:target ct/config)))))
 
-(defn t5! []
+(defn wait-restore-ended!
+  "Also after a T3 timeout: Longhorn goes on restoring through the relay (CD-04)."
+  [st]
+  (ct/wait-until "t5_restore_active" 600
+                 (quiet #(let [r (ct/lh :get "/v1/volumes")]
+                           (and (= 200 (:status r))
+                                (restore-ended? (get-in r [:body :data]) (:restore @ct/names) (:restore-sent @st)))))))
+
+(defn t5! [st]
   (let [t (:target ct/config)
         ;; Argo CD turns the periodic sync off; until then it could be taken for ours.
         _ (ct/wait-until "t5_poll" 900 (quiet #(poll-off? (target!))))
         stored (ct/data-stored)
+        _ (wait-restore-ended! st)
         requested (ct/now)]
     (ct/log "sync target" t)
     (ct/lh-ok! "t5_sync" :post (str "/v1/backuptargets/" t "?action=backupTargetSync") {:syncBackupTarget true})
@@ -207,6 +226,7 @@
         b (b1)
         url (or (:url b) (ct/fail! "t3_backup_url"))
         t0 (ct/now-ms)]
+    (swap! st assoc :restore-sent true)
     (ct/create-volume! restore {:fromBackup url})
     (ct/wait-until "t3_restore_timeout" restore-secs
                    (quiet #(ct/restore-done? (:body (ct/lh :get (str "/v1/volumes/" (ct/guard-name! restore)))))))
@@ -220,7 +240,7 @@
 (defn -main []
   (let [st (atom {})
         at (ct/now)
-        r (run-stages #(preflight! st) [[:t3 #(t3! st)] [:t5 t5!]])
+        r (run-stages #(preflight! st) [[:t3 #(t3! st)] [:t5 #(t5! st)]])
         res (into {:at at :end (ct/now)} (filter (comp some? val) (assoc r :restore_secs (:restore-secs @st))))
         out (json/generate-string res)]
     (ct/log "RESULT" out)

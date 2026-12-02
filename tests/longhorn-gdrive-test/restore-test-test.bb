@@ -111,6 +111,51 @@
           (is (= 1.0 (:blocks_per_sec r)))
           (is (= expected (:rate_limit r))))))))
 
+(deftest t5-needs-the-restore-ended
+  (let [posts (atom 0)
+        vol (fn [m] (merge {:name "boxp891-c1-restore"} m))
+        run (fn [{:keys [create vols relay]}]
+              (reset! posts 0)
+              (with-redefs [ct/restart-relay! (or relay (constantly nil))
+                            rt/b1 (constantly {:name "b1" :url "s3://b1" :size (str size)})
+                            ct/create-volume! (or create (constantly nil))
+                            ct/wait-until (fn [step _ f] (if (= step "t3_restore_timeout") (ct/fail! step) (or (f) (ct/fail! step))))
+                            ct/secs-since (constantly 601.0)
+                            ct/sleep! (constantly nil)
+                            ct/data-stored (constantly 33155973120)
+                            ct/src-backup-volume (constantly {:name "bv-1"})
+                            ct/lh (fn [m path & _]
+                                    (cond (= path "/v1/volumes") (vols)
+                                          (= m :post) (do (swap! posts inc) {:status 200 :body {}})
+                                          :else {:status 200 :body {:pollInterval "0s" :available true}}))]
+                (let [st (atom {:hashes h30})
+                      r (rt/run-stages (constantly nil) [[:t3 #(rt/t3! st)] [:t5 #(rt/t5! st)]])]
+                  [@posts (get-in r [:stages :t3 :step]) (get-in r [:stages :t5 :step]) (get-in r [:stages :t5 :cluster_ok])])))
+        listed (fn [& vs] (constantly {:status 200 :body {:data (vec vs)}}))
+        other {:name "boxp891-c1-src" :restoreInitiated true :restoreRequired false}
+        refused [0 "t3_restore_timeout" "t5_restore_active" nil]
+        synced [1 "t3_restore_timeout" nil true]]
+    (testing "a restore that may still read from the relay: no resync"
+      (doseq [v [{:state "attached" :robustness "degraded" :restoreInitiated true :restoreRequired true}
+                 {:state "detached" :robustness "unknown" :restoreInitiated true :restoreRequired true}
+                 {:state "creating" :robustness "unknown" :restoreInitiated false :restoreRequired false}
+                 {:state "attached" :robustness "faulted" :restoreInitiated true :restoreRequired true}
+                 {:state "detached" :robustness "unknown"}]]
+        (is (= refused (run {:vols (listed other (vol v))})) (pr-str v))))
+    (testing "completed or stopped: resync"
+      (doseq [v [{:state "detached" :robustness "unknown" :restoreInitiated true :restoreRequired false}
+                 {:state "attached" :robustness "healthy" :restoreInitiated true :restoreRequired false}
+                 {:state "detached" :robustness "faulted" :restoreInitiated true :restoreRequired true}]]
+        (is (= synced (run {:vols (listed other (vol v))})) (pr-str v))))
+    (testing "the list cannot be read"
+      (is (= refused (run {:vols (constantly {:status 500 :body nil})})))
+      (is (= refused (run {:vols (fn [] (throw (java.io.IOException. "reset")))}))))
+    (testing "not listed: only fine when the create was never sent"
+      (is (= [0 "error" "t5_restore_active" nil]
+             (run {:create (fn [& _] (throw (java.io.IOException. "reset"))) :vols (listed other)})))
+      (is (= [1 "relay_restart" nil true]
+             (run {:relay #(ct/fail! "relay_restart") :vols (listed other)}))))))
+
 (deftest own-pod
   (let [deleted (atom [])
         run (fn [resp f] (try (rt/with-own-pod {:step "t3_verify" :create! (constantly resp) :delete! #(swap! deleted conj %)} f)
