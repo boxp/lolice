@@ -1,0 +1,43 @@
+#!/usr/bin/env bb
+;; BOXP-926 (Obsidian Projects/longhorn-gdrive-test/block-size-compare-BOXP-926.md §2):
+;; run by hand after the Job block-compare-1, outside the cluster (not in the
+;; ConfigMap). Adds the number of new blocks the backup engine logged for each
+;; trial. The Longhorn API does not carry it and the Job may not read the
+;; engine's log; Loki keeps the line after the backups are deleted.
+;;   bb block-compare-report.bb RESULT.json   (GRAFANA_URL, GRAFANA_SERVICE_ACCOUNT_TOKEN,
+;;                                             LOKI_UID = uid of the Grafana Loki datasource)
+(ns block-compare-report
+  (:require [babashka.http-client :as http]
+            [cheshire.core :as json]
+            [clojure.string :as str]))
+
+(defn new-blocks
+  "New block count of the one engine line of this trial, or nil (none, several,
+  or another block size)."
+  [k {:keys [snap block]} lines]
+  (let [own (filter #(and (str/includes? % (str "[boxp891-b1-" (name k) "-r-"))
+                          (re-find (re-pattern (str "snapshot=" (java.util.regex.Pattern/quote (str snap)) "(\\s|$)")) %))
+                    lines)
+        line (when (= 1 (count own)) (first own))]
+    (when (and line (= (str block) (second (re-find #"backup_block_size=(\d+)" line))))
+      (some-> (re-find #"blocks and (\d+) new blocks" line) second parse-long))))
+
+(defn report [res lines]
+  (let [trials (into {} (for [[k t] (:trials res)] [k (assoc t :new_blocks (new-blocks k t lines))]))]
+    (assoc res :trials trials
+           :verdict (if (and (= 3 (count trials)) (every? :new_blocks (vals trials)))
+                      (:verdict res)
+                      "incomplete"))))
+
+(defn engine-lines [{:keys [at end]}]
+  (let [r (http/get (str (System/getenv "GRAFANA_URL") "/api/datasources/proxy/uid/" (System/getenv "LOKI_UID") "/loki/api/v1/query_range")
+                    {:headers {"Authorization" (str "Bearer " (System/getenv "GRAFANA_SERVICE_ACCOUNT_TOKEN"))}
+                     :query-params {"query" "{namespace=\"longhorn-system\"} |= \"new blocks\" |= \"boxp891-b1-\""
+                                    "start" at "end" end "limit" "100"}})]
+    (for [s (get-in (json/parse-string (:body r) true) [:data :result]) [_ line] (:values s)] line)))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (let [res (json/parse-string (slurp (first *command-line-args*)) true)
+        out (report res (engine-lines res))]
+    (println (json/generate-string out {:pretty true}))
+    (System/exit (if (= "incomplete" (:verdict out)) 1 0))))

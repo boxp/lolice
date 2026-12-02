@@ -29,10 +29,12 @@
 
 ;; ---------------------------------------------------------------- pure (tested)
 
-(defn mib-per-sec [bytes secs]
+(defn mib-per-sec
+  "Not rounded: the 2 MiB/s decision uses this value as it is."
+  [bytes secs]
   (let [b (ct/->long bytes)]
     (when (and b secs (pos? secs))
-      (/ (Math/round (* 100.0 (/ (/ b 1048576.0) secs))) 100.0))))
+      (/ (/ b 1048576.0) secs))))
 
 (defn verdict [{:keys [a b c]}]
   (cond (not (and a b c)) "incomplete"
@@ -84,9 +86,17 @@
 (defn impacted [healthy-before vols]
   (filter #(and (healthy-before (:name %)) (#{"degraded" "faulted"} (:robustness %))) vols))
 
+(defn http-rate-limit-count
+  "Relay log lines of an HTTP 403/429 answer. The pacer's own \"Rate limited,
+  increasing sleep\" lines (also written for 5xx) are not HTTP errors."
+  [log-text]
+  (->> (str/split-lines (str log-text))
+       (filter #(re-find #"(Error|HTTP response code) (403|429)\b" %))
+       count))
+
 (defn server-error-count [log-text]
   (->> (str/split-lines (str log-text))
-       (filter #(re-find #"Error 5\d\d" %))
+       (filter #(re-find #"(Error|HTTP response code) 5\d\d\b" %))
        count))
 
 (defn active-test-pods
@@ -132,7 +142,7 @@
   (let [pod (or (ct/relay-ready-pod) (ct/fail! "relay_not_ready"))
         r (ct/k8s :get (ct/ns-path "/pods/" pod "/log"))]
     (when-not (= 200 (:status r)) (ct/fail! "relay_log" {:http (:status r)}))
-    {:pod pod :rl (ct/rate-limit-count (:raw r)) :err5 (server-error-count (:raw r))}))
+    {:pod pod :rl (http-rate-limit-count (:raw r)) :err5 (server-error-count (:raw r))}))
 
 (defn busy-backups []
   (mapcat (fn [v]
@@ -184,7 +194,9 @@
                             (ct/parse-hashes (:raw (ct/k8s :get (ct/ns-path "/pods/" pod-name "/log"))))))]
     (when-not (same-data? h) (ct/fail! "data_mismatch"))))
 
-(defn guard! [k st log0]
+(defn guard!
+  "Fails on a stop condition; returns the relay log counts it looked at."
+  [k st log0]
   (let [changed (not= (:pod log0) (ct/relay-ready-pod))
         l (when-not changed (relay-log))]
     (when-let [why (stop-reason {:relay-changed changed
@@ -192,7 +204,8 @@
                                  :default-available (available? "default")
                                  :impacted (impacted (:healthy @st) (all-volumes))
                                  :others (other-test-pods)})]
-      (ct/fail! (str k "_" why)))))
+      (ct/fail! (str k "_" why)))
+    l))
 
 (defn trial! [st {:keys [k vol snap block]}]
   (with-redefs [ct/names (delay {:src vol})]
@@ -213,10 +226,14 @@
                                        (do (reset! last-guard (ct/now-ms)) (guard! k st log0) nil)))))
             secs (ct/secs-since t0)
             end (ct/now)
-            log1 (relay-log)]
-        (when-not (= (:pod log0) (:pod log1)) (ct/fail! (str k "_relay_changed")))
+            ;; A finished trial is accepted only after the same stop check,
+            ;; on the very log counts that are recorded.
+            log1 (guard! k st log0)]
         (swap! st assoc-in [:trials k]
-               {:block block :start start :end end :secs (Math/round (double secs)) :backup (:name b)
+               {:block block :snap snap :start start :end end :secs (Math/round (double secs)) :backup (:name b)
+                ;; The engine's new block count is not in the Longhorn API (and this Job
+                ;; may not read its log): block-compare-report.bb adds it from Loki.
+                :blocks (quot (or (ct/->long (:size b)) 0) (parse-long block))
                 :newly (ct/->long (:newlyUploadDataSize b)) :size (ct/->long (:size b))
                 :mib_s (mib-per-sec (:newlyUploadDataSize b) secs)
                 :e403_429 (- (:rl log1) (:rl log0)) :e5xx (- (:err5 log1) (:err5 log0))})
