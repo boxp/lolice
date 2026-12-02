@@ -6,8 +6,8 @@
 #   3. intake.sh（BOXP-884）: staging のプロジェクトをクラスタ内で受け取り、照合してから /work/projects に置く
 #   4. project-import.sh（BOXP-884 TD-05）: 搬入済みの実プロジェクトの初回取り込み・コンパイル・代表 prefab・SDK パネル
 #   5. avatar-build.sh（BOXP-915 段階 3）: SampleScene 内の現用アバター 1 体だけを未ログインで Build（アップロードなし）
-#   6. upload-prep.sh（BOXP-920 段階 4 の準備）: 同じ 1 体を照合しランクを記録、SDK パネルを開いた Editor を Owner のために残す
-#      （ログイン・Build・アップロード・同意はしない。結果がある id は次の起動時に事後確認だけ）
+#   6. upload-prep.sh（BOXP-920 段階 4 の事前確認）: 同じ 1 体を照合しランク・Per-Platform Override・プラグインを記録して Editor を必ず閉じる
+#      （SDK パネル・ログイン・Build・アップロード・保存はしない）
 OPS_DIR="${VRCHAT_UNITY_OPS_DIR:-/etc/vrchat-unity/ops}"
 /bin/bash "$OPS_DIR/owner-build.sh"
 /bin/bash "$OPS_DIR/sdk-probe.sh"

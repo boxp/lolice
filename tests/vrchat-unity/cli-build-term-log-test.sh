@@ -45,21 +45,22 @@ grep -q '^avatar-build\[ab-t\]: last summary' $T/dev/termination-log && grep -q 
   && ! grep -q '^project-import\[' $T/dev/termination-log && [ "$(wc -c < $T/dev/termination-log)" -lt 4096 ] && echo PASS || { echo FAIL; cat $T/dev/termination-log; }
 chmod 755 $T/dev; rm -rf $T
 
-# BOXP-920: upload-prep の結果がある id は、init で事後確認（シーンを戻す）をしてから、その要約（result・post-check・perf）が出るか
+# BOXP-920（BOXP-921 案 B）: upload-prep の要約が最新なら、その要点（result・platform-overrides・perf・editor-closed）が出て、
+# init はシーンに触れない（自動復元なし）
 S="${1:-$(dirname "$0")/../../argoproj/vrchat-unity/ops/cli-build.sh}"
 OD="$(cd "$(dirname "$0")/../../argoproj/vrchat-unity/ops" && pwd)"
-T=$(mktemp -d); mkdir -p $T/ops $T/work/.ops/avatar-build/ab-t $T/work/.ops/upload-prep/prep-t/scene-orig $T/work/projects/vrchat_9-Migrated-Migrated/Assets/Scenes $T/home $T/dev
+T=$(mktemp -d); mkdir -p $T/ops $T/work/.ops/avatar-build/ab-t $T/work/.ops/upload-prep/prep-t $T/work/projects/vrchat_9-Migrated-Migrated/Assets/Scenes $T/home $T/dev
 echo none > $T/ops/cli-build-id; echo prep-t > $T/ops/upload-prep-id
 cp "$OD/upload-prep.sh" "$OD/avatar-build.sh" $T/ops/ 2>/dev/null
 SC=$T/work/projects/vrchat_9-Migrated-Migrated/Assets/Scenes/SampleScene.unity
-echo orig > $SC; cp $SC $T/work/.ops/upload-prep/prep-t/scene-orig/
-echo "scene: sha256=$(sha256sum < $SC | cut -c1-64)" > $T/work/.ops/upload-prep/prep-t/scene-sha256; touch $T/work/.ops/upload-prep/prep-t/marker
+echo orig > $SC
+echo "scene: sha256=$(sha256sum < $SC | cut -c1-64)" > $T/work/.ops/upload-prep/prep-t/scene-sha256
 echo "result: ok" > $T/work/.ops/avatar-build/ab-t/summary.txt; touch -d '1 hour ago' $T/work/.ops/avatar-build/ab-t/summary.txt
-printf '  gui: perf-overall: VeryPoor\nshader-plugin: loaded mapped=2 log-lines=0 log-errors=0\nresult: ready for owner (Editor は開いたまま)\n' > $T/work/.ops/upload-prep/prep-t/summary.txt
+printf '  gui: perf-overall: VeryPoor\n  gui: platform-overrides: none\neditor-closed: yes\nshader-plugin: clean self=dlopen=ok mapped=True\nresult: checks ok (Editor は閉じた)\n' > $T/work/.ops/upload-prep/prep-t/summary.txt
 echo changed > $SC
 : > $T/dev/termination-log; chmod 555 $T/dev
 VRCHAT_UNITY_OPS_DIR=$T/ops VRCHAT_UNITY_WORK=$T/work HOME=$T/home TERM_LOG=$T/dev/termination-log bash "$S" >/dev/null 2>&1
-grep -q '^upload-prep\[prep-t\]: last summary' $T/dev/termination-log && grep -q '^result: ready for owner' $T/dev/termination-log \
-  && grep -q '^post-check: scene restored' $T/dev/termination-log && grep -q '^  gui: perf-overall: VeryPoor' $T/dev/termination-log \
-  && [ "$(cat $SC)" = orig ] && echo PASS || { echo FAIL; cat $T/dev/termination-log; }
+grep -q '^upload-prep\[prep-t\]: last summary' $T/dev/termination-log && grep -q '^result: checks ok' $T/dev/termination-log \
+  && grep -q '^  gui: perf-overall: VeryPoor' $T/dev/termination-log && grep -q '^  gui: platform-overrides: none' $T/dev/termination-log \
+  && grep -q '^editor-closed: yes' $T/dev/termination-log && [ "$(cat $SC)" = changed ] && echo PASS || { echo FAIL; cat $T/dev/termination-log; }
 chmod 755 $T/dev; rm -rf $T

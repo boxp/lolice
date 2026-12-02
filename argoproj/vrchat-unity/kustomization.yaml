@@ -62,9 +62,8 @@ configMapGenerator:
       - avatar-build.sh=ops/avatar-build.sh
       - avatar-build-id=ops/avatar-build-id
       - BoxpAvatarBuild.cs=ops/BoxpAvatarBuild.cs
-      # BOXP-920（plan.md 段階 4 の準備）: upload-prep-id が none 以外で結果が無いときだけ、同じ 1 体を照合し PC 版のパフォーマンスランクと
-      # シェーダーコンパイラプラグインの読み込みを記録し、対象を選んで SDK パネルを開いた Editor を Owner のために残す
-      # （ログイン・Build・アップロード・同意・シーン保存・SDK 改変なし）。結果がある id は次の Pod 起動時にシーンの事後確認だけ行う。
+      # BOXP-920（plan.md 段階 4 の事前確認）: upload-prep-id が none 以外で結果が無いときだけ、同じ 1 体を照合し PC 版のパフォーマンスランク・
+      # Per-Platform Override の有無・シェーダーコンパイラプラグインの読み込みを記録して Editor を必ず閉じる（SDK パネル・ログイン・Build・アップロード・保存なし）。
       - upload-prep.sh=ops/upload-prep.sh
       - upload-prep-id=ops/upload-prep-id
       - BoxpUploadPrep.cs=ops/BoxpUploadPrep.cs

@@ -128,61 +128,48 @@ EmptyProject はこの版で開けなくなる（Owner 了承済み）（`ops/ho
 ライセンス・`/work` には触れない。結果（回収量・残り・`cd01: met`・ライセンス不変）は termination message の先頭に出る。
 以後 Hub GUI で Editor を足すときも `/opt/unity` を使い、home には入れないこと。
 
-## 段階 4 の準備: Owner 立ち会いの初回アップロード（BOXP-920）
+## 段階 4 の事前確認: Owner 立ち会いの初回アップロード（BOXP-920）
 
 仕様は vault `Projects/vrchat-avatar-on-lolice/upload-prep-spec.md`、試験は `tests/vrchat-unity/upload-prep-test.sh`。
-`ops/upload-prep-id` を `none` 以外にすると、本体コンテナの ops（`ops/upload-prep.sh`）が Pod の起動ごとに 1 回だけ次を行う。
+`ops/upload-prep-id` を `none` 以外にすると、本体コンテナの ops（`ops/upload-prep.sh`）が Pod の起動ごとに 1 回だけ、
+**読み取りの確認をして Editor を必ず閉じる**（BOXP-921 停滞レビュー 案 B。引き渡し後に動き続ける処理は置かない）。
 
-1. avatar-build と同じ前提を確かめ、SampleScene.unity の sha256 とコピーを `/work/.ops/upload-prep/<id>/` に取る。
+1. avatar-build と同じ前提を確かめ、SampleScene.unity の sha256 を `/work/.ops/upload-prep/<id>/` に記録する。
 2. 画面付き Editor（Windows ターゲット）で SampleScene を開き、完全一致名 1 体・記述子・PipelineManager・blueprintId `avtr_6b1ce8f3…` を照合する。
 3. SDK 公開の `AvatarPerformance.CalculatePerformanceStats`（PC）で総合ランクと Good より悪いカテゴリを記録する（SDK パネルの Builder タブと同じ計算）。
-4. シェーダーコンパイラプラグインを今回の Editor 自身が `dlopen` で読み込めて自分の maps に載ったこと、シェルからも今回の Editor（`-logFile` が今回のログ）の
-   `/proc/<pid>/maps` に載っていること、今回の Editor ログに読み込み失敗が無いことを確かめる（ほかのプロセスは数えない）。
-5. 対象を選び、VRChat SDK パネルを開いた Editor を **閉じずに残す**（`result: ready for owner`）。
+4. SDK 公開の `PerPlatformOverrides.GetPlatformOverrides` で対象の Per-Platform Override の有無を記録する（1 件でもあれば不合格）。
+5. シェーダーコンパイラプラグインを今回の Editor 自身が `dlopen` で読み込めて自分の maps に載ったこと、今回の Editor ログに読み込み失敗が無いことを確かめる。
+6. **保存せずに Editor を終了**し、今回の Editor（コマンドラインに今回の `-logFile` を持つプロセス）が残っていれば閉じる。シーンの sha256 を開始前と比べる。
+   変わっていても **戻さない**（`failed:` にして本人に知らせる）。
 
-準備完了は、照合・ランク・パネル・引き渡し直前の選択（`selected-at-ready: True`）・プラグインの読み込み確認（今回の Editor ログが読めることを含む）・
-build guard（`build-guard: active`）の **肯定の証拠がすべてそろうときだけ** で、1 つでも欠ける・読めない・知らない値なら保存せずに Editor を閉じる（fail-closed）。
-閉じるのは今回起動した Editor（コマンドラインに今回の `-logFile` を持つプロセス）だけで、プロジェクト単位の `unity close` は使わない。
-開始時に同じプロジェクトを開いている Editor があれば、触れずに `precondition failed` で止まる。
+SDK パネルを開かない（保存済みのログインが自動で再開されないように）。ログイン・Build・アップロード・著作権同意・公開設定の変更・シーンの保存はしない。
+Editor 側のスクリプトは、自分の `-logFile` が依頼の `log=` と一致するときだけ動くので、本人が開いた Editor では何もしない。
+開始時に一時パッケージ `Packages/jp.boxp.ops-probe`・依頼ファイル・同じプロジェクトの Editor があれば、触れずに `precondition failed` で止まる。
+途中で Pod が止まった回は、次の起動で `result: interrupted` を書き、その回が作った一時ファイルだけを消す（シーンは比べて記録するだけ）。やり直すときは id を変える。
 
-**build guard**: 一時パッケージに SDK 公開のビルド前フック（`IVRCSDKPreprocessAvatarCallback`）を実装した `BoxpUploadGuard` を置き、
-ビルドされるアバターの PipelineManager の blueprintId が `avtr_6b1ce8f3` で始まらなければ `false` を返してビルド（＝アップロード）を止める。
-SDK 3.10.1 の Builder はログイン後にしか作られず、引き渡し時に Builder の選択を照合できないため、どれが選ばれていても対象以外は上がらないようにする。
-guard はビルドを始めない。`ready` のときは Editor を開いている間この一時パッケージを残し、次の Pod 起動で持ち主を確かめて消す。
-ログイン後に Builder が作られたら、SDK 公開の `SelectAvatar` で Builder の選択も対象にし、`builder-selected: True|False` を xterm に出す。
+### Owner の手順（noVNC）
 
-ログイン・Build・アップロード・著作権同意・公開設定の変更・シーンの保存はしない。Owner が
-`https://vrchat-unity.b0xp.io/vnc.html?autoconnect=1&resize=remote` で自分でログインし、上書き先を照合してからアップロードし、同意の窓を押す。
-
-1. xterm `upload-prep <id>` で `result: ready for owner`・ランク・`build-guard: active` を見て、SDK パネルで自分でログインする。
-2. xterm に `builder-selected: True` が出るのを待つ（`False`・1 分たっても出ない → 止めて知らせる）。
-3. 上書き先の照合（SDK 3.10.1 の Builder タブには Blueprint ID の表示欄が無い）:
-   - Hierarchy で対象 1 体が選ばれ、Inspector の **Pipeline Manager** の Blueprint ID が `avtr_6b1ce8f3` で始まること。
-   - Builder タブの選択欄がこの 1 体で、情報欄の名前・サムネイルが現用のものと一致すること。
-   - **Content Manager** タブに同じ ID のアバターがあること。
-   どれかが一致しない・見つからない・不明なとき、Builder タブの検証欄・アップロード中に警告・エラー・制限の表示が出たとき、
-   `build-guard: blocked` が出たときは、アップロードせずに止めて知らせる（判断できない表示も止める側に倒す）。
-4. アップロード前に控える（本人の手元に）: Builder タブ情報欄の **Last Updated**・**Version**・**Visibility**（Private/Public）と、
+1. `https://vrchat-unity.b0xp.io/vnc.html?autoconnect=1&resize=remote` を開き、右下の xterm `upload-prep <id>` に
+   `result: checks ok`・ランク・`platform-overrides: none` が出ていることを見る。`failed:` なら進まずに知らせる。`result:` が出るまで Editor を開かない。
+2. デスクトップの右クリックメニューから Unity Hub を開き、プロジェクト `vrchat_9-Migrated-Migrated`（Editor 2022.3.22f1）を開く（数分かかる）。
+3. `Assets/Scenes/SampleScene` を開き、Hierarchy で `一箱-春浦-2024-05-30-001-PS-FTTemplate(VRChat)` を選ぶ。Inspector に **Per-Platform Overrides** の設定が無く、
+   **Pipeline Manager** の Blueprint ID が `avtr_6b1ce8f3` で始まることを見る。
+4. `VRChat SDK > Show Control Panel` を自分で開き、ログインする（パスワード・2 段階認証は本人だけ。以前のログインが残っていれば自動で再開されることがある）。
+5. 上書き先の照合（SDK 3.10.1 の Builder タブには Blueprint ID の表示欄が無い）: Builder タブの選択欄がこの 1 体で、情報欄の名前・サムネイルが現用のものと一致し、
+   **Content Manager** タブに同じ ID のアバターがあること。どれかが一致しない・不明なとき、検証欄・アップロード中に警告・エラー・制限の表示が出たときは、
+   アップロードせずに止めて知らせる（判断できない表示も止める側に倒す）。
+6. アップロード前に控える（本人の手元に）: Builder タブ情報欄の **Last Updated**・**Version**・**Visibility**（Private/Public）と、
    Content Manager の Avatars の **並び順（上から名前）と数**（Content Manager は更新の新しい順に並ぶが日時は表示しない）。
-5. 名前・説明・公開設定・タグ・サムネイルは変えずに Windows の「Build and Upload」を押し、著作権同意の窓は本人が読んで押す。
+7. 名前・説明・公開設定・タグ・サムネイルは変えずに Windows の「Build and Upload」を押し、著作権同意の窓は本人が読んで押す。
 
 更新後の確認（本人が行い、結果を知らせる）:
 
 1. Builder タブ情報欄の **Last Updated** が今回の時刻に変わり、**Version** が控えより 1 増え、**Visibility** が控えと同じこと。
-2. Content Manager を再読み込みし、対象 `avtr_6b1ce8f3…` が一番上に来て、ほかのアバターの名前・数・並び順が控えと同じこと
-   （ほかが更新されていれば並びが変わる。この Editor から対象以外のビルドは build guard が止める）。
+2. Content Manager を再読み込みし、対象 `avtr_6b1ce8f3…` が一番上に来て、ほかのアバターの名前・数・並び順が控えと同じこと。
 3. VRChat PC 版でこのアバターに切り替え（必要ならアバター一覧を再読み込み）、鏡で見た目（衣装・髪・顔・シェーダーの欠けやピンク表示が無いこと）と
    動作（表情・ハンドジェスチャー・Expression メニュー・揺れもの・歩き）を確かめ、PC 版のパフォーマンスランク表示も控える。
 4. どれかが違う・崩れていれば、アップロードし直さずに知らせる（原本・ほかのアバター・公開設定には触れない）。シーンは保存しない（Don't Save）。
-   段階 5（Quest/Android）は対象外。
-
-次に Pod が起動したとき、init `cli-build` が Editor の起動前に、事後確認の済んでいない回（**id を変えた後の旧 id も含む**、新しい順）について
-その回が作った一時ファイルだけの片付けと事後確認（SampleScene が変わっていれば、sha256 を確かめた開始前のコピーから戻す）を行い、要約（result・post-check・ランク・
-プラグイン）を termination message に出す。準備をやり直すときは id を変える。一時パッケージ `Packages/jp.boxp.ops-probe` や依頼ファイルが
-準備の開始時に既にあれば、ほかの操作のものとして触れずに `precondition failed` で止まる。事後確認を処理済みにするのは、シーンの sha256 が開始前と一致する（そのまま、または確かめたコピーから戻した）か、
-Editor を起動していない証拠がある（開始前の値・印・Editor の出力がどれも無い）ときだけ。コピーが壊れている・無い、開始前の値が無いのに Editor の出力がある
-など、それ以外はシーンに触れず
-`post-check-pending:` を出し、戻せるまで次の起動ごとに再び確かめ、それまで新しい準備を始めない。
+   ログインを残したくなければ SDK パネルでログアウトする。段階 5（Quest/Android）は対象外。
 
 ## 守ること
 

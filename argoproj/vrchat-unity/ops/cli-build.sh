@@ -27,11 +27,6 @@ TERM_LOG="${TERM_LOG:-/dev/termination-log}"
 if [ -f "$OPS_DIR/home-editor-prune.sh" ]; then
   /bin/bash "$OPS_DIR/home-editor-prune.sh" >/dev/null 2>&1 || true
 fi
-# BOXP-920: Owner 立ち会いアップロードの準備（ops/upload-prep.sh）の事後確認だけを、Editor の起動前に 1 回行う
-# （結果がある id でまだなら、SampleScene が変わっていれば開始前のコピーから戻す。新しい準備は始めない）。
-if [ -f "$OPS_DIR/upload-prep.sh" ]; then
-  UPLOAD_PREP_POST_CHECK_ONLY=1 /bin/bash "$OPS_DIR/upload-prep.sh" >/dev/null 2>&1 || true
-fi
 prune_summary() {
   local s key
   s=$(ls -t "$WORK"/.ops/home-editor-prune/*/summary.txt 2>/dev/null | head -n1)
@@ -74,11 +69,11 @@ if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   # BOXP-915: 現用アバターのビルド（ops/avatar-build.sh）の要約がほかのどれより新しければ、そちらを出す（読むだけ）。
   # 成否を決める行（result・total・gui・scene 等）と結果ファイルの要点（target・build・logged-in 等）を先に出す。
   abuild=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/avatar-build/*/summary.txt 2>/dev/null | head -n1)
-  # BOXP-920: 段階 4 の準備（ops/upload-prep.sh）の要約がほかのどれより新しければ、そちらを出す（読むだけ）。
+  # BOXP-920: 段階 4 の事前確認（ops/upload-prep.sh）の要約がほかのどれより新しければ、そちらを出す（読むだけ）。
   uprep=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/upload-prep/*/summary.txt 2>/dev/null | head -n1)
   newest=$(ls -t $uprep $abuild $import $intake $probe $last 2>/dev/null | head -n1)
   if [ -n "$uprep" ] && [ "$newest" = "$uprep" ]; then
-    key='^(result|post-check|post-check-pending|total|gui|scene|shader-plugin|stale-cleanup|memory|home avail|probe-package|  pre-fail|  plugin-log|  gui: (target|target-matches|scene-opened|perf[a-z-]*|selected|panel-window|logged-in|ready|not-ready|[a-z-]*exception[^:]*)): '
+    key='^(result|total|gui|scene|scene-after-interrupt|editor-closed|shader-plugin|stale-cleanup|memory|home avail|probe-package|  pre-fail|  plugin-log|  gui: (target|target-matches|scene-opened|perf[a-z-]*|platform-overrides|shader-plugin-self|logged-in|done|[a-z-]*exception[^:]*)): '
     {
       echo "upload-prep[$(basename "$(dirname "$uprep")")]: last summary"
       grep -E "$key" "$uprep" | cut -c1-300
