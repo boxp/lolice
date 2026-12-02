@@ -20,6 +20,7 @@
 (def target-name "gdrive-test-891")
 (def margin (Duration/ofSeconds 60)) ;; clocks of the nodes, delay of the log lines
 (def settle (Duration/ofMinutes 11)) ;; a timer still running at 10 minutes would have replaced the request
+(def reach (Duration/ofHours 24)) ;; a line before the sync only shows that the log file was there, it need not be close
 
 ;; ---------------------------------------------------------------- pure (tested)
 
@@ -37,7 +38,7 @@
     (when (and r now (every? some? ends))
       (let [start (.minus r margin)]
         {:errors [(str start) now]
-         :before [(str (.minus r settle)) (str start)]
+         :before [(str (.minus r reach)) (str start)]
          :after [(str (.plus (last (sort ends)) margin)) now]}))))
 
 (defn requested-sync?

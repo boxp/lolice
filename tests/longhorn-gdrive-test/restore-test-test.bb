@@ -385,7 +385,7 @@
     (is (= "failed" (:result (rr/report (assoc res :result "failed") base))))
     (is (= "unconfirmed" (get-in (rr/report {:result "failed" :stages {}} base) [:stages :t5 :sync])))
     (is (= {:errors ["2026-12-03T09:59:00.500Z" "2026-12-03T10:22:00Z"]
-            :before ["2026-12-03T09:49:00.500Z" "2026-12-03T09:59:00.500Z"]
+            :before ["2026-12-02T10:00:00.500Z" "2026-12-03T09:59:00.500Z"]
             :after ["2026-12-03T10:01:05Z" "2026-12-03T10:22:00Z"]}
            (rr/window res base)))
     (is (nil? (rr/window res (assoc base :bv nil))))
@@ -412,7 +412,22 @@
         (is (= ["ok" "confirmed"] (seen (fn [n _] (str n "-1.log")))))
         (is (= ["t5_unconfirmed" "unconfirmed"]
                (seen (fn [n t] (if (and (= n "n2") (= t (second (:after w)))) "n2-2.log" (str n "-1.log"))))))
-        (is (= ["t5_unconfirmed" "unconfirmed"] (seen (fn [n _] (when (not= n "n3") (str n "-1.log"))))))))))
+        (is (= ["t5_unconfirmed" "unconfirmed"] (seen (fn [n _] (when (not= n "n3") (str n "-1.log"))))))))
+    (testing "a node without lines in the minutes before the sync: any earlier line of the same file will do"
+      (let [w (rr/window res base)
+            seen (fn [quiet-line-at]
+                   (with-redefs [rr/loki (fn [_ {:strs [query time]}]
+                                           (let [secs (parse-long (second (re-find #"\[(\d+)s\]" query)))
+                                                 from (str (.minusSeconds (java.time.Instant/parse time) secs))]
+                                             (for [[n p] lines
+                                                   :when (some #(and (neg? (compare from %)) (not (pos? (compare % time))))
+                                                               (cond-> ["2026-12-03T10:15:00Z"]
+                                                                 (= n "n3") (conj quiet-line-at)
+                                                                 (not= n "n3") (conj "2026-12-03T09:55:00Z")))]
+                                               {:metric {:node n :filename p}})))]
+                     (out {:before (rr/manager-logs (:before w)) :after (rr/manager-logs (:after w))})))]
+        (is (= ["ok" "confirmed"] (seen "2026-12-02T19:00:00Z")))
+        (is (= ["t5_unconfirmed" "unconfirmed"] (seen "2026-12-02T09:00:00Z")))))))
 
 (deftest names
   (let [n (ct/run-names "c1")]
