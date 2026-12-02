@@ -60,6 +60,10 @@ class BootstrapTest(unittest.TestCase):
         self.assertIn('to_status=waiting', channel['prompt'])
         self.assertIn('本人通知の対象にしません', channel['prompt'])
         self.assertIn('result=continued', channel['prompt'])
+        # A stale waiting event that arrives after the ticket moved to Blocked is judged by the current
+        # status, so an Owner-needed Blocked is still reported.
+        self.assertIn('現在の status も waiting のときだけ', channel['prompt'])
+        self.assertIn('waiting 以外なら古い event（順序逆転）なので 4a は適用せず', channel['prompt'])
         # A PVC written by the previous bootstrap: the old route, the derived channel route, a dynamic one.
         old = {'task-board': {'deliver': 'telegram', 'mirror_to_session': True, 'enabled': True},
                'task-board-channel': {'deliver': 'boxp_notify', 'enabled': False, 'prompt': 'stale'},
