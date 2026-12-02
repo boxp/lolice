@@ -93,6 +93,13 @@
         (is (= :incomplete (st [(run 1 (- now D) :delivered A)] (at 8))) "起点も")
         (is (= :measured (st [(run 1 (* 30 D) :delivered A) (run 2 (- now (* 7.5 D)) :delivered B) (run 3 (- now D) :delivered A)] (at 8))))
         (is (= :measured (st [(run 1 (* 30 D) :delivered A)] (at 8))))))
+    (testing "期間の前の判定不能（台帳に固定済み）も、起点の比べる相手でありうるなら incomplete"
+      (doseq [o [:unverified :log-unavailable]]
+        (let [w #(get (m % []) "7d") u (run 1 (- now (* 8 D)) o)]
+          (is (= #{:incomplete} (set (vals (:status (w [u (run 2 (- now D) :delivered B)]))))))
+          (is (nil? (:deployments (w [u (run 2 (- now D) :delivered B)]))))
+          (is (= [:measured 1] ((juxt #(get-in % [:status :deployment-frequency]) :deployments)
+                                (w [u (run 2 (- now (* 7.5 D)) :delivered A) (run 3 (- now D) :delivered B)])))))))
     (testing "終了が上限の未読: 作成〜終了の間の記録も比べられない"
       (is (= :incomplete (get-in (m [(run 1 (* 30 D) :delivered A) (run 2 (- now (* 2 D)) :delivered B)]
                                     [{:created (- now (* 8 D)) :completed (- now 10)}]) ["7d" :status :deployment-frequency]))))

@@ -69,7 +69,7 @@
                                                (cond (not (and sa sb)) nil (= sa sb) false :else (ancestor? sa sb))))})))
 
 (defn- compared-with
-  "未読 p が比べる相手でありうる記録: p の作成〜終了の間のものと、終了の後の最初のもの。"
+  "未読・判定不能 p が比べる相手でありうる記録: p の作成〜終了の間のものと、終了の後の最初のもの。"
   [evs {:keys [created completed]}]
   (let [[during after] (split-with #(<= (:t %) completed) (sort-by :t (filter #(<= created (:t %)) evs)))]
     (concat during (take 1 after))))
@@ -82,7 +82,7 @@
               :let [in? #(and (> % (- now s)) (<= % now))
                     m (dora/window-metrics evs {:now now :window-s s :lead-measurable? true})]]
           [w (if (or (some #(in? (:completed %)) pending)
-                     (some #(in? (:t %)) (mapcat #(compared-with evs %) pending))
+                     (some #(in? (:t %)) (mapcat #(compared-with evs %) (concat pending (filter (comp undecided? :outcome) runs))))
                      (some #(and (undecided? (:outcome %)) (in? (at %))) runs)
                      (some #(and (= :unknown (:class %)) (in? (:t %))) evs))
                {:coverage :incomplete :observed-days (:observed-days m)
