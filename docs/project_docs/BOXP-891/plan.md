@@ -20,3 +20,15 @@
 ## 変更しないもの
 
 既存 S3・BackupTarget `default`・既存 Volume / RecurringJob・drive-broker・longhorn の helm values。
+
+## 段 2（この PR、本人同意 2026-12-02 02:56 の後）
+
+仕様: vault `Projects/longhorn-gdrive-test/capacity-test-BOXP-891.md` §9。
+
+- 中継 `rclone-s3`（`relay.yaml`）: Secret `rclone-drive-client`・`rclone-drive-token` を直接参照、`use_trash=false`、DEBUG ログは `scripts/relay-log-filter.awk` で pacer・403/429・NOTICE・ERROR 行だけ通し、秘密を含みうる行は捨てる。replicas は書かず Application で ignoreDifferences（T4 で 0 にするため）。
+- S3 鍵（`relay-key.yaml`）: ESO Password generator で cluster 内生成（`refreshInterval: "0"`）。longhorn-system は ESO Kubernetes provider で 1 Secret だけ読む（`target/secret-store.yaml`、hermes-agent → monitoring と同じ形）。
+- 試験用 BackupTarget `gdrive-test-891`（Application `longhorn-gdrive-test-target`）。
+- 試験 Job `capacity-1`（`scripts/capacity-test.clj`）: T1 初回 30GiB → T2 差分 10GiB と最古世代削除 → T3 中継再起動後の復元と sha256 → T5 一覧同期 → T4 中継 5 分停止と次世代の復元。合格は毎秒 1 ブロック以上など §9.2。
+- テスト: `tests/longhorn-gdrive-test/capacity-test-test.bb`（期待値は §9.2 の例から。実装前に失敗を確認）。
+- T6（crypt）・T7（クラスタ外復元）・片付けは結果を見てから別 PR。
+- Lean / TLA+ は使わない: 1 本の Job が順に進み、各段の成否は Longhorn・Google の外部応答で決まるため。T4 の中断復帰は実機で確かめる。

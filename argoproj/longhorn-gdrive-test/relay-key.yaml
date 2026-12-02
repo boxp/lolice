@@ -1,0 +1,59 @@
+# BOXP-891 §9.1-2: S3 auth key between Longhorn and the relay. Generated once
+# inside the cluster (no value in Git, SSM, Terraform state or the ticket).
+# longhorn-system reads only this Secret through the Role below and the ESO
+# Kubernetes provider (target/secret-store.yaml), like hermes-agent -> monitoring.
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: rclone-relay-key
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  length: 48
+  digits: 8
+  symbols: 0
+  symbolCharacters: ""
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: rclone-relay-key
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  # 0 = generate once; a refresh would rotate the key under the running relay.
+  refreshInterval: "0"
+  target:
+    name: rclone-relay-key
+    creationPolicy: Owner
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: rclone-relay-key
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: relay-key-reader
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["rclone-relay-key"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: relay-key-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: relay-key-reader
+subjects:
+  - kind: ServiceAccount
+    name: gdrive-test-891-key-reader
+    namespace: longhorn-system
