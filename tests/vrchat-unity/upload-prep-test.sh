@@ -22,6 +22,7 @@ perf-overall: Poor
 perf: PolyCount=Poor
 selected: True
 shader-plugin-self: dlopen=ok mapped=True
+build-guard: active prefix=avtr_6b1ce8f3
 panel-window: open title=VRChat SDK size=500x700
 selected-at-ready: True
 logged-in: False
@@ -62,6 +63,11 @@ t "selected: False は不合格" 'sub "s/^selected: True/selected: False/" | gre
 t "selected-at-ready: False は不合格" 'sub "s/^selected-at-ready: True/selected-at-ready: False/" | grep -q "target not selected"'
 t "shader-plugin-self dlopen=failed は不合格" 'sub "s/^shader-plugin-self: .*/shader-plugin-self: dlopen=failed mapped=False err=x/" | grep -q "shader plugin self check failed"'
 t "shader-plugin-self mapped=False は不合格" 'sub "s/mapped=True/mapped=False/" | grep -q "shader plugin self check failed"'
+# ---- build guard と Editor の持ち主（BOXP-920 r5）----
+t "build-guard 行なしは不合格" 'j "$(grep -v ^build-guard <<<"$GOOD")" | grep -q "^failed: .*build guard not active"'
+t "build-guard: inactive は不合格" 'sub "s/^build-guard: .*/build-guard: inactive guard file unreadable/" | grep -q "build guard not active"'
+t "build-guard の接頭辞が違えば不合格" 'sub "s/^build-guard: .*/build-guard: active prefix=avtr_00000000/" | grep -q "build guard not active"'
+t "build-guard: active と blocked が両方なら不合格" 'ja "build-guard: blocked blueprint mismatch" | grep -q "build guard not active"'
 # 必須の行を 1 つずつ抜くと、どれも不合格（列挙漏れを防ぐ）
 while IFS= read -r line; do
   k="${line%%:*}"
@@ -86,14 +92,27 @@ printf '/opt/unity/Editor/Unity\0-logFile\0/other/gui-editor.log\0' > "$PR/13/cm
 t "plugin: 今回の Editor（-logFile が今回のログ）だけ数え、別プロセスは数えない" '[ "$(editor_plugin_mapped /o/gui-editor.log "$PR")" = 2 ] && [ "$(editor_plugin_mapped /none/gui-editor.log "$PR")" = 0 ]' "$(editor_plugin_mapped /o/gui-editor.log "$PR")"
 : > "$PR/12/maps"
 t "plugin: maps に無ければ数えない" '[ "$(editor_plugin_mapped /o/gui-editor.log "$PR")" = 1 ]'
-t "plugin: mapped=1 errors=0 は loaded" '[ "$(shader_plugin_state 1 0 0)" = loaded ]'
-t "plugin: mapped=0 lines=2 errors=0 は log-mentions-only（読み込み済みとは言わない）" '[ "$(shader_plugin_state 0 2 0)" = log-mentions-only ]'
+t "plugin: mapped=1 errors=0 は loaded" '[ "$(shader_plugin_state 1 0 0 yes)" = loaded ]'
+t "plugin: mapped=0 lines=2 errors=0 は log-mentions-only（読み込み済みとは言わない）" '[ "$(shader_plugin_state 0 2 0 yes)" = log-mentions-only ]'
+t "plugin: 今回ログが読めなければ log-missing（mapped=1 でも loaded にしない）" '[ "$(shader_plugin_state 1 0 0 no)" = log-missing ] && [ "$(shader_plugin_state 1 0 0)" = log-missing ] && [ "$(shader_plugin_state 1 2 1 no)" = log-missing ]'
+printf '/opt/unity/Editor/Unity\0-projectPath\0/work/projects/p\0-logFile\0/home/x/Editor.log\0' > "$PR/14/cmdline" 2>/dev/null || { mkdir -p "$PR/14"; printf '/opt/unity/Editor/Unity\0-projectPath\0/work/projects/p\0-logFile\0/home/x/Editor.log\0' > "$PR/14/cmdline"; }
+mkdir -p "$PR/15"; printf 'bash\0-c\0ls /work/projects/p\0' > "$PR/15/cmdline"
+t "pids: 今回の -logFile を持つプロセスだけ（CLI と Editor）" '[ "$(our_editor_pids /o/gui-editor.log "$PR" | sort | tr "\n" " ")" = "11 12 " ]' "$(our_editor_pids /o/gui-editor.log "$PR")"
+t "pids: 同じプロジェクトを開いている Unity（本人の Editor を含む）を見つける" '[ "$(project_editor_pids /work/projects/p "$PR" | tr "\n" " ")" = "14 " ] && [ -z "$(project_editor_pids /work/projects/q "$PR")" ]' "$(project_editor_pids /work/projects/p "$PR")"
+KL="$TMP/killed"; : > "$KL"
+kill() { echo "$*" >> "$KL"; [ "$1" = -0 ] && return 1; return 0; }
+out=$(stop_our_editor /o/gui-editor.log "$PR")
+t "閉じるのは今回の -logFile のプロセスだけ（本人の Editor 14 と別の回の 13 には送らない）" 'grep -qx -- "-TERM 11" "$KL" && grep -qx -- "-TERM 12" "$KL" && ! grep -qE " (13|14)\$" "$KL"' "$(cat "$KL")"
+: > "$KL"; out=$(stop_our_editor /nothing/gui-editor.log "$PR")
+t "今回の Editor が無ければ何も送らない" '[ ! -s "$KL" ] && printf %s "$out" | grep -q "no editor of this run"' "$out"
+unset -f kill
+t "sh: プロジェクト単位の unity close を使わない" '! grep -nE "^[^#]*unity[^#]*close" "$S"'
 L="$TMP/l.log"
 t "plugin log: could not load library は失敗に数える" 'echo "Fallback handler could not load library /x/Plugins/Linux/x86_64/libvrc_shader_compiler_plugin.so" > "$L"; [ "$(plugin_log_counts "$L")" = "1 1" ]' "$(plugin_log_counts "$L" 2>&1)"
 t "plugin log: DllNotFoundException は失敗に数える" 'echo "DllNotFoundException: vrc_shader_compiler_plugin assembly:<unknown assembly> type:<unknown type> member:(null)" > "$L"; [ "$(plugin_log_counts "$L")" = "1 1" ]'
 t "plugin log: 失敗語なしの行は行数だけ" 'echo "Loaded vrc_shader_compiler plugin" > "$L"; [ "$(plugin_log_counts "$L")" = "1 0" ]'
-t "plugin: errors=1 は load-errors（mapped=1 でも）" '[ "$(shader_plugin_state 1 3 1)" = load-errors ]'
-t "plugin: 何も見えなければ not-observed" '[ "$(shader_plugin_state 0 0 0)" = not-observed ]'
+t "plugin: errors=1 は load-errors（mapped=1 でも）" '[ "$(shader_plugin_state 1 3 1 yes)" = load-errors ]'
+t "plugin: 何も見えなければ not-observed" '[ "$(shader_plugin_state 0 0 0 yes)" = not-observed ]'
 
 # ---- 事後確認（手順 2・11）と再実行しないこと ----
 run_ops() { # $1=id → upload-prep.sh を一時ディレクトリで実行（START_DELAY 0、Editor は起動されない場面だけ）
@@ -137,6 +156,18 @@ t "interrupted: 別の操作の一時パッケージは残す" '[ -f "$P/Package
 # 新しい id の準備で、別の操作の一時パッケージが既にあれば前提で止め、触れない（前提の他の項目もここでは欠けるが、パッケージは残ること）。
 out=$(run_ops prep-7)
 t "新しい準備: 既存の一時パッケージは消さず precondition failed" '[ -f "$P/Packages/jp.boxp.ops-probe/Editor/BoxpAvatarBuild.cs" ] && grep -q "pre-fail: .*probe package or request already exists" "$TMP/work/.ops/upload-prep/prep-7/summary.txt" && grep -q "^result: precondition failed" "$TMP/work/.ops/upload-prep/prep-7/summary.txt"' "$out"
+rm -rf "$P/Packages/jp.boxp.ops-probe"
+
+# ---- 同じプロジェクトの Editor が既にあれば前提で止める（BOXP-920 r5）----
+PP="$TMP/proc2"; mkdir -p "$PP/21"; printf '/opt/unity/Editor/Unity\0-projectpath\0%s\0' "$P" > "$PP/21/cmdline"
+out=$(OPS="$TMP/ops"; printf '%s\n' prep-30 > "$OPS/upload-prep-id"; VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_PROC="$PP" DISPLAY= timeout 20 bash "$S" 2>&1)
+t "新しい準備: 同じプロジェクトを開いている Editor があれば precondition failed" 'grep -q "pre-fail: .*editor already open for this project" "$TMP/work/.ops/upload-prep/prep-30/summary.txt" && grep -q "^result: precondition failed" "$TMP/work/.ops/upload-prep/prep-30/summary.txt"' "$out"
+# ready の後に残した一時パッケージ（5 つのファイル）は、次の起動で持ち主を確かめて消す
+O31="$TMP/work/.ops/upload-prep/prep-31"; mkdir -p "$O31"; printf 'result: ready for owner\n' > "$O31/summary.txt"
+mkdir -p "$P/Packages/jp.boxp.ops-probe/Editor"; for f in Editor/BoxpUploadPrep.cs Editor/jp.boxp.ops-probe.Editor.asmdef package.json upload-guard Editor/BoxpUploadPrep.cs.meta; do echo x > "$P/Packages/jp.boxp.ops-probe/$f"; done
+printf "%s\n" "$O31" > "$P/Packages/jp.boxp.ops-probe/.upload-prep-owner"
+out=$(run_ops none)
+t "ready の後に残した一時パッケージ（upload-guard 入り）を次の起動で消す" '[ ! -e "$P/Packages/jp.boxp.ops-probe" ] && grep -q "probe-package=removed" "$O31/summary.txt"' "$out$(cat "$O31/summary.txt")"
 rm -rf "$P/Packages/jp.boxp.ops-probe"
 
 # ---- 旧 id の事後確認を新しい準備より先に（手順 0）----
@@ -219,6 +250,11 @@ t "cs: 名前・説明・公開設定を書き換えない" '[ -f "$CS" ] && ! g
 t "cs: 引き渡し直前に選択を確かめて selected-at-ready を書く" 'sed -n "/static void Ready/,/^    }/p" "$CS" | grep -q "selected-at-ready"'
 t "cs: プラグインを自プロセスで dlopen し maps を確かめる（関数は呼ばない）" 'grep -q "dlopen" "$CS" && grep -q "/proc/self/maps" "$CS" && grep -q "shader-plugin-self" "$CS" && ! grep -nE "dlsym" "$CS"'
 t "cs: ready のときは Exit を呼ばない（Exit は NotReady だけ）" 'b=$(sed -n "/static void Ready/,/^    }/p" "$CS"); [ -n "$b" ] && ! printf %s "$b" | grep -q "Exit(" && sed -n "/static void NotReady/,/^    }/p" "$CS" | grep -q "Exit("'
+t "cs: build guard は SDK のビルド前フックを実装し、blueprintId の接頭辞が合うときだけ true" 'grep -qE "class BoxpUploadGuard *: *VRC\.SDKBase\.Editor\.BuildPipeline\.IVRCSDKPreprocessAvatarCallback" "$CS" && b=$(sed -n "/class BoxpUploadGuard/,/^}/p" "$CS") && printf %s "$b" | grep -q "OnPreprocessAvatar" && printf %s "$b" | grep -q "StartsWith(" && printf %s "$b" | grep -q "return false"'
+t "cs: build guard の確認を build-guard 行に書く" 'grep -q "\"build-guard\"" "$CS"'
+t "cs: ログイン後に Builder の選択を SDK 公開の SelectAvatar で対象にし builder-selected を書く" 'grep -q "\"SelectAvatar\"" "$CS" && grep -q "\"builder-selected\"" "$CS" && grep -q "_selectedAvatar" "$CS"'
+t "sh: ready のときは一時パッケージを残す（build guard のため）" 'grep -qE "made_pkg=0" "$S" && grep -q "kept while the editor is open" "$S"'
+t "sh: 一時パッケージに upload-guard を置く" 'grep -qE "\\\$STAGE/upload-guard" "$S"'
 t "sh: PVC 外へ送らない（curl/scp/rsync/nc なし）" '! grep -nE "^[^#]*\b(curl|wget|scp|rsync|nc|ssh)\b" "$S"'
 t "sh: VRChat の Cookie・認証情報を読まない（伏せ字の除外パターン以外）" '! grep -nE "^[^#]*(Cookie|authcookie|twoFactor|EditorPrefs)" "$S" | grep -v "grep -viE"'
 

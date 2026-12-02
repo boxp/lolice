@@ -140,26 +140,37 @@ EmptyProject はこの版で開けなくなる（Owner 了承済み）（`ops/ho
    `/proc/<pid>/maps` に載っていること、今回の Editor ログに読み込み失敗が無いことを確かめる（ほかのプロセスは数えない）。
 5. 対象を選び、VRChat SDK パネルを開いた Editor を **閉じずに残す**（`result: ready for owner`）。
 
-準備完了は、照合・ランク・パネル・引き渡し直前の選択（`selected-at-ready: True`）・プラグインの読み込み確認の **肯定の証拠がすべてそろうときだけ** で、
-1 つでも欠ける・読めない・知らない値なら保存せずに Editor を閉じる（fail-closed）。
+準備完了は、照合・ランク・パネル・引き渡し直前の選択（`selected-at-ready: True`）・プラグインの読み込み確認（今回の Editor ログが読めることを含む）・
+build guard（`build-guard: active`）の **肯定の証拠がすべてそろうときだけ** で、1 つでも欠ける・読めない・知らない値なら保存せずに Editor を閉じる（fail-closed）。
+閉じるのは今回起動した Editor（コマンドラインに今回の `-logFile` を持つプロセス）だけで、プロジェクト単位の `unity close` は使わない。
+開始時に同じプロジェクトを開いている Editor があれば、触れずに `precondition failed` で止まる。
+
+**build guard**: 一時パッケージに SDK 公開のビルド前フック（`IVRCSDKPreprocessAvatarCallback`）を実装した `BoxpUploadGuard` を置き、
+ビルドされるアバターの PipelineManager の blueprintId が `avtr_6b1ce8f3` で始まらなければ `false` を返してビルド（＝アップロード）を止める。
+SDK 3.10.1 の Builder はログイン後にしか作られず、引き渡し時に Builder の選択を照合できないため、どれが選ばれていても対象以外は上がらないようにする。
+guard はビルドを始めない。`ready` のときは Editor を開いている間この一時パッケージを残し、次の Pod 起動で持ち主を確かめて消す。
+ログイン後に Builder が作られたら、SDK 公開の `SelectAvatar` で Builder の選択も対象にし、`builder-selected: True|False` を xterm に出す。
 
 ログイン・Build・アップロード・著作権同意・公開設定の変更・シーンの保存はしない。Owner が
 `https://vrchat-unity.b0xp.io/vnc.html?autoconnect=1&resize=remote` で自分でログインし、上書き先を照合してからアップロードし、同意の窓を押す。
-SDK 3.10.1 の Builder タブには Blueprint ID の表示欄が無いので、照合は次の 2 か所で行う。
 
-- Hierarchy で対象 1 体を選んだ状態の Inspector にある **Pipeline Manager** の Blueprint ID が `avtr_6b1ce8f3` で始まること。
-- SDK パネルの **Content Manager** タブに同じ ID のアバターがあり、名前・サムネイルが現用のものと一致すること（Builder タブの選択もこの 1 体であること）。
-
-どれかが一致しない・見つからない・不明なとき、または Builder タブの検証欄・アップロード中に警告・エラー・制限の表示が出たときは、
-アップロードせずに止めて知らせる（判断できない表示も止める側に倒す）。
-
-アップロード前に Content Manager で、対象の **更新日時** と **公開設定**（Private/Public）、ほかのアバターの名前と更新日時の一覧を本人の手元に控える。
-名前・説明・公開設定・タグ・サムネイルは変えずに Windows の「Build and Upload」を押し、著作権同意の窓は本人が読んで押す。
+1. xterm `upload-prep <id>` で `result: ready for owner`・ランク・`build-guard: active` を見て、SDK パネルで自分でログインする。
+2. xterm に `builder-selected: True` が出るのを待つ（`False`・1 分たっても出ない → 止めて知らせる）。
+3. 上書き先の照合（SDK 3.10.1 の Builder タブには Blueprint ID の表示欄が無い）:
+   - Hierarchy で対象 1 体が選ばれ、Inspector の **Pipeline Manager** の Blueprint ID が `avtr_6b1ce8f3` で始まること。
+   - Builder タブの選択欄がこの 1 体で、情報欄の名前・サムネイルが現用のものと一致すること。
+   - **Content Manager** タブに同じ ID のアバターがあること。
+   どれかが一致しない・見つからない・不明なとき、Builder タブの検証欄・アップロード中に警告・エラー・制限の表示が出たとき、
+   `build-guard: blocked` が出たときは、アップロードせずに止めて知らせる（判断できない表示も止める側に倒す）。
+4. アップロード前に控える（本人の手元に）: Builder タブ情報欄の **Last Updated**・**Version**・**Visibility**（Private/Public）と、
+   Content Manager の Avatars の **並び順（上から名前）と数**（Content Manager は更新の新しい順に並ぶが日時は表示しない）。
+5. 名前・説明・公開設定・タグ・サムネイルは変えずに Windows の「Build and Upload」を押し、著作権同意の窓は本人が読んで押す。
 
 更新後の確認（本人が行い、結果を知らせる）:
 
-1. Content Manager を開き直し、対象 `avtr_6b1ce8f3…` の更新日時が今回の時刻に変わっていること。
-2. 対象の名前・公開設定が控えと同じこと。ほかのアバターの名前・更新日時が控えと同じで、増減も無いこと。
+1. Builder タブ情報欄の **Last Updated** が今回の時刻に変わり、**Version** が控えより 1 増え、**Visibility** が控えと同じこと。
+2. Content Manager を再読み込みし、対象 `avtr_6b1ce8f3…` が一番上に来て、ほかのアバターの名前・数・並び順が控えと同じこと
+   （ほかが更新されていれば並びが変わる。この Editor から対象以外のビルドは build guard が止める）。
 3. VRChat PC 版でこのアバターに切り替え（必要ならアバター一覧を再読み込み）、鏡で見た目（衣装・髪・顔・シェーダーの欠けやピンク表示が無いこと）と
    動作（表情・ハンドジェスチャー・Expression メニュー・揺れもの・歩き）を確かめ、PC 版のパフォーマンスランク表示も控える。
 4. どれかが違う・崩れていれば、アップロードし直さずに知らせる（原本・ほかのアバター・公開設定には触れない）。シーンは保存しない（Don't Save）。

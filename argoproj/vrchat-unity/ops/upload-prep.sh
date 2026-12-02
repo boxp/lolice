@@ -42,11 +42,12 @@ judge_prep() { # $1=gui-result.txt $2=Editor が動いているか yes/no $3=今
   # 選択・自己確認の行は、あるものがすべて期待値で、かつ両方そろうこと（1 つでも違う値があれば不合格）
   only_lines "$f" '^selected(-at-ready)?: ' 'selected: True' 'selected-at-ready: True' || r+=("target not selected")
   only_lines "$f" '^shader-plugin-self: ' 'shader-plugin-self: dlopen=ok mapped=True' || r+=("shader plugin self check failed")
+  only_lines "$f" '^build-guard: ' "build-guard: active prefix=${TARGET_BLUEPRINT_PREFIX:-?}" || r+=("build guard not active")
   grep -qE '^panel-window: open ' "$f" || r+=("panel window not open")
   grep -qE '^logged-in: ' "$f" || r+=("logged-in not recorded")
   grep -qE '^not-ready: ' "$f" && r+=("not-ready recorded")
   grep -qE '^ready: ' "$f" || r+=("no ready line")
-  grep -qiE '^(build|upload)[a-z-]*: ' "$f" && r+=("build/upload line recorded")
+  grep -iE '^(build|upload)[a-z-]*: ' "$f" | grep -qv '^build-guard: ' && r+=("build/upload line recorded")
   [ "$2" = yes ] || r+=("editor not running")
   [ "$ps" = loaded ] || r+=("shader plugin not confirmed in this editor (${ps:-none})")
   if [ ${#r[@]} -eq 0 ]; then echo "ready for owner"; else local IFS=';'; echo "failed: ${r[*]}"; fi
@@ -55,20 +56,48 @@ prep_wait_state() { # $1=gui-result.txt $2=Editor が動いているか yes/no �
   [ "$2" = yes ] || { echo exited; return; }
   if [ -f "$1" ] && grep -q '^ready: ' "$1"; then echo ready; else echo running; fi
 }
-shader_plugin_state() { # $1=今回の Editor の maps に載っている数（editor_plugin_mapped） $2=ログでプラグイン名を含む行数 $3=そのうち失敗らしい行数
-  if [ "${3:-0}" -gt 0 ] 2>/dev/null; then echo load-errors
+shader_plugin_state() { # $1=今回の Editor の maps に載っている数（editor_plugin_mapped） $2=ログでプラグイン名を含む行数 $3=そのうち失敗らしい行数 $4=今回ログが読めたか yes/no
+  if [ "${4:-}" != yes ]; then echo log-missing
+  elif [ "${3:-0}" -gt 0 ] 2>/dev/null; then echo load-errors
   elif [ "${1:-0}" -gt 0 ] 2>/dev/null; then echo loaded
   elif [ "${2:-0}" -gt 0 ] 2>/dev/null; then echo log-mentions-only
   else echo not-observed; fi
 }
-editor_plugin_mapped() { # $1=今回の Editor ログのパス $2=/proc（試験用に差し替え可）→ コマンドラインに「-logFile $1」を含み maps にプラグインが載るプロセスの数
-  local log="$1" pr="${2:-/proc}" d n=0 c
+our_editor_pids() { # $1=今回の Editor ログのパス $2=/proc（試験用に差し替え可）→ コマンドラインに「-logFile $1」を含むプロセスの PID（今回起動したものだけ）
+  local log="$1" pr="${2:-/proc}" d c
   for d in "$pr"/[0-9]*; do
     [ -r "$d/cmdline" ] || continue
     c=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)
-    case " $c " in *" -logFile $log "*) grep -qF "$PLUGIN_SO" "$d/maps" 2>/dev/null && n=$((n + 1)) ;; esac
+    case " $c " in *" -logFile $log "*) basename "$d" ;; esac
   done
+}
+project_editor_pids() { # $1=プロジェクト $2=/proc → 実行ファイル名が Unity で、コマンドラインにプロジェクトのパスを含むプロセスの PID（誰が開いたかは問わない）
+  local proj="${1%/}" pr="${2:-/proc}" d c a
+  for d in "$pr"/[0-9]*; do
+    [ -r "$d/cmdline" ] || continue
+    a=$(tr '\0' '\n' < "$d/cmdline" 2>/dev/null | head -n1)
+    [ "$(basename -- "${a:-x}")" = Unity ] || continue
+    c=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)
+    case " $c " in *" $proj "*|*" $proj/ "*) basename "$d" ;; esac
+  done
+}
+editor_plugin_mapped() { # $1=今回の Editor ログのパス $2=/proc → 今回の Editor（our_editor_pids）のうち maps にプラグインが載るプロセスの数
+  local pr="${2:-/proc}" p n=0
+  for p in $(our_editor_pids "$1" "$pr"); do grep -qF "$PLUGIN_SO" "$pr/$p/maps" 2>/dev/null && n=$((n + 1)); done
   echo "$n"
+}
+stop_our_editor() { # $1=今回の Editor ログのパス $2=/proc → 今回の Editor だけに SIGTERM、CLOSE_TIMEOUT 秒後も残れば SIGKILL（ほかの Editor には送らない）
+  local pids p i left
+  pids=$(our_editor_pids "$1" "${2:-/proc}" | tr '\n' ' ')
+  if [ -z "${pids// /}" ]; then echo "gui: no editor of this run to close (others left as is)"; return 0; fi
+  for p in $pids; do kill -TERM "$p" 2>/dev/null; done
+  for ((i = 0; i < ${CLOSE_TIMEOUT:-60}; i++)); do
+    left=""; for p in $pids; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
+    [ -z "$left" ] && break
+    sleep 1
+  done
+  for p in $left; do kill -KILL "$p" 2>/dev/null; done
+  echo "gui: editor of this run closed (not ready) pids=${pids% }${left:+ killed=${left# }}"
 }
 PLUGIN_FAIL_RE="fail|error|unable|cannot|could not|couldn't|not found|exception"
 plugin_log_counts() { # $1=Editor ログ → "<プラグイン名を含む行数> <そのうち失敗らしい行数>"（Unity の could not load library・DllNotFoundException も失敗）
@@ -115,7 +144,7 @@ probe_pkg_is_ours() { # $1=一時パッケージ $2=その回の出力ディレ�
   [ -f "$pkg/Editor/BoxpUploadPrep.cs" ] && [ -f "$pkg/.upload-prep-owner" ] || return 1
   [ "$(head -n1 "$pkg/.upload-prep-owner")" = "$o" ] || return 1
   other=$(cd "$pkg" && find . \( -type f -o -type l \) ! -name '*.meta' ! -path ./.upload-prep-owner \
-    ! -path ./package.json ! -path ./Editor/jp.boxp.ops-probe.Editor.asmdef ! -path ./Editor/BoxpUploadPrep.cs | head -n1)
+    ! -path ./package.json ! -path ./upload-guard ! -path ./Editor/jp.boxp.ops-probe.Editor.asmdef ! -path ./Editor/BoxpUploadPrep.cs | head -n1)
   [ -z "$other" ]
 }
 stale_cleanup() { # $1=その回の出力ディレクトリ $2=プロジェクト → stale-cleanup の 1 行（その回が作った依頼ファイルと一時パッケージだけ消す）
@@ -162,6 +191,7 @@ EDITOR_BIN="$EDITOR_LINK/Editor/Unity"
 PROBE_PKG="$PROJECT/Packages/jp.boxp.ops-probe"
 REQUEST="$PROJECT/BoxpUploadPrep.request"
 SCENE="$PROJECT/$SCENE_REL"
+PROC_ROOT="${UPLOAD_PREP_PROC:-/proc}"
 
 # 手順 0: id に関係なく、未処理の回（旧 id を含む）の片付けと事後確認を先に済ませる。
 pending_ok=1
@@ -219,6 +249,10 @@ if [ -e "$PROBE_PKG" ] || [ -e "$PROBE_PKG.meta" ] || [ -e "$REQUEST" ]; then
   prf="${prf:+$prf
 }probe package or request already exists (not ours; left as is)"
 fi
+if [ -n "$(project_editor_pids "$PROJECT" "$PROC_ROOT")" ]; then
+  prf="${prf:+$prf
+}editor already open for this project (not ours; left as is)"
+fi
 if [ -n "$prf" ]; then
   printf '%s\n' "$prf" | sed 's/^/  pre-fail: /' | tee -a "$SUMMARY" >> "$PROGRESS"
   finish "precondition failed (Editor は起動しない。コピーも変えていない)"
@@ -235,6 +269,7 @@ say "scene: sha256=${scene_sha:0:12} (開始前。保存しない。次の Pod �
 STAGE="$OUT/pkg-staging"
 rm -rf "${STAGE:?}"; mkdir -p "$STAGE/Editor" || finish "staging failed (Editor は起動しない)"
 printf '%s\n' "$OUT" > "$STAGE/.upload-prep-owner"
+printf 'blueprint=%s\nprogress=%s\n' "$TARGET_BLUEPRINT_PREFIX" "$PROGRESS" > "$STAGE/upload-guard"
 cat > "$STAGE/package.json" <<'J'
 { "name": "jp.boxp.ops-probe", "version": "0.0.1", "displayName": "boxp ops probe (temporary)", "unity": "2022.3" }
 J
@@ -244,8 +279,8 @@ J
 cp "$OPS_DIR/BoxpUploadPrep.cs" "$STAGE/Editor/BoxpUploadPrep.cs" || finish "prep script missing (Editor は起動しない)"
 mv -T "$STAGE" "$PROBE_PKG" || finish "probe package placement failed (Editor は起動しない)"
 made_pkg=1
-printf 'out=%s\nscene=%s\nname=%s\nblueprint=%s\nplugin=%s\n' \
-  "$OUT/gui-result.txt" "$SCENE_REL" "$TARGET_NAME" "$TARGET_BLUEPRINT_PREFIX" "$so" > "$OUT/request.tmp" \
+printf 'out=%s\nprogress=%s\nscene=%s\nname=%s\nblueprint=%s\nplugin=%s\n' \
+  "$OUT/gui-result.txt" "$PROGRESS" "$SCENE_REL" "$TARGET_NAME" "$TARGET_BLUEPRINT_PREFIX" "$so" > "$OUT/request.tmp" \
   && mv -f "$OUT/request.tmp" "$REQUEST" || finish "request write failed (Editor は起動しない)"
 made_req=1
 
@@ -269,7 +304,7 @@ say "gui: state=$state $((SECONDS - t))s"
 probe_lines "$OUT/gui-result.txt" gui
 
 # シェーダーコンパイラプラグイン: 今回の Editor のプロセスに載っているか、今回のログに読み込みの失敗が無いか（読むだけ。ほかのプロセスは数えない）。
-mapped=$(editor_plugin_mapped "$OUT/gui-editor.log")
+mapped=$(editor_plugin_mapped "$OUT/gui-editor.log" "$PROC_ROOT")
 blog=$(ls -t "$WORK"/.ops/avatar-build/*/gui-editor.log 2>/dev/null | head -n1)
 loglines=0; logerr=0; runerr=0; runlines=0
 for lf in $blog "$OUT/gui-editor.log"; do
@@ -278,23 +313,24 @@ for lf in $blog "$OUT/gui-editor.log"; do
   loglines=$((loglines + l)); logerr=$((logerr + e))
   [ "$lf" = "$OUT/gui-editor.log" ] && { runerr=$e; runlines=$l; }
 done
-pstate=$(shader_plugin_state "$mapped" "$runlines" "$runerr")
+logok=no; [ -r "$OUT/gui-editor.log" ] && [ -s "$OUT/gui-editor.log" ] && logok=yes
+pstate=$(shader_plugin_state "$mapped" "$runlines" "$runerr" "$logok")
 say "shader-plugin: $pstate mapped=$mapped log-lines=$loglines log-errors=$logerr this-run-errors=$runerr (logs: ${blog:+avatar-build $(basename "$(dirname "$blog")")}, this run)"
 [ "$logerr" -gt 0 ] && grep -iF vrc_shader_compiler $blog "$OUT/gui-editor.log" 2>/dev/null | grep -iE "$PLUGIN_FAIL_RE" \
   | redact 6 | sed 's/^/  plugin-log: /' | tee -a "$SUMMARY" >> "$PROGRESS"
 
-if [ "$state" = ready ]; then alive=yes; else alive=no; fi
+alive=no; [ "$state" = ready ] && [ -n "$(our_editor_pids "$OUT/gui-editor.log" "$PROC_ROOT")" ] && alive=yes
 res=$(judge_prep "$OUT/gui-result.txt" "$alive" "$pstate")
 [ "$pstate" = loaded ] || say "shader-plugin: 今回の Editor での読み込みを確かめられない（$pstate）ため、アップロードへ進まない（Editor を閉じる。Owner はこの回では操作しないこと）"
 if [ "$res" = "ready for owner" ]; then
   disown "$up" 2>/dev/null || true
+  made_pkg=0 # 一時パッケージは残す（Editor を開いている間 build guard を効かせる）。次の Pod 起動の settle で持ち主を確かめて消す。
+  say "probe-package: kept while the editor is open (build guard; removed at next Pod start)"
   say "gui: editor left open for owner (SDK パネルを開き対象を選択済み。ログイン・照合・アップロード・同意は Owner が noVNC で行う)"
   finish "ready for owner (Editor は開いたまま。ログイン・Build・アップロード・同意はしていない)"
 fi
-if pgrep -f "Editor/Unity .*$(basename "$PROJECT")" >/dev/null 2>&1; then
-  unity --non-interactive close "$PROJECT" --force --timeout "$CLOSE_TIMEOUT" >/dev/null 2>&1 || true
-  say "gui: editor closed (not ready)"
-fi
+# 今回起動した Editor（今回の -logFile を持つプロセス）だけを閉じる。本人が開いた Editor には触れない。
+say "$(stop_our_editor "$OUT/gui-editor.log" "$PROC_ROOT")"
 grep -E 'error|Error|Exception|Performance' "$OUT/gui-editor.log" 2>/dev/null | grep -v BoxpUploadPrep \
   | redact 12 | sed 's/^/  gui-errors: /' | tee -a "$SUMMARY" >> "$PROGRESS"
 finish "$res"
