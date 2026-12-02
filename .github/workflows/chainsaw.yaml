@@ -196,6 +196,10 @@ jobs:
       - name: longhorn-gdrive-test consent page tests
         run: bb tests/longhorn-gdrive-test/consent-test.bb
 
+      # BOXP-891 §9.5: 復元検証 Job の純粋部分（実 Longhorn・実 Drive は呼ばない）。
+      - name: longhorn-gdrive-test restore test tests
+        run: bb tests/longhorn-gdrive-test/restore-test-test.bb
+
       # BOXP-891 §9: 容量試験 Job の純粋部分と中継ログのフィルタ（実 Longhorn・実 Drive は呼ばない）。
       - name: longhorn-gdrive-test capacity test tests
         run: bb tests/longhorn-gdrive-test/capacity-test-test.bb
