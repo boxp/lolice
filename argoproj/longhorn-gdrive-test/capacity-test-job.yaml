@@ -1,0 +1,100 @@
+# BOXP-891 §9.1-4 / §9.2: one-shot capacity test (T1, T2, T3, T5, T4).
+# backoffLimit 0: never retried; a rerun is a new Job name (and RUN_ID) in a
+# new PR. The result JSON is in .status.containerStatuses[].state.terminated.message.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: capacity-test
+automountServiceAccountToken: false
+---
+# Namespaced only (longhorn-gdrive-test). Longhorn objects are reached through
+# the Longhorn API, limited to boxp891-* names in the script (name-guard!).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: capacity-test
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list]
+  # T4: stop the relay for 5 minutes and start it again.
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: [rclone-s3]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: capacity-test
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: capacity-test
+subjects:
+  - kind: ServiceAccount
+    name: capacity-test
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: capacity-1
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 50400
+  template:
+    metadata:
+      labels:
+        app: boxp891-capacity-test
+    spec:
+      serviceAccountName: capacity-test
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: test
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/capacity-test.clj"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+            - name: RUN_ID
+              value: c1
+            - name: DATA_IMAGE
+              value: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: longhorn-gdrive-capacity-test-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

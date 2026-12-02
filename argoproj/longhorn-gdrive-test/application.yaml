@@ -19,3 +19,12 @@ spec:
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true
+      - RespectIgnoreDifferences=true
+  # §9.1-1: the test Job scales the relay to 0 for T4; the manifest does not
+  # set replicas, and Argo CD must not undo the scale.
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      name: rclone-s3
+      jsonPointers:
+        - /spec/replicas

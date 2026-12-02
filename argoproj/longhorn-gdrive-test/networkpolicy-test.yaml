@@ -1,0 +1,89 @@
+# BOXP-891 §9.1.
+# Relay: receive only from Longhorn (longhorn-system) on 8080; send only to
+# kube-dns and public HTTPS (Google).
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: boxp891-rclone-s3
+  namespace: longhorn-gdrive-test
+spec:
+  selector: app == 'boxp891-rclone-s3'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'longhorn-system'
+      destination:
+        ports: [8080]
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [0.0.0.0/0]
+        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16]
+        ports: [443]
+---
+# Test Job: no ingress; send only to kube-dns, the Kubernetes API and
+# longhorn-backend (Longhorn API).
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: boxp891-capacity-test
+  namespace: longhorn-gdrive-test
+spec:
+  selector: app == 'boxp891-capacity-test'
+  types:
+    - Ingress
+    - Egress
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    # Kubernetes API (Service 443 -> apiserver 6443 on the control-plane nodes).
+    - action: Allow
+      protocol: TCP
+      destination:
+        ports: [443, 6443]
+        nets: [10.96.0.1/32, 192.168.10.99/32, 192.168.10.102/32, 192.168.10.103/32, 192.168.10.104/32]
+    - action: Allow
+      protocol: TCP
+      destination:
+        services:
+          name: longhorn-backend
+          namespace: longhorn-system
+---
+# Data writer / verify Pods: no network at all.
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: boxp891-data
+  namespace: longhorn-gdrive-test
+spec:
+  selector: app == 'boxp891-data'
+  types:
+    - Ingress
+    - Egress

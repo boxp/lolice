@@ -1,0 +1,9 @@
+# BOXP-891 §9.1-3: test-only BackupTarget in longhorn-system. The default
+# BackupTarget, the longhorn helm values and RecurringJobs are not touched.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: longhorn-system
+
+resources:
+  - secret-store.yaml
+  - backup-target.yaml

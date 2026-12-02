@@ -16,6 +16,7 @@ resources:
 - codex-workspace/application.yaml
 - drive-broker/application.yaml
 - longhorn-gdrive-test/application.yaml
+- longhorn-gdrive-test/target-application.yaml
 - descheduler/application.yaml
 - external-secrets-operator/application.yaml
 - etcd-defrag/application.yaml
