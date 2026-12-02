@@ -21,11 +21,13 @@ target: active=True descriptor=VRCAvatarDescriptor pipeline=True blueprint-match
 perf-overall: Poor
 perf: PolyCount=Poor
 selected: True
+shader-plugin-self: dlopen=ok mapped=True
 panel-window: open title=VRChat SDK size=500x700
+selected-at-ready: True
 logged-in: False
 ready: editor left open for owner (no build, no upload)'
 F="$TMP/r.txt"
-j() { printf '%s\n' "$1" > "$F"; judge_prep "$F" "${2:-yes}"; }
+j() { printf '%s\n' "$1" > "$F"; judge_prep "$F" "${2:-yes}" "${3-loaded}"; }
 ja() { j "$GOOD"$'\n'"$1" "${2:-yes}"; }
 sub() { j "$(sed "$1" <<<"$GOOD")"; }
 
@@ -50,8 +52,21 @@ t "例外行は不合格" 'ja "tick-exception phase=0: System.Exception: x" | gr
 t "シーンを開けなければ不合格" 'sub "s/^scene-opened: True.*/scene-opened: False/" | grep -q "scene not opened"'
 t "logged-in True でも ready for owner" '[ "$(sub "s/^logged-in: False/logged-in: True/")" = "ready for owner" ]'
 t "logged-in 行なしは不合格" 'j "$(grep -v ^logged-in <<<"$GOOD")" | grep -q "logged-in not recorded"'
-t "今回ログのプラグイン失敗行があれば不合格" 'printf "%s\n" "$GOOD" > "$F"; judge_prep "$F" yes 2 | grep -q "^failed: .*shader plugin load errors in this run (2)"'
-t "今回ログのプラグイン失敗 0 なら ready for owner" 'printf "%s\n" "$GOOD" > "$F"; [ "$(judge_prep "$F" yes 0)" = "ready for owner" ]'
+t "プラグイン判定 load-errors は不合格" 'j "$GOOD" yes load-errors | grep -q "^failed: .*shader plugin not confirmed in this editor (load-errors)"'
+# fail-closed: 肯定の証拠が欠ける・知らない値はすべて不合格（BOXP-920 r4）
+for st in not-observed log-mentions-only "" bogus; do
+  t "プラグイン判定 '${st}' は不合格" 'j "$GOOD" yes "$st" | grep -q "^failed: .*shader plugin not confirmed"' "$(j "$GOOD" yes "$st")"
+done
+t "プラグイン判定の引数省略は不合格" 'printf "%s\n" "$GOOD" > "$F"; judge_prep "$F" yes | grep -q "^failed: .*shader plugin not confirmed"'
+t "selected: False は不合格" 'sub "s/^selected: True/selected: False/" | grep -q "target not selected"'
+t "selected-at-ready: False は不合格" 'sub "s/^selected-at-ready: True/selected-at-ready: False/" | grep -q "target not selected"'
+t "shader-plugin-self dlopen=failed は不合格" 'sub "s/^shader-plugin-self: .*/shader-plugin-self: dlopen=failed mapped=False err=x/" | grep -q "shader plugin self check failed"'
+t "shader-plugin-self mapped=False は不合格" 'sub "s/mapped=True/mapped=False/" | grep -q "shader plugin self check failed"'
+# 必須の行を 1 つずつ抜くと、どれも不合格（列挙漏れを防ぐ）
+while IFS= read -r line; do
+  k="${line%%:*}"
+  t "必須行 ${k} を抜くと不合格" '! [ "$(j "$(grep -vF -- "$line" <<<"$GOOD")")" = "ready for owner" ]'
+done <<<"$(grep -vE '^(mode|perf):' <<<"$GOOD" | sort -u)"
 t "結果ファイルが無ければ不合格" 'judge_prep "$TMP/none.txt" yes | grep -q "^failed: "'
 
 # ---- 待ち ----
@@ -64,6 +79,13 @@ t "待ち: ready あり・動作中は ready" '[ "$(prep_wait_state "$W" yes)" =
 t "待ち: ready あり・終了は exited" '[ "$(prep_wait_state "$W" no)" = exited ]'
 
 # ---- シェーダーコンパイラプラグイン ----
+PR="$TMP/proc"; mkdir -p "$PR/11" "$PR/12" "$PR/13"
+printf 'unity\0open\0--args\0-logFile /o/gui-editor.log\0' > "$PR/11/cmdline"; echo "7f00 r-xp /x/Plugins/Linux/x86_64/libvrc_shader_compiler_plugin.so" > "$PR/11/maps"
+printf '/opt/unity/Editor/Unity\0-logFile\0/o/gui-editor.log\0' > "$PR/12/cmdline"; echo "7f00 r-xp /x/libvrc_shader_compiler_plugin.so" > "$PR/12/maps"
+printf '/opt/unity/Editor/Unity\0-logFile\0/other/gui-editor.log\0' > "$PR/13/cmdline"; echo "7f00 r-xp /x/libvrc_shader_compiler_plugin.so" > "$PR/13/maps"
+t "plugin: 今回の Editor（-logFile が今回のログ）だけ数え、別プロセスは数えない" '[ "$(editor_plugin_mapped /o/gui-editor.log "$PR")" = 2 ] && [ "$(editor_plugin_mapped /none/gui-editor.log "$PR")" = 0 ]' "$(editor_plugin_mapped /o/gui-editor.log "$PR")"
+: > "$PR/12/maps"
+t "plugin: maps に無ければ数えない" '[ "$(editor_plugin_mapped /o/gui-editor.log "$PR")" = 1 ]'
 t "plugin: mapped=1 errors=0 は loaded" '[ "$(shader_plugin_state 1 0 0)" = loaded ]'
 t "plugin: mapped=0 lines=2 errors=0 は log-mentions-only（読み込み済みとは言わない）" '[ "$(shader_plugin_state 0 2 0)" = log-mentions-only ]'
 L="$TMP/l.log"
@@ -165,6 +187,25 @@ out=$(run_ops none)
 t "コピーを直して再起動すれば戻り post-check が付く" '[ "$(cat "$P/Assets/Scenes/SampleScene.unity")" = orig ] && grep -q "^post-check: scene restored" "$O15/summary.txt"' "$out$(cat "$O15/summary.txt")"
 t "戻した後に一時ファイルを残さない" '[ -z "$(ls -A "$P/Assets/Scenes" | grep -v "^SampleScene.unity$")" ]' "$(ls -A "$P/Assets/Scenes")"
 
+# ---- fail-closed の事後確認（BOXP-920 r4）----
+echo orig > "$P/Assets/Scenes/SampleScene.unity"
+O18="$TMP/work/.ops/upload-prep/prep-18"; mkdir -p "$O18"
+printf 'scene: sha256=%s\n' "$(sha256sum < "$P/Assets/Scenes/SampleScene.unity" | cut -c1-64)" > "$O18/scene-sha256"
+touch "$O18/marker"; printf 'result: ready for owner\n' > "$O18/summary.txt"
+echo changed-by-upload > "$P/Assets/Scenes/SampleScene.unity"
+out=$(run_ops prep-19)
+t "開始前の sha256 あり・シーン変化・コピーなしは post-check-pending（処理済みにしない）" '! grep -q "^post-check: " "$O18/summary.txt" && grep -q "^post-check-pending: scene restore FAILED (backup missing)" "$O18/summary.txt" && [ ! -d "$TMP/work/.ops/upload-prep/prep-19" ]' "$out$(cat "$O18/summary.txt")"
+mkdir -p "$O18/scene-orig"; echo orig > "$O18/scene-orig/SampleScene.unity"
+out=$(run_ops none)
+t "コピーを置いて再起動すれば戻り post-check が付く（backup missing の後）" '[ "$(cat "$P/Assets/Scenes/SampleScene.unity")" = orig ] && grep -q "^post-check: scene restored" "$O18/summary.txt"' "$out$(cat "$O18/summary.txt")"
+O20="$TMP/work/.ops/upload-prep/prep-20"; mkdir -p "$O20"; printf 'result: precondition failed\n' > "$O20/summary.txt"
+out=$(run_ops none)
+t "開始前の sha256 なし・印も Editor の出力もなしは editor not started で処理済み" 'grep -q "^post-check: scene no scene copy (editor not started)" "$O20/summary.txt"' "$out$(cat "$O20/summary.txt")"
+O21="$TMP/work/.ops/upload-prep/prep-21"; mkdir -p "$O21"; printf 'result: ready for owner\n' > "$O21/summary.txt"; echo log > "$O21/gui-editor.log"
+out=$(run_ops none)
+t "開始前の sha256 なし・Editor の出力ありは post-check-pending" '! grep -q "^post-check: " "$O21/summary.txt" && grep -q "^post-check-pending: scene state unknown" "$O21/summary.txt"' "$out$(cat "$O21/summary.txt")"
+rm -rf "$O21"
+
 # ---- init cli-build からの事後確認だけのモード ----
 out=$(OPS="$TMP/ops"; printf '%s\n' prep-3 > "$OPS/upload-prep-id"; VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_POST_CHECK_ONLY=1 DISPLAY= timeout 20 bash "$S" 2>&1)
 t "post-check only: 結果の無い新しい id では準備を始めない（出力ディレクトリを作らない）" '[ ! -d "$TMP/work/.ops/upload-prep/prep-3" ]' "$out"
@@ -175,6 +216,8 @@ t "cs: Build/BuildAndUpload/Upload を呼ばない" '[ -f "$CS" ] && ! grep -nE 
 t "cs: ログイン・同意を操作しない" '[ -f "$CS" ] && ! grep -nE "Login\(|SignIn|CopyrightAgreement|APIUser\.Log|AuthTokenCookie" "$CS"'
 t "cs: シーンを保存しない" '[ -f "$CS" ] && ! grep -nE "SaveScene|SaveOpenScenes|SaveCurrentModifiedScenes|MarkSceneDirty|SaveAssets" "$CS"'
 t "cs: 名前・説明・公開設定を書き換えない" '[ -f "$CS" ] && ! grep -nE "releaseStatus|\.description *=[^=]|\.name *=[^=]|SetValue\(pm" "$CS"'
+t "cs: 引き渡し直前に選択を確かめて selected-at-ready を書く" 'sed -n "/static void Ready/,/^    }/p" "$CS" | grep -q "selected-at-ready"'
+t "cs: プラグインを自プロセスで dlopen し maps を確かめる（関数は呼ばない）" 'grep -q "dlopen" "$CS" && grep -q "/proc/self/maps" "$CS" && grep -q "shader-plugin-self" "$CS" && ! grep -nE "dlsym" "$CS"'
 t "cs: ready のときは Exit を呼ばない（Exit は NotReady だけ）" 'b=$(sed -n "/static void Ready/,/^    }/p" "$CS"); [ -n "$b" ] && ! printf %s "$b" | grep -q "Exit(" && sed -n "/static void NotReady/,/^    }/p" "$CS" | grep -q "Exit("'
 t "sh: PVC 外へ送らない（curl/scp/rsync/nc なし）" '! grep -nE "^[^#]*\b(curl|wget|scp|rsync|nc|ssh)\b" "$S"'
 t "sh: VRChat の Cookie・認証情報を読まない（伏せ字の除外パターン以外）" '! grep -nE "^[^#]*(Cookie|authcookie|twoFactor|EditorPrefs)" "$S" | grep -v "grep -viE"'

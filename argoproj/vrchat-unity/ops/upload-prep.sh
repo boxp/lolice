@@ -21,8 +21,16 @@ PREP_TIMEOUT="${UPLOAD_PREP_GUI_TIMEOUT:-1800}"
 PLUGIN_SO=libvrc_shader_compiler_plugin.so
 
 # ---- 判定（結果ファイルの行だけで決める）----
-judge_prep() { # $1=gui-result.txt $2=Editor が動いているか yes/no $3=今回の Editor ログのプラグイン失敗行数（既定 0）→ ready for owner | failed: ...
-  local f="$1" r=() m e="${3:-0}"
+only_lines() { # $1=ファイル $2=対象行の正規表現 $3..=必ずある行 → 対象行がすべて必須行のどれかで、必須行がすべてあれば成功
+  local f="$1" re="$2" l; shift 2
+  for l in "$@"; do grep -qxF -- "$l" "$f" || return 1; done
+  while IFS= read -r l; do
+    printf '%s\n' "$@" | grep -qxF -- "$l" || return 1
+  done < <(grep -E "$re" "$f")
+}
+# fail-closed: 必須の肯定の証拠がすべてそろうときだけ ready。欠けた・読めない・知らない値はすべて failed。
+judge_prep() { # $1=gui-result.txt $2=Editor が動いているか yes/no $3=今回の Editor のプラグイン判定（shader_plugin_state）→ ready for owner | failed: ...
+  local f="$1" r=() m ps="${3:-}"
   if [ ! -f "$f" ]; then echo "failed: no result file"; return; fi
   grep -qE '^(exception|tick-exception[^:]*|menu-exception|scene-exception|select-exception): ' "$f" && r+=("exception recorded")
   grep -qE '^scene-opened: True' "$f" || r+=("scene not opened")
@@ -31,24 +39,36 @@ judge_prep() { # $1=gui-result.txt $2=Editor が動いているか yes/no $3=今
   grep -qE '^target: active=[A-Za-z]+ descriptor=[A-Za-z_]+ pipeline=True blueprint-match=True ' "$f" \
     && ! grep -qE '^target: .*descriptor=none ' "$f" || r+=("target check failed")
   grep -qE '^perf-overall: (Excellent|Good|Medium|Poor|VeryPoor)$' "$f" || r+=("perf rank not recorded")
+  # 選択・自己確認の行は、あるものがすべて期待値で、かつ両方そろうこと（1 つでも違う値があれば不合格）
+  only_lines "$f" '^selected(-at-ready)?: ' 'selected: True' 'selected-at-ready: True' || r+=("target not selected")
+  only_lines "$f" '^shader-plugin-self: ' 'shader-plugin-self: dlopen=ok mapped=True' || r+=("shader plugin self check failed")
   grep -qE '^panel-window: open ' "$f" || r+=("panel window not open")
   grep -qE '^logged-in: ' "$f" || r+=("logged-in not recorded")
   grep -qE '^not-ready: ' "$f" && r+=("not-ready recorded")
   grep -qE '^ready: ' "$f" || r+=("no ready line")
   grep -qiE '^(build|upload)[a-z-]*: ' "$f" && r+=("build/upload line recorded")
   [ "$2" = yes ] || r+=("editor not running")
-  [ "$e" -gt 0 ] 2>/dev/null && r+=("shader plugin load errors in this run ($e)")
+  [ "$ps" = loaded ] || r+=("shader plugin not confirmed in this editor (${ps:-none})")
   if [ ${#r[@]} -eq 0 ]; then echo "ready for owner"; else local IFS=';'; echo "failed: ${r[*]}"; fi
 }
 prep_wait_state() { # $1=gui-result.txt $2=Editor が動いているか yes/no → ready | running | exited
   [ "$2" = yes ] || { echo exited; return; }
   if [ -f "$1" ] && grep -q '^ready: ' "$1"; then echo ready; else echo running; fi
 }
-shader_plugin_state() { # $1=maps に載っているプロセス数 $2=ログでプラグイン名を含む行数 $3=そのうち失敗らしい行数
+shader_plugin_state() { # $1=今回の Editor の maps に載っている数（editor_plugin_mapped） $2=ログでプラグイン名を含む行数 $3=そのうち失敗らしい行数
   if [ "${3:-0}" -gt 0 ] 2>/dev/null; then echo load-errors
   elif [ "${1:-0}" -gt 0 ] 2>/dev/null; then echo loaded
   elif [ "${2:-0}" -gt 0 ] 2>/dev/null; then echo log-mentions-only
   else echo not-observed; fi
+}
+editor_plugin_mapped() { # $1=今回の Editor ログのパス $2=/proc（試験用に差し替え可）→ コマンドラインに「-logFile $1」を含み maps にプラグインが載るプロセスの数
+  local log="$1" pr="${2:-/proc}" d n=0 c
+  for d in "$pr"/[0-9]*; do
+    [ -r "$d/cmdline" ] || continue
+    c=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)
+    case " $c " in *" -logFile $log "*) grep -qF "$PLUGIN_SO" "$d/maps" 2>/dev/null && n=$((n + 1)) ;; esac
+  done
+  echo "$n"
 }
 PLUGIN_FAIL_RE="fail|error|unable|cannot|could not|couldn't|not found|exception"
 plugin_log_counts() { # $1=Editor ログ → "<プラグイン名を含む行数> <そのうち失敗らしい行数>"（Unity の could not load library・DllNotFoundException も失敗）
@@ -63,11 +83,16 @@ post_check() { # $1=出力ディレクトリ $2=シーン $3=プロジェクト 
   local o="$1" scene="$2" proj="$3" want now st n bk tmp
   want=$(sed -n 's/^scene: sha256=\([0-9a-f]\{64\}\).*/\1/p' "$o/scene-sha256" 2>/dev/null | head -n1)
   bk="$o/scene-orig/SampleScene.unity"
-  if [ -z "$want" ] || [ ! -f "$bk" ]; then
-    st="no scene copy (nothing to restore)"
+  # fail-closed: 処理済みにするのは「sha が開始前と一致」か「Editor を起動していない証拠」があるときだけ。
+  st="state unknown"
+  if [ -z "$want" ]; then
+    if [ ! -e "$o/marker" ] && [ ! -e "$o/gui-result.txt" ] && [ ! -e "$o/gui-editor.log" ] && [ ! -e "$o/gui.out" ]; then
+      st="no scene copy (editor not started)"
+    else st="state unknown (no start sha256 but editor may have run)"; fi
   else
     now=$(sha256sum < "$scene" 2>/dev/null | cut -c1-64)
     if [ "$now" = "$want" ]; then st=unchanged
+    elif [ ! -f "$bk" ]; then st="restore FAILED (backup missing)"
     elif [ "$(sha256sum < "$bk" | cut -c1-64)" != "$want" ]; then st="restore FAILED (backup sha256 mismatch)"
     else
       tmp="$scene.boxp-restore.tmp"
@@ -78,7 +103,8 @@ post_check() { # $1=出力ディレクトリ $2=シーン $3=プロジェクト 
   n=0
   [ -f "$o/marker" ] && n=$(cd "$proj" 2>/dev/null && find Assets -type f -newer "$o/marker" 2>/dev/null | grep -c .)
   case "$st" in
-    "restore FAILED"*)
+    unchanged|restored|"no scene copy (editor not started)") ;;
+    *)
       echo "post-check-pending: scene $st sha256=${want:0:12} assets-new-or-changed=$n $(date -u +%FT%TZ) (シーンに触れていない。次の Pod 起動で再び確かめる)"
       return 1 ;;
   esac
@@ -218,8 +244,8 @@ J
 cp "$OPS_DIR/BoxpUploadPrep.cs" "$STAGE/Editor/BoxpUploadPrep.cs" || finish "prep script missing (Editor は起動しない)"
 mv -T "$STAGE" "$PROBE_PKG" || finish "probe package placement failed (Editor は起動しない)"
 made_pkg=1
-printf 'out=%s\nscene=%s\nname=%s\nblueprint=%s\n' \
-  "$OUT/gui-result.txt" "$SCENE_REL" "$TARGET_NAME" "$TARGET_BLUEPRINT_PREFIX" > "$OUT/request.tmp" \
+printf 'out=%s\nscene=%s\nname=%s\nblueprint=%s\nplugin=%s\n' \
+  "$OUT/gui-result.txt" "$SCENE_REL" "$TARGET_NAME" "$TARGET_BLUEPRINT_PREFIX" "$so" > "$OUT/request.tmp" \
   && mv -f "$OUT/request.tmp" "$REQUEST" || finish "request write failed (Editor は起動しない)"
 made_req=1
 
@@ -242,24 +268,24 @@ done
 say "gui: state=$state $((SECONDS - t))s"
 probe_lines "$OUT/gui-result.txt" gui
 
-# シェーダーコンパイラプラグイン: 動いているプロセスに載っているか、ログに読み込みの失敗が無いか（読むだけ）。
-mapped=0
-for m in /proc/[0-9]*/maps; do grep -qF "$PLUGIN_SO" "$m" 2>/dev/null && mapped=$((mapped + 1)); done
+# シェーダーコンパイラプラグイン: 今回の Editor のプロセスに載っているか、今回のログに読み込みの失敗が無いか（読むだけ。ほかのプロセスは数えない）。
+mapped=$(editor_plugin_mapped "$OUT/gui-editor.log")
 blog=$(ls -t "$WORK"/.ops/avatar-build/*/gui-editor.log 2>/dev/null | head -n1)
-loglines=0; logerr=0; runerr=0
+loglines=0; logerr=0; runerr=0; runlines=0
 for lf in $blog "$OUT/gui-editor.log"; do
   [ -f "$lf" ] || continue
   read -r l e <<<"$(plugin_log_counts "$lf")"
   loglines=$((loglines + l)); logerr=$((logerr + e))
-  [ "$lf" = "$OUT/gui-editor.log" ] && runerr=$e
+  [ "$lf" = "$OUT/gui-editor.log" ] && { runerr=$e; runlines=$l; }
 done
-say "shader-plugin: $(shader_plugin_state "$mapped" "$loglines" "$logerr") mapped=$mapped log-lines=$loglines log-errors=$logerr this-run-errors=$runerr (logs: ${blog:+avatar-build $(basename "$(dirname "$blog")")}, this run)"
+pstate=$(shader_plugin_state "$mapped" "$runlines" "$runerr")
+say "shader-plugin: $pstate mapped=$mapped log-lines=$loglines log-errors=$logerr this-run-errors=$runerr (logs: ${blog:+avatar-build $(basename "$(dirname "$blog")")}, this run)"
 [ "$logerr" -gt 0 ] && grep -iF vrc_shader_compiler $blog "$OUT/gui-editor.log" 2>/dev/null | grep -iE "$PLUGIN_FAIL_RE" \
   | redact 6 | sed 's/^/  plugin-log: /' | tee -a "$SUMMARY" >> "$PROGRESS"
 
 if [ "$state" = ready ]; then alive=yes; else alive=no; fi
-res=$(judge_prep "$OUT/gui-result.txt" "$alive" "$runerr")
-[ "$runerr" -gt 0 ] && say "shader-plugin: 今回の Editor ログに読み込み失敗らしい行が ${runerr} 行あるため、アップロードへ進まない（Editor を閉じる。Owner はこの回では操作しないこと）"
+res=$(judge_prep "$OUT/gui-result.txt" "$alive" "$pstate")
+[ "$pstate" = loaded ] || say "shader-plugin: 今回の Editor での読み込みを確かめられない（$pstate）ため、アップロードへ進まない（Editor を閉じる。Owner はこの回では操作しないこと）"
 if [ "$res" = "ready for owner" ]; then
   disown "$up" 2>/dev/null || true
   say "gui: editor left open for owner (SDK パネルを開き対象を選択済み。ログイン・照合・アップロード・同意は Owner が noVNC で行う)"

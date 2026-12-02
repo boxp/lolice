@@ -12,6 +12,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -22,7 +23,7 @@ public static class BoxpUploadPrep
     const string Request = "BoxpUploadPrep.request";
 
     static string outPath = "boxp-upload-prep.txt";
-    static string scenePath, targetName, blueprintPrefix;
+    static string scenePath, targetName, blueprintPrefix, pluginPath;
     static double t0;
     static GameObject target;
 
@@ -41,6 +42,7 @@ public static class BoxpUploadPrep
                 else if (k == "scene") scenePath = v;
                 else if (k == "name") targetName = v;
                 else if (k == "blueprint") blueprintPrefix = v;
+                else if (k == "plugin") pluginPath = v;
             }
             File.Delete(Request);
         }
@@ -88,6 +90,26 @@ public static class BoxpUploadPrep
         try { return p.GetValue(null); } catch (Exception e) { return "error " + Short(e); }
     }
 
+    [DllImport("libdl.so.2")] static extern IntPtr dlopen(string file, int mode);
+    [DllImport("libdl.so.2")] static extern IntPtr dlerror();
+
+    // シェーダーコンパイラプラグインがこの Editor のプロセスで読み込めるかだけを確かめる（RTLD_NOW で依存も解決させる）。
+    // プラグインの関数は呼ばない。読み込んだあと自分の /proc/self/maps に載ったかを書く。
+    static void PluginSelfCheck()
+    {
+        string dl = "failed", err = "";
+        try
+        {
+            if (string.IsNullOrEmpty(pluginPath) || !File.Exists(pluginPath)) err = "plugin path missing";
+            else if (dlopen(pluginPath, 2) != IntPtr.Zero) dl = "ok";
+            else { var p = dlerror(); err = p == IntPtr.Zero ? "dlopen null" : Marshal.PtrToStringAnsi(p); }
+        }
+        catch (Exception e) { err = Short(e); }
+        bool mapped = false;
+        try { mapped = File.ReadAllText("/proc/self/maps").Contains("libvrc_shader_compiler_plugin.so"); } catch (Exception) { }
+        W("shader-plugin-self", "dlopen=" + dl + " mapped=" + mapped + (err.Length > 0 ? " err=" + err.Replace("\n", " ") : ""));
+    }
+
     static int MissingScripts(GameObject root)
     {
         int n = 0;
@@ -129,6 +151,7 @@ public static class BoxpUploadPrep
             W("selected", Selection.activeGameObject == target);
         }
         catch (Exception e) { W("select-exception", Short(e)); }
+        PluginSelfCheck();
         bool menu = false;
         try { menu = EditorApplication.ExecuteMenuItem("VRChat SDK/Show Control Panel"); }
         catch (Exception e) { W("menu-exception", Short(e)); }
@@ -227,7 +250,10 @@ public static class BoxpUploadPrep
     // 合格: Editor を終了しない。対象を選んだまま、Owner が noVNC で SDK パネルからログイン・照合・アップロードする。
     static void Ready()
     {
-        try { Selection.activeGameObject = target; } catch (Exception) { }
+        bool sel = false;
+        try { Selection.activeGameObject = target; sel = target != null && Selection.activeGameObject == target; } catch (Exception) { }
+        W("selected-at-ready", sel);
+        if (!sel) { NotReady("target not selected at ready"); return; }
         W("logged-in", LoggedIn());
         W("ready", "editor left open for owner (no build, no upload)");
     }

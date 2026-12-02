@@ -136,8 +136,12 @@ EmptyProject はこの版で開けなくなる（Owner 了承済み）（`ops/ho
 1. avatar-build と同じ前提を確かめ、SampleScene.unity の sha256 とコピーを `/work/.ops/upload-prep/<id>/` に取る。
 2. 画面付き Editor（Windows ターゲット）で SampleScene を開き、完全一致名 1 体・記述子・PipelineManager・blueprintId `avtr_6b1ce8f3…` を照合する。
 3. SDK 公開の `AvatarPerformance.CalculatePerformanceStats`（PC）で総合ランクと Good より悪いカテゴリを記録する（SDK パネルの Builder タブと同じ計算）。
-4. シェーダーコンパイラプラグインがプロセスに載っているか（`/proc/*/maps`）と、Editor ログの読み込み失敗の有無を記録する。
-5. 対象を選び、VRChat SDK パネルを開いた Editor を **閉じずに残す**（`result: ready for owner`）。照合できない・パネルが開かないときは保存せずに閉じる。
+4. シェーダーコンパイラプラグインを今回の Editor 自身が `dlopen` で読み込めて自分の maps に載ったこと、シェルからも今回の Editor（`-logFile` が今回のログ）の
+   `/proc/<pid>/maps` に載っていること、今回の Editor ログに読み込み失敗が無いことを確かめる（ほかのプロセスは数えない）。
+5. 対象を選び、VRChat SDK パネルを開いた Editor を **閉じずに残す**（`result: ready for owner`）。
+
+準備完了は、照合・ランク・パネル・引き渡し直前の選択（`selected-at-ready: True`）・プラグインの読み込み確認の **肯定の証拠がすべてそろうときだけ** で、
+1 つでも欠ける・読めない・知らない値なら保存せずに Editor を閉じる（fail-closed）。
 
 ログイン・Build・アップロード・著作権同意・公開設定の変更・シーンの保存はしない。Owner が
 `https://vrchat-unity.b0xp.io/vnc.html?autoconnect=1&resize=remote` で自分でログインし、上書き先を照合してからアップロードし、同意の窓を押す。
@@ -149,10 +153,24 @@ SDK 3.10.1 の Builder タブには Blueprint ID の表示欄が無いので、�
 どれかが一致しない・見つからない・不明なとき、または Builder タブの検証欄・アップロード中に警告・エラー・制限の表示が出たときは、
 アップロードせずに止めて知らせる（判断できない表示も止める側に倒す）。
 
+アップロード前に Content Manager で、対象の **更新日時** と **公開設定**（Private/Public）、ほかのアバターの名前と更新日時の一覧を本人の手元に控える。
+名前・説明・公開設定・タグ・サムネイルは変えずに Windows の「Build and Upload」を押し、著作権同意の窓は本人が読んで押す。
+
+更新後の確認（本人が行い、結果を知らせる）:
+
+1. Content Manager を開き直し、対象 `avtr_6b1ce8f3…` の更新日時が今回の時刻に変わっていること。
+2. 対象の名前・公開設定が控えと同じこと。ほかのアバターの名前・更新日時が控えと同じで、増減も無いこと。
+3. VRChat PC 版でこのアバターに切り替え（必要ならアバター一覧を再読み込み）、鏡で見た目（衣装・髪・顔・シェーダーの欠けやピンク表示が無いこと）と
+   動作（表情・ハンドジェスチャー・Expression メニュー・揺れもの・歩き）を確かめ、PC 版のパフォーマンスランク表示も控える。
+4. どれかが違う・崩れていれば、アップロードし直さずに知らせる（原本・ほかのアバター・公開設定には触れない）。シーンは保存しない（Don't Save）。
+   段階 5（Quest/Android）は対象外。
+
 次に Pod が起動したとき、init `cli-build` が Editor の起動前に、事後確認の済んでいない回（**id を変えた後の旧 id も含む**、新しい順）について
 その回が作った一時ファイルだけの片付けと事後確認（SampleScene が変わっていれば、sha256 を確かめた開始前のコピーから戻す）を行い、要約（result・post-check・ランク・
 プラグイン）を termination message に出す。準備をやり直すときは id を変える。一時パッケージ `Packages/jp.boxp.ops-probe` や依頼ファイルが
-準備の開始時に既にあれば、ほかの操作のものとして触れずに `precondition failed` で止まる。コピーが壊れていて戻せないときはシーンに触れず
+準備の開始時に既にあれば、ほかの操作のものとして触れずに `precondition failed` で止まる。事後確認を処理済みにするのは、シーンの sha256 が開始前と一致する（そのまま、または確かめたコピーから戻した）か、
+Editor を起動していない証拠がある（開始前の値・印・Editor の出力がどれも無い）ときだけ。コピーが壊れている・無い、開始前の値が無いのに Editor の出力がある
+など、それ以外はシーンに触れず
 `post-check-pending:` を出し、戻せるまで次の起動ごとに再び確かめ、それまで新しい準備を始めない。
 
 ## 守ること
