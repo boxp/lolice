@@ -50,6 +50,8 @@ t "例外行は不合格" 'ja "tick-exception phase=0: System.Exception: x" | gr
 t "シーンを開けなければ不合格" 'sub "s/^scene-opened: True.*/scene-opened: False/" | grep -q "scene not opened"'
 t "logged-in True でも ready for owner" '[ "$(sub "s/^logged-in: False/logged-in: True/")" = "ready for owner" ]'
 t "logged-in 行なしは不合格" 'j "$(grep -v ^logged-in <<<"$GOOD")" | grep -q "logged-in not recorded"'
+t "今回ログのプラグイン失敗行があれば不合格" 'printf "%s\n" "$GOOD" > "$F"; judge_prep "$F" yes 2 | grep -q "^failed: .*shader plugin load errors in this run (2)"'
+t "今回ログのプラグイン失敗 0 なら ready for owner" 'printf "%s\n" "$GOOD" > "$F"; [ "$(judge_prep "$F" yes 0)" = "ready for owner" ]'
 t "結果ファイルが無ければ不合格" 'judge_prep "$TMP/none.txt" yes | grep -q "^failed: "'
 
 # ---- 待ち ----
@@ -90,8 +92,17 @@ echo orig > "$P/Assets/Scenes/SampleScene.unity"
 O2="$TMP/work/.ops/upload-prep/prep-2"; mkdir -p "$O2/scene-orig"; cp "$P/Assets/Scenes/SampleScene.unity" "$O2/scene-orig/"
 printf 'scene: sha256=%s\n' "$(sha256sum < "$P/Assets/Scenes/SampleScene.unity" | cut -c1-64)" > "$O2/scene-sha256"
 touch "$O2/marker"; : > "$O2/summary.txt"
+mkdir -p "$P/Packages/jp.boxp.ops-probe/Editor"; echo x > "$P/Packages/jp.boxp.ops-probe/Editor/BoxpUploadPrep.cs"; echo x > "$P/Packages/jp.boxp.ops-probe.meta"
+printf "out=%s\n" "$O2/gui-result.txt" > "$P/BoxpUploadPrep.request"
 out=$(run_ops prep-2)
 t "結果なしの出力ディレクトリは interrupted と事後確認（シーン変化なし）" 'grep -q "^result: interrupted" "$O2/summary.txt" && grep -q "^post-check: scene unchanged" "$O2/summary.txt"' "$out$(cat "$O2/summary.txt")"
+
+t "interrupted: 依頼ファイルと BoxpUploadPrep.cs 入りの一時パッケージを除去する" '[ ! -e "$P/BoxpUploadPrep.request" ] && [ ! -e "$P/Packages/jp.boxp.ops-probe" ] && grep -q "^stale-cleanup: request=removed probe-package=removed" "$O2/summary.txt"' "$out$(cat "$O2/summary.txt")"
+O4="$TMP/work/.ops/upload-prep/prep-4"; mkdir -p "$O4"; : > "$O4/summary.txt"
+mkdir -p "$P/Packages/jp.boxp.ops-probe/Editor"; echo x > "$P/Packages/jp.boxp.ops-probe/Editor/BoxpAvatarBuild.cs"
+out=$(run_ops prep-4)
+t "interrupted: 別の操作の一時パッケージは残す" '[ -f "$P/Packages/jp.boxp.ops-probe/Editor/BoxpAvatarBuild.cs" ] && grep -q "^stale-cleanup: request=absent probe-package=kept-other" "$O4/summary.txt"' "$out$(cat "$O4/summary.txt")"
+rm -rf "$P/Packages/jp.boxp.ops-probe"
 
 # ---- init cli-build からの事後確認だけのモード ----
 out=$(OPS="$TMP/ops"; printf '%s\n' prep-3 > "$OPS/upload-prep-id"; VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_POST_CHECK_ONLY=1 DISPLAY= timeout 20 bash "$S" 2>&1)

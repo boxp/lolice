@@ -21,8 +21,8 @@ PREP_TIMEOUT="${UPLOAD_PREP_GUI_TIMEOUT:-1800}"
 PLUGIN_SO=libvrc_shader_compiler_plugin.so
 
 # ---- 判定（結果ファイルの行だけで決める）----
-judge_prep() { # $1=gui-result.txt $2=Editor が動いているか yes/no → ready for owner | failed: ...
-  local f="$1" r=() m
+judge_prep() { # $1=gui-result.txt $2=Editor が動いているか yes/no $3=今回の Editor ログのプラグイン失敗行数（既定 0）→ ready for owner | failed: ...
+  local f="$1" r=() m e="${3:-0}"
   if [ ! -f "$f" ]; then echo "failed: no result file"; return; fi
   grep -qE '^(exception|tick-exception[^:]*|menu-exception|scene-exception|select-exception): ' "$f" && r+=("exception recorded")
   grep -qE '^scene-opened: True' "$f" || r+=("scene not opened")
@@ -37,6 +37,7 @@ judge_prep() { # $1=gui-result.txt $2=Editor が動いているか yes/no → re
   grep -qE '^ready: ' "$f" || r+=("no ready line")
   grep -qiE '^(build|upload)[a-z-]*: ' "$f" && r+=("build/upload line recorded")
   [ "$2" = yes ] || r+=("editor not running")
+  [ "$e" -gt 0 ] 2>/dev/null && r+=("shader plugin load errors in this run ($e)")
   if [ ${#r[@]} -eq 0 ]; then echo "ready for owner"; else local IFS=';'; echo "failed: ${r[*]}"; fi
 }
 prep_wait_state() { # $1=gui-result.txt $2=Editor が動いているか yes/no → ready | running | exited
@@ -64,6 +65,14 @@ post_check() { # $1=出力ディレクトリ $2=シーン $3=プロジェクト 
   [ -f "$o/marker" ] && n=$(cd "$proj" 2>/dev/null && find Assets -type f -newer "$o/marker" 2>/dev/null | grep -c .)
   echo "post-check: scene $st sha256=${want:0:12} assets-new-or-changed=$n $(date -u +%FT%TZ)"
 }
+stale_cleanup() { # $1=プロジェクト → stale-cleanup の 1 行（その回の依頼ファイルと、BoxpUploadPrep.cs 入りの一時パッケージだけ消す）
+  local proj="$1" rq=absent pk=absent pkg="$1/Packages/jp.boxp.ops-probe"
+  if [ -e "$proj/BoxpUploadPrep.request" ]; then if rm -f "$proj/BoxpUploadPrep.request"; then rq=removed; else rq="remove FAILED"; fi; fi
+  if [ -f "$pkg/Editor/BoxpUploadPrep.cs" ]; then
+    if rm -rf "${pkg:?}" "${pkg:?}.meta"; then pk=removed; else pk="remove FAILED"; fi
+  elif [ -d "$pkg" ]; then pk=kept-other; fi
+  echo "stale-cleanup: request=$rq probe-package=$pk"
+}
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 OPS_DIR="${VRCHAT_UNITY_OPS_DIR:-/etc/vrchat-unity/ops}"
@@ -85,11 +94,13 @@ SUMMARY="$OUT/summary.txt"
 PROGRESS="$OUT/progress.txt"
 if [ -f "$SUMMARY" ] && grep -q '^result: ' "$SUMMARY"; then
   if grep -q '^post-check: ' "$SUMMARY"; then echo "upload-prep[$ID]: already done and post-checked (not rerun)"; exit 0; fi
+  stale_cleanup "$PROJECT" | tee -a "$SUMMARY"
   post_check "$OUT" "$SCENE" "$PROJECT" | tee -a "$SUMMARY"
   exit 0
 fi
 if [ -d "$OUT" ]; then
   echo "result: interrupted (Pod restarted or stopped before the preparation finished; not rerun, change upload-prep-id to retry) $(date -u +%FT%TZ)" >> "$SUMMARY"
+  stale_cleanup "$PROJECT" | tee -a "$SUMMARY"
   post_check "$OUT" "$SCENE" "$PROJECT" | tee -a "$SUMMARY"
   exit 0
 fi
@@ -179,18 +190,21 @@ probe_lines "$OUT/gui-result.txt" gui
 mapped=0
 for m in /proc/[0-9]*/maps; do grep -qF "$PLUGIN_SO" "$m" 2>/dev/null && mapped=$((mapped + 1)); done
 blog=$(ls -t "$WORK"/.ops/avatar-build/*/gui-editor.log 2>/dev/null | head -n1)
-loglines=0; logerr=0
+loglines=0; logerr=0; runerr=0
 for lf in $blog "$OUT/gui-editor.log"; do
   [ -f "$lf" ] || continue
   loglines=$((loglines + $(grep -ciF vrc_shader_compiler "$lf")))
-  logerr=$((logerr + $(grep -iF vrc_shader_compiler "$lf" | grep -ciE 'fail|error|unable|cannot')))
+  e=$(grep -iF vrc_shader_compiler "$lf" | grep -ciE 'fail|error|unable|cannot')
+  logerr=$((logerr + e))
+  [ "$lf" = "$OUT/gui-editor.log" ] && runerr=$e
 done
-say "shader-plugin: $(shader_plugin_state "$mapped" "$loglines" "$logerr") mapped=$mapped log-lines=$loglines log-errors=$logerr (logs: ${blog:+avatar-build $(basename "$(dirname "$blog")")}, this run)"
+say "shader-plugin: $(shader_plugin_state "$mapped" "$loglines" "$logerr") mapped=$mapped log-lines=$loglines log-errors=$logerr this-run-errors=$runerr (logs: ${blog:+avatar-build $(basename "$(dirname "$blog")")}, this run)"
 [ "$logerr" -gt 0 ] && grep -iF vrc_shader_compiler $blog "$OUT/gui-editor.log" 2>/dev/null | grep -iE 'fail|error|unable|cannot' \
   | redact 6 | sed 's/^/  plugin-log: /' | tee -a "$SUMMARY" >> "$PROGRESS"
 
 if [ "$state" = ready ]; then alive=yes; else alive=no; fi
-res=$(judge_prep "$OUT/gui-result.txt" "$alive")
+res=$(judge_prep "$OUT/gui-result.txt" "$alive" "$runerr")
+[ "$runerr" -gt 0 ] && say "shader-plugin: 今回の Editor ログに読み込み失敗らしい行が ${runerr} 行あるため、アップロードへ進まない（Editor を閉じる。Owner はこの回では操作しないこと）"
 if [ "$res" = "ready for owner" ]; then
   disown "$up" 2>/dev/null || true
   say "gui: editor left open for owner (SDK パネルを開き対象を選択済み。ログイン・照合・アップロード・同意は Owner が noVNC で行う)"
