@@ -1,7 +1,8 @@
 #!/usr/bin/env bb
 ;; BOXP-891 §9.5 (Obsidian Projects/longhorn-gdrive-test/capacity-test-BOXP-891.md):
-;; one-shot T5 (target resync) and T3 (restore after a relay restart) on the
-;; completed backup b1 left by Job capacity-1. No new data is written to Drive and
+;; one-shot T3 (restore after a relay restart) and T5 (target resync) on the
+;; completed backup b1 left by Job capacity-1. T5 is only confirmed afterwards by
+;; restore-test-report.bb: the Longhorn API does not tell whether a sync ended. No new data is written to Drive and
 ;; no backup or volume is deleted; the only new objects are boxp891-<run>-restore
 ;; and the Pod boxp891-<run>-verify (deleted at the end).
 ;; Shared helpers come from capacity-test.clj (loaded, not changed: changing it
@@ -47,13 +48,19 @@
      :secs (when secs (Math/round (double secs)))
      :bytes b}))
 
-(defn t5-verdict [{:keys [unavailable listed? stored]}]
+(defn t5-verdict
+  "§9.5 T5, the part seen in the cluster. It never means the sync itself ended:
+  :sync stays \"unconfirmed\" until restore-test-report.bb."
+  [{:keys [unavailable listed? stored]}]
   (let [blocks (some-> (ct/->long stored) (quot ct/block-bytes))]
-    {:ok (boolean (and (zero? unavailable) listed? blocks (>= blocks min-blocks)))
+    {:cluster_ok (boolean (and (zero? unavailable) listed? blocks (>= blocks min-blocks)))
+     :sync "unconfirmed"
      :unavailable_polls unavailable :b1_listed (boolean listed?) :est_blocks blocks}))
 
 (defn overall [stages]
-  (if (every? #(true? (get-in stages [% :ok])) [:t5 :t3]) "ok" "failed"))
+  (if (and (true? (get-in stages [:t3 :ok])) (true? (get-in stages [:t5 :cluster_ok])))
+    "t5_unconfirmed"
+    "failed"))
 
 (defn http-rate-limit-count
   "Relay log lines of an HTTP 403/429 answer (not the pacer's own lines)."
@@ -61,6 +68,24 @@
   (->> (str/split-lines (str log-text))
        (filter #(re-find #"(Error|HTTP response code) (403|429)\b" %))
        count))
+
+(defn with-own-pod
+  "Create a Pod, run (f uid) and delete exactly that Pod (by uid). Nothing is
+  deleted when the Pod was not created by this call."
+  [{:keys [create! delete! step]} f]
+  (let [r (create!)
+        uid (get-in r [:body :metadata :uid])]
+    (when-not (and (<= 200 (:status r) 299) (string? uid)) (ct/fail! step {:http (:status r)}))
+    (try (f uid)
+         (finally (try (delete! uid) (catch Exception _ nil))))))
+
+(defn pod-hashes
+  "Hashes of our verify Pod, nil = not yet; fails when it failed or the name
+  now belongs to another Pod."
+  [pod uid step read-log]
+  (when (and (= 200 (:status pod)) (not= uid (get-in pod [:body :metadata :uid]))) (ct/fail! step))
+  (when (= "Failed" (get-in pod [:body :status :phase])) (ct/fail! step))
+  (ct/parse-hashes (read-log)))
 
 (defn run-stages
   "preflight, then each [k f]; a failed stage is recorded and does not stop the next."
@@ -109,13 +134,15 @@
   (let [vols (:data (ct/lh-ok! "volume_list" :get "/v1/volumes"))]
     (when-not (sequential? vols) (ct/fail! "volume_list"))
     (when (some #(= (:restore @ct/names) (:name %)) vols) (ct/fail! "restore_exists")))
+  (when-not (= 404 (:status (ct/k8s :get (ct/ns-path "/pods/" (:verify @ct/names))))) (ct/fail! "verify_exists"))
   (let [h (source-hashes)]
     (when-not (source-hashes-ok? h) (ct/fail! "source_hashes"))
     (swap! st assoc :hashes h)))
 
 (defn t5! []
   (let [t (:target ct/config)
-        stored (ct/data-stored)]
+        stored (ct/data-stored)
+        requested (ct/now)]
     (ct/log "sync target" t)
     (ct/lh-ok! "t5_sync" :post (str "/v1/backuptargets/" t "?action=backupTargetSync") {:syncBackupTarget true})
     (let [t0 (ct/now-ms)
@@ -124,7 +151,27 @@
         (when-not (true? (:available (:body (ct/lh :get (str "/v1/backuptargets/" t)))))
           (swap! unavailable inc))
         (ct/sleep!))
-      (t5-verdict {:unavailable @unavailable :listed? (some? (b1)) :stored stored}))))
+      (let [b (b1)]
+        (assoc (t5-verdict {:unavailable @unavailable :listed? (some? b) :stored stored})
+               :requested_at requested :b1 (:name b) :backup_volume (:name (ct/src-backup-volume)))))))
+
+(defn verify-hashes! [verify restore]
+  (let [path (ct/ns-path "/pods/" (ct/guard-name! verify))
+        step "t3_verify"]
+    (ct/log "pod" verify)
+    (with-own-pod
+      {:step step
+       :create! #(ct/k8s :post (ct/ns-path "/pods") (ct/data-pod verify restore (str ct/hash-cmd "; sleep 5") true))
+       :delete! (fn [uid]
+                  (ct/k8s :delete path {:apiVersion "v1" :kind "DeleteOptions" :preconditions {:uid uid}})
+                  (ct/wait-until "pod_delete" 600
+                                 #(let [r (ct/k8s :get path)]
+                                    (or (= 404 (:status r))
+                                        (and (= 200 (:status r)) (not= uid (get-in r [:body :metadata :uid])))))))}
+      (fn [uid]
+        (ct/wait-until step 7200
+                       (quiet #(pod-hashes (ct/k8s :get path) uid step
+                                           (fn [] (:raw (ct/k8s :get (str path "/log")))))))))))
 
 (defn relay-rate-limits
   "HTTP 403/429 lines in the log of the one Ready relay Pod, or nil."
@@ -145,20 +192,19 @@
     (let [secs (ct/secs-since t0)]
       (swap! st assoc :restore-secs (Math/round (double secs)))
       (ct/expose-volume! restore)
-      (let [h (try (ct/run-pod-until-hashes! verify restore (str ct/hash-cmd "; sleep 5") true "t3_verify")
-                   (finally (try (ct/delete-pod! verify) (catch Exception _ nil))))]
+      (let [h (verify-hashes! verify restore)]
         (assoc (t3-verdict {:expected (:hashes @st) :actual h :size (:size b) :secs secs})
                :relay_restarted true :rate_limit (relay-rate-limits))))))
 
 (defn -main []
   (let [st (atom {})
         at (ct/now)
-        r (run-stages #(preflight! st) [[:t5 t5!] [:t3 #(t3! st)]])
+        r (run-stages #(preflight! st) [[:t3 #(t3! st)] [:t5 t5!]])
         res (into {:at at :end (ct/now)} (filter (comp some? val) (assoc r :restore_secs (:restore-secs @st))))
         out (json/generate-string res)]
     (ct/log "RESULT" out)
     (try (spit (:result-file ct/config) out) (catch Exception _ nil))
-    (System/exit (if (= "ok" (:result res)) 0 1))))
+    (System/exit (if (= "t5_unconfirmed" (:result res)) 0 1))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (-main))

@@ -1,0 +1,107 @@
+#!/usr/bin/env bb
+;; BOXP-891 §9.5 (Obsidian Projects/longhorn-gdrive-test/capacity-test-BOXP-891.md):
+;; run by hand after the Job restore-1 (11 minutes or more), outside the cluster
+;; (not in the ConfigMap). Confirms T5: a BackupTarget can stay available=true
+;; with the old list although listing the backups failed, and the Longhorn API
+;; does not show when a sync ended. lastSyncedAt of the BackupTarget and of b1's
+;; BackupVolume only move when the listing succeeded (Longhorn v1.12.2), and
+;; a failed or timed-out sync is an error line of longhorn-manager.
+;; Reads only (kubectl get, Loki through Grafana).
+;;   bb restore-test-report.bb RESULT.json   (GRAFANA_URL, GRAFANA_SERVICE_ACCOUNT_TOKEN,
+;;                                            LOKI_UID = uid of the Grafana Loki datasource)
+(ns restore-test-report
+  (:require [babashka.http-client :as http]
+            [babashka.process :as p]
+            [cheshire.core :as json]
+            [clojure.string :as str])
+  (:import (java.time Duration Instant)))
+
+(def target-name "gdrive-test-891")
+(def margin (Duration/ofSeconds 60)) ;; clocks of the nodes
+
+;; ---------------------------------------------------------------- pure (tested)
+
+(defn synced-at [o] (some-> (get-in o [:status :lastSyncedAt]) Instant/parse))
+(defn requested-at [res] (some-> (get-in res [:stages :t5 :requested_at]) Instant/parse))
+
+(defn window
+  "[start end] of the manager log to look at, or nil when a time is not known."
+  [res {:keys [target bv]}]
+  (let [r (requested-at res)
+        ends (map synced-at [target bv])]
+    (when (and r (every? some? ends))
+      [(str (.minus r margin)) (str (last (sort ends)))])))
+
+(defn sync-state
+  "backup: b1's Backup, :missing, or nil (unreadable). errors: error lines of the
+  window, nil when unreadable. nodes: nodes with manager lines in the window."
+  [res {:keys [target bv backup errors nodes]}]
+  (let [r (requested-at res)
+        after? (fn [o] (let [s (synced-at o)] (and r s (pos? (compare s (.plus r margin))))))]
+    (cond (nil? r) "unconfirmed"
+          (or (seq errors) (= :missing backup)
+              (and (map? backup) (not= "Completed" (get-in backup [:status :state])))) "error"
+          (and (after? target) (after? bv)
+               (true? (get-in target [:status :available]))
+               (map? backup) (some? errors)
+               (every? #(contains? (set nodes) (get-in % [:status :ownerID])) [target bv])) "confirmed"
+          :else "unconfirmed")))
+
+(defn report [res seen]
+  (let [s (sync-state res seen)]
+    (-> res
+        (assoc-in [:stages :t5 :sync] s)
+        (assoc-in [:stages :t5 :ok] (and (= "confirmed" s) (true? (get-in res [:stages :t5 :cluster_ok]))))
+        (assoc :result (cond (or (not= "t5_unconfirmed" (:result res)) (= "error" s)) "failed"
+                             (= "confirmed" s) "ok"
+                             :else "t5_unconfirmed")))))
+
+;; ---------------------------------------------------------------- io
+
+(defn kubectl-json [& args]
+  (let [r (apply p/shell {:out :string :continue true} "kubectl" "get" "-n" "longhorn-system" "-o" "json" args)]
+    (when (zero? (:exit r)) (json/parse-string (:out r) true))))
+
+(defn loki
+  "data.result of a query, or nil when it could not be read."
+  [path params]
+  (try
+    (let [r (http/get (str (System/getenv "GRAFANA_URL") "/api/datasources/proxy/uid/" (System/getenv "LOKI_UID") "/loki/api/v1/" path)
+                      {:headers {"Authorization" (str "Bearer " (System/getenv "GRAFANA_SERVICE_ACCOUNT_TOKEN"))}
+                       :query-params params})
+          b (json/parse-string (:body r) true)]
+      (when (= "success" (:status b)) (get-in b [:data :result])))
+    (catch Exception _ nil)))
+
+(def manager "{namespace=\"longhorn-system\",container=\"longhorn-manager\"}")
+
+(defn error-lines [[start end] bv-name]
+  (some->> (loki "query_range" {"query" (str manager " |= \"level=error\" |~ \"" target-name "|" bv-name "\"")
+                                "start" start "end" end "limit" "100"})
+           (mapcat :values)
+           (mapv second)))
+
+(defn manager-nodes [[start end]]
+  (let [secs (inc (.getSeconds (Duration/between (Instant/parse start) (Instant/parse end))))]
+    (some->> (loki "query" {"query" (str "sum by (node) (count_over_time(" manager "[" secs "s]))") "time" end})
+             (keep #(get-in % [:metric :node]))
+             set)))
+
+(defn -main [file]
+  (let [res (json/parse-string (slurp file) true)
+        {:keys [b1 backup_volume]} (get-in res [:stages :t5])
+        target (kubectl-json "backuptargets.longhorn.io" target-name)
+        bv (when backup_volume (kubectl-json "backupvolumes.longhorn.io" backup_volume))
+        backups (:items (kubectl-json "backups.longhorn.io"))
+        w (window res {:target target :bv bv})
+        seen {:target target :bv bv
+              :backup (when (and b1 (sequential? backups))
+                        (or (first (filter #(= b1 (get-in % [:metadata :name])) backups)) :missing))
+              :errors (when w (error-lines w backup_volume))
+              :nodes (when w (manager-nodes w))}
+        out (report res seen)]
+    (println (json/generate-string (assoc out :t5_window w :t5_errors (some-> (:errors seen) count)) {:pretty true}))
+    (System/exit (if (= "ok" (:result out)) 0 1))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (-main (first *command-line-args*)))
