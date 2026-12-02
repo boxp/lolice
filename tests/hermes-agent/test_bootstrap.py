@@ -64,6 +64,10 @@ class BootstrapTest(unittest.TestCase):
         # status, so an Owner-needed Blocked is still reported.
         self.assertIn('現在の status も waiting のときだけ', channel['prompt'])
         self.assertIn('waiting 以外なら古い event（順序逆転）なので 4a は適用せず', channel['prompt'])
+        # notify_mode=inbox forbids every continuation operation (step 1), so the Kohako request in 4a
+        # is left to the morning reconciliation instead of contacting outside parties at night.
+        self.assertIn('notify_mode=inbox のときは手順 1 のとおりその依頼も行わず', channel['prompt'])
+        self.assertIn('notify_mode=inbox 以外で', channel['prompt'])
         # A PVC written by the previous bootstrap: the old route, the derived channel route, a dynamic one.
         old = {'task-board': {'deliver': 'telegram', 'mirror_to_session': True, 'enabled': True},
                'task-board-channel': {'deliver': 'boxp_notify', 'enabled': False, 'prompt': 'stale'},
