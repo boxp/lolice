@@ -5,6 +5,7 @@
 // - 画面付き（unity open）で、プロジェクト直下に BoxpAvatarBuild.request（key=value の行）があると起動後に 1 回だけ動く
 //   （依頼ファイルはすぐ消す）。指定シーンを開き、名前が完全一致する GameObject がちょうど 1 つで、記述子・PipelineManager・
 //   blueprintId の接頭辞が合うときだけ、SDK パネルを開いて TryGetBuilder → Build(target) を呼ぶ。
+//   SDK がログインを求めたら回避せず login-required を書き、Editor を終了せずに残す（Owner が noVNC でログインする直前の状態）。
 // - ビルドだけ。アップロード・ログイン・著作権同意の操作は一切しない。シーンは保存しない（終了時も保存しない）。
 // - SDK は改変しない。SDK の型は名前で探す。
 using System;
@@ -28,6 +29,7 @@ public static class BoxpAvatarBuild
     static double t0, buildStart;
     static GameObject target;
     static Task buildTask;
+    static bool holdOnStart;
 
     static BoxpAvatarBuild()
     {
@@ -186,6 +188,7 @@ public static class BoxpAvatarBuild
                     if (now - t0 < 20) return;
                     W("logged-in", LoggedIn());
                     StartBuild();
+                    if (holdOnStart) { HoldEditorForOwner(now); return; }
                     phase = 2;
                     t0 = now;
                     return;
@@ -200,7 +203,9 @@ public static class BoxpAvatarBuild
                     }
                     else if (buildTask.IsFaulted || buildTask.IsCanceled)
                     {
-                        W("build", "failed " + Short(buildTask.Exception));
+                        var msg = Short(buildTask.Exception);
+                        W("build", "failed " + msg);
+                        if (LoginWording(msg)) { HoldEditorForOwner(now); return; }
                     }
                     else
                     {
@@ -227,9 +232,28 @@ public static class BoxpAvatarBuild
         catch (Exception e)
         {
             W("tick-exception phase=" + phase, Short(e));
+            if (phase <= 2 && LoginWording(Short(e))) { W("build", "failed " + Short(e)); HoldEditorForOwner(now); return; }
             phase = 3;
             t0 = now;
         }
+    }
+
+    // avatar-build.sh の judge_result と同じ判定（login / logged in / sign in / authenticat、大小無視）。
+    static bool LoginWording(string msg)
+    {
+        return System.Text.RegularExpressions.Regex.IsMatch(msg ?? "", "log(ged)? ?in|sign ?in|authenticat",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+
+    // SDK がビルドにログインを求めたときは回避しない。Editor を終了せず（hold も打ち切りもしない）、
+    // SDK パネルを開いたまま Owner が noVNC でログインする直前の状態で止める。
+    static void HoldEditorForOwner(double now)
+    {
+        W("build-seconds", (int)(now - buildStart));
+        W("logged-in", LoggedIn());
+        EditorApplication.update -= Tick;
+        try { EditorApplication.ExecuteMenuItem("VRChat SDK/Show Control Panel"); } catch (Exception) { }
+        W("login-required", "editor left open for owner login");
     }
 
     static void StartBuild()
@@ -254,7 +278,9 @@ public static class BoxpAvatarBuild
         }
         catch (Exception e)
         {
-            W("build", "failed to start " + Short(e));
+            var msg = Short(e);
+            W("build", "failed to start " + msg);
+            if (LoginWording(msg)) holdOnStart = true;
         }
     }
 

@@ -8,7 +8,8 @@
 #   ops/avatar-build-id が none 以外で、その id の結果がまだ無いときだけ動く。途中で Pod が作り直されたら
 #   interrupted を記録して再実行しない。
 # - VRChat ログイン（代理を含む）・BuildAndUpload・アップロード・著作権同意・SDK の改変・シーンの保存はしない。
-#   ログインを求められたら回避せず `login required` を書いて止まる（Owner が noVNC でログインする操作が要る）。
+#   ログインを求められたら回避せず `login required` を書いて止まる。そのとき Editor は閉じずに残す
+#   （Owner が noVNC の SDK パネルでログインする直前の状態）。
 # - 成果物は /work/.ops/avatar-build/<id>/artifact/（PVC 内）にだけ置く。PVC の外へは送らない。
 # - SampleScene.unity は開始前に sha256 とコピーを取り、変わっていたらコピーから戻す。
 set -uo pipefail
@@ -44,6 +45,7 @@ avail_mb_of_bytes() { case "$1" in ''|*[!0-9]*) return 0;; esac; echo $(( $1 / 1
 judge_result() { # $1=gui-result.txt $2=artifact dir → ok | login required | failed: ...
   local f="$1" a="$2" r=() m b
   if [ ! -f "$f" ]; then echo "failed: no result file"; return; fi
+  if grep -q '^login-required: ' "$f"; then echo "login required"; return; fi
   b=$(grep -m1 '^build: ' "$f" | cut -c8-)
   case "$b" in failed*) if printf %s "$b" | grep -qiE 'log(ged)? ?in|sign ?in|authenticat'; then echo "login required"; return; fi;; esac
   grep -q '^done: ' "$f" || r+=("no done line")
@@ -62,6 +64,10 @@ judge_result() { # $1=gui-result.txt $2=artifact dir → ok | login required | f
   grep -qE '^build-artifact-copied: yes$' "$f" || r+=("artifact not copied")
   find "$a" -maxdepth 1 -type f -name '*.vrca' -size +0 2>/dev/null | grep -q . || r+=("no .vrca in artifact dir")
   if [ ${#r[@]} -eq 0 ]; then echo ok; else local IFS=';'; echo "failed: ${r[*]}"; fi
+}
+gui_wait_state() { # $1=gui-result.txt $2=Editor が動いているか yes/no → running | exited | login-hold
+  [ "$2" = yes ] || { echo exited; return; }
+  if [ -f "$1" ] && grep -q '^login-required: ' "$1"; then echo login-hold; else echo running; fi
 }
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
@@ -170,11 +176,24 @@ watch & wp=$!
 trap 'kill "$wp" 2>/dev/null' EXIT
 
 t=$SECONDS
-timeout "$GUI_TIMEOUT" unity --non-interactive open "$PROJECT" --editor-path "$EDITOR_BIN" \
+# 打ち切りは自前で数える（ログイン要求のときは Editor を閉じずに残すため、timeout で包まない）。
+unity --non-interactive open "$PROJECT" --editor-path "$EDITOR_BIN" \
   --build-target StandaloneWindows64 --wait --args "-logFile $OUT/gui-editor.log" \
-  > "$OUT/gui.out" 2> "$OUT/gui.err"
-rc=$?
-if pgrep -f "Editor/Unity .*$(basename "$PROJECT")" >/dev/null 2>&1; then
+  > "$OUT/gui.out" 2> "$OUT/gui.err" &
+up=$!
+while :; do
+  if kill -0 "$up" 2>/dev/null; then alive=yes; else alive=no; fi
+  state=$(gui_wait_state "$OUT/gui-result.txt" "$alive")
+  [ "$state" = running ] || break
+  if [ $((SECONDS - t)) -ge "$GUI_TIMEOUT" ]; then state=timeout; say "gui: timeout after ${GUI_TIMEOUT}s"; break; fi
+  sleep 10
+done
+rc=none
+if [ "$state" = exited ]; then wait "$up"; rc=$?; fi
+if [ "$state" = login-hold ]; then
+  disown "$up" 2>/dev/null || true
+  say "gui: login required; editor left open for owner (not closed). Owner が noVNC の VRChat SDK パネルでログインする"
+elif pgrep -f "Editor/Unity .*$(basename "$PROJECT")" >/dev/null 2>&1; then
   unity --non-interactive close "$PROJECT" --force --timeout "$CLOSE_TIMEOUT" >/dev/null 2>&1 || true
   say "gui: editor was still running; closed"
 fi
@@ -188,6 +207,6 @@ if [ "$res" != ok ]; then
 fi
 case "$res" in
   ok) finish "ok (Windows 向けビルド成功・未ログイン・成果物は PVC 内 .ops/avatar-build/$ID/artifact)";;
-  "login required") finish "login required (SDK がビルドにログインを求めた。回避しない。Owner が noVNC で VRChat SDK にログインする操作が要る)";;
+  "login required") finish "login required (SDK がビルドにログインを求めた。回避しない。Editor は閉じずに SDK パネルを開いたまま残した。Owner が noVNC で VRChat SDK にログインする操作が要る)";;
   *) finish "$res";;
 esac

@@ -56,6 +56,21 @@ t "パネル未表示は不合格" 'sub "s/^panel-window: .*/panel-window: not o
 t "TryGetBuilder False は不合格" 'sub "s/^try-get-builder: True/try-get-builder: False/" | grep -q "TryGetBuilder not true"'
 t "シーンを開けなければ不合格" 'sub "s/^scene-opened: True.*/scene-opened: False/" | grep -q "scene not opened"'
 t "結果ファイルが無ければ不合格" 'judge_result "$TMP/none.txt" "$ART" | grep -q "^failed: "'
+LOGIN_HOLD="$(grep -vE '^(build|build-artifact|build-artifact-copied|build-seconds|done):' <<<"$GOOD")
+build: failed X: You must be logged in
+login-required: editor left open for owner login"
+t "login-required 行は login required（done 行なしでも）" '[ "$(j "$LOGIN_HOLD")" = "login required" ]' "$(j "$LOGIN_HOLD")"
+t "login-required 行だけでも login required" '[ "$(j "login-required: editor left open for owner login")" = "login required" ]'
+
+# ---- 待ち方（Editor を閉じるかどうか）----
+W="$TMP/w.txt"
+printf "%s\n" "build-start: x" > "$W"
+t "待ち: 行なし・動作中は running" '[ "$(gui_wait_state "$W" yes)" = running ]'
+t "待ち: 行なし・終了は exited" '[ "$(gui_wait_state "$W" no)" = exited ]'
+t "待ち: 結果ファイルなし・動作中は running" '[ "$(gui_wait_state "$TMP/none.txt" yes)" = running ]'
+printf "%s\n" "login-required: editor left open for owner login" >> "$W"
+t "待ち: login-required 行・動作中は login-hold" '[ "$(gui_wait_state "$W" yes)" = login-hold ]'
+t "待ち: login-required 行・終了は exited" '[ "$(gui_wait_state "$W" no)" = exited ]'
 
 # ---- 対象名（シーン YAML の \u 形）の行数 ----
 SC="$TMP/s.unity"
@@ -85,6 +100,7 @@ t "avail: 2047.5 MiB は 2047（切り捨て）" '[ "$(avail_mb_of_bytes 2147483
 # ---- アップロード・ログインを呼ばない（Editor スクリプトとシェル）----
 CS="$D/BoxpAvatarBuild.cs"
 t "cs: BuildAndUpload を呼ばない" '[ -f "$CS" ] && ! grep -nE "BuildAndUpload|\"Upload|UploadAvatar|Login\(|SignIn|CopyrightAgreement" "$CS"'
+t "cs: ログイン要求時は Editor を終了しない（Tick を外し Exit を呼ばない）" 'b=$(sed -n "/static void HoldEditorForOwner/,/^    }/p" "$CS"); printf %s "$b" | grep -q "update -= Tick" && printf %s "$b" | grep -q "login-required" && ! printf %s "$b" | grep -q "Exit("'
 t "cs: SaveScene しない" '[ -f "$CS" ] && ! grep -nE "SaveScene|SaveOpenScenes|SaveCurrentModifiedScenes|MarkSceneDirty" "$CS"'
 t "cs: 公開 API の Build(GameObject) だけを呼ぶ" '[ -f "$CS" ] && grep -q "GetMethod(\"Build\", new\[\] { typeof(GameObject) })" "$CS"'
 t "sh: 成果物を PVC 外へ送らない（curl/scp/rsync/nc なし）" '! grep -nE "^[^#]*\b(curl|wget|scp|rsync|nc|ssh)\b" "$S"'

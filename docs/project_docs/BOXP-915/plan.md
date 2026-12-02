@@ -19,7 +19,9 @@
 
 VRChat ログイン（代理を含む）、`BuildAndUpload`・アップロード・著作権同意、SDK の改変、シーンの保存（変わったら開始前のコピーから戻す）、
 staging 原本の変更、成果物・購入素材の PVC 外への送信。SDK がログインを要求したら `login required` を書いて止まり、
-Owner が noVNC で行う操作を示す。
+Owner が noVNC で行う操作を示す。このとき Editor は閉じず（Editor 側は `login-required:` 行を書いて hold・終了をしない、
+スクリプト側は `gui_wait_state` が `login-hold` を返したら Editor を閉じずに待ちを終える）、SDK パネルを開いたまま
+Owner がログインする直前の状態を残す（codex review P1 への対応）。
 
 ## 確認
 
