@@ -52,6 +52,14 @@
 
 (defn poll-off? [target] (= "0s" (:pollInterval target)))
 
+(defn sync-quiet-secs
+  "How long the periodic sync must have been off before no sync it asked for can
+  still run: 30 backup store commands (§9.5), each stopped by Longhorn after
+  backup-execution-timeout minutes. nil when that setting is not known."
+  [setting]
+  (let [m (ct/->long setting)]
+    (when (and m (pos? m)) (* 30 60 m))))
+
 (defn restore-ended?
   "§9.5 T5: no restore can still read through the relay. `vols` is the Longhorn
   volume list; a missing volume is only fine when its create was never sent."
@@ -84,14 +92,18 @@
        count))
 
 (defn with-own-pod
-  "Create a Pod, run (f uid) and delete exactly that Pod (by uid). Nothing is
-  deleted when the Pod was not created by this call.
+  "Create a Pod, run (f uid) and delete exactly that Pod (by uid). When the answer of
+  the create is lost, (find!) gives the uid of the Pod this call created, or nil.
+  Nothing is deleted when the Pod was not created by this call.
   -> {:value (f uid) :pod-deleted true|false}; when f fails its own step is kept
   and pod_delete is added to the detail if the delete was not confirmed."
-  [{:keys [create! delete! step]} f]
-  (let [r (create!)
-        uid (get-in r [:body :metadata :uid])]
-    (when-not (and (<= 200 (:status r) 299) (string? uid)) (ct/fail! step {:http (:status r)}))
+  [{:keys [create! find! delete! step]} f]
+  (let [{:keys [status] :as r} (try (create!) (catch Exception _ nil))
+        _ (when (and status (<= 300 status 499)) (ct/fail! step {:http status}))
+        answered (when (and status (<= 200 status 299)) (get-in r [:body :metadata :uid]))
+        uid (or answered (find!))]
+    (when-not (string? uid)
+      (ct/fail! step (cond-> {:detail "create_unconfirmed"} status (assoc :http status))))
     (let [deleted? (fn [] (try (delete! uid) true (catch Exception _ false)))
           v (try (f uid)
                  (catch Throwable e
@@ -146,7 +158,31 @@
 (defn source-hashes []
   (ct/parse-hashes (:raw (ct/k8s :get (ct/ns-path "/pods/" (:write-1 @ct/names) "/log")))))
 
+(defn target!
+  "The test BackupTarget, nil when it could not be read."
+  []
+  (let [r (ct/lh :get (str "/v1/backuptargets/" (:target ct/config)))]
+    (when (= 200 (:status r)) (:body r))))
+
+(defn wait-sync-quiet!
+  "§9.5: the relay is only restarted when no sync can use it (CD-04). Argo CD
+  applies the Job and the BackupTarget separately, and Longhorn does not tell when
+  a sync ended: the periodic sync must be seen off for long enough."
+  []
+  (let [step "sync_active"
+        need (ct/wait-until step 600
+                            (quiet #(let [r (ct/lh :get "/v1/settings/backup-execution-timeout")]
+                                      (when (= 200 (:status r)) (sync-quiet-secs (get-in r [:body :value]))))))
+        since (atom nil)]
+    (ct/log "wait until no sync of" (:target ct/config) "can run:" need "s")
+    (ct/wait-until step (+ need 3600)
+                   #(let [t (try (target!) (catch Exception _ nil))]
+                      (if (and (poll-off? t) (true? (:available t)))
+                        (>= (ct/secs-since (swap! since (fn [s] (or s (ct/now-ms))))) need)
+                        (reset! since nil))))))
+
 (defn preflight! [st]
+  (wait-sync-quiet!) ;; first: the checks below are done right before the restart
   (ct/log "preflight")
   (let [pods (k8s-items! "pod_list" (ct/ns-path "/pods"))
         busy (busy-pods pods {:self (System/getenv "HOSTNAME") :relay-label (:relay-label ct/config)
@@ -161,8 +197,6 @@
   (let [h (source-hashes)]
     (when-not (source-hashes-ok? h) (ct/fail! "source_hashes"))
     (swap! st assoc :hashes h)))
-
-(defn target! [] (:body (ct/lh :get (str "/v1/backuptargets/" (:target ct/config)))))
 
 (defn wait-restore-ended!
   "Also after a T3 timeout: Longhorn goes on restoring through the relay (CD-04)."
@@ -194,15 +228,24 @@
 
 (defn verify-hashes! [verify restore]
   (let [path (ct/ns-path "/pods/" (ct/guard-name! verify))
-        step "t3_verify"]
+        step "t3_verify"
+        owner (str (random-uuid))
+        spec (assoc-in (ct/data-pod verify restore (str ct/hash-cmd "; sleep 5") true)
+                       [:metadata :labels :boxp891-owner] owner)]
     (ct/log "pod" verify)
     (with-own-pod
       {:step step
-       :create! #(ct/k8s :post (ct/ns-path "/pods") (ct/data-pod verify restore (str ct/hash-cmd "; sleep 5") true))
+       :create! #(ct/k8s :post (ct/ns-path "/pods") spec)
+       ;; the answer was lost: the Pod is ours when it has the mark of this process
+       :find! (fn []
+                (try (ct/wait-until step 120
+                                    (quiet #(let [m (get-in (ct/k8s :get path) [:body :metadata])]
+                                              (when (= owner (get-in m [:labels :boxp891-owner])) (:uid m)))))
+                     (catch clojure.lang.ExceptionInfo _ nil)))
        :delete! (fn [uid]
-                  (ct/k8s :delete path {:apiVersion "v1" :kind "DeleteOptions" :preconditions {:uid uid}})
                   (ct/wait-until "pod_delete" 600
-                                 (quiet #(let [r (ct/k8s :get path)]
+                                 (quiet #(let [_ (ct/k8s :delete path {:apiVersion "v1" :kind "DeleteOptions" :preconditions {:uid uid}})
+                                               r (ct/k8s :get path)]
                                            (or (= 404 (:status r))
                                                (and (= 200 (:status r)) (not= uid (get-in r [:body :metadata :uid]))))))))}
       (fn [uid]

@@ -156,13 +156,91 @@
       (is (= [1 "relay_restart" nil true]
              (run {:relay #(ct/fail! "relay_restart") :vols (listed other)}))))))
 
+(deftest sync-quiet-before-restart
+  (let [mins (fn [m] (* m 60 1000))
+        run (fn [{:keys [target setting]}]
+              (let [clock (atom 0) restarted (atom []) st (atom {})]
+                (with-redefs [ct/now-ms (fn [] @clock)
+                              ct/sleep! (fn [] (swap! clock + 15000))
+                              ct/restart-relay! (fn [] (swap! restarted conj @clock) (ct/fail! "relay_restart"))
+                              rt/k8s-items! (fn [& _] (is (empty? @restarted)) [])
+                              rt/b1 (constantly {:state "Completed"})
+                              rt/source-hashes (constantly h30)
+                              ct/k8s (constantly {:status 404})
+                              ct/lh-ok! (constantly {:data []})
+                              ct/lh (fn [_ path & _]
+                                      (if (str/includes? path "/settings/")
+                                        (or setting {:status 200 :body {:value "1"}})
+                                        (target @clock)))]
+                  (let [r (rt/run-stages #(rt/preflight! st) [[:t3 #(rt/t3! st)]])]
+                    [(or (get-in r [:stages :t3 :step]) (:step r)) @restarted]))))
+        at (fn [poll avail] {:status 200 :body {:pollInterval poll :available avail}})
+        off (at "0s" true)
+        refused ["sync_active" []]]
+    (testing "30 minutes after the periodic sync stopped, not before"
+      (is (= ["relay_restart" [(mins 30)]] (run {:target (constantly off)})))
+      (is (= ["relay_restart" [(mins 33)]] (run {:target #(if (< % (mins 3)) (at "10m0s" true) off)}))))
+    (testing "one other answer starts the 30 minutes again"
+      (doseq [a [#(at "0s" false) #(at "10m0s" true) #(do {:status 500 :body nil}) #(throw (java.io.IOException. "reset"))]]
+        (is (= ["relay_restart" [(+ (mins 59) 15000)]] (run {:target #(if (= % (mins 29)) (a) off)})))))
+    (testing "never stopped, or the time limit of the commands is not known: no restart"
+      (is (= refused (run {:target (constantly (at "10m0s" true))})))
+      (is (= refused (run {:target (constantly (at nil true))})))
+      (doseq [s [{:status 500 :body nil} {:status 200 :body {:value ""}} {:status 200 :body {:value "0"}}]]
+        (is (= refused (run {:target (constantly off) :setting s})) (pr-str s))))
+    (testing "the wait follows the setting"
+      (is (= ["relay_restart" [(mins 60)]] (run {:target (constantly off) :setting {:status 200 :body {:value "2"}}}))))))
+
+(deftest verify-pod-lost-response
+  (let [run (fn [{:keys [post listed-after owner delete-fails get-status]}]
+              (let [clock (atom 0) pod (atom nil) deletes (atom []) posts (atom 0) fails (atom (or delete-fails 0))]
+                (with-redefs [ct/now-ms (fn [] @clock)
+                              ct/sleep! (fn [] (swap! clock + 15000))
+                              ct/k8s (fn [m path & [body]]
+                                       (cond
+                                         (= m :post)
+                                         (do (swap! posts inc)
+                                             (when (not= listed-after :never)
+                                               (reset! pod (cond-> (assoc-in body [:metadata :uid] "u1")
+                                                             owner (assoc-in [:metadata :labels :boxp891-owner] owner))))
+                                             (post))
+                                         (= m :delete)
+                                         (do (swap! deletes conj (get-in body [:preconditions :uid]))
+                                             (when (pos? @fails) (swap! fails dec) (throw (java.io.IOException. "reset")))
+                                             (reset! pod nil)
+                                             {:status 200})
+                                         (str/ends-with? path "/log") {:status 200 :raw (str "BEGIN-SHA\n" (str/join "\n" h30) "\nEND-SHA\n")}
+                                         get-status {:status get-status}
+                                         (and @pod (>= @clock (or listed-after 0))) {:status 200 :body @pod}
+                                         :else {:status 404}))]
+                  [(try (rt/verify-hashes! "boxp891-c1-verify" "boxp891-c1-restore")
+                        (catch clojure.lang.ExceptionInfo e (dissoc (ex-data e) :http)))
+                   @deletes @posts])))
+        lost #(throw (java.io.IOException. "reset"))
+        ok {:value h30 :pod-deleted true}
+        unknown {:step "t3_verify" :detail "create_unconfirmed"}]
+    (testing "created, but the answer was lost: found by our mark, verified and deleted by uid"
+      (is (= [ok ["u1"] 1] (run {:post lost})))
+      (is (= [ok ["u1"] 1] (run {:post lost :listed-after 30000})))
+      (is (= [ok ["u1"] 1] (run {:post (constantly {:status 504})})))
+      (is (= [ok ["u1"] 1] (run {:post (constantly {:status 201 :body nil})}))))
+    (testing "not ours, not there or not readable: nothing is deleted"
+      (is (= [unknown [] 1] (run {:post lost :owner "other"})))
+      (is (= [unknown [] 1] (run {:post lost :listed-after :never})))
+      (is (= [unknown [] 1] (run {:post lost :get-status 500}))))
+    (testing "refused: not created, not looked for"
+      (is (= [{:step "t3_verify"} [] 1] (run {:post (constantly {:status 409 :body {}}) :listed-after :never}))))
+    (testing "a lost answer of the delete is asked again with the same uid"
+      (is (= [ok ["u1" "u1"] 1]
+             (run {:post (constantly {:status 201 :body {:metadata {:uid "u1"}}}) :delete-fails 1}))))))
+
 (deftest own-pod
   (let [deleted (atom [])
-        run (fn [resp f] (try (rt/with-own-pod {:step "t3_verify" :create! (constantly resp) :delete! #(swap! deleted conj %)} f)
+        run (fn [resp f] (try (rt/with-own-pod {:step "t3_verify" :create! (constantly resp) :find! (constantly nil) :delete! #(swap! deleted conj %)} f)
                               (catch clojure.lang.ExceptionInfo e (ex-data e))))]
     (testing "409 (a finished Pod of the same name) or no uid: nothing is deleted"
       (is (= {:step "t3_verify" :http 409} (run {:status 409 :body {}} (constantly :h))))
-      (run {:status 201 :body {}} (constantly :h))
+      (is (= {:step "t3_verify" :http 201 :detail "create_unconfirmed"} (run {:status 201 :body {}} (constantly :h))))
       (is (empty? @deleted)))
     (testing "our own Pod is deleted by its uid, also after a failure"
       (is (= {:value :h :pod-deleted true} (run {:status 201 :body {:metadata {:uid "u1"}}} (constantly :h))))
