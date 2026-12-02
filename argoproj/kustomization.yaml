@@ -7,8 +7,6 @@ resources:
 - argocd-apps/application.yaml
 - argocd-image-updater/application.yaml
 - argocd/application.yaml
-# BOXP-913: Sync Status Unknown 通知の訓練（一時的。試験後に削除する）
-- argocd-sync-unknown-drill/application.yaml
 - ark-discord-bot/application.yaml
 - bastion/application.yaml
 - ark-survival-ascended/application.yaml
