@@ -22,7 +22,6 @@ resources:
 - ai-ops-outcome-rules.yaml
 - codex-task-board-wait-rules.yaml
 - obsidian-git-mirror-rules.yaml
-- obsidian-git-mirror-delivery-test-rules.yaml
 - ai-provider-quota-rules.yaml
 - ai-subscription-forecast-rules.yaml
 - agent-auth-expiry-rules.yaml
