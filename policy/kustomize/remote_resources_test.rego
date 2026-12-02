@@ -25,3 +25,16 @@ test_https_form_checked if {
 test_local_resources_ignored if {
 	count(deny) == 0 with input as kustomization(["deployment.yaml", "../base"])
 }
+
+# BOXP-913: 取得の timeout（秒）だけは固定 tag の後ろに付けてよい。ref は固定 tag のまま。
+test_pinned_tag_with_timeout_allowed if {
+	count(deny) == 0 with input as kustomization(["github.com/argoproj/argo-cd/manifests/base?ref=v3.6.4&timeout=50s"])
+}
+
+test_branch_ref_with_timeout_denied if {
+	count(deny) == 1 with input as kustomization(["github.com/argoproj/argo-cd/manifests/base?ref=main&timeout=50s"])
+}
+
+test_other_query_after_ref_denied if {
+	count(deny) == 1 with input as kustomization(["github.com/argoproj/argo-cd/manifests/base?ref=v3.6.4&submodules=true"])
+}
