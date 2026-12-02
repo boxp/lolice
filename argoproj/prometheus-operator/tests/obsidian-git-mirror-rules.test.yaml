@@ -1,0 +1,145 @@
+# BOXP-909: obsidian-git-mirror-rules の単体テスト。
+# 期待値は Obsidian の現行仕様 Projects/BOXP-877/spec.md 7 章（規則 13、例 E23〜E26）から手で決めた。
+# 実装の出力をコピーしていない。サンプルは 1 分ごと、時刻は分（time() は秒）。
+rule_files:
+  - __RULE_FILE__
+evaluation_interval: 1m
+tests:
+  # E24: 無変更（idle）が続く = 成功時刻が毎分進む。どのアラートも鳴らない。
+  - name: E24 idle every minute never alerts
+    interval: 1m
+    input_series:
+      - series: 'obsidian_git_mirror_last_success_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x60'
+      - series: 'obsidian_git_mirror_consecutive_failures{job="codex-workspace-ai-ops-metrics"}'
+        values: '0x60'
+      - series: 'obsidian_git_mirror_metrics_file_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x60'
+      - series: 'obsidian_git_mirror_metrics_file_age_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '10x60'
+    alert_rule_test:
+      - {eval_time: 30m, alertname: ObsidianGitMirrorFailing, exp_alerts: []}
+      - {eval_time: 30m, alertname: ObsidianGitMirrorSyncStalled, exp_alerts: []}
+      - {eval_time: 30m, alertname: ObsidianGitMirrorMetricsMissing, exp_alerts: []}
+      - {eval_time: 60m, alertname: ObsidianGitMirrorFailing, exp_alerts: []}
+      - {eval_time: 60m, alertname: ObsidianGitMirrorSyncStalled, exp_alerts: []}
+      - {eval_time: 60m, alertname: ObsidianGitMirrorMetricsMissing, exp_alerts: []}
+
+  # E23: 10 分から失敗 1,2,3… 12 分で 3 以上 → 2 分続いて 14 分に発火。20 分に成功で 0 → 解消。
+  - name: E23 three consecutive failures fire and a success resolves
+    interval: 1m
+    input_series:
+      - series: 'obsidian_git_mirror_consecutive_failures{job="codex-workspace-ai-ops-metrics"}'
+        values: '0x9 1 2 3 3 3 3 3 3 3 3 0x10'
+      - series: 'obsidian_git_mirror_last_success_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x9 540x10 1200+60x10'
+      - series: 'obsidian_git_mirror_metrics_file_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x30'
+      - series: 'obsidian_git_mirror_metrics_file_age_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '10x30'
+    alert_rule_test:
+      - {eval_time: 11m, alertname: ObsidianGitMirrorFailing, exp_alerts: []}
+      - {eval_time: 13m, alertname: ObsidianGitMirrorFailing, exp_alerts: []}
+      - eval_time: 15m
+        alertname: ObsidianGitMirrorFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              component: obsidian-git-mirror
+            exp_annotations:
+              summary: Obsidian vault の非公開 Git ミラーへの反映が連続で失敗している
+              description: "obsidian-git-mirror の周期が 3 回続けて失敗（error または push-rejected）。codex-workspace の obsidian-git-mirror コンテナのログと ~/.obsidian-git-mirror/status.json の reason を確認する。"
+              runbook_next_actions: 許可 = ログ・status.json・metrics.prom の確認と票への記録、flock を持つプロセスが無いと確かめたうえでの残った lock の退避。禁止 = 強制 push、origin や vault のデータ削除、競合の印（conflict）の無確認での削除、新しい権限の追加。
+      - {eval_time: 21m, alertname: ObsidianGitMirrorFailing, exp_alerts: []}
+      # 失敗は 10 分程度なので成功途絶（15 分）には届かない。
+      - {eval_time: 19m, alertname: ObsidianGitMirrorSyncStalled, exp_alerts: []}
+
+  # E25: 周期は進む（ファイルは新しい・失敗数は据え置き = 競合停止や lock 待ち）が、成功時刻は 10 分で止まる。
+  # 25 分（=1500 秒）を超えて 15 分超過、5 分続いて 31 分に発火。
+  - name: E25 alive but not reflecting fires SyncStalled
+    interval: 1m
+    input_series:
+      - series: 'obsidian_git_mirror_last_success_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x10 600x50'
+      - series: 'obsidian_git_mirror_consecutive_failures{job="codex-workspace-ai-ops-metrics"}'
+        values: '0x60'
+      - series: 'obsidian_git_mirror_metrics_file_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x60'
+      - series: 'obsidian_git_mirror_metrics_file_age_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '10x60'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: ObsidianGitMirrorSyncStalled, exp_alerts: []}
+      - eval_time: 32m
+        alertname: ObsidianGitMirrorSyncStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              component: obsidian-git-mirror
+            # 成功時刻 600 秒、評価 32 分 = 1920 秒 → 経過 1320 秒 = 22m 0s
+            exp_annotations:
+              summary: Obsidian vault の非公開 Git ミラーが 20 分以上成功していない
+              description: "obsidian-git-mirror の最後の成功から 22m 0s。無変更（idle）も成功なので、これは反映が止まっている状態。status.json の result（error / conflict / stopped）を確認する。"
+              runbook_next_actions: 許可 = ログ・status.json・~/.obsidian-git-mirror/conflict の確認と票への記録。禁止 = 強制 push、データ削除、競合の印の無確認での削除。
+      - {eval_time: 32m, alertname: ObsidianGitMirrorFailing, exp_alerts: []}
+      - {eval_time: 32m, alertname: ObsidianGitMirrorMetricsMissing, exp_alerts: []}
+
+  # E26: metrics.prom が更新されない（age が毎分 60 秒増える）。16 分で 900 秒超、5 分続いて 21 分に発火。
+  - name: E26 stale metrics file fires MetricsMissing
+    interval: 1m
+    input_series:
+      - series: 'obsidian_git_mirror_metrics_file_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x40'
+      - series: 'obsidian_git_mirror_metrics_file_age_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x40'
+      - series: 'obsidian_git_mirror_last_success_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0x40'
+      - series: 'obsidian_git_mirror_consecutive_failures{job="codex-workspace-ai-ops-metrics"}'
+        values: '0x40'
+    alert_rule_test:
+      - {eval_time: 19m, alertname: ObsidianGitMirrorMetricsMissing, exp_alerts: []}
+      - eval_time: 22m
+        alertname: ObsidianGitMirrorMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              component: obsidian-git-mirror
+            exp_annotations: &missing_annotations
+              summary: Obsidian vault の非公開 Git ミラーの観測が読めない
+              description: ~/.obsidian-git-mirror/metrics.prom が無いか 15 分以上更新されていない。sidecar が止まっているか周期が固まっている。ObsidianGitMirrorFailing / SyncStalled は評価できない。
+              runbook_next_actions: 許可 = obsidian-git-mirror コンテナの状態・ログの確認と票への記録。禁止 = 承認のない Pod 再起動・削除。
+
+  # E26': ファイルが読めない（present 0）でも MetricsMissing。系列ごと無い場合も同じ。
+  - name: E26 missing file and absent series fire MetricsMissing
+    interval: 1m
+    input_series:
+      - series: 'obsidian_git_mirror_metrics_file_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '0x20'
+      - series: 'obsidian_git_mirror_metrics_file_age_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '-1x20'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: ObsidianGitMirrorMetricsMissing, exp_alerts: []}
+      - eval_time: 7m
+        alertname: ObsidianGitMirrorMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              component: obsidian-git-mirror
+            exp_annotations: *missing_annotations
+  - name: E26 absent series fires MetricsMissing
+    interval: 1m
+    input_series:
+      - series: 'up{job="other"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: ObsidianGitMirrorMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              component: obsidian-git-mirror
+            exp_annotations: *missing_annotations

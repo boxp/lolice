@@ -953,6 +953,9 @@ spec:
             # BOXP-883: Task Board Waiting observation (counts and ages only, no IDs)
             - name: AI_WAIT_METRICS_FILE
               value: /home/boxp/.codex-task-board/ai-ops/wait.prom
+            # BOXP-909: obsidian-git-mirror の周期の観測（時刻・連続失敗数・結果の種類だけ）
+            - name: OBSIDIAN_GIT_MIRROR_METRICS_FILE
+              value: /home/boxp/.obsidian-git-mirror/metrics.prom
             # BOXP-570: ticket titles for the Grafana ticket usage dashboard (all ticket files + run dirs)
             - name: TICKET_RUNS_DIR
               value: /home/boxp/.codex-task-board/runs

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # BOXP-877: obsidian-git-mirror の例テスト。期待値は仕様
-# (Obsidian vault Projects/BOXP-877/spec.md 3 章 E1-E14) から書いている。
+# (Obsidian vault Projects/BOXP-877/spec.md 3 章 E1-E14、7 章 E17-E22) から書いている。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -188,5 +188,68 @@ check "E14 repo は壊れない" 'git -C "$REMOTE" fsck --connectivity-only >/de
 # vault の中に .git を作らない
 check "vault に .git を作らない" '[ ! -e "$VAULT/.git" ]'
 
+
+# ---- BOXP-909: 中断からの自己回復と観測（spec 7 章 E17-E22）----
+metric() { # name [result]
+  local f="$OBSIDIAN_GIT_MIRROR_STATE_DIR/metrics.prom"
+  if [ -n "${2:-}" ]; then awk -v k="$1{result=\"$2\"}" '$1==k{print $2}' "$f"; else awk -v k="$1" '$1==k{print $2}' "$f"; fi
+}
+
+# E17 前回の中断で残った lock を消してから進む
+setup
+run
+mkdir -p "$OBSIDIAN_GIT_MIRROR_STATE_DIR/repo.git/refs/remotes/origin"
+printf 'half-written' >"$OBSIDIAN_GIT_MIRROR_STATE_DIR/index.lock"
+printf 'half-written' >"$OBSIDIAN_GIT_MIRROR_STATE_DIR/repo.git/refs/remotes/origin/main.lock"
+echo r >"$VAULT/r.md"
+run
+check "E17 残った index.lock と refs の lock が消える" '[ ! -e "$OBSIDIAN_GIT_MIRROR_STATE_DIR/index.lock" ] && [ ! -e "$OBSIDIAN_GIT_MIRROR_STATE_DIR/repo.git/refs/remotes/origin/main.lock" ]'
+check "E17 その周期で pushed、連続失敗 0" '[ "$(status)" = pushed ] && main_has r.md && [ "$(metric obsidian_git_mirror_consecutive_failures)" = 0 ]'
+
+# E18 flock を他が持っている間は消さない・書かない
+printf 'held' >"$OBSIDIAN_GIT_MIRROR_STATE_DIR/index.lock"
+cp "$OBSIDIAN_GIT_MIRROR_STATE_DIR/status.json" "$WORK/status.before"
+flock "$OBSIDIAN_GIT_MIRROR_STATE_DIR/lock" -c "\"$MIRROR\" once >\"$WORK/out.log\" 2>&1 || true"
+check "E18 lock 保持中は index.lock を消さず状態も書かない" '[ -e "$OBSIDIAN_GIT_MIRROR_STATE_DIR/index.lock" ] && cmp -s "$WORK/status.before" "$OBSIDIAN_GIT_MIRROR_STATE_DIR/status.json"'
+rm -f "$OBSIDIAN_GIT_MIRROR_STATE_DIR/index.lock"
+
+# E19 変更なしは成功
+run
+check "E19 idle で連続失敗 0・last_result idle=1・pushed=0" '[ "$(status)" = idle ] && [ "$(metric obsidian_git_mirror_consecutive_failures)" = 0 ] && [ "$(metric obsidian_git_mirror_last_result idle)" = 1 ] && [ "$(metric obsidian_git_mirror_last_result pushed)" = 0 ]'
+check "E19 成功時刻 = 周期の時刻（>0）" 's=$(metric obsidian_git_mirror_last_success_timestamp_seconds); c=$(metric obsidian_git_mirror_last_cycle_timestamp_seconds); [ "$s" -gt 0 ] && [ "$s" = "$c" ]'
+check "metrics.prom にパス・本文が出ない" '[ -s "$OBSIDIAN_GIT_MIRROR_STATE_DIR/metrics.prom" ] && ! grep -q -e "r.md" -e "secret-salt" "$OBSIDIAN_GIT_MIRROR_STATE_DIR/metrics.prom"'
+
+# E20 失敗の連続と回復
+succ="$(metric obsidian_git_mirror_last_success_timestamp_seconds)"
+mv "$SYNC_CONFIG" "$SYNC_CONFIG.off"
+sleep 1
+run; f1="$(metric obsidian_git_mirror_consecutive_failures)"
+run; f2="$(metric obsidian_git_mirror_consecutive_failures)"
+run; f3="$(metric obsidian_git_mirror_consecutive_failures)"
+check "E20 失敗で 1,2,3 と増える" '[ "$f1$f2$f3" = 123 ] && [ "$(metric obsidian_git_mirror_last_result error)" = 1 ]'
+check "E20 失敗中は成功時刻が進まない" '[ "$(metric obsidian_git_mirror_last_success_timestamp_seconds)" = "$succ" ]'
+mv "$SYNC_CONFIG.off" "$SYNC_CONFIG"
+run
+check "E20 直った周期で 0 に戻り成功時刻が進む" '[ "$(metric obsidian_git_mirror_consecutive_failures)" = 0 ] && [ "$(metric obsidian_git_mirror_last_success_timestamp_seconds)" -gt "$succ" ]'
+
+# E21 競合停止は失敗に数えず、成功時刻も進めない
+mv "$SYNC_CONFIG" "$SYNC_CONFIG.off"; run; mv "$SYNC_CONFIG.off" "$SYNC_CONFIG"   # 失敗 1
+succ="$(metric obsidian_git_mirror_last_success_timestamp_seconds)"
+echo manual >"$OBSIDIAN_GIT_MIRROR_STATE_DIR/conflict"
+sleep 1
+run
+check "E21 stopped は連続失敗を据え置き、成功時刻を進めない" '[ "$(status)" = stopped ] && [ "$(metric obsidian_git_mirror_consecutive_failures)" = 1 ] && [ "$(metric obsidian_git_mirror_last_success_timestamp_seconds)" = "$succ" ] && [ "$(metric obsidian_git_mirror_last_result stopped)" = 1 ]'
+rm -f "$OBSIDIAN_GIT_MIRROR_STATE_DIR/conflict"
+
+# E22 待機中の SIGTERM で直ちに終わる
+OBSIDIAN_GIT_MIRROR_INTERVAL=300 "$MIRROR" loop >"$WORK/loop.log" 2>&1 &
+lp=$!
+for _ in $(seq 1 100); do grep -q "result=" "$WORK/loop.log" && break; sleep 0.1; done
+sleep 0.3
+kill -TERM "$lp"
+rc=0
+for _ in $(seq 1 50); do kill -0 "$lp" 2>/dev/null || break; sleep 0.1; done
+if kill -0 "$lp" 2>/dev/null; then kill -KILL "$lp"; rc=killed; else wait "$lp" || rc=$?; fi
+check "E22 待機中の SIGTERM で 5 秒以内に終了コード 0" '[ "$rc" = 0 ]'
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
