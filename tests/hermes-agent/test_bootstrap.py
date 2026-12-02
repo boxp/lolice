@@ -55,6 +55,19 @@ class BootstrapTest(unittest.TestCase):
         # prompt carries no per-send counter.
         for counter in ('{attempt}', '{redelivery}'):
             self.assertNotIn(counter, channel['prompt'])
+        # BOXP-903 N6 (waiting-lane spec 14, stage 7): a run that entered Waiting on a time-less
+        # external hold is not an Owner notification; only a Kohako request in the Notes is carried out.
+        self.assertIn('to_status=waiting', channel['prompt'])
+        self.assertIn('本人通知の対象にしません', channel['prompt'])
+        self.assertIn('result=continued', channel['prompt'])
+        # A stale waiting event that arrives after the ticket moved to Blocked is judged by the current
+        # status, so an Owner-needed Blocked is still reported.
+        self.assertIn('現在の status も waiting のときだけ', channel['prompt'])
+        self.assertIn('waiting 以外なら古い event（順序逆転）なので 4a は適用せず', channel['prompt'])
+        # notify_mode=inbox forbids every continuation operation (step 1), so the Kohako request in 4a
+        # is left to the morning reconciliation instead of contacting outside parties at night.
+        self.assertIn('notify_mode=inbox のときは手順 1 のとおりその依頼も行わず', channel['prompt'])
+        self.assertIn('notify_mode=inbox 以外で', channel['prompt'])
         # A PVC written by the previous bootstrap: the old route, the derived channel route, a dynamic one.
         old = {'task-board': {'deliver': 'telegram', 'mirror_to_session': True, 'enabled': True},
                'task-board-channel': {'deliver': 'boxp_notify', 'enabled': False, 'prompt': 'stale'},

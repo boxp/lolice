@@ -248,6 +248,23 @@ async def stage2():
     check("derived id: a malformed suffix is not accepted",
           plugin.parse_target(f"tb:{ev(18)}-rd")["ticket"] is None
           and plugin.parse_target(f"tb:{ev(18)}-rdx")["ticket"] is None)
+
+    # BOXP-903 N6 (waiting-lane spec 14, stage 7): a run that entered Waiting on a time-less external
+    # hold records `<ticket>-<run>-waiting`. It is a Task Board event of its ticket (also redelivered),
+    # and its proven silence closes without an unknown_event notice to the Owner.
+    for waiting in (ev(30, "waiting"), ev(30, "waiting") + "-rd1"):
+        check(f"waiting id: {waiting} is a Task Board event of its ticket",
+              plugin.parse_target(f"tb:{waiting}")["ticket"] == "BOXP-9002")
+    check("waiting id: no lane-waiting id and no malformed suffix",
+          plugin.parse_target("tb:BOXP-9002-lane-waiting-20261114T000600Z-abcdef01")["ticket"] is None
+          and plugin.parse_target(f"tb:{ev(30, 'waitingx')}")["ticket"] is None)
+    e = ev(31, "waiting")
+    note("BOXP-9002", e, "silent")
+    sent = len(telegram["sent"])
+    await tb(e, silence)
+    check("waiting id: a proven silence sends nothing (no notice, no home copy)",
+          len(telegram["sent"]) == sent and not home_copy(e) and not home_copy(e, ".notice")
+          and receipt(e) == (None, None))
     e = ev(18) + "-rd1"
     note("BOXP-9002", e, "notified")
     sent = len(telegram["sent"])
