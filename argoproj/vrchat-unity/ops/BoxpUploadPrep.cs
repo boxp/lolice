@@ -3,8 +3,8 @@
 // ops/upload-prep.sh がコピーの埋め込みパッケージ Packages/jp.boxp.ops-probe/Editor/ に一時的に置き、確認が終わったら消す。
 // 仕様: vault Projects/vrchat-avatar-on-lolice/upload-prep-spec.md（BOXP-921 案 B: 読み取りの確認だけ）
 //
-// - 画面付き（unity open）で、プロジェクト直下に BoxpUploadPrep.request（key=value の行）があり、かつ自分のコマンドライン引数の
-//   -logFile が依頼の log= と同じときだけ、起動後に 1 回だけ動く。違う Editor（Owner が開いたもの）では何もしない（依頼も消さず、終了もしない）。
+// - batch mode（unity run … -executeMethod BoxpUploadPrep.Batch）でだけ動く。起動時に自動で動く処理は無いので、Owner が開いた Editor では何もしない。
+//   画面付きだと Unity が前回のレイアウトを復元して SDK パネルが開き、保存済みのログインが再開され得るため、画面付きでは使わない。
 // - SDK パネルを開かない。ビルド・アップロード・ログイン・著作権同意・公開設定や名前の変更は一切しない（それらの API を呼ぶ行を置かない）。
 //   シーンは保存しない。SDK は改変しない。SDK の型は名前で探す。
 using System;
@@ -16,55 +16,42 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 
-[InitializeOnLoad]
 public static class BoxpUploadPrep
 {
-    const string Request = "BoxpUploadPrep.request";
     const string PluginName = "libvrc_shader_compiler_plugin.so";
+    // SDK パネルの窓の型名（開いていないことを確かめるためだけに使う）。
+    const string PanelType = "VRCSdkControlPanel";
 
-    static string outPath, logPath, scenePath, targetName, blueprintPrefix, pluginPath;
+    static string outPath, scenePath, targetName, blueprintPrefix, pluginPath;
     static GameObject target;
 
-    static BoxpUploadPrep()
+    static string Arg(string name)
     {
-        if (Application.isBatchMode || !File.Exists(Request)) return;
-        try
-        {
-            foreach (var line in File.ReadAllLines(Request))
-            {
-                var i = line.IndexOf('=');
-                if (i <= 0) continue;
-                var k = line.Substring(0, i).Trim();
-                var v = line.Substring(i + 1).Trim();
-                if (k == "out") outPath = v;
-                else if (k == "log") logPath = v;
-                else if (k == "scene") scenePath = v;
-                else if (k == "name") targetName = v;
-                else if (k == "blueprint") blueprintPrefix = v;
-                else if (k == "plugin") pluginPath = v;
-            }
-            // 今回 upload-prep.sh が起動した Editor（-logFile が依頼の log=）でなければ何もしない。
-            if (string.IsNullOrEmpty(outPath) || string.IsNullOrEmpty(logPath) || !IsOurEditor(logPath)) return;
-            File.Delete(Request);
-        }
-        catch (Exception e)
-        {
-            Debug.LogError("[BoxpUploadPrep] request: " + Short(e));
-            return;
-        }
-        EditorApplication.delayCall += Run;
+        var a = Environment.GetCommandLineArgs();
+        for (int i = 0; i + 1 < a.Length; i++) if (a[i] == name) return a[i + 1];
+        return null;
     }
 
-    static bool IsOurEditor(string log)
+    static void ReadParams()
     {
-        // unity-cli が "-logFile <path>" を 1 つの引数のまま渡す場合も受ける（シェル側 our_editor_pids と同じ見方）。
-        var a = Environment.GetCommandLineArgs();
-        for (int i = 0; i < a.Length; i++)
+        foreach (var line in File.ReadAllLines(Arg("-boxpPrepParams")))
         {
-            if (i + 1 < a.Length && string.Equals(a[i], "-logFile", StringComparison.OrdinalIgnoreCase) && a[i + 1] == log) return true;
-            if (a[i] == "-logFile " + log) return true;
+            var i = line.IndexOf('=');
+            if (i <= 0) continue;
+            var k = line.Substring(0, i).Trim();
+            var v = line.Substring(i + 1).Trim();
+            if (k == "scene") scenePath = v;
+            else if (k == "name") targetName = v;
+            else if (k == "blueprint") blueprintPrefix = v;
+            else if (k == "plugin") pluginPath = v;
         }
-        return false;
+    }
+
+    // SDK パネルの窓が 1 つも無いことを確かめる（読むだけ。窓は作らない）。
+    static string SdkPanel()
+    {
+        try { return Resources.FindObjectsOfTypeAll<EditorWindow>().Any(w => w != null && w.GetType().Name == PanelType) ? "open" : "none"; }
+        catch (Exception e) { return "unknown " + Short(e); }
     }
 
     static void W(string key, object value)
@@ -135,11 +122,14 @@ public static class BoxpUploadPrep
         return n;
     }
 
-    static void Run()
+    // unity run（batch mode）の -executeMethod から呼ぶ。
+    public static void Batch()
     {
+        outPath = Arg("-boxpPrepOut");
         try
         {
-            W("mode", "gui");
+            W("mode", Application.isBatchMode ? "batch" : "gui");
+            ReadParams();
             W("unity", Application.unityVersion + " platform=" + Application.platform);
             W("active-build-target", EditorUserBuildSettings.activeBuildTarget);
             W("compile-failed", EditorUtility.scriptCompilationFailed);
@@ -164,6 +154,8 @@ public static class BoxpUploadPrep
         {
             W("scene-exception", Short(e));
         }
+        W("sdk-panel", SdkPanel());
+        W("logged-in", LoggedIn());
         // 合否に関係なく、保存せずに必ず終了する（Editor を Owner の前に残さない）。
         W("done", DateTime.UtcNow.ToString("o"));
         EditorApplication.Exit(0);

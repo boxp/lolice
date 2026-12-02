@@ -73,7 +73,7 @@ if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   uprep=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/upload-prep/*/summary.txt 2>/dev/null | head -n1)
   newest=$(ls -t $uprep $abuild $import $intake $probe $last 2>/dev/null | head -n1)
   if [ -n "$uprep" ] && [ "$newest" = "$uprep" ]; then
-    key='^(result|total|gui|scene|scene-after-interrupt|editor-closed|shader-plugin|stale-cleanup|memory|home avail|probe-package|  pre-fail|  plugin-log|  gui: (target|target-matches|scene-opened|perf[a-z-]*|platform-overrides|shader-plugin-self|logged-in|done|[a-z-]*exception[^:]*)): '
+    key='^(result|total|editor|scene|scene-after-interrupt|editor-closed|shader-plugin|stale-cleanup|memory|home avail|probe-package|  pre-fail|  plugin-log|  check: (mode|sdk-panel|target|target-matches|scene-opened|perf[a-z-]*|platform-overrides|shader-plugin-self|logged-in|done|[a-z-]*exception[^:]*)): '
     {
       echo "upload-prep[$(basename "$(dirname "$uprep")")]: last summary"
       grep -E "$key" "$uprep" | cut -c1-300

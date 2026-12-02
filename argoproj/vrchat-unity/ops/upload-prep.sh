@@ -5,9 +5,10 @@
 # 仕様: vault Projects/vrchat-avatar-on-lolice/upload-prep-spec.md（BOXP-921 案 B: 読み取りの確認だけ）
 #
 # - 本体コンテナ `unity` の supervisord [program:ops] が run.sh 経由で Pod の起動ごとに 1 回呼ぶ。
-#   まず途中で止まった回（result の無い回）に interrupted を書き、その回が作った一時ファイルだけを消す（シーンは戻さない）。
+#   まず各回が作った一時パッケージの残りを消し、途中で止まった回（result の無い回）に interrupted を書く（シーンは戻さない）。
 #   その後、ops/upload-prep-id が none 以外で、その id の出力がまだ無いときだけ確認する。
-# - SDK パネルを開かない。VRChat ログイン（代理を含む）・Build・BuildAndUpload・アップロード・著作権同意・公開設定の変更・
+# - Editor は batch mode（unity run -executeMethod）で動かす。画面付きだと Unity がレイアウトを復元して SDK パネルが開き、保存済み
+#   ログインが再開され得るため。SDK パネルを開かない。VRChat ログイン（代理を含む）・Build・BuildAndUpload・アップロード・著作権同意・公開設定の変更・
 #   シーンの保存・シーンを戻すこと・SDK の改変はしない。Editor を開く所から先は Owner が noVNC で自分で行う。
 # - PVC の外へは何も送らない。VRChat の Cookie・認証情報は読まない。
 set -uo pipefail
@@ -17,23 +18,26 @@ _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "$_here/avatar-build.sh"
 
-PREP_TIMEOUT="${UPLOAD_PREP_GUI_TIMEOUT:-1800}"
+PREP_TIMEOUT="${UPLOAD_PREP_TIMEOUT:-1800}"
 PLUGIN_SO=libvrc_shader_compiler_plugin.so
 
 # ---- 判定（結果ファイルの行だけで決める）----
-only_lines() { # $1=ファイル $2=対象行の正規表現 $3=期待する行 → 対象行が 1 行以上あり、すべて期待する行なら成功
+only_lines() { # $1=ファイル $2=対象行の正規表現 $3=期待する行 $4=最少の行数（既定 1）→ 対象行がその数以上あり、すべて期待する行なら成功
   local f="$1" re="$2" want="$3" l n=0
   while IFS= read -r l; do
     [ "$l" = "$want" ] || return 1
     n=$((n + 1))
   done < <(grep -E "$re" "$f")
-  [ "$n" -gt 0 ]
+  [ "$n" -ge "${4:-1}" ]
 }
 # fail-closed: 肯定の証拠がすべてそろうときだけ checks ok。欠けた・読めない・知らない値はすべて failed。
-judge_checks() { # $1=gui-result.txt $2=plugin_log_state $3=今回の Editor が閉じたか yes/no $4=シーンが開始前と同じか yes/no → checks ok | failed: ...
+judge_checks() { # $1=batch-result.txt $2=plugin_log_state $3=今回の Editor が閉じたか yes/no $4=シーンが開始前と同じか yes/no → checks ok | failed: ...
   local f="$1" r=() m
   if [ ! -f "$f" ]; then echo "failed: no result file"; return; fi
   grep -qE '^[a-z-]*exception[^:]*: ' "$f" && r+=("exception recorded")
+  only_lines "$f" '^mode: ' 'mode: batch' || r+=("not batch mode")
+  only_lines "$f" '^logged-in: ' 'logged-in: False' 2 || r+=("login state not confirmed as logged out")
+  only_lines "$f" '^sdk-panel: ' 'sdk-panel: none' || r+=("sdk panel not confirmed closed")
   grep -qE '^scene-opened: True' "$f" || r+=("scene not opened")
   m=$(sed -n 's/^target-matches: \([0-9]*\)$/\1/p' "$f" | head -n1)
   [ "$m" = 1 ] || r+=("target not unique (${m:-none})")
@@ -63,12 +67,12 @@ plugin_log_counts() { # $1=Editor ログ → "<プラグイン名を含む行数
   fi
   echo "$l $e"
 }
-our_editor_pids() { # $1=今回の Editor ログのパス $2=/proc → コマンドラインに「-logFile $1」を含むプロセスの PID（今回起動したものだけ）
-  local log="$1" pr="${2:-/proc}" d c
+our_editor_pids() { # $1=今回の結果ファイルのパス $2=/proc → コマンドラインに「-boxpPrepOut $1」を含むプロセスの PID（今回起動したものだけ）
+  local res="$1" pr="${2:-/proc}" d c
   for d in "$pr"/[0-9]*; do
     [ -r "$d/cmdline" ] || continue
     c=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)
-    case " $c " in *" -logFile $log "*) basename "$d" ;; esac
+    case " $c " in *" -boxpPrepOut $res "*) basename "$d" ;; esac
   done
 }
 project_editor_pids() { # $1=プロジェクト $2=/proc → 実行ファイル名が Unity で、コマンドラインにプロジェクトのパスを含むプロセスの PID（誰が開いたかは問わない）
@@ -81,13 +85,13 @@ project_editor_pids() { # $1=プロジェクト $2=/proc → 実行ファイル�
     case " $c " in *" $proj "*|*" $proj/ "*) basename "$d" ;; esac
   done
 }
-editor_closed() { # $1=今回の Editor ログのパス $2=/proc → yes（今回の Editor が残っていない）| no
+editor_closed() { # $1=今回の結果ファイルのパス $2=/proc → yes（今回の Editor が残っていない）| no
   if [ -z "$(our_editor_pids "$1" "${2:-/proc}")" ]; then echo yes; else echo no; fi
 }
-stop_our_editor() { # $1=今回の Editor ログのパス $2=/proc → 今回の Editor だけに SIGTERM、CLOSE_TIMEOUT 秒後も残れば SIGKILL（ほかの Editor には送らない）
+stop_our_editor() { # $1=今回の結果ファイルのパス $2=/proc → 今回の Editor だけに SIGTERM、CLOSE_TIMEOUT 秒後も残れば SIGKILL（ほかの Editor には送らない）
   local pids p i left=""
   pids=$(our_editor_pids "$1" "${2:-/proc}" | tr '\n' ' ')
-  if [ -z "${pids// /}" ]; then echo "gui: no editor of this run left (others untouched)"; return 0; fi
+  if [ -z "${pids// /}" ]; then echo "editor: no editor of this run left (others untouched)"; return 0; fi
   for p in $pids; do kill -TERM "$p" 2>/dev/null; done
   for ((i = 0; i < ${CLOSE_TIMEOUT:-60}; i++)); do
     left=""; for p in $pids; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
@@ -95,7 +99,7 @@ stop_our_editor() { # $1=今回の Editor ログのパス $2=/proc → 今回の
     sleep 1
   done
   for p in $left; do kill -KILL "$p" 2>/dev/null; done
-  echo "gui: editor of this run was still running; closed pids=${pids% }${left:+ killed=${left# }}"
+  echo "editor: editor of this run was still running; closed pids=${pids% }${left:+ killed=${left# }}"
 }
 probe_pkg_is_ours() { # $1=一時パッケージ $2=その回の出力ディレクトリ → 持ち主がその回で、中身が upload-prep の作る 4 つだけなら成功
   local pkg="$1" o="$2" other
@@ -105,17 +109,12 @@ probe_pkg_is_ours() { # $1=一時パッケージ $2=その回の出力ディレ�
     ! -path ./package.json ! -path ./Editor/jp.boxp.ops-probe.Editor.asmdef ! -path ./Editor/BoxpUploadPrep.cs | head -n1)
   [ -z "$other" ]
 }
-stale_cleanup() { # $1=その回の出力ディレクトリ $2=プロジェクト → stale-cleanup の 1 行（その回が作った依頼ファイルと一時パッケージだけ消す）
-  local o="${1%/}" rq=absent pk=absent pkg="$2/Packages/jp.boxp.ops-probe" req="$2/BoxpUploadPrep.request"
-  if [ -e "$req" ]; then
-    if grep -qxF "out=$o/gui-result.txt" "$req" 2>/dev/null; then
-      if rm -f "$req"; then rq=removed; else rq="remove FAILED"; fi
-    else rq=kept-other; fi
-  fi
+stale_cleanup() { # $1=その回の出力ディレクトリ $2=プロジェクト → その回が作った一時パッケージだけ消す（何度呼んでもよい。途中で止まっても Packages に消しかけを残さない）
+  local o="${1%/}" pk=absent pkg="$2/Packages/jp.boxp.ops-probe"
   if probe_pkg_is_ours "$pkg" "$o"; then
-    if rm -rf "${pkg:?}" "${pkg:?}.meta"; then pk=removed; else pk="remove FAILED"; fi
+    if rm -rf "${o:?}/pkg-removed" && rm -f "$pkg.meta" && mv -T "$pkg" "$o/pkg-removed"; then pk=removed; rm -rf "${o:?}/pkg-removed"; else pk="remove FAILED"; fi
   elif [ -e "$pkg" ]; then pk=kept-other; fi
-  echo "stale-cleanup: request=$rq probe-package=$pk"
+  echo "stale-cleanup: probe-package=$pk"
 }
 scene_compare() { # $1=開始前の sha256 $2=シーン → unchanged | changed | unknown
   local now
@@ -123,20 +122,28 @@ scene_compare() { # $1=開始前の sha256 $2=シーン → unchanged | changed 
   now=$(sha256sum < "$2" 2>/dev/null | cut -c1-64)
   if [ -z "$now" ]; then echo unknown; elif [ "$now" = "$1" ]; then echo unchanged; else echo changed; fi
 }
-settle_interrupted() { # $1=.ops/upload-prep $2=シーン $3=プロジェクト → result の無い回に interrupted を書き、その回の一時ファイルだけ消す（シーンは戻さない）
-  local d s want st
+settle_runs() { # $1=.ops/upload-prep $2=シーン $3=プロジェクト → 各回の一時パッケージの残りを消し、result の無い回には片付けの後に interrupted を書く（シーンは戻さない）
+  local d s want c
   for d in "$1"/*/; do
     [ -d "$d" ] || continue
     d="${d%/}"; s="$d/summary.txt"
-    grep -q '^result: ' "$s" 2>/dev/null && continue
-    echo "upload-prep[$(basename "$d")]: interrupted; cleanup"
-    echo "result: interrupted (Pod restarted or stopped before the checks finished; not rerun, change upload-prep-id to retry) $(date -u +%FT%TZ)" >> "$s"
-    stale_cleanup "$d" "$3" >> "$s"
+    c=$(stale_cleanup "$d" "$3")
+    if grep -q '^result: ' "$s" 2>/dev/null; then
+      case "$c" in *removed|*FAILED) echo "$c" >> "$s" ;; esac
+      continue
+    fi
+    echo "upload-prep[$(basename "$d")]: interrupted; $c"
+    echo "$c" >> "$s"
+    case "$c" in *FAILED) continue ;; esac
     want=$(sed -n 's/^scene: sha256=\([0-9a-f]\{64\}\).*/\1/p' "$d/scene-sha256" 2>/dev/null | head -n1)
-    [ -n "$want" ] || continue
-    st=$(scene_compare "$want" "$2")
-    echo "scene-after-interrupt: $st (not restored; 本人に知らせる) sha256=${want:0:12}" >> "$s"
+    [ -n "$want" ] && echo "scene-after-interrupt: $(scene_compare "$want" "$2") (not restored; 本人に知らせる) sha256=${want:0:12}" >> "$s"
+    echo "result: interrupted (Pod restarted or stopped before the checks finished; not rerun, change upload-prep-id to retry) $(date -u +%FT%TZ)" >> "$s"
   done
+}
+show_xterm() { # $1=題 $2=ファイル → noVNC の画面に出す（起動のたびに。ops は Pod 起動直後に動くので X が出るまで少し待つ）
+  local i
+  [ -n "${DISPLAY:-}" ] && command -v xterm >/dev/null 2>&1 || return 0
+  ( for ((i = 0; i < 12; i++)); do xterm -geometry 110x24-10-10 -title "$1" -e tail -n 200 -F "$2" && break; sleep 5; done ) >/dev/null 2>&1 &
 }
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
@@ -148,35 +155,38 @@ START_DELAY="${UPLOAD_PREP_START_DELAY:-300}"
 EDITOR_LINK="$HOME/.vrchat-unity/editors/$EDITOR_VERSION"
 EDITOR_BIN="$EDITOR_LINK/Editor/Unity"
 PROBE_PKG="$PROJECT/Packages/jp.boxp.ops-probe"
-REQUEST="$PROJECT/BoxpUploadPrep.request"
 SCENE="$PROJECT/$SCENE_REL"
 PROC_ROOT="${UPLOAD_PREP_PROC:-/proc}"
 
-# 手順 0: id に関係なく、途中で止まった回の片付けを先に済ませる（シーンは戻さない）。
-settle_interrupted "$WORK/.ops/upload-prep" "$SCENE" "$PROJECT"
+# 手順 0: id に関係なく、残りの片付けを先に済ませる（シーンは戻さない）。
+settle_runs "$WORK/.ops/upload-prep" "$SCENE" "$PROJECT"
 if [ -z "$ID" ] || [ "$ID" = "none" ]; then echo "upload-prep: no request"; exit 0; fi
 if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then echo "upload-prep: invalid id"; exit 0; fi
 
 OUT="$WORK/.ops/upload-prep/$ID"
 SUMMARY="$OUT/summary.txt"
 PROGRESS="$OUT/progress.txt"
-LOG="$OUT/gui-editor.log"
-if [ -d "$OUT" ]; then echo "upload-prep[$ID]: already done (not rerun; change upload-prep-id to retry)"; exit 0; fi
+LOG="$OUT/batch-editor.log"
+RESULT="$OUT/batch-result.txt"
+if [ -d "$OUT" ]; then
+  echo "upload-prep[$ID]: already done (not rerun; change upload-prep-id to retry)"
+  show_xterm "upload-prep $ID" "$SUMMARY"
+  exit 0
+fi
 mkdir -p "$OUT"
 : > "$SUMMARY"; : > "$PROGRESS"
 say() { echo "$*" | tee -a "$SUMMARY" >> "$PROGRESS"; }
-if [ -n "${DISPLAY:-}" ] && command -v xterm >/dev/null 2>&1; then
-  xterm -geometry 110x24-10-10 -title "upload-prep $ID" -e tail -n 200 -F "$PROGRESS" >/dev/null 2>&1 &
-fi
+show_xterm "upload-prep $ID" "$PROGRESS"
 redact() {
   grep -viE 'token|password|passwd|cookie|bearer|secret|serial|session|credential|email|username|userid|user_id|entitlementgroup|machinebinding|authcookie|twofactor' \
     | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g; s#[A-Za-z]+://[^ "]*#<url>#g; s/[A-Za-z0-9_+/=-]{32,}/<long>/g' \
     | cut -c1-"${2:-200}" | tail -n "$1"
 }
-made_pkg=0; made_req=0
-cleanup_ours() { # この実行が作ったものだけ消す（前提で止まったときは何も消さない）
-  if [ "$made_req" = 1 ] && grep -qxF "out=$OUT/gui-result.txt" "$REQUEST" 2>/dev/null; then rm -f "$REQUEST"; fi
-  if [ "$made_pkg" = 1 ] && probe_pkg_is_ours "$PROBE_PKG" "$OUT"; then rm -rf "${PROBE_PKG:?}" "${PROBE_PKG:?}.meta" && say "probe-package: removed"; fi
+made_pkg=0
+cleanup_ours() { # この実行が作った一時パッケージだけ消す（前提で止まったときは何も消さない）
+  [ "$made_pkg" = 1 ] || return 0
+  say "$(stale_cleanup "$OUT" "$PROJECT")"
+  made_pkg=0
 }
 finish() {
   cleanup_ours
@@ -200,9 +210,9 @@ mnt_opts=$(findmnt -no OPTIONS --target "$PROJECT" 2>/dev/null | head -n1)
 names=$(scene_name_count "$SCENE")
 say "home avail: ${avail_mb}M license: $lic version: $(printf %s "$ver" | cut -c1-60) mount: $(printf %s "$mnt_opts" | cut -c1-80) target-name-lines: $names"
 prf=$(pre_failures "$avail_mb" "$lic" "$ver" "$mnt_opts" "$so" "$SCENE" "$names")
-if [ -e "$PROBE_PKG" ] || [ -e "$PROBE_PKG.meta" ] || [ -e "$REQUEST" ]; then
+if [ -e "$PROBE_PKG" ] || [ -e "$PROBE_PKG.meta" ]; then
   prf="${prf:+$prf
-}probe package or request already exists (not ours; left as is)"
+}probe package already exists (not ours; left as is)"
 fi
 if [ -n "$(project_editor_pids "$PROJECT" "$PROC_ROOT")" ]; then
   prf="${prf:+$prf
@@ -230,33 +240,33 @@ J
 cp "$OPS_DIR/BoxpUploadPrep.cs" "$STAGE/Editor/BoxpUploadPrep.cs" || finish "prep script missing (Editor は起動しない)"
 mv -T "$STAGE" "$PROBE_PKG" || finish "probe package placement failed (Editor は起動しない)"
 made_pkg=1
-printf 'out=%s\nlog=%s\nscene=%s\nname=%s\nblueprint=%s\nplugin=%s\n' \
-  "$OUT/gui-result.txt" "$LOG" "$SCENE_REL" "$TARGET_NAME" "$TARGET_BLUEPRINT_PREFIX" "$so" > "$OUT/request.tmp" \
-  && mv -f "$OUT/request.tmp" "$REQUEST" || finish "request write failed (Editor は起動しない)"
-made_req=1
+# 対象名に日本語が入るので、値は引数でなくファイルで渡す（<out> の中だけ。プロジェクトには置かない）。
+printf 'scene=%s\nname=%s\nblueprint=%s\nplugin=%s\n' \
+  "$SCENE_REL" "$TARGET_NAME" "$TARGET_BLUEPRINT_PREFIX" "$so" > "$OUT/params.txt" || finish "params write failed (Editor は起動しない)"
 
 mkdir -p "$(dirname "$EDITOR_LINK")"
 [ -e "$EDITOR_LINK" ] || ln -sfn /opt/unity "$EDITOR_LINK"
 
 t=$SECONDS
-unity --non-interactive open "$PROJECT" --editor-path "$EDITOR_BIN" \
-  --build-target StandaloneWindows64 --wait --args "-logFile $LOG" \
-  > "$OUT/gui.out" 2> "$OUT/gui.err" &
+unity --non-interactive run "$PROJECT" --editor-path "$EDITOR_BIN" \
+  --log-file "$LOG" --no-tail --timeout "$PREP_TIMEOUT" -- \
+  -buildTarget Win64 -executeMethod BoxpUploadPrep.Batch -boxpPrepOut "$RESULT" -boxpPrepParams "$OUT/params.txt" \
+  > "$OUT/batch.out" 2> "$OUT/batch.err" &
 up=$!
 state=exited
 while kill -0 "$up" 2>/dev/null; do
-  if [ $((SECONDS - t)) -ge "$PREP_TIMEOUT" ]; then state=timeout; say "gui: timeout after ${PREP_TIMEOUT}s"; break; fi
-  echo "  +$((SECONDS - t))s mem=$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo 0) result-lines=$(wc -l < "$OUT/gui-result.txt" 2>/dev/null || echo 0)" >> "$PROGRESS"
+  if [ $((SECONDS - t)) -ge "$PREP_TIMEOUT" ]; then state=timeout; say "editor: timeout after ${PREP_TIMEOUT}s"; break; fi
+  echo "  +$((SECONDS - t))s mem=$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo 0) result-lines=$(wc -l < "$RESULT" 2>/dev/null || echo 0)" >> "$PROGRESS"
   sleep 10
 done
-say "gui: state=$state $((SECONDS - t))s"
-# 今回起動した Editor（今回の -logFile を持つプロセス）だけを閉じる。本人が開いた Editor には触れない。
-say "$(stop_our_editor "$LOG" "$PROC_ROOT")"
+say "editor: state=$state $((SECONDS - t))s"
+# 今回起動した Editor（今回の -boxpPrepOut を持つプロセス）だけを閉じる。本人が開いた Editor には触れない。
+say "$(stop_our_editor "$RESULT" "$PROC_ROOT")"
 [ "$state" = timeout ] && kill "$up" 2>/dev/null
-closed=$(editor_closed "$LOG" "$PROC_ROOT")
+closed=$(editor_closed "$RESULT" "$PROC_ROOT")
 say "editor-closed: $closed"
-cleanup_ours; made_pkg=0; made_req=0
-[ -f "$OUT/gui-result.txt" ] && sed 's/^/  gui: /' "$OUT/gui-result.txt" | cut -c1-240 | tee -a "$SUMMARY" >> "$PROGRESS"
+cleanup_ours
+[ -f "$RESULT" ] && sed 's/^/  check: /' "$RESULT" | cut -c1-240 | tee -a "$SUMMARY" >> "$PROGRESS"
 
 sst=$(scene_compare "$scene_sha" "$SCENE")
 if [ "$sst" = unchanged ]; then say "scene: unchanged sha256=${scene_sha:0:12}"; same=yes
@@ -268,15 +278,15 @@ read -r runlines runerr <<<"$(plugin_log_counts "$LOG")"
 pls=$(plugin_log_state "$logok" "$runerr")
 blog=$(ls -t "$WORK"/.ops/avatar-build/*/gui-editor.log 2>/dev/null | head -n1)
 read -r blines berr <<<"$(plugin_log_counts "${blog:-/nonexistent}")"
-self=$(sed -n 's/^shader-plugin-self: //p' "$OUT/gui-result.txt" 2>/dev/null | head -n1)
+self=$(sed -n 's/^shader-plugin-self: //p' "$RESULT" 2>/dev/null | head -n1)
 say "shader-plugin: $pls self=${self:-none} log-lines=$runlines this-run-errors=$runerr (avatar-build log: lines=$blines errors=$berr, 判定に入れない)"
 [ "$runerr" != 0 ] && grep -iF vrc_shader_compiler "$LOG" 2>/dev/null | grep -iE "$PLUGIN_FAIL_RE" \
   | redact 6 | sed 's/^/  plugin-log: /' | tee -a "$SUMMARY" >> "$PROGRESS"
 
-res=$(judge_checks "$OUT/gui-result.txt" "$pls" "$closed" "$same")
+res=$(judge_checks "$RESULT" "$pls" "$closed" "$same")
 if [ "$res" != "checks ok" ]; then
   grep -E 'error|Error|Exception' "$LOG" 2>/dev/null | grep -v BoxpUploadPrep \
-    | redact 12 | sed 's/^/  gui-errors: /' | tee -a "$SUMMARY" >> "$PROGRESS"
+    | redact 12 | sed 's/^/  editor-errors: /' | tee -a "$SUMMARY" >> "$PROGRESS"
   finish "$res (アップロードへ進まず本人に知らせる)"
 fi
 finish "checks ok (Editor は閉じた。ログイン・Build・アップロード・同意・保存はしていない。Editor を開く所から先は本人の手順)"

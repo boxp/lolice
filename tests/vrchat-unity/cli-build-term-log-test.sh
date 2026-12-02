@@ -56,11 +56,11 @@ SC=$T/work/projects/vrchat_9-Migrated-Migrated/Assets/Scenes/SampleScene.unity
 echo orig > $SC
 echo "scene: sha256=$(sha256sum < $SC | cut -c1-64)" > $T/work/.ops/upload-prep/prep-t/scene-sha256
 echo "result: ok" > $T/work/.ops/avatar-build/ab-t/summary.txt; touch -d '1 hour ago' $T/work/.ops/avatar-build/ab-t/summary.txt
-printf '  gui: perf-overall: VeryPoor\n  gui: platform-overrides: none\neditor-closed: yes\nshader-plugin: clean self=dlopen=ok mapped=True\nresult: checks ok (Editor は閉じた)\n' > $T/work/.ops/upload-prep/prep-t/summary.txt
+printf '  check: perf-overall: VeryPoor\n  check: platform-overrides: none\neditor-closed: yes\nshader-plugin: clean self=dlopen=ok mapped=True\nresult: checks ok (Editor は閉じた)\n' > $T/work/.ops/upload-prep/prep-t/summary.txt
 echo changed > $SC
 : > $T/dev/termination-log; chmod 555 $T/dev
 VRCHAT_UNITY_OPS_DIR=$T/ops VRCHAT_UNITY_WORK=$T/work HOME=$T/home TERM_LOG=$T/dev/termination-log bash "$S" >/dev/null 2>&1
 grep -q '^upload-prep\[prep-t\]: last summary' $T/dev/termination-log && grep -q '^result: checks ok' $T/dev/termination-log \
-  && grep -q '^  gui: perf-overall: VeryPoor' $T/dev/termination-log && grep -q '^  gui: platform-overrides: none' $T/dev/termination-log \
+  && grep -q '^  check: perf-overall: VeryPoor' $T/dev/termination-log && grep -q '^  check: platform-overrides: none' $T/dev/termination-log \
   && grep -q '^editor-closed: yes' $T/dev/termination-log && [ "$(cat $SC)" = changed ] && echo PASS || { echo FAIL; cat $T/dev/termination-log; }
 chmod 755 $T/dev; rm -rf $T

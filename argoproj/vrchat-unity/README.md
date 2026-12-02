@@ -135,17 +135,19 @@ EmptyProject はこの版で開けなくなる（Owner 了承済み）（`ops/ho
 **読み取りの確認をして Editor を必ず閉じる**（BOXP-921 停滞レビュー 案 B。引き渡し後に動き続ける処理は置かない）。
 
 1. avatar-build と同じ前提を確かめ、SampleScene.unity の sha256 を `/work/.ops/upload-prep/<id>/` に記録する。
-2. 画面付き Editor（Windows ターゲット）で SampleScene を開き、完全一致名 1 体・記述子・PipelineManager・blueprintId `avtr_6b1ce8f3…` を照合する。
+2. Editor を batch mode（`unity run -executeMethod`、Windows ターゲット）で起動して SampleScene を開き、完全一致名 1 体・記述子・PipelineManager・blueprintId `avtr_6b1ce8f3…` を照合する。
 3. SDK 公開の `AvatarPerformance.CalculatePerformanceStats`（PC）で総合ランクと Good より悪いカテゴリを記録する（SDK パネルの Builder タブと同じ計算）。
 4. SDK 公開の `PerPlatformOverrides.GetPlatformOverrides` で対象の Per-Platform Override の有無を記録する（1 件でもあれば不合格）。
 5. シェーダーコンパイラプラグインを今回の Editor 自身が `dlopen` で読み込めて自分の maps に載ったこと、今回の Editor ログに読み込み失敗が無いことを確かめる。
-6. **保存せずに Editor を終了**し、今回の Editor（コマンドラインに今回の `-logFile` を持つプロセス）が残っていれば閉じる。シーンの sha256 を開始前と比べる。
+6. **保存せずに Editor を終了**し、今回の Editor（コマンドラインに今回の `-boxpPrepOut` を持つプロセス）が残っていれば閉じる。シーンの sha256 を開始前と比べる。
    変わっていても **戻さない**（`failed:` にして本人に知らせる）。
 
-SDK パネルを開かない（保存済みのログインが自動で再開されないように）。ログイン・Build・アップロード・著作権同意・公開設定の変更・シーンの保存はしない。
-Editor 側のスクリプトは、自分の `-logFile` が依頼の `log=` と一致するときだけ動くので、本人が開いた Editor では何もしない。
-開始時に一時パッケージ `Packages/jp.boxp.ops-probe`・依頼ファイル・同じプロジェクトの Editor があれば、触れずに `precondition failed` で止まる。
-途中で Pod が止まった回は、次の起動で `result: interrupted` を書き、その回が作った一時ファイルだけを消す（シーンは比べて記録するだけ）。やり直すときは id を変える。
+SDK パネルを開かない。画面付きだと Unity が前回のレイアウトを復元して SDK パネルが開き、保存済みのログインが再開され得るので、batch mode で動かし、
+ログインしていない・SDK パネルの窓が無いことを合格の条件にする。ログイン・Build・アップロード・著作権同意・公開設定の変更・シーンの保存はしない。
+Editor 側のスクリプトは `-executeMethod` でだけ動くので、本人が開いた Editor では何もしない。
+開始時に一時パッケージ `Packages/jp.boxp.ops-probe`・同じプロジェクトの Editor があれば、触れずに `precondition failed` で止まる。
+途中で Pod が止まった回は、次の起動でその回が作った一時パッケージだけを消してから `result: interrupted` を書く（シーンは比べて記録するだけ）。やり直すときは id を変える。
+結果は Pod の起動のたびに noVNC の xterm `upload-prep <id>` に出る（終わった後の再起動でも）。
 
 ### Owner の手順（noVNC）
 
@@ -160,7 +162,8 @@ Editor 側のスクリプトは、自分の `-logFile` が依頼の `log=` と�
    アップロードせずに止めて知らせる（判断できない表示も止める側に倒す）。
 6. アップロード前に控える（本人の手元に）: Builder タブ情報欄の **Last Updated**・**Version**・**Visibility**（Private/Public）と、
    Content Manager の Avatars の **並び順（上から名前）と数**（Content Manager は更新の新しい順に並ぶが日時は表示しない）。
-7. 名前・説明・公開設定・タグ・サムネイルは変えずに Windows の「Build and Upload」を押し、著作権同意の窓は本人が読んで押す。
+7. 名前・説明・公開設定・タグ・サムネイルは変えずに Build Type が `Build & Publish Your Avatar Online`、**Platform(s) が Windows だけ**であることを見て
+   **`Build & Publish`** を押す（`Multi-Platform Build & Publish` と出ていたら Windows だけに直す）。著作権同意の窓は本人が読んで押す。
 
 更新後の確認（本人が行い、結果を知らせる）:
 
