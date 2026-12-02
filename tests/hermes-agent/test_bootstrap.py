@@ -55,6 +55,11 @@ class BootstrapTest(unittest.TestCase):
         # prompt carries no per-send counter.
         for counter in ('{attempt}', '{redelivery}'):
             self.assertNotIn(counter, channel['prompt'])
+        # BOXP-903 N6 (waiting-lane spec 14, stage 7): a run that entered Waiting on a time-less
+        # external hold is not an Owner notification; only a Kohako request in the Notes is carried out.
+        self.assertIn('to_status=waiting', channel['prompt'])
+        self.assertIn('本人通知の対象にしません', channel['prompt'])
+        self.assertIn('result=continued', channel['prompt'])
         # A PVC written by the previous bootstrap: the old route, the derived channel route, a dynamic one.
         old = {'task-board': {'deliver': 'telegram', 'mirror_to_session': True, 'enabled': True},
                'task-board-channel': {'deliver': 'boxp_notify', 'enabled': False, 'prompt': 'stale'},
