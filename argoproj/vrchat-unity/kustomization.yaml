@@ -56,3 +56,9 @@ configMapGenerator:
       # runner が kubectl get snapshots.longhorn.io で確かめた取り込み前スナップショットの記録（1 行。none なら取り込まない）
       - project-import-snapshot=ops/project-import-snapshot
       - BoxpImportProbe.cs=ops/BoxpImportProbe.cs
+      # BOXP-915（plan.md 段階 3）: avatar-build-id が none 以外で結果が無いときだけ、取り込み済みコピーの SampleScene を開き、
+      # 名前が完全一致する現用アバター 1 体（blueprintId avtr_6b1ce8f3…）だけを SDK 公式の Build(GameObject) で Windows 向けに
+      # ビルドする（未ログイン。ログイン・アップロード・同意・シーン保存・SDK 改変なし。成果物は PVC 内だけ）。
+      - avatar-build.sh=ops/avatar-build.sh
+      - avatar-build-id=ops/avatar-build-id
+      - BoxpAvatarBuild.cs=ops/BoxpAvatarBuild.cs
