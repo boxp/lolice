@@ -31,7 +31,7 @@ only_lines() { # $1=ファイル $2=対象行の正規表現 $3=期待する行 
   [ "$n" -ge "${4:-1}" ]
 }
 # fail-closed: 肯定の証拠がすべてそろうときだけ checks ok。欠けた・読めない・知らない値はすべて failed。
-judge_checks() { # $1=batch-result.txt $2=plugin_log_state $3=今回の Editor が閉じたか yes/no $4=シーンが開始前と同じか yes/no → checks ok | failed: ...
+judge_checks() { # $1=batch-result.txt $2=plugin_log_state $3=今回の Editor が閉じたか yes/no $4=シーンが開始前と同じか yes/no $5=一時パッケージが無くなったか yes/no → checks ok | failed: ...
   local f="$1" r=() m
   if [ ! -f "$f" ]; then echo "failed: no result file"; return; fi
   grep -qE '^[a-z-]*exception[^:]*: ' "$f" && r+=("exception recorded")
@@ -51,6 +51,7 @@ judge_checks() { # $1=batch-result.txt $2=plugin_log_state $3=今回の Editor �
   grep -qiE '^(build|upload)[a-z-]*: ' "$f" && r+=("build/upload line recorded")
   [ "${3:-}" = yes ] || r+=("editor not closed")
   [ "${4:-}" = yes ] || r+=("scene changed (not restored)")
+  [ "${5:-}" = yes ] || r+=("probe package not removed")
   if [ ${#r[@]} -eq 0 ]; then echo "checks ok"; else local IFS=';'; echo "failed: ${r[*]}"; fi
 }
 plugin_log_state() { # $1=今回の Editor ログが読めたか yes/no $2=そのうちプラグイン名を含む失敗らしい行数 → clean | load-errors | log-missing
@@ -115,6 +116,9 @@ stale_cleanup() { # $1=その回の出力ディレクトリ $2=プロジェク�
     if rm -rf "${o:?}/pkg-removed" && rm -f "$pkg.meta" && mv -T "$pkg" "$o/pkg-removed"; then pk=removed; rm -rf "${o:?}/pkg-removed"; else pk="remove FAILED"; fi
   elif [ -e "$pkg" ]; then pk=kept-other; fi
   echo "stale-cleanup: probe-package=$pk"
+}
+pkg_gone() { # $1=一時パッケージ → yes（本体も .meta も無い）| no
+  if [ -e "$1" ] || [ -L "$1" ] || [ -e "$1.meta" ]; then echo no; else echo yes; fi
 }
 scene_compare() { # $1=開始前の sha256 $2=シーン → unchanged | changed | unknown
   local now
@@ -266,6 +270,8 @@ say "$(stop_our_editor "$RESULT" "$PROC_ROOT")"
 closed=$(editor_closed "$RESULT" "$PROC_ROOT")
 say "editor-closed: $closed"
 cleanup_ours
+gone=$(pkg_gone "$PROBE_PKG")
+say "probe-package-gone: $gone"
 [ -f "$RESULT" ] && sed 's/^/  check: /' "$RESULT" | cut -c1-240 | tee -a "$SUMMARY" >> "$PROGRESS"
 
 sst=$(scene_compare "$scene_sha" "$SCENE")
@@ -283,7 +289,7 @@ say "shader-plugin: $pls self=${self:-none} log-lines=$runlines this-run-errors=
 [ "$runerr" != 0 ] && grep -iF vrc_shader_compiler "$LOG" 2>/dev/null | grep -iE "$PLUGIN_FAIL_RE" \
   | redact 6 | sed 's/^/  plugin-log: /' | tee -a "$SUMMARY" >> "$PROGRESS"
 
-res=$(judge_checks "$RESULT" "$pls" "$closed" "$same")
+res=$(judge_checks "$RESULT" "$pls" "$closed" "$same" "$gone")
 if [ "$res" != "checks ok" ]; then
   grep -E 'error|Error|Exception' "$LOG" 2>/dev/null | grep -v BoxpUploadPrep \
     | redact 12 | sed 's/^/  editor-errors: /' | tee -a "$SUMMARY" >> "$PROGRESS"

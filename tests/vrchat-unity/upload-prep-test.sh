@@ -28,14 +28,14 @@ sdk-panel: none
 logged-in: False
 done: 2026-12-02T00:00:00Z'
 F="$TMP/r.txt"
-# j <結果> [plugin_log_state] [editor-closed] [scene-unchanged]
-j() { printf '%s\n' "$1" > "$F"; judge_checks "$F" "${2-clean}" "${3-yes}" "${4-yes}"; }
+# j <結果> [plugin_log_state] [editor-closed] [scene-unchanged] [probe-package-gone]
+j() { printf '%s\n' "$1" > "$F"; judge_checks "$F" "${2-clean}" "${3-yes}" "${4-yes}" "${5-yes}"; }
 ja() { j "$GOOD"$'\n'"$1"; }
 sub() { j "$(sed "$1" <<<"$GOOD")"; }
 
 # ---- 合否（仕様の表と例）----
 t "必須行がそろい clean・閉じた・シーン同じなら checks ok" '[ "$(j "$GOOD")" = "checks ok" ]' "$(j "$GOOD")"
-t "結果ファイルが無ければ no result file" '[ "$(judge_checks "$TMP/none.txt" clean yes yes)" = "failed: no result file" ]'
+t "結果ファイルが無ければ no result file" '[ "$(judge_checks "$TMP/none.txt" clean yes yes yes)" = "failed: no result file" ]'
 t "target-matches 2 は一意でない" 'sub "s/^target-matches: 1/target-matches: 2/" | grep -q "^failed: .*target not unique (2)"'
 t "target-matches 行なしは target not unique (none)" 'j "$(grep -v ^target-matches <<<"$GOOD")" | grep -q "target not unique (none)"'
 t "blueprint-match=False は不合格" 'sub "s/blueprint-match=True/blueprint-match=False/" | grep -q "target check failed"'
@@ -72,6 +72,8 @@ done
 t "editor-closed no は不合格" 'j "$GOOD" clean no | grep -q "^failed: .*editor not closed"'
 t "editor-closed 空は不合格" 'j "$GOOD" clean "" | grep -q "editor not closed"'
 t "シーンが変わっていれば不合格（戻さない）" 'j "$GOOD" clean yes no | grep -q "^failed: .*scene changed (not restored)"'
+t "一時パッケージが残れば不合格" 'j "$GOOD" clean yes yes no | grep -q "^failed: .*probe package not removed"'
+t "probe-package-gone 空は不合格" 'j "$GOOD" clean yes yes "" | grep -q "probe package not removed"'
 # 必須の行を 1 つずつ抜くと、どれも不合格（列挙漏れを防ぐ）
 while IFS= read -r line; do
   k="${line%%:*}"
@@ -159,6 +161,39 @@ t "終わった id の再起動でも xterm に summary.txt を出す" 'grep -q 
 PP="$TMP/proc2"; mkdir -p "$PP/21"; printf '/opt/unity/Editor/Unity\0-projectpath\0%s\0' "$P" > "$PP/21/cmdline"
 out=$(OPS="$TMP/ops"; printf '%s\n' prep-30 > "$OPS/upload-prep-id"; VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_PROC="$PP" DISPLAY= timeout 20 bash "$S" 2>&1)
 t "新しい準備: 同じプロジェクトの Editor があれば precondition failed" 'grep -q "pre-fail: .*editor already open for this project" "$TMP/work/.ops/upload-prep/prep-30/summary.txt"' "$out"
+
+# ---- 通し（unity は偽物。前提をそろえ、最後の合否まで動かす）----
+E="$TMP/e2e"; EB="$E/bin"; EP="$E/work/projects/p"; mkdir -p "$EB" "$E/home/.config/unity3d/Unity/licenses" "$EP/Assets/Scenes" "$EP/ProjectSettings" "$EP/Packages"
+echo x > "$E/home/.config/unity3d/Unity/licenses/l.xml"
+echo "m_EditorVersion: $EDITOR_VERSION" > "$EP/ProjectSettings/ProjectVersion.txt"
+printf '  m_Name: "%s"\n' "$TARGET_NAME_ESC" > "$EP/Assets/Scenes/SampleScene.unity"
+ES="$EP/Packages/com.vrchat.base/Editor/VRCSDK/ShaderCompilerPlugin/Plugins/Linux/x86_64"; mkdir -p "$ES"; echo x > "$ES/$PLUGIN_SO"
+printf '%s\n' "$GOOD" > "$E/good.txt"
+cat > "$EB/unity" <<STUB
+#!/bin/bash
+while [ \$# -gt 0 ]; do case "\$1" in --log-file) echo start > "\$2";; -boxpPrepOut) cp "$E/good.txt" "\$2";; esac; shift; done
+STUB
+printf '#!/bin/sh\nexit 0\n' > "$EB/sleep"
+printf '#!/bin/sh\nprintf "Avail\\n99999999999\\n"\n' > "$EB/df"
+printf '#!/bin/sh\necho rw\n' > "$EB/findmnt"
+REAL_MV=$(command -v mv)
+cat > "$EB/mv" <<STUB
+#!/bin/bash
+case "\${MV_FAIL:-}:\${!#}" in 1:*/pkg-removed) exit 1;; esac
+exec "$REAL_MV" "\$@"
+STUB
+chmod +x "$EB"/*
+e2e() { # $1=id $2=MV_FAIL
+  mkdir -p "$E/ops"; cp "$CS" "$E/ops/"; printf '%s\n' "$1" > "$E/ops/upload-prep-id"
+  MV_FAIL="$2" PATH="$EB:$PATH" HOME="$E/home" VRCHAT_UNITY_OPS_DIR="$E/ops" VRCHAT_UNITY_WORK="$E/work" UPLOAD_PREP_PROJECT="$EP" \
+    UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_PROC="$TMP/proc-empty" DISPLAY= timeout 60 bash "$S" 2>&1
+}
+out=$(e2e ok-1 0); SUM="$E/work/.ops/upload-prep/ok-1/summary.txt"
+t "通し: 片付けまで成功すれば checks ok、一時パッケージは無い" 'grep -q "^result: checks ok" "$SUM" && grep -qx "probe-package-gone: yes" "$SUM" && [ ! -e "$EP/Packages/jp.boxp.ops-probe" ]' "$out$(cat "$SUM" 2>&1)"
+out=$(e2e ng-1 1); SUM="$E/work/.ops/upload-prep/ng-1/summary.txt"
+t "通し: 片付けの mv が失敗すれば checks ok にしない" '[ -e "$EP/Packages/jp.boxp.ops-probe" ] && ! grep -q "^result: checks ok" "$SUM" && grep -q "^result: failed: .*probe package not removed" "$SUM" && grep -qx "probe-package-gone: no" "$SUM"' "$out$(cat "$SUM" 2>&1)"
+out=$(e2e none 0)
+t "通し: 残った一時パッケージは次の起動で消え、result は failed のまま 1 行" '[ ! -e "$EP/Packages/jp.boxp.ops-probe" ] && [ "$(grep -c "^result: " "$SUM")" = 1 ] && grep -q "^result: failed" "$SUM"' "$out$(cat "$SUM" 2>&1)"
 
 # ---- 外したもの（BOXP-921 案 B）と呼ばないもの ----
 t "sh: シーンを戻さない（scene-orig のコピーも取らない）" '! grep -nE "^[^#]*(scene-orig|scene_restore|post_check|(cp|mv)( -[a-zA-Z]+)* [^|]*\"\\\$(SCENE|2)\" *(\||&|;|$))" "$S"' "$(grep -nE "scene-orig|restore|SCENE" "$S")"
