@@ -68,14 +68,21 @@
                         :ancestor? (fn [a b] (let [sa (get source a) sb (get source b)]
                                                (cond (not (and sa sb)) nil (= sa sb) false :else (ancestor? sa sb))))})))
 
+(defn- compared-with
+  "未読 p が比べる相手でありうる記録: p の作成〜終了の間のものと、終了の後の最初のもの。"
+  [evs {:keys [created completed]}]
+  (let [[during after] (split-with #(<= (:t %) completed) (sort-by :t (filter #(<= created (:t %)) evs)))]
+    (concat during (take 1 after))))
+
 (defn windows
-  "期間ごとの 5 指標。判定不能・まだ読んでいない実行が期間内にあれば incomplete で値を出さない。"
+  "期間ごとの 5 指標。判定不能・まだ読んでいない実行が期間内にあるか、期間内の記録の比べる相手でありうれば incomplete で値を出さない。"
   [evs runs {:keys [now pending failure-recorded?] :or {failure-recorded? true}}]
   (into {}
         (for [[w s] window-seconds
               :let [in? #(and (> % (- now s)) (<= % now))
                     m (dora/window-metrics evs {:now now :window-s s :lead-measurable? true})]]
           [w (if (or (some #(in? (:completed %)) pending)
+                     (some #(in? (:t %)) (mapcat #(compared-with evs %) pending))
                      (some #(and (undecided? (:outcome %)) (in? (at %))) runs)
                      (some #(and (= :unknown (:class %)) (in? (:t %))) evs))
                {:coverage :incomplete :observed-days (:observed-days m)
@@ -215,7 +222,20 @@
 (def stale-s 10800)
 (defn- mins [s] (format "%.1f 分" (/ (double s) 60)))
 
-(defn findings [{:keys [ci ci-pending deploy-runs steps incomplete? age-s]} {:keys [now]}]
+(defn- ci-groups [ci now]
+  (group-by (juxt kind runner-of) (filter #(= "success" (:conclusion %)) (in-window now (* 7 dora/day) ci))))
+(defn- deploy-waits [{:keys [ci-pending steps]}] (when (empty? ci-pending) (keep :deploy_wait steps)))
+
+(defn unjudged?
+  "key の所見を、観測の不足か未読で判定できない回か（判定できて当てはまらないのとは別）。"
+  [in {:keys [now]} key]
+  (let [[k e rn] (str/split key #":")]
+    (cond
+      (= "deploy-wait" k) (< (count (deploy-waits in)) min-n)
+      (#{"ci-run" "ci-queue" "ci-gap"} k) (< (count (keep run-totals (get (ci-groups (:ci in) now) [e rn]))) min-n)
+      :else false)))
+
+(defn findings [{:keys [ci ci-pending deploy-runs incomplete? age-s] :as in} {:keys [now]}]
   (if-let [why (cond incomplete? "配信の記録に判定不能か未読があり、数字で判断できない"
                      (or (nil? age-s) (> age-s stale-s)) "配信の収集が 3 時間以上止まっている"
                      (seq (in-window now (* 7 dora/day) ci-pending)) "CI の実行に未読があり、残りの実行だけでは判断できない")]
@@ -225,7 +245,7 @@
           dep (in-window now w deploy-runs)
           ended (remove #(#{"cancelled" "skipped"} (:conclusion %)) dep)
           failed (filter #(#{"failure" "timed_out" "startup_failure"} (:conclusion %)) ended)
-          waits (when (empty? ci-pending) (keep :deploy_wait steps))
+          waits (deploy-waits in)
           used (reduce + (for [r rs j (ran r)] (job-s j)))
           canc (cancelled-s rs)]
       (vec
@@ -249,7 +269,7 @@
                 (when (>= (p 0.9 :queue) 300)
                   [{:key (str "ci-queue:" e ":" rn) :value (p 0.9 :queue)
                     :text (str "CI（" e "、" rn "）の queue の p90 " (mins (p 0.9 :queue)) "（n=" n "）。runner の空き待ちが詰まり")}])))))
-         (sort-by key (group-by (juxt kind runner-of) (filter #(= "success" (:conclusion %)) rs))))
+         (sort-by key (ci-groups ci now)))
         (when (and (>= (count waits) min-n) (>= (dora/nearest-rank 0.5 waits) 1200))
           [{:key "deploy-wait" :value (dora/nearest-rank 0.5 waits)
             :text (str "配布物の送信から配備の開始までの中央値 " (mins (dora/nearest-rank 0.5 waits)) "（n=" (count waits) "）")}])
@@ -267,18 +287,20 @@
 
 (defn triage
   "所見を tracked（key が完全に一致する対応中の票がある）/ notify（新しい・1.5 倍以上の悪化・再発）/ known に分ける。
-  :state はすぐ残してよい次の state（知らせた値は入れない）、:acked は知らせた後の state。"
-  [fs state tracked]
+  :state はすぐ残してよい次の state（知らせた値は入れない）、:acked は知らせた後の state。
+  unjudged? が真の key は、所見がなくても知らせた値を消さない。"
+  [fs state tracked & [unjudged?]]
   (let [items (vec (for [{:keys [key value] :as f} fs
                          :let [t (get tracked key)
                                prev (get state key)]]
                      (cond t (assoc f :disposition :tracked :ticket t)
                            (or (not (:active prev)) (>= value (* 1.5 (:value prev)))) (assoc f :disposition :notify)
                            :else (assoc f :disposition :known))))
-        ;; 読めないことは、消えたことではない
+        ;; 読めない・判定できないことは、消えたことではない
         keep-keys (if (some #(= "metrics-unreadable" (:key %)) items)
                     (set (keys state))
-                    (set (map :key (remove #(= :tracked (:disposition %)) items))))
+                    (into (set (filter (or unjudged? (constantly false)) (keys state)))
+                          (map :key (remove #(= :tracked (:disposition %)) items))))
         kept (into {} (filter (comp keep-keys key)) state)]
     {:items items
      :state kept

@@ -81,9 +81,21 @@
         (is (nil? (:lead w)))))
     (testing "まだ読んでいない実行も同じ。期間の外なら影響しない"
       (is (= #{:incomplete} (set (vals (:status (get (m ok [{:created (- now 20) :completed (- now 10)}]) "7d"))))))
-      (let [w (m ok [{:created (- now (* 10 D)) :completed (- now (* 10 D))}])]
+      (let [w (m [(run 1 (* 30 D) :delivered A) (run 2 (- now (* 9 D)) :delivered B)] [{:created (- now (* 10 D)) :completed (- now (* 10 D))}])]
         (is (= :measured (get-in w ["7d" :status :deployment-frequency])))
+        (is (= 0 (get-in w ["7d" :deployments])))
         (is (= #{:incomplete} (set (vals (:status (get w "28d"))))))))
+    (testing "期間の前の未読も、期間内の記録の比べる相手でありうるなら incomplete"
+      (let [st (fn [runs p] (get-in (m runs [p]) ["7d" :status :deployment-frequency]))
+            at (fn [d] {:created (- now (* d D)) :completed (- now (* d D) -60)})]
+        (is (= :incomplete (st ok (at 8))))
+        (is (= :incomplete (st [(run 1 (* 30 D) :delivered A) (run 2 (- now D) :delivered A)] (at 8))))
+        (is (= :incomplete (st [(run 1 (- now D) :delivered A)] (at 8))) "起点も")
+        (is (= :measured (st [(run 1 (* 30 D) :delivered A) (run 2 (- now (* 7.5 D)) :delivered B) (run 3 (- now D) :delivered A)] (at 8))))
+        (is (= :measured (st [(run 1 (* 30 D) :delivered A)] (at 8))))))
+    (testing "終了が上限の未読: 作成〜終了の間の記録も比べられない"
+      (is (= :incomplete (get-in (m [(run 1 (* 30 D) :delivered A) (run 2 (- now (* 2 D)) :delivered B)]
+                                    [{:created (- now (* 8 D)) :completed (- now 10)}]) ["7d" :status :deployment-frequency]))))
     (testing "配信経路なしは unobserved で値なし"
       (let [w (get (dl/windows [] [] {:now now :pending []}) "28d")]
         (is (= #{:unobserved} (set (vals (:status w)))))
@@ -264,6 +276,22 @@
     (testing "消えて戻ったら notify"
       (let [r1 (t f {} {}) gone (t [] (:acked r1) {}) back (t f (:acked gone) {})]
         (is (= :notify (:disposition (first (:items back)))))))
+    (testing "その所見だけ判定できない回は、知らせた値を消さない。判定できて当てはまらなければ消える"
+      (let [slow (repeat 3 {:deploy_wait 1200})
+            go (fn [state & o] (let [in (apply base :ci [] o)]
+                                 (dl/triage (dl/findings in {:now now}) state {} #(dl/unjudged? in {:now now} %))))
+            s (:acked (go {} :steps slow))
+            back (fn [r] (map (juxt :key :disposition) (:items (go (:state r) :steps slow))))]
+        (is (= [["deploy-wait" :known]] (back (go s :steps slow :ci-pending [{:created 0 :completed 1}]))))
+        (is (= [["deploy-wait" :known]] (back (go s :steps (take 2 slow)))))
+        (is (= [["deploy-wait" :notify]] (back (go s :steps (repeat 3 {:deploy_wait 60})))))))
+    (testing "CI の所見も、観測が 3 件未満なら消さない"
+      (let [go (fn [state ci] (let [in (base :ci ci)] (dl/triage (dl/findings in {:now now}) state {} #(dl/unjudged? in {:now now} %))))
+            ci (:ci (base)) s (:acked (go {} ci))
+            d (fn [r] (map :disposition (:items (go (:state r) ci))))]
+        (is (= [:known] (d (go s (take 2 ci)))))
+        (is (= [:known] (d (go s []))))
+        (is (= [:notify] (d (go s (for [i (range 3)] (ci-run i "push" [(job 10 60)]))))))))
     (testing "票が終わっても残っていれば 1 回知らせる"
       (let [r1 (t f {} {"ci-run:main:self_hosted" "BOXP-922"}) r2 (t f (:acked r1) {})]
         (is (= :notify (:disposition (first (:items r2)))))))))
@@ -298,6 +326,24 @@
           (testing "ack の後は known"
             (is (= 0 (:exit (go "--ack" (:ack (:json r2))))))
             (is (= [[] nil] ((juxt keys* #(:ack (:json %))) (go)))))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest review-keeps-acked-value-when-unjudged
+  (let [tmp (str (fs/create-temp-dir)) script (str (fs/path root "argoproj/codex-workspace/delivery-metrics/delivery_metrics.bb"))
+        t (quot (System/currentTimeMillis) 1000)
+        go (fn [& args] @(p/process (concat ["bb" script "review"] args)
+                                    {:out :string :err :string :extra-env {"DELIVERY_ROOT" (str tmp "/d") "DELIVERY_PROM" (str tmp "/d.prom") "CODEX_TASK_BOARD_VAULT" (str tmp "/v")}}))
+        review (fn [ci-pending]
+                 (spit (str tmp "/d/review-input.edn") (pr-str {:last-success t :steps (repeat 3 {:deploy_wait 1200 :user/t (- t 100)})
+                                                                :windows (dl/windows [] [] {:now t :pending []}) :ci [] :deploy-runs [] :ci-pending ci-pending}))
+                 (json/parse-string (:out (go)) true))]
+    (try
+      (fs/create-dirs (str tmp "/d"))
+      (let [r (review [])]
+        (is (= ["deploy-wait"] (map :key (:notify r))))
+        (is (= 0 (:exit (go "--ack" (:ack r))))))
+      (is (= [] (:items (review [{:created 0 :completed 1}]))))
+      (is (= [["deploy-wait" "known"]] (map (juxt :key :disposition) (:items (review [])))))
       (finally (fs/delete-tree tmp)))))
 
 (deftest review-reads-one-collection

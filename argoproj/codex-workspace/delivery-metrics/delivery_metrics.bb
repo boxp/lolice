@@ -291,7 +291,8 @@
         in {:ci ci :ci-pending ci-pending :deploy-runs deploy-runs
             :steps (when last-success (steps-in steps last-success (* 7 dora/day))) :incomplete? (or (nil? windows) (= :incomplete (get-in windows ["7d" :coverage])))
             :age-s (some->> last-success (- t))}
-        res (dl/triage (dl/findings in {:now last-success}) (if (fs/exists? sf) (edn/read-string (slurp sf)) {}) (tracked))
+        res (dl/triage (dl/findings in {:now last-success}) (if (fs/exists? sf) (edn/read-string (slurp sf)) {}) (tracked)
+                       #(dl/unjudged? in {:now last-success} %))
         acked (pr-str (into (sorted-map) (:acked res)))
         ack (when (some #(= :notify (:disposition %)) (:items res)) (str day "-" (subs (sha256 acked) 0 12)))
         f (str (fs/path dir (str day ".md")))]
