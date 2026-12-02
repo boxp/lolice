@@ -1,0 +1,21 @@
+# BOXP-891: Longhorn -> rclone -> Google Drive capacity test (test only, dedicated OAuth client).
+# 仕様: Obsidian Projects/longhorn-gdrive-test/capacity-test-BOXP-891.md §6（専用 client 版の差分仕様）。
+# Stage 1: Owner-only consent page. The Owner registers the dedicated desktop
+# OAuth client and consents (drive.file only); both are stored as Kubernetes
+# Secrets in this namespace (rclone-drive-client / rclone-drive-token).
+# The relay, the test BackupTarget and the test Jobs come in a later PR.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: longhorn-gdrive-test
+
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+
+configMapGenerator:
+  - name: longhorn-gdrive-consent-script
+    files:
+      - scripts/consent.clj

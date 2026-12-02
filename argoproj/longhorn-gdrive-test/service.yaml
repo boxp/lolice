@@ -1,0 +1,13 @@
+# Reached only by the k8s cloudflared (longhorn-gdrive-test.b0xp.io behind
+# Cloudflare Access, arch terraform/cloudflare/b0xp.io/k8s/longhorn_gdrive_test.tf, BOXP-891).
+apiVersion: v1
+kind: Service
+metadata:
+  name: consent
+spec:
+  selector:
+    app: longhorn-gdrive-consent
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
