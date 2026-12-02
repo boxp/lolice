@@ -481,6 +481,12 @@ spec:
             # Waiting 票は sweep が引き続き発火・期限処理する。
             - name: CODEX_TASK_BOARD_WAITING_LANE
               value: "on"
+            # BOXP-903: Blocked を本人だけが解除できる票に限る（runner 第1〜6段は配備済み、既定 off）。
+            # on で 時刻なし外部待ち→Waiting24h(C5')・条件不備→Waiting1h(T2)・process失敗→Waiting(T1)・
+            # 依存期限切れ/消失→担当へReady(R4'/R9')・同期巻き戻しは10分settle(R6')・記録なしWaiting→担当Ready(R8')。
+            # Hermes は <票>-<run>-waiting を本人通知しない（lolice#1608）。切戻しは off に戻すだけ。
+            - name: CODEX_TASK_BOARD_BLOCKED_OWNER_ONLY
+              value: "on"
             # BOXP-637: Antigravity の subscription 利用枠を公式 CLI の `agy -p /usage --output-format json`
             # (agent turn なし・quota 消費なし) で 10 分ごとに取得し subscription-usage.prom へ載せる。
             # runner が公式バイナリを直接起動し、資格情報は読まず、API 鍵等の env は除去、AI Credits は無効。
