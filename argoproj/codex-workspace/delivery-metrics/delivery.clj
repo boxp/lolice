@@ -88,21 +88,32 @@
 
 (defn- secs [a b] (when (and a b) (max 0 (- b a))))
 (defn- ran [r] (remove #(= "skipped" (:conclusion %)) (:jobs r)))
+(defn- between
+  "a から b までを、どれかの job が動いている :run・待つ job だけある :queue・どの job もない :gap に分ける。"
+  [r a b]
+  (let [jobs (for [{:keys [created started completed]} (ran r)] [created (max created (or started created)) completed])
+        ts (->> (flatten jobs) (filter #(< a % b)) (cons a) (cons b) distinct sort)]
+    (reduce (fn [m [x y]]
+              (update m (cond (some (fn [[_ s e]] (and (<= s x) (<= y e))) jobs) :run
+                              (some (fn [[c s _]] (and (<= c x) (<= y s))) jobs) :queue
+                              :else :gap)
+                      + (- y x)))
+            {:queue 0 :run 0 :gap 0} (partition 2 1 ts))))
 (defn- path-times
   "end の job に至る道筋（その job の作成以前に最後に終わった job へさかのぼる）の、実行の作成から until までの
-  queue・run・gap（どの job もない時間）・total。並列の待ちは二重に数えない。"
+  queue・run・gap（どの job もない時間）・total。並列の待ちは二重に数えない。道筋の隙間は between で分ける。"
   [r end until]
-  (loop [j end til until q 0 run 0 seen #{}]
+  (loop [j end til until acc {} seen #{}]
     (let [from (max (:created r) (:created j))
           start (max from (or (:started j) from))
-          q (+ q (- start from)) run (+ run (secs start til))
+          acc (merge-with + acc {:queue (- start from) :run (secs start til)})
           seen (conj seen j)
           prev (->> (ran r) (remove seen) (filter #(<= (:completed %) (:created j)))
-                    (sort-by (juxt :completed :created)) last)]
+                    (sort-by (juxt :completed :created)) last)
+          acc (merge-with + acc (between r (max (:created r) (or (:completed prev) 0)) from))]
       (if prev
-        (recur prev (:completed prev) q run seen)
-        (let [total (secs (:created r) until)]
-          {:queue q :run run :gap (max 0 (- total q run)) :total total})))))
+        (recur prev (:completed prev) acc seen)
+        (assoc acc :total (secs (:created r) until))))))
 
 (defn steps [{:keys [t run published source change-time commit-time]} ci-runs]
   (let [cands (filter #(and published (= "push" (:event %)) (= "success" (:conclusion %)) (= source (:head-sha %))

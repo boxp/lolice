@@ -149,7 +149,10 @@
                           [[[0 0 40] [0 30 35]] 0 40 0 40]
                           [[[0 0 30] [0 30 35]] 30 5 0 35]
                           [[[20 21 25]] 1 4 20 25]
-                          [[[0 1 10] [15 16 20]] 2 13 5 20]]]
+                          [[[0 1 10] [15 16 20]] 2 13 5 20]
+                          [[[0 0 15] [10 10 25]] 0 25 0 25]
+                          [[[0 4 15] [10 10 25]] 4 21 0 25]
+                          [[[2 4 15] [10 10 25]] 2 21 2 25]]]
       (let [x (ci-run 1 "push" (for [[c s e] js] (job (* 60 s) (* 60 (- e s)) :created (* 60 c))))
             rows (dl/ci-rows [x] {:now now :window-s (* 7 D)})]
         (is (= (map #(* 60 %) [q r g t])
@@ -284,6 +287,36 @@
           (testing "ack の後は known"
             (is (= 0 (:exit (go "--ack" (:ack (:json r2))))))
             (is (= [[] nil] ((juxt keys* #(:ack (:json %))) (go)))))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest review-reads-one-collection
+  (let [tmp (str (fs/create-temp-dir)) script (str (fs/path root "argoproj/codex-workspace/delivery-metrics/delivery_metrics.bb"))
+        t (quot (System/currentTimeMillis) 1000)
+        slow (for [i (range 3)] {:id i :attempt 1 :event "push" :conclusion "success" :created (- t 5000) :completed (- t 2600)
+                                 :jobs [{:name "action" :created (- t 5000) :started (- t 4990) :completed (- t 2600) :conclusion "success" :runner "self_hosted"}]})
+        collect (fn [ci ci-pending at]
+                  (with-redefs [dm/root (str tmp "/d") dm/prom-file (str tmp "/d.prom") dm/now (constantly at)
+                                dm/sync-runs! (fn [n & _] (if (= n "ci-runs.edn") [ci ci-pending] [[(run 1 (- at 100) :delivered A)] []]))
+                                dm/mirror! (constantly "x") dm/load-bundles (constantly {}) dm/source-git (constantly {})]
+                    (with-out-str (dm/collect!))))
+        review (fn [] (let [r @(p/process ["bb" script "review" "--dry-run"]
+                                          {:out :string :err :string :extra-env {"DELIVERY_ROOT" (str tmp "/d") "DELIVERY_PROM" (str tmp "/d.prom") "CODEX_TASK_BOARD_VAULT" (str tmp "/v")}})]
+                        (set (map :key (:items (json/parse-string (:out r) true))))))]
+    (try
+      (fs/create-dirs (str tmp "/d"))
+      (testing "収集が終わった結果を読む"
+        (collect slow [] t)
+        (is (= #{"ci-run:main:self_hosted"} (review))))
+      (testing "収集の途中で台帳が先に進んでも、前の収集の結果だけで判断する"
+        (collect [] [] t)
+        (spit (str tmp "/d/ci-runs.edn") (pr-str (into {} (map (juxt (juxt :id :attempt) identity)) slow)))
+        (is (= #{} (review))))
+      (testing "収集が終われば、新しい未読で読めないと判断する"
+        (collect slow [{:created (- t 5000) :completed (- t 100)}] t)
+        (is (= #{"metrics-unreadable"} (review))))
+      (testing "止まった収集は古いと判断する"
+        (collect slow [] (- t 10900))
+        (is (= #{"metrics-unreadable"} (review))))
       (finally (fs/delete-tree tmp)))))
 
 (defn gh-run [attempt status]

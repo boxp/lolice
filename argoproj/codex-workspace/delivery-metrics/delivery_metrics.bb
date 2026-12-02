@@ -1,7 +1,7 @@
 #!/usr/bin/env bb
 ;; BOXP-924: Kubernetes 外の配信の収集と定期レビュー（仕様: Obsidian Projects/lolice-dora-metrics/delivery-spec.md）。
 ;;   bb delivery_metrics.bb collect            # 既存の gh / git 認証で読み、台帳と delivery.prom を書く（cron・agent なし）
-;;   bb delivery_metrics.bb review [--dry-run] # 台帳から所見を出し、vault に記録する（通知・起票はしない）
+;;   bb delivery_metrics.bb review [--dry-run] # 最後の収集の結果から所見を出し、vault に記録する（通知・起票はしない）
 ;;   bb delivery_metrics.bb review --ack <ack> # notify を知らせた後に、知らせた値を残す
 ;; GitHub は読むだけ。metrics に出すのは数値と固定の列挙だけで、題名・SHA・branch・ログは出さない。
 (require '[babashka.fs :as fs]
@@ -183,10 +183,9 @@
 
 (defn analyze
   "台帳と git の写しから、配信の event・期間の指標・工程の時間を出す。"
-  [t deploy-runs pending bundles sg]
+  [t deploy-runs pending ci bundles sg]
   (let [evs (dl/events deploy-runs {:fingerprint (update-vals bundles :fingerprint) :source (update-vals bundles :source)
                                     :changes (:changes sg) :ancestor? (:ancestor? sg)})
-        ci (vals (read-edn "ci-runs.edn" {}))
         step-of (fn [e] (let [b (get bundles (first (:revisions e)))]
                           (assoc (dl/steps (merge {:t (:t e) :run (:run e) :published (:published b) :source (:source b)}
                                                   ((:commit sg) (:source b)))
@@ -195,7 +194,7 @@
         steps (mapv step-of (filter #(= :deployment (:class %)) evs))]
     {:events evs :steps steps :ci ci :windows (dl/windows evs deploy-runs {:now t :pending pending :failure-recorded? (:failure-recorded? product)})}))
 
-(defn steps-in [steps t s] (for [x steps :when (> (::t x) (- t s))] (dissoc x ::t)))
+(defn steps-in [steps t s] (for [x steps :when (< (- t s) (::t x) (inc t))] (dissoc x ::t)))
 
 (defn load-bundles [deploy-runs d]
   (into {} (for [b (distinct (keep :bundle deploy-runs)) :let [i (bundle-info d b)] :when i] [b i])))
@@ -219,12 +218,14 @@
 (defn collect! []
   (let [t (now)
         [deploy-runs pending] (sync-runs! "deploy-runs.edn" (:deploy-repo product) (:deploy-workflow product) read-deploy)
-        [_ ci-pending] (sync-runs! "ci-runs.edn" (:source-repo product) (:ci-workflow product) read-ci)
+        [ci ci-pending] (sync-runs! "ci-runs.edn" (:source-repo product) (:ci-workflow product) read-ci)
         bundles (load-bundles deploy-runs (mirror! (:bundle-repo product) false))
         sg (source-git (mirror! (:source-repo product) true))
-        r (analyze t deploy-runs pending bundles sg)]
-    (write-edn! "state.edn" {:last-success t})
-    (write-edn! "review-input.edn" {:steps (:steps r) :windows (:windows r) :ci-pending ci-pending})
+        r (analyze t deploy-runs pending ci bundles sg)
+        recent (fn [xs] (vec (filter #(> (:completed %) (- t (* 7 dora/day))) xs)))]
+    ;; review が読むのはこの 1 ファイルだけ（台帳は収集の途中で先に進む）
+    (write-edn! "review-input.edn" {:last-success t :steps (:steps r) :windows (:windows r) :ci-pending ci-pending
+                                    :ci (recent ci) :deploy-runs (recent deploy-runs)})
     (atomic! prom-file (exposition (assoc r :t t :deploy-runs deploy-runs :pending pending :ci-pending ci-pending :last-success t)))
     (println "collect ok: deploy runs" (count deploy-runs) "unread" (count pending) "ci unread" (count ci-pending)
              "delivered events" (frequencies (map :class (:events r))))))
@@ -268,11 +269,11 @@
 (defn review! [dry?]
   (let [t (now) day (str (.toLocalDate (.atZone (java.time.Instant/ofEpochSecond t) (java.time.ZoneId/of "Asia/Tokyo"))))
         dir (str (fs/path vault "Projects" "lolice-dora-metrics" "reviews")) sf (str (fs/path dir "state.edn"))
-        {:keys [steps windows ci-pending]} (read-edn "review-input.edn" {})
-        in {:ci (vals (read-edn "ci-runs.edn" {})) :ci-pending ci-pending :deploy-runs (vals (read-edn "deploy-runs.edn" {}))
-            :steps (steps-in steps t (* 7 dora/day)) :incomplete? (or (nil? windows) (= :incomplete (get-in windows ["7d" :coverage])))
-            :age-s (some->> (:last-success (read-edn "state.edn" {})) (- t))}
-        res (dl/triage (dl/findings in {:now t}) (if (fs/exists? sf) (edn/read-string (slurp sf)) {}) (tracked))
+        {:keys [steps windows ci ci-pending deploy-runs last-success]} (read-edn "review-input.edn" {})
+        in {:ci ci :ci-pending ci-pending :deploy-runs deploy-runs
+            :steps (when last-success (steps-in steps last-success (* 7 dora/day))) :incomplete? (or (nil? windows) (= :incomplete (get-in windows ["7d" :coverage])))
+            :age-s (some->> last-success (- t))}
+        res (dl/triage (dl/findings in {:now last-success}) (if (fs/exists? sf) (edn/read-string (slurp sf)) {}) (tracked))
         acked (pr-str (into (sorted-map) (:acked res)))
         ack (when (some #(= :notify (:disposition %)) (:items res)) (str day "-" (subs (sha256 acked) 0 12)))
         f (str (fs/path dir (str day ".md")))]
