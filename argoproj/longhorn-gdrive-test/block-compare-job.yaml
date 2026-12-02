@@ -8,12 +8,14 @@ metadata:
   name: block-compare-1
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 28800
   template:
     metadata:
       labels:
         app: boxp891-capacity-test
     spec:
+      # On the Pod, not on the Job: block-compare.clj counts from its Pod, which may
+      # be created long after the Job's start.
+      activeDeadlineSeconds: 28800
       serviceAccountName: capacity-test
       automountServiceAccountToken: true
       restartPolicy: Never

@@ -2,7 +2,7 @@
 ;; BOXP-926 (Obsidian Projects/longhorn-gdrive-test/block-size-compare-BOXP-926.md §2):
 ;; pure parts of the block size comparison Job. Expected values come from the
 ;; spec examples. Real Longhorn / Drive behaviour is only observable from the Job.
-(require '[clojure.test :refer [deftest is testing run-tests]] '[clojure.string :as str])
+(require '[clojure.test :refer [deftest is testing run-tests]] '[clojure.string :as str] '[clj-yaml.core :as yaml])
 (load-file "argoproj/longhorn-gdrive-test/scripts/block-compare.clj")
 (alias 'bc 'block-compare)
 (alias 'ct 'capacity-test)
@@ -257,10 +257,13 @@
       (is (= "failed" (:result (bc/summary {} {:step "a_timeout" :cleanup {:ok true}})))))))
 
 (deftest time-budget
-  (testing "§2: 8 h of the Job = 5 h 45 min of work + 2 h 15 min kept for the cleanup"
+  (testing "§2: 8 h of the Pod = 5 h 45 min of work + 2 h 15 min kept for the cleanup"
     (is (= 28800 (+ bc/work-secs bc/cleanup-reserve-secs)))
-    (is (str/includes? (slurp "argoproj/longhorn-gdrive-test/block-compare-job.yaml")
-                       (str "activeDeadlineSeconds: " bc/job-secs)))
+    (testing "the limit counts from the Pod's start, never from an earlier Job start"
+      (let [job (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/block-compare-job.yaml"))]
+        (is (nil? (get-in job [:spec :activeDeadlineSeconds])))
+        (is (= bc/job-secs (get-in job [:spec :template :spec :activeDeadlineSeconds])))
+        (is (= 0 (get-in job [:spec :backoffLimit])))))
     (is (< bc/cleanup-phase-secs (- bc/cleanup-reserve-secs bc/cleanup-end-margin-secs)))
     (is (< 600 bc/quiet-secs)))
   (testing "the start is the creation of our own Pod; not readable = nothing is created"

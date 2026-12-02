@@ -26,7 +26,8 @@
 (def guard-secs 60)
 (def metadata-secs 1800)
 (def rate-limit-stop 20)
-;; §2 time budget, from the creation of our Pod. job-secs = activeDeadlineSeconds.
+;; §2 time budget, from the creation of our Pod. job-secs = activeDeadlineSeconds of the
+;; Pod (counted from its start, so never earlier than the creation).
 (def job-secs 28800)
 (def cleanup-reserve-secs 8100)
 (def work-secs (- job-secs cleanup-reserve-secs))
