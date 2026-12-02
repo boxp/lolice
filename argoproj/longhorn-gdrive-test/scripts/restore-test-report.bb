@@ -3,9 +3,10 @@
 ;; run by hand after the Job restore-1 (11 minutes or more), outside the cluster
 ;; (not in the ConfigMap). Confirms T5: a BackupTarget can stay available=true
 ;; with the old list although listing the backups failed, and the Longhorn API
-;; does not show when a sync ended. lastSyncedAt of the BackupTarget and of b1's
-;; BackupVolume only move when the listing succeeded (Longhorn v1.12.2), and
-;; a failed or timed-out sync is an error line of longhorn-manager.
+;; does not show when a sync ended. lastSyncedAt is the start time of a sync whose
+;; listing succeeded (Longhorn v1.12.2), so the requested sync is identified by
+;; the chain in requested-sync? (the periodic sync of the test target is off); a
+;; failed or timed-out sync is an error line of longhorn-manager.
 ;; Reads only (kubectl get, Loki through Grafana).
 ;;   bb restore-test-report.bb RESULT.json   (GRAFANA_URL, GRAFANA_SERVICE_ACCOUNT_TOKEN,
 ;;                                            LOKI_UID = uid of the Grafana Loki datasource)
@@ -18,10 +19,12 @@
 
 (def target-name "gdrive-test-891")
 (def margin (Duration/ofSeconds 60)) ;; clocks of the nodes
+(def settle (Duration/ofMinutes 11)) ;; a timer still running at 10 minutes would have replaced the request
 
 ;; ---------------------------------------------------------------- pure (tested)
 
 (defn synced-at [o] (some-> (get-in o [:status :lastSyncedAt]) Instant/parse))
+(defn sync-request-at [o] (some-> (get-in o [:spec :syncRequestedAt]) Instant/parse))
 (defn requested-at [res] (some-> (get-in res [:stages :t5 :requested_at]) Instant/parse))
 
 (defn window
@@ -32,16 +35,31 @@
     (when (and r (every? some? ends))
       [(str (.minus r margin)) (str (last (sort ends)))])))
 
+(defn requested-sync?
+  "The last sync of target and bv is the one the Job asked for at R: request near
+  R -> started by the target -> handed to bv -> started by bv."
+  [res {:keys [target bv now]}]
+  (let [r (requested-at res)
+        n (some-> now Instant/parse)
+        [req started handed done] [(sync-request-at target) (synced-at target) (sync-request-at bv) (synced-at bv)]]
+    (boolean
+     (and r n req started handed done
+          (= "0s" (get-in target [:spec :pollInterval]))
+          (not (.isBefore n (.plus r settle)))
+          (not (pos? (compare (.abs (Duration/between r req)) margin)))
+          (not (.isBefore started req))
+          (= started handed)
+          (not (.isBefore done handed))))))
+
 (defn sync-state
   "backup: b1's Backup, :missing, or nil (unreadable). errors: error lines of the
   window, nil when unreadable. nodes: nodes with manager lines in the window."
-  [res {:keys [target bv backup errors nodes]}]
-  (let [r (requested-at res)
-        after? (fn [o] (let [s (synced-at o)] (and r s (pos? (compare s (.plus r margin))))))]
+  [res {:keys [target bv backup errors nodes] :as seen}]
+  (let [r (requested-at res)]
     (cond (nil? r) "unconfirmed"
           (or (seq errors) (= :missing backup)
               (and (map? backup) (not= "Completed" (get-in backup [:status :state])))) "error"
-          (and (after? target) (after? bv)
+          (and (requested-sync? res seen)
                (true? (get-in target [:status :available]))
                (map? backup) (some? errors)
                (every? #(contains? (set nodes) (get-in % [:status :ownerID])) [target bv])) "confirmed"
@@ -94,7 +112,7 @@
         bv (when backup_volume (kubectl-json "backupvolumes.longhorn.io" backup_volume))
         backups (:items (kubectl-json "backups.longhorn.io"))
         w (window res {:target target :bv bv})
-        seen {:target target :bv bv
+        seen {:target target :bv bv :now (str (Instant/now))
               :backup (when (and b1 (sequential? backups))
                         (or (first (filter #(= b1 (get-in % [:metadata :name])) backups)) :missing))
               :errors (when w (error-lines w backup_volume))

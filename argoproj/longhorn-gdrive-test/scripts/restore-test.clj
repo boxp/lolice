@@ -48,6 +48,8 @@
      :secs (when secs (Math/round (double secs)))
      :bytes b}))
 
+(defn poll-off? [target] (= "0s" (:pollInterval target)))
+
 (defn t5-verdict
   "§9.5 T5, the part seen in the cluster. It never means the sync itself ended:
   :sync stays \"unconfirmed\" until restore-test-report.bb."
@@ -139,8 +141,12 @@
     (when-not (source-hashes-ok? h) (ct/fail! "source_hashes"))
     (swap! st assoc :hashes h)))
 
+(defn target! [] (:body (ct/lh :get (str "/v1/backuptargets/" (:target ct/config)))))
+
 (defn t5! []
   (let [t (:target ct/config)
+        ;; Argo CD turns the periodic sync off; until then it could be taken for ours.
+        _ (ct/wait-until "t5_poll" 900 (quiet #(poll-off? (target!))))
         stored (ct/data-stored)
         requested (ct/now)]
     (ct/log "sync target" t)
@@ -148,9 +154,10 @@
     (let [t0 (ct/now-ms)
           unavailable (atom 0)]
       (while (< (ct/secs-since t0) t5-secs)
-        (when-not (true? (:available (:body (ct/lh :get (str "/v1/backuptargets/" t)))))
+        (when-not (true? (:available (target!)))
           (swap! unavailable inc))
         (ct/sleep!))
+      (when-not (poll-off? (target!)) (ct/fail! "t5_poll"))
       (let [b (b1)]
         (assoc (t5-verdict {:unavailable @unavailable :listed? (some? b) :stored stored})
                :requested_at requested :b1 (:name b) :backup_volume (:name (ct/src-backup-volume)))))))

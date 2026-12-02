@@ -35,6 +35,13 @@
   (is (false? (:cluster_ok (rt/t5-verdict {:unavailable 0 :listed? true :stored nil}))))
   (is (false? (:cluster_ok (rt/t5-verdict {:unavailable 0 :listed? true :stored (* 14999 2097152)})))))
 
+(deftest poll
+  (is (true? (rt/poll-off? {:pollInterval "0s"})))
+  (is (false? (rt/poll-off? {:pollInterval "10m0s"})))
+  (is (false? (rt/poll-off? {})))
+  (testing "the test target itself has no periodic sync"
+    (is (str/includes? (slurp "argoproj/longhorn-gdrive-test/target/backup-target.yaml") "\n  pollInterval: 0s\n"))))
+
 (defn pod [n app phase] {:metadata {:name n :labels {:app app}} :status {:phase phase}})
 (def allow {:self "restore-1-abc" :relay-label "app=boxp891-rclone-s3" :consent-label "app=longhorn-gdrive-consent" :writer "boxp891-c1-write-1"})
 (def standing [(pod "restore-1-abc" "boxp891-capacity-test" "Running")
@@ -93,16 +100,29 @@
   (let [res {:result "t5_unconfirmed"
              :stages {:t3 {:ok true}
                       :t5 {:cluster_ok true :requested_at "2026-12-03T10:00:00.5Z" :b1 "backup-1" :backup_volume "bv-1"}}}
-        o (fn [at node] {:status {:available true :lastSyncedAt at :ownerID node}})
-        base {:target (o "2026-12-03T10:20:00Z" "n1") :bv (o "2026-12-03T10:20:03Z" "n2")
+        tgt (fn [req at] {:spec {:pollInterval "0s" :syncRequestedAt req} :status {:available true :lastSyncedAt at :ownerID "n1"}})
+        bv (fn [req at] {:spec {:syncRequestedAt req} :status {:lastSyncedAt at :ownerID "n2"}})
+        good (tgt "2026-12-03T10:00:00Z" "2026-12-03T10:00:02Z")
+        base {:target good :bv (bv "2026-12-03T10:00:02Z" "2026-12-03T10:00:05Z") :now "2026-12-03T10:22:00Z"
               :backup {:status {:state "Completed"}} :errors [] :nodes #{"n1" "n2" "n3"}}
         out (fn [m] (let [r (rr/report res (merge base m))] [(:result r) (get-in r [:stages :t5 :sync])]))]
     (is (= ["ok" "confirmed"] (out {})))
-    (testing "listing not finished after the request (available stays true): not known"
-      (is (= ["t5_unconfirmed" "unconfirmed"] (out {:target (o "2026-12-03T10:00:30Z" "n1")})))
-      (is (= ["t5_unconfirmed" "unconfirmed"] (out {:bv (o "2026-12-03T10:00:30Z" "n2")})))
-      (is (= ["t5_unconfirmed" "unconfirmed"] (out {:bv nil})))
-      (is (= ["t5_unconfirmed" "unconfirmed"] (out {:target (assoc-in (o "2026-12-03T10:20:00Z" "n1") [:status :available] false)}))))
+    (testing "a later (periodic or other) sync is not the requested one"
+      (is (= ["t5_unconfirmed" "unconfirmed"]
+             (out {:target (tgt "2026-12-03T10:10:00Z" "2026-12-03T10:10:02Z")
+                   :bv (bv "2026-12-03T10:10:02Z" "2026-12-03T10:10:05Z")}))))
+    (testing "the chain request -> target -> BackupVolume is broken: not known"
+      (doseq [m [{:target (tgt "2026-12-03T10:00:00Z" "2026-12-03T09:59:50Z")}
+                 {:bv (bv "2026-12-03T09:50:00Z" "2026-12-03T10:00:05Z")}
+                 {:bv (bv "2026-12-03T10:00:02Z" "2026-12-03T10:00:01Z")}
+                 {:bv (bv nil "2026-12-03T10:00:05Z")}
+                 {:bv nil} {:target nil}
+                 {:target (tgt nil "2026-12-03T10:00:02Z")}
+                 {:target (assoc-in good [:spec :pollInterval] "10m0s")}
+                 {:target (assoc-in good [:spec :pollInterval] nil)}
+                 {:now "2026-12-03T10:10:00Z"} {:now nil}
+                 {:target (assoc-in good [:status :available] false)}]]
+        (is (= ["t5_unconfirmed" "unconfirmed"] (out m)) (pr-str m))))
     (testing "a sync error is a failure even when a later sync succeeded"
       (is (= ["failed" "error"] (out {:errors ["Failed to list backups from backup target"]}))))
     (testing "Loki unreadable or without lines of an owner node: not known"
@@ -114,7 +134,7 @@
       (is (= ["t5_unconfirmed" "unconfirmed"] (out {:backup nil}))))
     (is (= "failed" (:result (rr/report (assoc res :result "failed") base))))
     (is (= "unconfirmed" (get-in (rr/report {:result "failed" :stages {}} base) [:stages :t5 :sync])))
-    (is (= ["2026-12-03T09:59:00.500Z" "2026-12-03T10:20:03Z"] (rr/window res base)))
+    (is (= ["2026-12-03T09:59:00.500Z" "2026-12-03T10:00:05Z"] (rr/window res base)))
     (is (nil? (rr/window res (assoc base :bv nil))))))
 
 (deftest names
