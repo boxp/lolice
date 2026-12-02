@@ -23,6 +23,7 @@
 (def volume-bytes (str (* 2 ct/gib)))
 (def trial-secs 3600)
 (def guard-secs 60)
+(def metadata-secs 1800)
 (def rate-limit-stop 20)
 (def capacity-limit 45000000000)
 (def planned-bytes (long (* 3.5 ct/gib)))
@@ -112,12 +113,31 @@
   (let [id (get-in pod [:status :containerStatuses 0 :containerID])]
     (when-not (str/blank? id) [(get-in pod [:metadata :name]) id])))
 
-(defn relay-changed?
-  "l1 is not from the log of l0 any more (other container, or counts went down)."
-  [l0 l1]
-  (boolean (or (nil? l1)
-               (not= (:id l0) (:id l1))
-               (some #(< (% l1) (% l0)) [:rl :err5 :retries]))))
+(defn log-lines
+  "Finished lines only: the last one may still be written."
+  [log-text]
+  (let [s (str log-text) i (str/last-index-of s "\n")]
+    (if i (str/split-lines (subs s 0 i)) [])))
+
+(defn relay-start
+  "Where counting starts: the last line of the log, zero counts. nil without any
+  line (nothing to continue from)."
+  [{:keys [id lines]}]
+  (when (and id (seq lines)) {:id id :cursor (last lines) :rl 0 :err5 0 :retries 0}))
+
+(defn relay-next
+  "Adds the lines after the cursor to the counts. nil (= the relay changed) when
+  the container is another one or the cursor line is not in the log any more
+  (rotated or replaced): lines may have been missed, so nothing is known."
+  [{:keys [id cursor] :as prev} {now-id :id :keys [lines]}]
+  (let [i (if (= id now-id) (.lastIndexOf (vec lines) cursor) -1)]
+    (when (and id (<= 0 i))
+      (let [text (str/join "\n" (drop (inc i) lines))]
+        (-> prev
+            (assoc :cursor (last lines))
+            (update :rl + (http-rate-limit-count text))
+            (update :err5 + (server-error-count text))
+            (update :retries + (retry-count text)))))))
 
 (defn active-test-pods
   "Other test Job Pods that are not finished."
@@ -126,15 +146,41 @@
                (#{"Succeeded" "Failed"} (get-in % [:status :phase])))
           pods))
 
-(defn backup-busy? [backup] (contains? #{"InProgress" "Pending" "New" ""} (str (:state backup))))
+(defn foreign-backups
+  "#{[volume name state]} of every backup that is not of our three volumes."
+  [backups]
+  (set (for [b backups :when (not ((set volumes) (:volumeName b)))]
+         [(:volumeName b) (:name b) (str (:state b))])))
+
+(defn all-idle?
+  "Only Completed is idle. Every other state (Deleting, Error which Longhorn
+  retries, one not known here, none) may be using the relay."
+  [foreign]
+  (every? #(= "Completed" (peek %)) foreign))
+
+(defn foreign-activity?
+  "Anything but ours changed since preflight (also a backup that went away: the
+  deletion of a whole BackupVolume has no state of its own), or a restore runs."
+  [foreign-before foreign-now vols]
+  (boolean (or (not= foreign-before foreign-now)
+               (not (all-idle? foreign-now))
+               (some #(true? (:restoreRequired %)) vols))))
+
+(defn backup-result
+  "The backup when its sizes are known, else nil: Longhorn sets Completed before
+  it has read them from the target."
+  [b]
+  (when (and (= :completed (ct/backup-state b))
+             (every? #(some-> (ct/->long (% b)) pos?) [:newlyUploadDataSize :size]))
+    b))
 
 (defn stop-reason
   "§2 stop conditions 1-4, or nil."
-  [{:keys [rate-limit default-available impacted relay-changed others]}]
+  [{:keys [rate-limit default-available impacted relay-changed others foreign]}]
   (cond relay-changed "relay_changed"
         (and rate-limit (>= rate-limit rate-limit-stop)) "rate_limit"
         (or (not default-available) (seq impacted)) "production_impact"
-        (seq others) "busy"))
+        (or foreign (seq others)) "busy"))
 
 ;; ---------------------------------------------------------------- io
 
@@ -163,27 +209,28 @@
     (relay-id (:body (ct/k8s :get (ct/ns-path "/pods/" pod))))))
 
 (defn relay-log
-  "{:id :rl :err5 :retries} of the one Ready relay; nil when there is none or it
-  restarted while its log was read."
+  "{:id :lines} of the one Ready relay; nil when there is none or it restarted
+  while its log was read."
   []
   (when-let [id (relay-now)]
-    (let [r (ct/k8s :get (ct/ns-path "/pods/" (first id) "/log"))]
+    (let [r (ct/k8s :get (ct/ns-path "/pods/" (first id) "/log?timestamps=true"))]
       (when-not (= 200 (:status r)) (ct/fail! "relay_log" {:http (:status r)}))
       (when (= id (relay-now))
-        {:id id :rl (http-rate-limit-count (:raw r)) :err5 (server-error-count (:raw r))
-         :retries (retry-count (:raw r))}))))
+        {:id id :lines (log-lines (:raw r))}))))
 
-(defn relay-log! [] (or (relay-log) (ct/fail! "relay_not_ready")))
+(defn relay-start! [] (or (relay-start (relay-log)) (ct/fail! "relay_not_ready")))
 
-(defn busy-backups
+(defn foreign-now
   "Of every volume and every backup volume: the first backup of a volume runs
   before its BackupVolume exists."
   []
-  (mapcat (fn [v]
-            (let [d (:data (ct/lh-ok! "backup_list" :post (str "/v1/backupvolumes/" v "?action=backupListByVolume") {:name v}))]
-              (when-not (sequential? d) (ct/fail! "backup_list"))
-              (filter backup-busy? d)))
-          (distinct (concat (map :name (all-volumes)) (map :volumeName (all-backup-volumes))))))
+  (foreign-backups
+   (mapcat (fn [v]
+             (let [d (:data (ct/lh-ok! "backup_list" :post (str "/v1/backupvolumes/" v "?action=backupListByVolume") {:name v}))]
+               (when-not (sequential? d) (ct/fail! "backup_list"))
+               ;; listed under v, so it is of v whatever the backup itself says
+               (map #(assoc % :volumeName v) d)))
+           (distinct (concat (map :name (all-volumes)) (map :volumeName (all-backup-volumes)))))))
 
 (defn preflight! [st]
   (ct/log "preflight")
@@ -196,8 +243,10 @@
     (swap! st assoc :stored_before stored :healthy (healthy-production vols))
     (when-not (capacity-ok? stored) (ct/fail! "capacity_45gb")))
   (when (seq (other-test-pods)) (ct/fail! "busy"))
-  (when (seq (busy-backups)) (ct/fail! "backup_running"))
-  (relay-log!))
+  (let [f (foreign-now)]
+    (when-not (all-idle? f) (ct/fail! "backup_running"))
+    (swap! st assoc :foreign f))
+  (relay-start!))
 
 (def data-script
   (str "set -e; head -c " ct/gib " /dev/urandom > /data/a/f.bin; cp /data/a/f.bin /data/b/f.bin; cp /data/a/f.bin /data/c/f.bin; sync; "
@@ -229,49 +278,50 @@
     (when-not (same-data? h) (ct/fail! "data_mismatch"))))
 
 (defn guard!
-  "Fails on a stop condition; returns the relay log counts it looked at."
-  [k st log0]
-  (let [l (relay-log)
-        changed (relay-changed? log0 l)]
-    (when-let [why (stop-reason {:relay-changed changed
-                                 :rate-limit (when-not changed (- (:rl l) (:rl log0)))
+  "Fails on a stop condition; moves `relay` (atom) on and returns its counts."
+  [k st relay]
+  (let [l (relay-next @relay (relay-log))
+        vols (all-volumes)]
+    (when-let [why (stop-reason {:relay-changed (nil? l)
+                                 :rate-limit (:rl l)
                                  :default-available (available? "default")
-                                 :impacted (impacted (:healthy @st) (all-volumes))
-                                 :others (other-test-pods)})]
+                                 :impacted (impacted (:healthy @st) vols)
+                                 :others (other-test-pods)
+                                 :foreign (foreign-activity? (:foreign @st) (foreign-now) vols)})]
       (ct/fail! (str k "_" why)))
-    l))
+    (reset! relay l)))
 
 (defn trial! [st {:keys [k vol snap block]}]
   (with-redefs [ct/names (delay {:src vol})]
-    (let [log0 (relay-log!)
-          _ (guard! k st log0)
+    (let [relay (atom (relay-start!))
+          _ (guard! k st relay)
           _ (ct/snapshot! snap k)
           start (ct/now)
           t0 (ct/now-ms)
-          last-guard (atom t0)]
+          last-guard (atom t0)
+          poll (fn [done]
+                 (let [b (ct/backup-for (ct/backups-of-src) snap (target))
+                       s (ct/backup-state b)]
+                   (cond (= :error s) (ct/fail! (str k "_error") {:detail (ct/safe-detail (:error b))})
+                         (done b) b
+                         (>= (- (ct/now-ms) @last-guard) (* 1000 guard-secs))
+                         (do (reset! last-guard (ct/now-ms)) (guard! k st relay) nil))))]
       (ct/start-backup-of! snap k)
-      (let [b (ct/wait-until (str k "_timeout") trial-secs
-                             (fn []
-                               (let [b (ct/backup-for (ct/backups-of-src) snap (target))
-                                     s (ct/backup-state b)]
-                                 (cond (= :completed s) b
-                                       (= :error s) (ct/fail! (str k "_error") {:detail (ct/safe-detail (:error b))})
-                                       (>= (- (ct/now-ms) @last-guard) (* 1000 guard-secs))
-                                       (do (reset! last-guard (ct/now-ms)) (guard! k st log0) nil)))))
-            secs (ct/secs-since t0)
+      (ct/wait-until (str k "_timeout") trial-secs (fn [] (poll #(= :completed (ct/backup-state %)))))
+      (let [secs (ct/secs-since t0) ;; the transfer ends here, not when the sizes are read
             end (ct/now)
-            ;; A finished trial is accepted only after the same stop check,
-            ;; on the very log counts that are recorded.
-            log1 (guard! k st log0)]
+            l (guard! k st relay)
+            b (ct/wait-until (str k "_result_unknown") metadata-secs (fn [] (poll backup-result)))]
+        ;; A finished trial is accepted only after the same stop check.
+        (guard! k st relay)
         (swap! st assoc-in [:trials k]
                {:block block :snap snap :start start :end end :secs (Math/round (double secs)) :backup (:name b)
                 ;; The engine's new block count is not in the Longhorn API (and this Job
                 ;; may not read its log): block-compare-report.bb adds it from Loki.
-                :blocks (quot (or (ct/->long (:size b)) 0) (parse-long block))
+                :blocks (quot (ct/->long (:size b)) (parse-long block))
                 :newly (ct/->long (:newlyUploadDataSize b)) :size (ct/->long (:size b))
                 :mib_s (mib-per-sec (:newlyUploadDataSize b) secs)
-                :e403_429 (- (:rl log1) (:rl log0)) :e5xx (- (:err5 log1) (:err5 log0))
-                :retries (- (:retries log1) (:retries log0))})
+                :e403_429 (:rl l) :e5xx (:err5 l) :retries (:retries l)})
         (ct/log "trial" k (json/generate-string (get-in @st [:trials k])))))))
 
 ;; ---------------------------------------------------------------- cleanup

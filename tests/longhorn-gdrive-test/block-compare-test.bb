@@ -81,7 +81,8 @@
     (is (= "production_impact" (bc/stop-reason (assoc ok :default-available false))))
     (is (= "production_impact" (bc/stop-reason (assoc ok :impacted [{:name "pvc-1"}]))))
     (is (= "relay_changed" (bc/stop-reason (assoc ok :relay-changed true :rate-limit nil))))
-    (is (= "busy" (bc/stop-reason (assoc ok :others [{}])))))
+    (is (= "busy" (bc/stop-reason (assoc ok :others [{}]))))
+    (is (= "busy" (bc/stop-reason (assoc ok :foreign true)))))
   (testing "only production volumes that were healthy at start count"
     (let [h (bc/healthy-production [{:name "pvc-1" :robustness "healthy"} {:name "pvc-2" :robustness "degraded"} {:name "boxp891-c1-src" :robustness "healthy"}])]
       (is (= #{"pvc-1"} h))
@@ -90,8 +91,6 @@
                     (bc/active-test-pods [{:metadata {:name "capacity-1-z"} :status {:phase "Failed"}}
                                           {:metadata {:name "self"} :status {:phase "Running"}}
                                           {:metadata {:name "x"} :status {:phase "Running"}}] "self"))))
-  (is (true? (bc/backup-busy? {:state "InProgress"})))
-  (is (false? (bc/backup-busy? {:state "Completed"})))
   (testing "only HTTP 403/429 answers count, not the pacer's own lines"
     (is (= 0 (bc/http-rate-limit-count (apply str (repeat 20 "DEBUG : pacer: Rate limited, increasing sleep to 2s\n")))))
     (is (= 0 (bc/http-rate-limit-count "pacer: low level retry 1/10 (error googleapi: Error 503: x)\n")))
@@ -113,46 +112,90 @@
       (is (not= (bc/relay-id (pod "cri-o://1")) (bc/relay-id (pod "cri-o://2"))))
       (is (nil? (bc/relay-id (pod nil))))
       (is (nil? (bc/relay-id nil)))))
-  (let [l {:id ["r" "1"] :rl 5 :err5 0 :retries 0}]
-    (is (true? (bc/relay-changed? l (assoc l :id ["r" "2"]))))
-    (is (true? (bc/relay-changed? l nil)))
-    (testing "counts that went down: the earlier log is gone"
-      (is (true? (bc/relay-changed? l (assoc l :rl 4)))))
-    (is (false? (bc/relay-changed? l (assoc l :rl 9 :retries 1)))))
+  (let [line (fn [n s] (str "2026-12-02T21:00:" n ".000000001Z " s))
+        e (fn [n] (line n "DEBUG : pacer: low level retry 1/10 (error googleapi: Error 403: x)"))
+        l0 (line "00" "NOTICE: Starting s3 server")
+        obs (fn [& ls] {:id ["r" "1"] :lines (vec ls)})
+        s0 (bc/relay-start (obs (e "0a") l0))]
+    (testing "lines before the start do not count; later ones add up over several looks"
+      (is (= [0 0 0] ((juxt :rl :err5 :retries) s0)))
+      (let [s1 (bc/relay-next s0 (obs (e "0a") l0 (e "01")))
+            s2 (bc/relay-next s1 (obs l0 (e "01") (e "02") (e "03")))]
+        (is (= [1 1] ((juxt :rl :retries) s1)))
+        (is (= 3 (:rl s2)))
+        (is (= 3 (:rl (bc/relay-next s2 (obs l0 (e "01") (e "02") (e "03"))))))))
+    (testing "0 at start, 19 on the way, rotated to 1 new line: not known, never 1"
+      (let [s (bc/relay-next s0 (apply obs l0 (map #(e (str % "x")) (range 19))))]
+        (is (= 19 (:rl s)))
+        (is (nil? (bc/relay-next s (obs (e "59")))))
+        (is (nil? (bc/relay-next s (obs))))))
+    (testing "another container, no Ready relay, or an empty log at the start"
+      (is (nil? (bc/relay-next s0 {:id ["r" "2"] :lines [l0]})))
+      (is (nil? (bc/relay-next s0 nil)))
+      (is (nil? (bc/relay-start nil)))
+      (is (nil? (bc/relay-start (obs)))))
+    (testing "a line still being written is left for the next look"
+      (is (= ["a" "b"] (bc/log-lines "a\nb\nc")))
+      (is (= [] (bc/log-lines "c")))))
   (testing "restarted while the log was read: no counts"
     (let [ids (atom [["r" "1"] ["r" "2"]])]
       (with-redefs [bc/relay-now (fn [] (let [i (first @ids)] (swap! ids rest) i))
                     ct/k8s (fn [& _] {:status 200 :raw ""})]
         (is (nil? (bc/relay-log)))))))
 
-(deftest first-backup-is-seen
-  (testing "a running first backup has no BackupVolume yet: every volume is asked"
-    (let [busy (fn [backups]
-                 (with-redefs [bc/all-volumes (constantly [{:name "pvc-new"} {:name "pvc-1"}])
-                               bc/all-backup-volumes (constantly [{:volumeName "pvc-1"} {:volumeName "pvc-deleted"}])
-                               ct/lh-ok! (fn [_ _ path & _] {:data (get backups (second (re-find #"backupvolumes/([^?]+)" path)) [])})]
-                   (doall (map :name (bc/busy-backups)))))]
-      (is (= ["b1"] (busy {"pvc-new" [{:name "b1" :state "InProgress"}]})))
-      (is (= ["b2"] (busy {"pvc-deleted" [{:name "b2" :state ""}]})))
-      (is (= [] (busy {"pvc-1" [{:name "b3" :state "Completed"}]}))))))
+(deftest exclusive-use
+  (let [now (fn [backups]
+              (with-redefs [bc/all-volumes (constantly [{:name "pvc-new"} {:name "pvc-1"} {:name "boxp891-b1-a"}])
+                            bc/all-backup-volumes (constantly [{:volumeName "pvc-1"} {:volumeName "boxp891-c1-src"}])
+                            ct/lh-ok! (fn [_ _ path & _] {:data (get backups (second (re-find #"backupvolumes/([^?]+)" path)) [])})]
+                (bc/foreign-now)))
+        done (now {"boxp891-c1-src" [{:name "b0" :state "Completed"}]})]
+    (testing "a running first backup has no BackupVolume yet: every volume is asked"
+      (is (= #{["pvc-new" "b1" "InProgress"]} (now {"pvc-new" [{:name "b1" :state "InProgress"}]}))))
+    (testing "only Completed is idle"
+      (is (true? (bc/all-idle? done)))
+      (is (true? (bc/all-idle? (now {}))))
+      (doseq [s ["InProgress" "Pending" "Deleting" "Error" "Unknown" "SomethingNew" "" nil]]
+        (is (false? (bc/all-idle? (now {"boxp891-c1-src" [{:name "b0" :state s}]}))) (str s))))
+    (testing "our own running backup is not foreign"
+      (is (= #{} (now {"boxp891-b1-a" [{:name "x" :state "InProgress"}]}))))
+    (testing "during the run: same backups, all Completed, no restore"
+      (is (false? (bc/foreign-activity? done done [{:restoreRequired false}])))
+      (is (true? (bc/foreign-activity? done (now {}) [])))
+      (is (true? (bc/foreign-activity? done (now {"boxp891-c1-src" [{:name "b0" :state "Deleting"}]}) [])))
+      (is (true? (bc/foreign-activity? done done [{:restoreRequired true}]))))))
+
+(deftest completed-needs-sizes
+  (let [b {:state "Completed" :newlyUploadDataSize "10" :size "20"}]
+    (is (= b (bc/backup-result b)))
+    (doseq [x [(assoc b :newlyUploadDataSize "") (dissoc b :newlyUploadDataSize) (assoc b :newlyUploadDataSize "0")
+               (assoc b :size "") (assoc b :state "InProgress") nil]]
+      (is (nil? (bc/backup-result x))))))
 
 (deftest finished-trial-is-checked
-  (let [run (fn [rl]
-              (let [st (atom {:healthy #{}}) logs (atom [0 0 rl])]
-                (with-redefs [bc/relay-log (fn [] (let [n (or (first @logs) rl)] (swap! logs rest) {:id ["r" "1"] :rl n :err5 0 :retries n}))
-                              bc/available? (constantly true) bc/all-volumes (constantly [])
-                              bc/other-test-pods (constantly [])
+  (let [full {:name "bk" :state "Completed" :size (str gib) :newlyUploadDataSize (str gib)}
+        empty-b (assoc full :size "" :newlyUploadDataSize "")
+        run (fn [rl bs]
+              (let [st (atom {:healthy #{} :foreign #{}}) looks (atom 0) backups (atom bs)
+                    l0 "0 NOTICE: start"]
+                (with-redefs [bc/relay-log (fn [] {:id ["r" "1"]
+                                                   :lines (into [l0] (when (> (swap! looks inc) 2)
+                                                                       (map #(str % " low level retry 1/10 (error googleapi: Error 403: x)") (range rl))))})
+                              bc/available? (constantly true) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
+                              bc/other-test-pods (constantly []) bc/metadata-secs 1 ct/sleep! (fn [] (Thread/sleep 2))
                               ct/snapshot! (fn [& _]) ct/start-backup-of! (fn [& _]) ct/backups-of-src (constantly [])
-                              ct/backup-for (constantly {:name "bk" :size (str gib) :newlyUploadDataSize (str gib)})
-                              ct/backup-state (constantly :completed)]
+                              ct/backup-for (fn [& _] (let [b (first @backups)] (when (next @backups) (swap! backups next)) b))]
                   (assoc (bc/attempt #(bc/trial! st (first bc/trials))) :trial (get-in @st [:trials "a"])))))]
     (testing "completed, but 20 lines of 403/429 since the last check: stopped, not recorded"
-      (is (= {:step "a_rate_limit" :trial nil} (run 20))))
+      (is (= {:step "a_rate_limit" :trial nil} (run 20 [full]))))
     (testing "completed below the limit: recorded with the checked count"
-      (let [r (run 19)]
+      (let [r (run 19 [full])]
         (is (= "done" (:step r)))
         (is (= {:e403_429 19 :retries 19 :blocks 512 :snap "boxp891-b1-a-s1" :block "2097152"}
-               (select-keys (:trial r) [:e403_429 :retries :blocks :snap :block])))))))
+               (select-keys (:trial r) [:e403_429 :retries :blocks :snap :block])))))
+    (testing "completed without sizes: waits for them, and is never recorded without"
+      (is (= gib (get-in (run 0 [empty-b empty-b full]) [:trial :newly])))
+      (is (= {:step "a_result_unknown" :trial nil} (run 0 [empty-b]))))))
 
 (deftest cleanup-rule
   (let [calls (atom [])
