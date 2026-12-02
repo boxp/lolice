@@ -13,7 +13,7 @@
 ;; The API does not show a whole BackupVolume being deleted, so it also checks
 ;; that the others' backup volumes seen at the start are still there.
 ;;   bb block-compare-report.bb --before   (right before the merge: exit 0 only when
-;;                                          no backup volume or backup is being deleted)
+;;                                          no backup volume or backup of the target is being deleted)
 ;;   bb block-compare-report.bb RESULT.json   (GRAFANA_URL, GRAFANA_SERVICE_ACCOUNT_TOKEN,
 ;;                                             LOKI_UID = uid of the Grafana Loki datasource)
 (ns block-compare-report
@@ -85,7 +85,10 @@
 
 (defn own-item? [{:keys [metadata spec status]}]
   (or (str/starts-with? (str (:name metadata)) "boxp891-b1-")
-      (some own-volumes [(:volume spec) (:volumeName spec) (:volumeName status)
+      ;; a backup without a BackupVolume: random name, empty status
+      (str/starts-with? (str (:snapshotName spec)) "boxp891-b1-")
+      (some own-volumes [(get-in metadata [:labels :backup-volume])
+                         (:volume spec) (:volumeName spec) (:volumeName status)
                          (get-in spec [:source :persistentVolumeName]) (get-in spec [:claimRef :name])])))
 
 (defn cluster-check
@@ -122,9 +125,15 @@
   (cond-> (assoc res :exclusive ok?)
     (not ok?) (assoc :verdict "incomplete" :result "failed")))
 
+(defn on-relay?
+  "Not known to be on another target."
+  [{:keys [metadata spec]}]
+  (let [t (or (:backupTargetName spec) (get-in metadata [:labels :backup-target]))]
+    (or (str/blank? t) (= target-name t))))
+
 (defn ready-before? [bvs backups]
   (boolean (every? #(and (sequential? (:items %))
-                         (not-any? (fn [i] (get-in i [:metadata :deletionTimestamp])) (:items %)))
+                         (not-any? (fn [i] (and (on-relay? i) (get-in i [:metadata :deletionTimestamp]))) (:items %)))
                    [bvs backups])))
 
 (defn kubectl-json [& args]

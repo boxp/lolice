@@ -118,11 +118,21 @@
         obs (fn [& ls] {:id ["r" "1"] :lines (vec ls)})
         s0 (bc/relay-start (obs (e "0a") l0))]
     (testing "lines before the start do not count; later ones add up over several looks"
-      (is (= [0 0 0] ((juxt :rl :err5 :retries) s0)))
+      (is (= [0 []] ((juxt :rl :events) s0)))
       (let [s1 (bc/relay-next s0 (obs (e "0a") l0 (e "01")))
             s2 (bc/relay-next s1 (obs l0 (e "01") (e "02") (e "03")))]
-        (is (= [1 1] ((juxt :rl :retries) s1)))
+        (is (= [1 [(e "01")]] ((juxt :rl :events) s1)))
         (is (= 3 (:rl s2)))
+        (testing "§2: a trial's counts are the lines from its start to its end, both included"
+          (let [at (fn [s] (.toEpochMilli (java.time.Instant/parse s)))
+                n (fn [from to] (:retries (bc/counts-between (:events s2) (at from) (at to))))]
+            (is (= {:e403_429 2 :e5xx 0 :retries 2}
+                   (bc/counts-between (:events s2) (at "2026-12-02T21:00:02Z") (at "2026-12-02T21:00:03Z"))))
+            (is (= 0 (n "2026-12-02T21:00:04Z" "2026-12-02T21:00:59Z")))
+            (is (= 1 (n "2026-12-02T21:00:01Z" "2026-12-02T21:00:01Z")))
+            (testing "a line without a readable time: not known"
+              (is (= {:e403_429 nil :e5xx nil :retries nil}
+                     (bc/counts-between (conj (:events s2) "x low level retry 1/10") 0 1))))))
         (is (= 3 (:rl (bc/relay-next s2 (obs l0 (e "01") (e "02") (e "03"))))))))
     (testing "0 at start, 19 on the way, rotated to 1 new line: not known, never 1"
       (let [s (bc/relay-next s0 (apply obs l0 (map #(e (str % "x")) (range 19))))]
@@ -157,6 +167,14 @@
       (is (true? (bc/all-idle? (now {}))))
       (doseq [s ["InProgress" "Pending" "Deleting" "Error" "Unknown" "SomethingNew" "" nil]]
         (is (false? (bc/all-idle? (now {"boxp891-c1-src" [{:name "b0" :state s}]}))) (str s))))
+    (testing "§2: only the target of the relay counts; production S3 starting or ending a backup does not"
+      (doseq [s ["InProgress" "Completed" "Deleting" "Error"]]
+        (is (= done (now {"boxp891-c1-src" [{:name "b0" :state "Completed"}]
+                          "pvc-1" [{:name "p1" :state s :backupTargetName "default"}]}))))
+      (testing "a target that is not known may be the relay's"
+        (doseq [t [nil "" "gdrive-test-891"]]
+          (is (= #{["pvc-1" "p1" "InProgress"]}
+                 (now {"pvc-1" [{:name "p1" :state "InProgress" :backupTargetName t}]}))))))
     (testing "our own running backup is not foreign"
       (is (= #{} (now {"boxp891-b1-a" [{:name "x" :state "InProgress"}]}))))
     (testing "during the run: same backups, all Completed, no restore"
@@ -164,6 +182,18 @@
       (is (true? (bc/foreign-activity? done (now {}) [])))
       (is (true? (bc/foreign-activity? done (now {"boxp891-c1-src" [{:name "b0" :state "Deleting"}]}) [])))
       (is (true? (bc/foreign-activity? done done [{:restoreRequired true}]))))))
+
+(deftest backups-without-a-backup-volume
+  (testing "found by volume and target, whatever the state"
+    (with-redefs [ct/lh-ok! (fn [_ _ path & _]
+                              {:data (if (str/includes? path "boxp891-b1-b?")
+                                       [{:name "backup-1" :state "Error" :backupTargetName "gdrive-test-891" :volumeName "boxp891-b1-b"}
+                                        {:name "backup-2" :state "" :backupTargetName "default" :volumeName "boxp891-b1-b"}]
+                                       [])})]
+      (is (= [["boxp891-b1-b" "backup-1"]] (bc/own-backups)))))
+  (testing "a list that cannot be read is not empty"
+    (with-redefs [ct/lh-ok! (fn [& _] {})]
+      (is (= "backup_list" (:step (bc/attempt bc/own-backups)))))))
 
 (deftest completed-needs-sizes
   (let [b {:state "Completed" :newlyUploadDataSize "10" :size "20"}]
@@ -176,14 +206,14 @@
   (let [full {:name "bk" :state "Completed" :size (str gib) :newlyUploadDataSize (str gib)}
         empty-b (assoc full :size "" :newlyUploadDataSize "")
         run (fn [rl bs]
-              (let [st (atom {:healthy #{} :foreign #{} :relay {:id ["r" "1"] :cursor "0 NOTICE: start" :rl 0 :err5 0 :retries 0}}) looks (atom 0) backups (atom bs)
+              (let [st (atom {:healthy #{} :foreign #{} :relay {:id ["r" "1"] :cursor "0 NOTICE: start" :rl 0 :events []}}) looks (atom 0) backups (atom bs) stamp (delay (java.time.Instant/now))
                     l0 "0 NOTICE: start"]
                 (with-redefs [bc/relay-log (fn [] {:id ["r" "1"]
                                                    :lines (into [l0] (when (> (swap! looks inc) 2)
-                                                                       (map #(str % " low level retry 1/10 (error googleapi: Error 403: x)") (range rl))))})
+                                                                       (map #(str @stamp " low level retry " % "/10 (error googleapi: Error 403: x)") (range rl))))})
                               bc/available? (constantly true) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
                               bc/other-test-pods (constantly []) bc/metadata-secs 1 ct/sleep! (fn [] (Thread/sleep 2))
-                              ct/snapshot! (fn [& _]) ct/lh (fn [& _] {:status 200 :body {:data []}}) ct/backups-of-src (constantly [])
+                              ct/snapshot! (fn [& _]) ct/lh (fn [& _] @stamp {:status 200 :body {:data []}}) ct/backups-of-src (constantly [])
                               ct/backup-for (fn [& _] (let [b (first @backups)] (when (next @backups) (swap! backups next)) b))]
                   (assoc (bc/attempt #(bc/trial! st (first bc/trials))) :trial (get-in @st [:trials "a"])))))]
     (testing "completed, but 20 lines of 403/429 since the last check: stopped, not recorded"
@@ -200,7 +230,7 @@
 (defn start-run
   "Trial a on a simulated clock. Returns [start requests, seconds, result]."
   [{:keys [snapshot! start backups listing done-at] :or {snapshot! (fn [_]) start (fn [_ _] 200) listing 200}}]
-  (let [t (atom 0) up (atom true) calls (atom 0) st (atom {:healthy #{} :foreign #{} :relay {:id ["r" "1"] :cursor "0 start" :rl 0 :err5 0 :retries 0}})
+  (let [t (atom 0) up (atom true) calls (atom 0) st (atom {:healthy #{} :foreign #{} :relay {:id ["r" "1"] :cursor "0 start" :rl 0 :events []}})
         full {:name "bk" :state "Completed" :size (str gib) :newlyUploadDataSize (str gib)
               :snapshotName "boxp891-b1-a-s1" :backupTargetName "gdrive-test-891"}
         env {:t t :up up}]
@@ -239,10 +269,16 @@
   (testing "a start request that hangs past the limit"
     (is (= [1 nil "a_timeout"] (start-run {:start (fn [{:keys [t]} _] (swap! t + 3601000) 500) :done-at 0})))))
 
+(defn retry-lines
+  "n lines of a 403 in the relay's log, at the simulated time."
+  [{:keys [t lines]} n]
+  (swap! lines into (for [i (range n)]
+                      (str (java.time.Instant/ofEpochMilli @t) " low level retry " (count @lines) "-" i " (error googleapi: Error 403: x)"))))
+
 (defn whole-run
   "Setup and the 3 trials on a simulated clock, through the Job's own waits. `event`
   [env where] is called when the writer Pod is made (:write), the data is there (:written),
-  and a trial ends (\"a\" \"b\" \"c\"). The write takes 1800 s, each transfer 600 s."
+  a transfer starts (its volume) and a trial ends (\"a\" \"b\" \"c\"). The write takes 1800 s, each transfer 600 s."
   [event]
   (let [t (atom 0) id (atom ["r" "1"]) robust (atom "healthy") lines (atom ["0 start"])
         env {:t t :id id :robust robust :lines lines}
@@ -254,7 +290,7 @@
                   bc/relay-log (fn [] {:id @id :lines @lines})
                   bc/available? (constantly true) bc/all-backup-volumes (constantly []) bc/other-test-pods (constantly [])
                   bc/all-volumes (fn [] [{:name "pvc-1" :robustness @robust}])
-                  ct/create-volume! (fn [& _]) ct/expose-volume! (fn [& _]) ct/snapshot! (fn [& _])
+                  ct/create-volume! (fn [& _]) ct/expose-volume! (fn [& _]) ct/snapshot! (fn [& _] (swap! t + 1000))
                   ct/wait-volume (fn [n & _] {:backupBlockSize (blocks n) :replicas [{:hostId "n" :diskID "d"}]})
                   ct/k8s (fn [m path & _]
                            (cond (= :post m) (do (reset! writer @t) (event env :write) {:status 201})
@@ -265,7 +301,7 @@
                   ct/lh (fn [_ path & _]
                           (if (str/includes? path "snapshotBackup")
                             (let [vol (second (re-find #"volumes/([^?]+)" path))]
-                              (swap! starts conj vol) (swap! started assoc vol @t) {:status 200})
+                              (swap! starts conj vol) (swap! started assoc vol @t) (event env vol) {:status 200})
                             {:status 200 :body {:data []}}))
                   ct/backups-of-src (fn []
                                       (let [vol (:src @ct/names) s (@started vol)]
@@ -298,10 +334,18 @@
   (testing "its log was replaced between two trials"
     (is (= "b_relay_changed" (:step (whole-run (fn [e w] (when (= "a" w) (reset! (:lines e) ["9 start"]))))))))
   (testing "counts are per trial: 19 lines before a and 19 before b do not add up"
-    (let [errs (fn [e] (swap! (:lines e) into (map #(str (count @(:lines e)) "-" % " low level retry 1/10 (error googleapi: Error 403: x)") (range 19))))
+    (let [errs #(retry-lines % 19)
           r (whole-run (fn [e w] (when (#{:written "a"} w) (errs e))))]
       (is (= "done" (:step r)))
-      (is (= [0 19 0] (map #(get-in r [:trials % :e403_429]) ["a" "b" "c"]))))))
+      (testing "but those before the start request of b are not of b's transfer"
+        (is (= [0 0 0] (map #(get-in r [:trials % :e403_429]) ["a" "b" "c"]))))))
+  (testing "lines during a transfer are of that trial"
+    (let [r (whole-run (fn [e w] (when (= "boxp891-b1-b" w) (retry-lines e 5))))]
+      (is (= "done" (:step r)))
+      (is (= [0 5 0] (map #(get-in r [:trials % :e403_429]) ["a" "b" "c"])))
+      (is (= [0 5 0] (map #(get-in r [:trials % :retries]) ["a" "b" "c"])))))
+  (testing "20 before the start request still stop it"
+    (is (= ["b_rate_limit" 1] ((juxt :step :starts) (whole-run (fn [e w] (when (= "a" w) (retry-lines e 20)))))))))
 
 (deftest cleanup-rule
   (let [calls (atom [])
@@ -351,11 +395,11 @@
   "A cluster of our 3 volumes, 3 backup volumes and Pod. `fail?` [method path n-th]
   -> true: that request gets 503. Returns [state cleanup-result]."
   [fail? & [late]] ;; late: [seconds k name]: that object appears only then
-  (let [s (atom {:t 0 :pod true :vols (set bc/volumes) :bvs (if late #{} (set (map #(str % "-11") bc/volumes))) :n {}})
+  (let [s (atom {:t 0 :pod true :vols (set bc/volumes) :bvs (if late #{} (set (map #(str % "-11") bc/volumes))) :bks #{} :n {}})
         tick (fn [ms] (let [[at k nm] late t0 (:t @s)]
                         (swap! s update :t + ms)
-                        (when (and late (< t0 (* 1000 at)) (>= (:t @s) (* 1000 at))) (swap! s update k conj nm))))
-        answer (fn [method path]
+                        (when (and late (<= t0 (* 1000 at)) (> (:t @s) (* 1000 at))) (swap! s update k conj nm))))
+        answer (fn [method path & [body]]
                  (swap! s update-in [:n [method path]] (fnil inc 0))
                  (let [nm (last (str/split path #"/"))]
                    (if (fail? method path (get-in @s [:n [method path]]))
@@ -365,18 +409,24 @@
                                                           (str/includes? path "/backupvolumes/") (update x :bvs disj nm)
                                                           :else (update x :vols disj nm))))
                                    {:status 200 :body {}})
-                       :post {:status 200 :body {}}
+                       :post (let [vol (second (re-find #"backupvolumes/([^?]+)" path))]
+                               (cond (str/ends-with? path "backupListByVolume")
+                                     {:status 200 :body {:data (for [[v n] (:bks @s) :when (= v vol)]
+                                                                 {:name n :volumeName v :state "Error" :backupTargetName "gdrive-test-891"})}}
+                                     (str/ends-with? path "backupDelete")
+                                     (do (swap! s update :bks disj [vol (:name body)]) {:status 200 :body {}})
+                                     :else {:status 200 :body {}}))
                        (cond (str/includes? path "/pods/") {:status (if (:pod @s) 200 404)}
                              (str/includes? path "/persistentvolumeclaims/") {:status (if ((:vols @s) nm) 200 404)}
                              (str/includes? path "/backupvolumes")
                              {:status 200 :body {:data (for [n (:bvs @s)] {:name n :volumeName (subs n 0 12) :backupTargetName "gdrive-test-891"})}}
                              :else {:status 200 :body {:data (for [n (:vols @s)] {:name n})}})))))]
     (with-redefs [ct/now-ms (fn [] (:t @s)) bc/pause! tick
-                  ct/lh (fn [m p & _] (answer m p)) ct/k8s (fn [m p & _] (answer m p))]
+                  ct/lh (fn [m p & [b]] (answer m p b)) ct/k8s (fn [m p & _] (answer m p))]
       [s (bc/cleanup! 0)])))
 
 (deftest cleanup-goes-on
-  (let [gone? (fn [s] (= [false #{} #{}] ((juxt :pod :vols :bvs) @s)))]
+  (let [gone? (fn [s] (= [false #{} #{} #{}] ((juxt :pod :vols :bvs :bks) @s)))]
     (testing "no error"
       (let [[s r] (fake-cluster (constantly false))]
         (is (:ok r)) (is (string? (:deleted_at r))) (is (gone? s))))
@@ -393,13 +443,20 @@
           (is (= {:ok false :step step} r))
           (is (= left ((juxt :pod :vols :bvs) @s))))))
     (testing "objects that appear late are deleted and the quiet time starts again"
-      (doseq [[at k nm] [[95 :bvs "boxp891-b1-b-11"] [650 :bvs "boxp891-b1-c-11"] [300 :vols "boxp891-b1-a"]]]
+      (doseq [[at k nm] [[95 :bvs "boxp891-b1-b-11"] [650 :bvs "boxp891-b1-c-11"] [300 :vols "boxp891-b1-a"]
+                          [1 :bks ["boxp891-b1-a" "backup-1"]] [400 :bks ["boxp891-b1-c" "backup-2"]]]]
         (let [[s r] (fake-cluster (constantly false) [at k nm])]
           (is (:ok r) (str nm)) (is (gone? s) (str nm))
           (is (<= (* 1000 (+ at bc/quiet-secs)) (:t @s)) (str nm)))))
     (testing "the sync request or the list never answers: not ok"
       (is (= {:ok false :step "cleanup_sync"}
-             (second (fake-cluster (fn [m _ _] (= :post m))))))
+             (second (fake-cluster (fn [m p _] (str/ends-with? p "backupTargetSync"))))))
+      (is (= {:ok false :step "cleanup_backup"}
+             (second (fake-cluster (fn [m p _] (str/ends-with? p "backupListByVolume"))))))
+      (testing "a backup without a backup volume that never goes"
+        (let [[s r] (fake-cluster (fn [m p _] (str/ends-with? p "backupDelete")) [400 :bks ["boxp891-b1-c" "backup-2"]])]
+          (is (= {:ok false :step "cleanup_backup"} r))
+          (is (= [false #{} #{}] ((juxt :pod :vols :bvs) @s)))))
       (is (= {:ok false :step "cleanup_backup_volume"}
              (second (fake-cluster (fn [m p _] (and (= :get m) (= p "/v1/backupvolumes"))))))))
     (testing "a list that cannot be read is never taken as empty"
@@ -496,6 +553,10 @@
       (doseq [m [{:spec {:volume "boxp891-b1-a"}} {:spec {:volumeName "boxp891-b1-b"}} {:status {:volumeName "boxp891-b1-c"}}
                  {:spec {:source {:persistentVolumeName "boxp891-b1-a"}}} {:spec {:claimRef {:name "boxp891-b1-a"}}}]]
         (is (= "remains" (first (br/cluster-check (lists {(first br/cluster-kinds) {:items [(item "random-1" m)]}})))))))
+    (testing "a backup stopped before its BackupVolume existed: random name, empty status"
+      (doseq [m [{:metadata {:name "backup-1" :labels {:backup-volume "boxp891-b1-a"}}}
+                 {:spec {:snapshotName "boxp891-b1-c-s1"} :status {:state "Error" :volumeName ""}}]]
+        (is (= ["remains" 1] (update (br/cluster-check (lists {["backups.longhorn.io" "-n" "longhorn-system"] {:items [(item "backup-1" m)]}})) 1 count)))))
     (testing "one kind that cannot be read: not known"
       (doseq [k br/cluster-kinds]
         (is (= "unconfirmed" (first (br/cluster-check (lists {k nil})))))))
@@ -527,6 +588,8 @@
       (is (true? (br/ready-before? {:items [(bv {})]} {:items [(bv {})]})))
       (is (false? (br/ready-before? {:items [deleting]} {:items []})))
       (is (false? (br/ready-before? {:items []} {:items [{:metadata {:deletionTimestamp "x"}}]})))
+      (is (true? (br/ready-before? {:items []} {:items [{:metadata {:deletionTimestamp "x" :labels {:backup-target "default"}}}]})))
+      (is (false? (br/ready-before? {:items []} {:items [{:metadata {:deletionTimestamp "x" :labels {:backup-target "gdrive-test-891"}}}]})))
       (is (false? (br/ready-before? nil {:items []})))
       (is (false? (br/ready-before? {:items []} nil)))))
   (is (= ["boxp891-c1-src-27"]
