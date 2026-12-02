@@ -170,12 +170,17 @@
     (doseq [[js q r g t] [[[[0 5 10] [0 5 10]] 5 5 0 10]
                           [[[0 1 10] [10 12 20]] 3 17 0 20]
                           [[[0 0 40] [0 30 35]] 0 40 0 40]
-                          [[[0 0 30] [0 30 35]] 30 5 0 35]
+                          [[[0 0 30] [0 30 35]] 5 30 0 35]
+                          [[[0 0 10] [0 5 10]] 0 10 0 10]
+                          [[[0 0 10] [0 5 11]] 1 10 0 11]
+                          [[[0 0 10] [0 5 10] [10 10 20]] 0 20 0 20]
+                          [[[0 0 10] [0 5 11] [11 11 20]] 1 19 0 20]
                           [[[20 21 25]] 1 4 20 25]
                           [[[0 1 10] [15 16 20]] 2 13 5 20]
                           [[[0 0 15] [10 10 25]] 0 25 0 25]
                           [[[0 4 15] [10 10 25]] 4 21 0 25]
-                          [[[2 4 15] [10 10 25]] 2 21 2 25]]]
+                          [[[2 4 15] [10 10 25]] 2 21 2 25]]
+            js [js (reverse js)]] ; job を読んだ順によらない
       (let [x (ci-run 1 "push" (for [[c s e] js] (job (* 60 s) (* 60 (- e s)) :created (* 60 c))))
             rows (dl/ci-rows [x] {:now now :window-s (* 7 D)})]
         (is (= (map #(* 60 %) [q r g t])
@@ -245,6 +250,9 @@
     (is (= #{} (ks (dl/findings (base :ci (take 2 (:ci (base)))) {:now now})))))
   (testing "queue が長いのは別の所見"
     (is (= #{"ci-queue:main:self_hosted"} (ks (dl/findings (base :ci (for [i (range 3)] (ci-run i "push" [(job 600 1000)]))) {:now now})))))
+  (testing "待ちをなくしても全体が縮まない並列の job は、順によらず queue の所見にしない"
+    (doseq [js [[(job 0 600) (job 300 300)] [(job 300 300) (job 0 600)] [(job 0 600) (job 300 301)]]]
+      (is (= #{} (ks (dl/findings (base :ci (for [i (range 3)] (ci-run i "push" js))) {:now now}))))))
   (testing "job がない時間は実行の詰まりにしない"
     (is (= #{"ci-gap:main:self_hosted"} (ks (dl/findings (base :ci (for [i (range 3)] (ci-run i "push" [(job 1260 1500 :created 1200)]))) {:now now})))))
   (testing "CI の未読があれば配備待ちを判断しない（期間外の未読でも）"

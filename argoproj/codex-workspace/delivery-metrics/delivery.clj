@@ -107,21 +107,27 @@
                               :else :gap)
                       + (- y x)))
             {:queue 0 :run 0 :gap 0} (partition 2 1 ts))))
+(def ^:private order (juxt :completed :created))
+(defn- waitless
+  "job ごとの、どの job も待たずに始まったときの道筋（仕様 3）。{job {:queue :run :gap}}。:queue は隙間のうちの待ち。
+  同じ長さなら queue・gap の少ない方（読んだ順で決めない）。"
+  [r js]
+  (reduce (fn [m j]
+            (let [from (max (:created r) (:created j))
+                  prevs (filter #(and (<= (:completed %) (:created j)) (neg? (compare (order %) (order j)))) (keys m))
+                  base (max (:created r) (apply max 0 (map :completed prevs)))
+                  best (last (sort-by (juxt #(reduce + (vals %)) (comp - :queue) (comp - :gap)) (map m prevs)))]
+              (assoc m j (merge-with + best (between r base from)
+                                     {:run (secs (max from (or (:started j) from)) (:completed j))}))))
+          {} (sort-by order js)))
 (defn- path-times
-  "end の job に至る道筋（その job の作成以前に最後に終わった job へさかのぼる）の、実行の作成から until までの
-  queue・run・gap（どの job もない時間）・total。並列の待ちは二重に数えない。道筋の隙間は between で分ける。"
-  [r end until]
-  (loop [j end til until acc {} seen #{}]
-    (let [from (max (:created r) (:created j))
-          start (max from (or (:started j) from))
-          acc (merge-with + acc {:queue (- start from) :run (secs start til)})
-          seen (conj seen j)
-          prev (->> (ran r) (remove seen) (filter #(<= (:completed %) (:created j)))
-                    (sort-by (juxt :completed :created)) last)
-          acc (merge-with + acc (between r (max (:created r) (or (:completed prev) 0)) from))]
-      (if prev
-        (recur prev (:completed prev) acc seen)
-        (assoc acc :total (secs (:created r) until))))))
+  "ends のうち待ちを除いた道筋が最も長い job まで、実行の作成から until までの queue・run・gap・total。
+  queue は、なくせば全体が縮む待ちだけ（全体 − 待ちを除いた道筋）と、隙間のうちの待ち。"
+  [r ends js until]
+  (let [m (waitless r js)
+        p (last (sort-by (juxt #(reduce + (vals %)) (comp - :queue) (comp - :gap)) (map m ends)))
+        total (secs (:created r) until)]
+    (assoc (update p :queue + (max 0 (- total (reduce + (vals p))))) :total total)))
 
 (defn steps [{:keys [t run published source change-time commit-time]} ci-runs]
   (let [cands (filter #(and published (= "push" (:event %)) (= "success" (:conclusion %)) (= source (:head-sha %))
@@ -130,7 +136,9 @@
         ci (when (= 1 (count cands)) (first cands))
         ends (when ci (filter #(= (:job (:publish ci)) (:name %)) (ran ci)))
         sent (:completed (:publish ci)) ; 配布物の commit の時刻（published）は push の前なので、突き合わせにだけ使う
-        p (when (= 1 (count ends)) (path-times ci (first ends) sent))]
+        p (when (= 1 (count ends))
+            (let [end (assoc (first ends) :completed sent)] ; 送る job は送信の終わりまで
+              (path-times ci [end] (conj (remove #{(first ends)} (ran ci)) end) sent)))]
     (into {} (filter (comp some? val))
           {:commit_to_merge (secs change-time commit-time)
            :merge_to_ci (when ci (secs commit-time (:created ci)))
@@ -152,8 +160,7 @@
   "成功した実行 1 本の queue・run・gap・total。"
   [r]
   (when-let [js (seq (ran r))]
-    (let [end (last (sort-by (juxt :completed :created) js))]
-      (path-times r end (:completed end)))))
+    (path-times r js js (apply max (map :completed js)))))
 
 (defn- runner-of [r] (let [rs (set (map :runner (ran r)))] (if (= 1 (count rs)) (first rs) "mixed")))
 
