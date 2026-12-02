@@ -13,19 +13,27 @@
 
 (deftest t3
   (testing "size=33155973120: 15810 s -> 1.0 ok; 16000 s -> 0.99 not ok but the hash match is kept"
-    (let [a (rt/t3-verdict {:expected h30 :actual h30 :size (str size) :secs 15810.0})
-          b (rt/t3-verdict {:expected h30 :actual h30 :size (str size) :secs 16000.0})]
+    (let [a (rt/t3-verdict {:expected h30 :actual h30 :size (str size) :secs 15810.0 :pod-deleted true})
+          b (rt/t3-verdict {:expected h30 :actual h30 :size (str size) :secs 16000.0 :pod-deleted true})]
       (is (true? (:ok a)))
       (is (= 1.0 (:blocks_per_sec a)))
       (is (false? (:ok b)))
       (is (= 0.99 (:blocks_per_sec b)))
       (is (true? (:hash_match b)))))
   (testing "the verdict is not rounded up (15840 s is 0.998)"
-    (is (false? (:ok (rt/t3-verdict {:expected h30 :actual h30 :size size :secs 15840.0})))))
+    (is (false? (:ok (rt/t3-verdict {:expected h30 :actual h30 :size size :secs 15840.0 :pod-deleted true})))))
   (testing "one wrong or missing file, or unknown speed -> not ok"
     (is (false? (:hash_match (rt/t3-verdict {:expected h30 :actual (assoc h30 0 "x") :size size :secs 100.0}))))
     (is (false? (:hash_match (rt/t3-verdict {:expected (hashes 29) :actual (hashes 29) :size size :secs 100.0}))))
-    (is (false? (:ok (rt/t3-verdict {:expected h30 :actual h30 :size nil :secs 100.0}))))))
+    (is (false? (:ok (rt/t3-verdict {:expected h30 :actual h30 :size nil :secs 100.0 :pod-deleted true})))))
+  (testing "a verify Pod not confirmed deleted -> not ok, the measurements stay"
+    (doseq [d [false nil]]
+      (let [v (rt/t3-verdict {:expected h30 :actual h30 :size size :secs 15810.0 :pod-deleted d})]
+        (is (false? (:ok v)))
+        (is (true? (:hash_match v)))
+        (is (= 1.0 (:blocks_per_sec v)))
+        (is (false? (:pod_deleted v)))
+        (is (= "failed" (:result (rt/run-stages (constantly nil) [[:t3 (constantly v)] [:t5 (constantly {:cluster_ok true})]]))))))))
 
 (deftest t5
   (is (true? (:cluster_ok (rt/t5-verdict {:unavailable 0 :listed? true :stored (str size)}))))
@@ -84,9 +92,18 @@
       (run {:status 201 :body {}} (constantly :h))
       (is (empty? @deleted)))
     (testing "our own Pod is deleted by its uid, also after a failure"
-      (is (= :h (run {:status 201 :body {:metadata {:uid "u1"}}} (constantly :h))))
-      (run {:status 201 :body {:metadata {:uid "u2"}}} (fn [_] (ct/fail! "t3_verify")))
+      (is (= {:value :h :pod-deleted true} (run {:status 201 :body {:metadata {:uid "u1"}}} (constantly :h))))
+      (is (= {:step "t3_verify"} (run {:status 201 :body {:metadata {:uid "u2"}}} (fn [_] (ct/fail! "t3_verify")))))
       (is (= ["u1" "u2"] @deleted))))
+  (testing "a delete that is not confirmed is recorded, never swallowed"
+    (let [t3 (fn [f] (rt/run-stages (constantly nil)
+                                    [[:t3 #(rt/with-own-pod {:step "t3_verify" :create! (constantly {:status 201 :body {:metadata {:uid "u1"}}})
+                                                             :delete! (fn [_] (ct/fail! "pod_delete"))} f)]]))]
+      (is (= {:value :h :pod-deleted false} (get-in (t3 (constantly :h)) [:stages :t3])))
+      (is (= {:ok false :step "t3_verify" :http 500 :detail "pod_delete"}
+             (get-in (t3 (fn [_] (ct/fail! "t3_verify" {:http 500}))) [:stages :t3])))
+      (is (= {:ok false :step "t3_verify" :detail "pod_delete x"}
+             (get-in (t3 (fn [_] (ct/fail! "t3_verify" {:detail "x"}))) [:stages :t3])))))
   (let [p (fn [uid phase] {:status 200 :body {:metadata {:uid uid} :status {:phase phase}}})
         log (constantly (str "BEGIN-SHA\n" (first h30) "\nEND-SHA\n"))]
     (is (= [(first h30)] (rt/pod-hashes (p "u1" "Running") "u1" "t3_verify" log)))

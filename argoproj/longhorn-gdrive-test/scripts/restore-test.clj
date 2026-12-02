@@ -36,13 +36,15 @@
 (defn source-hashes-ok? [h] (= files-expected (count h)))
 
 (defn t3-verdict
-  "§9.5 T3: every file matches and at least 1.0 blocks/s (not rounded up)."
-  [{:keys [expected actual size secs]}]
+  "§9.5 T3: every file matches, at least 1.0 blocks/s (not rounded up) and the
+  verify Pod is confirmed deleted."
+  [{:keys [expected actual size secs pod-deleted]}]
   (let [b (ct/->long size)
         raw (when (and b secs (pos? secs)) (/ b (double ct/block-bytes) secs))
         match (and (source-hashes-ok? expected) (= expected actual))]
-    {:ok (boolean (and match raw (>= raw 1.0)))
+    {:ok (boolean (and match raw (>= raw 1.0) (true? pod-deleted)))
      :hash_match (boolean match)
+     :pod_deleted (true? pod-deleted)
      :files (count actual)
      :blocks_per_sec (ct/blocks-per-sec size secs)
      :secs (when secs (Math/round (double secs)))
@@ -73,13 +75,22 @@
 
 (defn with-own-pod
   "Create a Pod, run (f uid) and delete exactly that Pod (by uid). Nothing is
-  deleted when the Pod was not created by this call."
+  deleted when the Pod was not created by this call.
+  -> {:value (f uid) :pod-deleted true|false}; when f fails its own step is kept
+  and pod_delete is added to the detail if the delete was not confirmed."
   [{:keys [create! delete! step]} f]
   (let [r (create!)
         uid (get-in r [:body :metadata :uid])]
     (when-not (and (<= 200 (:status r) 299) (string? uid)) (ct/fail! step {:http (:status r)}))
-    (try (f uid)
-         (finally (try (delete! uid) (catch Exception _ nil))))))
+    (let [deleted? (fn [] (try (delete! uid) true (catch Exception _ false)))
+          v (try (f uid)
+                 (catch Throwable e
+                   (when (deleted?) (throw e))
+                   (let [d (ex-data e)]
+                     (ct/fail! (or (:step d) "error")
+                               (assoc d :step (or (:step d) "error")
+                                      :detail (str/join " " (remove nil? ["pod_delete" (:detail d)])))))))]
+      {:value v :pod-deleted (deleted?)})))
 
 (defn pod-hashes
   "Hashes of our verify Pod, nil = not yet; fails when it failed or the name
@@ -172,9 +183,9 @@
        :delete! (fn [uid]
                   (ct/k8s :delete path {:apiVersion "v1" :kind "DeleteOptions" :preconditions {:uid uid}})
                   (ct/wait-until "pod_delete" 600
-                                 #(let [r (ct/k8s :get path)]
-                                    (or (= 404 (:status r))
-                                        (and (= 200 (:status r)) (not= uid (get-in r [:body :metadata :uid])))))))}
+                                 (quiet #(let [r (ct/k8s :get path)]
+                                           (or (= 404 (:status r))
+                                               (and (= 200 (:status r)) (not= uid (get-in r [:body :metadata :uid]))))))))}
       (fn [uid]
         (ct/wait-until step 7200
                        (quiet #(pod-hashes (ct/k8s :get path) uid step
@@ -199,8 +210,8 @@
     (let [secs (ct/secs-since t0)]
       (swap! st assoc :restore-secs (Math/round (double secs)))
       (ct/expose-volume! restore)
-      (let [h (verify-hashes! verify restore)]
-        (assoc (t3-verdict {:expected (:hashes @st) :actual h :size (:size b) :secs secs})
+      (let [{:keys [value pod-deleted]} (verify-hashes! verify restore)]
+        (assoc (t3-verdict {:expected (:hashes @st) :actual value :size (:size b) :secs secs :pod-deleted pod-deleted})
                :relay_restarted true :rate_limit (relay-rate-limits))))))
 
 (defn -main []
