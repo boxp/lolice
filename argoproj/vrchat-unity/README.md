@@ -150,9 +150,10 @@ SDK 3.10.1 の Builder タブには Blueprint ID の表示欄が無いので、�
 アップロードせずに止めて知らせる（判断できない表示も止める側に倒す）。
 
 次に Pod が起動したとき、init `cli-build` が Editor の起動前に、事後確認の済んでいない回（**id を変えた後の旧 id も含む**、新しい順）について
-一時ファイルの片付けと事後確認（SampleScene が変わっていれば開始前のコピーから戻す）を 1 回ずつ行い、要約（result・post-check・ランク・
+その回が作った一時ファイルだけの片付けと事後確認（SampleScene が変わっていれば、sha256 を確かめた開始前のコピーから戻す）を行い、要約（result・post-check・ランク・
 プラグイン）を termination message に出す。準備をやり直すときは id を変える。一時パッケージ `Packages/jp.boxp.ops-probe` や依頼ファイルが
-準備の開始時に既にあれば、ほかの操作のものとして触れずに `precondition failed` で止まる。
+準備の開始時に既にあれば、ほかの操作のものとして触れずに `precondition failed` で止まる。コピーが壊れていて戻せないときはシーンに触れず
+`post-check-pending:` を出し、戻せるまで次の起動ごとに再び確かめ、それまで新しい準備を始めない。
 
 ## 守ること
 

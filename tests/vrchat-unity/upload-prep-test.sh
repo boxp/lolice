@@ -97,6 +97,7 @@ O2="$TMP/work/.ops/upload-prep/prep-2"; mkdir -p "$O2/scene-orig"; cp "$P/Assets
 printf 'scene: sha256=%s\n' "$(sha256sum < "$P/Assets/Scenes/SampleScene.unity" | cut -c1-64)" > "$O2/scene-sha256"
 touch "$O2/marker"; : > "$O2/summary.txt"
 mkdir -p "$P/Packages/jp.boxp.ops-probe/Editor"; echo x > "$P/Packages/jp.boxp.ops-probe/Editor/BoxpUploadPrep.cs"; echo x > "$P/Packages/jp.boxp.ops-probe.meta"
+printf "%s\n" "$O2" > "$P/Packages/jp.boxp.ops-probe/.upload-prep-owner"
 printf "out=%s\n" "$O2/gui-result.txt" > "$P/BoxpUploadPrep.request"
 out=$(run_ops prep-2)
 t "結果なしの出力ディレクトリは interrupted と事後確認（シーン変化なし）" 'grep -q "^result: interrupted" "$O2/summary.txt" && grep -q "^post-check: scene unchanged" "$O2/summary.txt"' "$out$(cat "$O2/summary.txt")"
@@ -130,6 +131,39 @@ t "id=none でも旧 id の事後確認を行う" 'grep -q "^post-check: " "$O9/
 O10="$TMP/work/.ops/upload-prep/prep-10"; mkdir -p "$O10"; printf 'result: ready for owner\n' > "$O10/summary.txt"
 out=$(OPS="$TMP/ops"; printf '%s\n' prep-11 > "$OPS/upload-prep-id"; VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_POST_CHECK_ONLY=1 DISPLAY= timeout 20 bash "$S" 2>&1)
 t "post-check only でも旧 id の事後確認を行う" 'grep -q "^post-check: " "$O10/summary.txt" && [ ! -d "$TMP/work/.ops/upload-prep/prep-11" ]' "$out"
+
+# ---- その回が作ったものだけ消す（手順 2）----
+printf "out=%s\n" "$TMP/work/.ops/upload-prep/someone-else/gui-result.txt" > "$P/BoxpUploadPrep.request"
+out=$(run_ops prep-12)
+t "既存の依頼ファイルで precondition failed" 'grep -q "^result: precondition failed" "$TMP/work/.ops/upload-prep/prep-12/summary.txt"' "$out"
+out=$(run_ops none)
+t "precondition failed の回の事後確認で、他の回の依頼ファイルは消さない" '[ -f "$P/BoxpUploadPrep.request" ] && grep -q "^stale-cleanup: request=kept-other" "$TMP/work/.ops/upload-prep/prep-12/summary.txt"' "$out$(cat "$TMP/work/.ops/upload-prep/prep-12/summary.txt")"
+rm -f "$P/BoxpUploadPrep.request"
+O13="$TMP/work/.ops/upload-prep/prep-13"; mkdir -p "$O13"; : > "$O13/summary.txt"
+mkdir -p "$P/Packages/jp.boxp.ops-probe/Editor"; echo x > "$P/Packages/jp.boxp.ops-probe/Editor/BoxpUploadPrep.cs"
+printf "%s\n" "$TMP/work/.ops/upload-prep/someone-else" > "$P/Packages/jp.boxp.ops-probe/.upload-prep-owner"
+out=$(run_ops none)
+t "持ち主ファイルが別の回の一時パッケージは残す" '[ -f "$P/Packages/jp.boxp.ops-probe/Editor/BoxpUploadPrep.cs" ] && grep -q "probe-package=kept-other" "$O13/summary.txt"' "$out$(cat "$O13/summary.txt")"
+rm -f "$P/Packages/jp.boxp.ops-probe/.upload-prep-owner"; O17="$TMP/work/.ops/upload-prep/prep-17"; mkdir -p "$O17"; : > "$O17/summary.txt"
+out=$(run_ops none)
+t "持ち主ファイルの無い一時パッケージは残す" '[ -f "$P/Packages/jp.boxp.ops-probe/Editor/BoxpUploadPrep.cs" ] && grep -q "probe-package=kept-other" "$O17/summary.txt"' "$out$(cat "$O17/summary.txt")"
+rm -rf "$P/Packages/jp.boxp.ops-probe"
+t "sh: 一時パッケージは staging で組み立て mv で置く（Packages へ直接書かない）" '! grep -nE "^[^#]*(mkdir -p|cat >|cp [^|]*) *\"\\\$PROBE_PKG" "$S" && grep -qE "^[^#]*mv [^|]*\"\\\$STAGE\" \"\\\$PROBE_PKG\"" "$S" && grep -qF "STAGE=\"\$OUT/pkg-staging\"" "$S"' "$(grep -n PROBE_PKG "$S")"
+t "sh: 依頼ファイルは一時ファイルから mv で置く" '! grep -nE "^[^#]*> *\"\\\$REQUEST\"" "$S" && grep -qE "^[^#]*mv [^|]*request.tmp\"? \"\\\$REQUEST\"" "$S"' "$(grep -n REQUEST "$S")"
+
+# ---- コピーを確かめてから戻す（手順 11）----
+echo orig > "$P/Assets/Scenes/SampleScene.unity"
+O15="$TMP/work/.ops/upload-prep/prep-15"; mkdir -p "$O15/scene-orig"; echo corrupt > "$O15/scene-orig/SampleScene.unity"
+printf 'scene: sha256=%s\n' "$(sha256sum < "$P/Assets/Scenes/SampleScene.unity" | cut -c1-64)" > "$O15/scene-sha256"
+touch "$O15/marker"; printf 'result: ready for owner\n' > "$O15/summary.txt"
+echo changed-by-upload > "$P/Assets/Scenes/SampleScene.unity"
+out=$(run_ops prep-16)
+t "コピーが不一致ならシーンに触れず post-check-pending（post-check は書かない）" '[ "$(cat "$P/Assets/Scenes/SampleScene.unity")" = changed-by-upload ] && grep -q "^post-check-pending: scene restore FAILED (backup sha256 mismatch)" "$O15/summary.txt" && ! grep -q "^post-check: " "$O15/summary.txt"' "$out$(cat "$O15/summary.txt")"
+t "未処理が残れば新しい準備を始めない" '[ ! -d "$TMP/work/.ops/upload-prep/prep-16" ] && printf %s "$out" | grep -q "earlier post-check pending"' "$out"
+echo orig > "$O15/scene-orig/SampleScene.unity"
+out=$(run_ops none)
+t "コピーを直して再起動すれば戻り post-check が付く" '[ "$(cat "$P/Assets/Scenes/SampleScene.unity")" = orig ] && grep -q "^post-check: scene restored" "$O15/summary.txt"' "$out$(cat "$O15/summary.txt")"
+t "戻した後に一時ファイルを残さない" '[ -z "$(ls -A "$P/Assets/Scenes" | grep -v "^SampleScene.unity$")" ]' "$(ls -A "$P/Assets/Scenes")"
 
 # ---- init cli-build からの事後確認だけのモード ----
 out=$(OPS="$TMP/ops"; printf '%s\n' prep-3 > "$OPS/upload-prep-id"; VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_POST_CHECK_ONLY=1 DISPLAY= timeout 20 bash "$S" 2>&1)

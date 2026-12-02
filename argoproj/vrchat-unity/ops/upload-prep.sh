@@ -59,52 +59,70 @@ plugin_log_counts() { # $1=Editor ログ → "<プラグイン名を含む行数
   fi
   echo "$l $e"
 }
-post_check() { # $1=出力ディレクトリ $2=シーン $3=プロジェクト → post-check の 1 行（必要ならシーンを戻す）
-  local o="$1" scene="$2" proj="$3" want now st n
+post_check() { # $1=出力ディレクトリ $2=シーン $3=プロジェクト → post-check: 行（処理済み）か post-check-pending: 行（未処理、rc=1）。コピーを確かめてから戻す
+  local o="$1" scene="$2" proj="$3" want now st n bk tmp
   want=$(sed -n 's/^scene: sha256=\([0-9a-f]\{64\}\).*/\1/p' "$o/scene-sha256" 2>/dev/null | head -n1)
-  if [ -z "$want" ] || [ ! -f "$o/scene-orig/SampleScene.unity" ]; then
+  bk="$o/scene-orig/SampleScene.unity"
+  if [ -z "$want" ] || [ ! -f "$bk" ]; then
     st="no scene copy (nothing to restore)"
   else
     now=$(sha256sum < "$scene" 2>/dev/null | cut -c1-64)
     if [ "$now" = "$want" ]; then st=unchanged
-    elif cp -p "$o/scene-orig/SampleScene.unity" "$scene" && [ "$(sha256sum < "$scene" | cut -c1-64)" = "$want" ]; then st=restored
-    else st="restore FAILED"; fi
+    elif [ "$(sha256sum < "$bk" | cut -c1-64)" != "$want" ]; then st="restore FAILED (backup sha256 mismatch)"
+    else
+      tmp="$scene.boxp-restore.tmp"
+      if cp -p "$bk" "$tmp" && [ "$(sha256sum < "$tmp" | cut -c1-64)" = "$want" ] && mv -f "$tmp" "$scene"; then st=restored
+      else rm -f "$tmp"; st="restore FAILED (copy failed)"; fi
+    fi
   fi
   n=0
   [ -f "$o/marker" ] && n=$(cd "$proj" 2>/dev/null && find Assets -type f -newer "$o/marker" 2>/dev/null | grep -c .)
+  case "$st" in
+    "restore FAILED"*)
+      echo "post-check-pending: scene $st sha256=${want:0:12} assets-new-or-changed=$n $(date -u +%FT%TZ) (シーンに触れていない。次の Pod 起動で再び確かめる)"
+      return 1 ;;
+  esac
   echo "post-check: scene $st sha256=${want:0:12} assets-new-or-changed=$n $(date -u +%FT%TZ)"
 }
-probe_pkg_is_ours() { # $1=一時パッケージ → .meta を除く中身が upload-prep の作る 3 つだけで BoxpUploadPrep.cs を含めば成功
-  local pkg="$1" other
-  [ -f "$pkg/Editor/BoxpUploadPrep.cs" ] || return 1
-  other=$(cd "$pkg" && find . \( -type f -o -type l \) ! -name '*.meta' \
+probe_pkg_is_ours() { # $1=一時パッケージ $2=その回の出力ディレクトリ → 持ち主がその回で、中身が upload-prep の作る 4 つだけなら成功
+  local pkg="$1" o="$2" other
+  [ -f "$pkg/Editor/BoxpUploadPrep.cs" ] && [ -f "$pkg/.upload-prep-owner" ] || return 1
+  [ "$(head -n1 "$pkg/.upload-prep-owner")" = "$o" ] || return 1
+  other=$(cd "$pkg" && find . \( -type f -o -type l \) ! -name '*.meta' ! -path ./.upload-prep-owner \
     ! -path ./package.json ! -path ./Editor/jp.boxp.ops-probe.Editor.asmdef ! -path ./Editor/BoxpUploadPrep.cs | head -n1)
   [ -z "$other" ]
 }
-stale_cleanup() { # $1=プロジェクト → stale-cleanup の 1 行（その回の依頼ファイルと、upload-prep のファイルだけの一時パッケージだけ消す）
-  local proj="$1" rq=absent pk=absent pkg="$1/Packages/jp.boxp.ops-probe"
-  if [ -e "$proj/BoxpUploadPrep.request" ]; then if rm -f "$proj/BoxpUploadPrep.request"; then rq=removed; else rq="remove FAILED"; fi; fi
-  if probe_pkg_is_ours "$pkg"; then
+stale_cleanup() { # $1=その回の出力ディレクトリ $2=プロジェクト → stale-cleanup の 1 行（その回が作った依頼ファイルと一時パッケージだけ消す）
+  local o="${1%/}" proj="$2" rq=absent pk=absent pkg="$2/Packages/jp.boxp.ops-probe" req="$2/BoxpUploadPrep.request"
+  if [ -e "$req" ]; then
+    if grep -qxF "out=$o/gui-result.txt" "$req" 2>/dev/null; then
+      if rm -f "$req"; then rq=removed; else rq="remove FAILED"; fi
+    else rq=kept-other; fi
+  fi
+  if probe_pkg_is_ours "$pkg" "$o"; then
     if rm -rf "${pkg:?}" "${pkg:?}.meta"; then pk=removed; else pk="remove FAILED"; fi
-  elif [ -d "$pkg" ]; then pk=kept-other; fi
+  elif [ -e "$pkg" ]; then pk=kept-other; fi
   echo "stale-cleanup: request=$rq probe-package=$pk"
 }
-settle_one() { # $1=出力ディレクトリ $2=シーン $3=プロジェクト → post-check が無ければ（result が無ければ interrupted を書き）片付けと事後確認
-  local o="${1%/}" s="${1%/}/summary.txt"
+settle_one() { # $1=出力ディレクトリ $2=シーン $3=プロジェクト → post-check が無ければ片付けと事後確認（戻せなければ rc=1）
+  local o="${1%/}" s="${1%/}/summary.txt" rc=0
   [ -f "$s" ] && grep -q '^post-check: ' "$s" && return 0
   grep -q '^result: ' "$s" 2>/dev/null \
     || echo "result: interrupted (Pod restarted or stopped before the preparation finished; not rerun, change upload-prep-id to retry) $(date -u +%FT%TZ)" >> "$s"
-  stale_cleanup "$3" | tee -a "$s"
-  post_check "$o" "$2" "$3" | tee -a "$s"
+  stale_cleanup "$o" "$3" | tee -a "$s"
+  post_check "$o" "$2" "$3" > "$o/.post-check.line" || rc=1
+  tee -a "$s" < "$o/.post-check.line"; rm -f "$o/.post-check.line"
+  return $rc
 }
-settle_pending() { # $1=.ops/upload-prep $2=シーン $3=プロジェクト → 未処理の回を新しい順にすべて事後確認（最後は最も古い回の開始前のシーン）
-  local d
+settle_pending() { # $1=.ops/upload-prep $2=シーン $3=プロジェクト → 未処理の回を新しい順にすべて事後確認。1 つでも戻せなければ rc=1
+  local d rc=0
   # shellcheck disable=SC2045 # id は [A-Za-z0-9._-] だけなので ls の新しい順で足りる
   for d in $(ls -dt "$1"/*/ 2>/dev/null); do
     [ -d "$d" ] || continue
     echo "upload-prep[$(basename "$d")]: settle"
-    settle_one "$d" "$2" "$3"
+    settle_one "$d" "$2" "$3" || rc=1
   done
+  return $rc
 }
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
@@ -120,14 +138,16 @@ REQUEST="$PROJECT/BoxpUploadPrep.request"
 SCENE="$PROJECT/$SCENE_REL"
 
 # 手順 0: id に関係なく、未処理の回（旧 id を含む）の片付けと事後確認を先に済ませる。
-settle_pending "$WORK/.ops/upload-prep" "$SCENE" "$PROJECT"
+pending_ok=1
+settle_pending "$WORK/.ops/upload-prep" "$SCENE" "$PROJECT" || pending_ok=0
 if [ -z "$ID" ] || [ "$ID" = "none" ]; then echo "upload-prep: no request"; exit 0; fi
 if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then echo "upload-prep: invalid id"; exit 0; fi
 
 OUT="$WORK/.ops/upload-prep/$ID"
 SUMMARY="$OUT/summary.txt"
 PROGRESS="$OUT/progress.txt"
-if [ -d "$OUT" ]; then echo "upload-prep[$ID]: already done and post-checked (not rerun; change upload-prep-id to retry)"; exit 0; fi
+if [ -d "$OUT" ]; then echo "upload-prep[$ID]: already done (not rerun; change upload-prep-id to retry)"; exit 0; fi
+if [ "$pending_ok" != 1 ]; then echo "upload-prep: earlier post-check pending; not starting (シーンが開始前の状態か分からない。post-check-pending の回のコピーを確かめること)"; exit 0; fi
 # init `cli-build`（Editor の起動前）からは事後確認だけを呼ぶ（新しい準備は本体コンテナの ops だけが始める）。
 if [ "${UPLOAD_PREP_POST_CHECK_ONLY:-0}" = 1 ]; then echo "upload-prep[$ID]: post-check only (no result yet; preparation starts in the unity container)"; exit 0; fi
 mkdir -p "$OUT"
@@ -185,16 +205,23 @@ echo "scene: sha256=$scene_sha" > "$OUT/scene-sha256"
 touch "$OUT/marker"
 say "scene: sha256=${scene_sha:0:12} (開始前。保存しない。次の Pod 起動時に変わっていればコピーから戻す)"
 
-made_pkg=1; mkdir -p "$PROBE_PKG/Editor"
-cat > "$PROBE_PKG/package.json" <<'J'
+# 一時パッケージは出力ディレクトリの中で組み立ててから mv で置く（途中で Pod が止まっても Packages に作りかけを残さない）。
+STAGE="$OUT/pkg-staging"
+rm -rf "${STAGE:?}"; mkdir -p "$STAGE/Editor" || finish "staging failed (Editor は起動しない)"
+printf '%s\n' "$OUT" > "$STAGE/.upload-prep-owner"
+cat > "$STAGE/package.json" <<'J'
 { "name": "jp.boxp.ops-probe", "version": "0.0.1", "displayName": "boxp ops probe (temporary)", "unity": "2022.3" }
 J
-cat > "$PROBE_PKG/Editor/jp.boxp.ops-probe.Editor.asmdef" <<'J'
+cat > "$STAGE/Editor/jp.boxp.ops-probe.Editor.asmdef" <<'J'
 { "name": "jp.boxp.ops-probe.Editor", "includePlatforms": ["Editor"], "autoReferenced": false }
 J
-cp "$OPS_DIR/BoxpUploadPrep.cs" "$PROBE_PKG/Editor/BoxpUploadPrep.cs" || finish "prep script missing"
-made_req=1; printf 'out=%s\nscene=%s\nname=%s\nblueprint=%s\n' \
-  "$OUT/gui-result.txt" "$SCENE_REL" "$TARGET_NAME" "$TARGET_BLUEPRINT_PREFIX" > "$REQUEST"
+cp "$OPS_DIR/BoxpUploadPrep.cs" "$STAGE/Editor/BoxpUploadPrep.cs" || finish "prep script missing (Editor は起動しない)"
+mv -T "$STAGE" "$PROBE_PKG" || finish "probe package placement failed (Editor は起動しない)"
+made_pkg=1
+printf 'out=%s\nscene=%s\nname=%s\nblueprint=%s\n' \
+  "$OUT/gui-result.txt" "$SCENE_REL" "$TARGET_NAME" "$TARGET_BLUEPRINT_PREFIX" > "$OUT/request.tmp" \
+  && mv -f "$OUT/request.tmp" "$REQUEST" || finish "request write failed (Editor は起動しない)"
+made_req=1
 
 mkdir -p "$(dirname "$EDITOR_LINK")"
 [ -e "$EDITOR_LINK" ] || ln -sfn /opt/unity "$EDITOR_LINK"
