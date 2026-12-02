@@ -1,0 +1,27 @@
+# BOXP-913: Argo CD application-controller のメトリクス（Service argocd/argocd-metrics, port metrics 8082）を取る。
+# kube-prometheus の Prometheus（monitoring/k8s）の serviceMonitorSelector に合わせて part-of=kube-prometheus を付ける。
+# argocd 側の NetworkPolicy（argocd-application-controller-network-policy）は 8082 を全 namespace から許可済み。
+# Prometheus の SA は prometheus-servicemonitor-role（クラスタ全体の services/endpoints/pods の読み取り）で足りる。
+# 保存するのは Sync Status の検知に使う系列だけ（argocd-sync-status-rules.yaml）。
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: argocd-metrics
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: kube-prometheus
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: argocd-metrics
+  namespaceSelector:
+    matchNames:
+      - argocd
+  endpoints:
+    - port: metrics
+      interval: 30s
+      path: /metrics
+      metricRelabelings:
+        - sourceLabels: [__name__]
+          regex: argocd_app_(info|condition|sync_total)
+          action: keep

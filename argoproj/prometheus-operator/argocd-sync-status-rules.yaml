@@ -1,0 +1,48 @@
+# BOXP-913: Argo CD の全 Application（自動同期の有無を問わない）の Sync Status Unknown の継続を検知する。
+# 仕様: Obsidian vault Projects/argocd-sync-status-monitoring/spec.md。
+# 系列は monitoring/argocd-metrics ServiceMonitor が application-controller から取る（argocd-servicemonitor.yaml）。
+# 通知は既存経路: notify_hermes で Hermes へ発火と解消（route は name で group = アプリごと）、warning でメールにも乗る。
+# どのアラートも通知と記録だけで、同期・refresh・再起動は起動しない。
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: argocd-sync-status-rules
+  namespace: monitoring
+  labels:
+    prometheus: k8s
+    role: alert-rules
+    release: prometheus
+spec:
+  groups:
+    - name: argocd-sync-status.rules
+      rules:
+        - alert: ArgoCDApplicationSyncUnknown
+          # 15 分未満の Unknown（repo-server の一時的な生成失敗など）は短い揺れとして鳴らさない。
+          # 発火中の 5 分以内の scrape 欠測では解消しない（keep_firing_for）。長い欠測は下の MetricsMissing で扱う。
+          expr: |
+            max by (name, project) (argocd_app_info{job="argocd-metrics",sync_status="Unknown"}) == 1
+          for: 15m
+          keep_firing_for: 5m
+          labels:
+            severity: warning
+            notify_hermes: "true"
+            component: argocd-sync-status
+          annotations:
+            summary: Argo CD Application {{ $labels.name }} の Sync Status が 15 分以上 Unknown
+            description: "Argo CD Application {{ $labels.name }}（project {{ $labels.project }}）の差分比較が 15 分以上できていない（Sync Status Unknown）。自動同期もスキップされる。`kubectl -n argocd get application {{ $labels.name }} -o jsonpath='{.status.conditions}'` で ComparisonError などの理由を確認する。"
+            runbook_next_actions: 許可 = Application の conditions・repo-server のログの確認と票への記録、Owner への報告、承認済みの範囲での refresh。禁止 = 強制同期・Replace・Application や資源の削除・新しい権限の付与、通常の配備経路を無断で迂回する変更。
+        - alert: ArgoCDSyncStatusMetricsMissing
+          # 監視の欠測（scrape 失敗、または系列が 1 本も無い）。欠測を Unknown と見なさず、別のアラートで知らせる。
+          expr: |
+            (max(up{job="argocd-metrics"}) or on() vector(0)) == 0
+            or on()
+            max(absent(argocd_app_info{job="argocd-metrics"}))
+          for: 10m
+          labels:
+            severity: warning
+            notify_hermes: "true"
+            component: argocd-sync-status
+          annotations:
+            summary: Argo CD の Sync Status を観測できない（argocd-metrics の欠測）
+            description: "argocd-metrics（application-controller の 8082）の scrape が失敗しているか argocd_app_info が 1 本も無い状態が 10 分続いている。この間 ArgoCDApplicationSyncUnknown は評価できない。monitoring/argocd-metrics ServiceMonitor の target と application-controller の状態を確認する。"
+            runbook_next_actions: 許可 = Prometheus の target・application-controller の状態の確認と票への記録、Owner への報告。禁止 = 承認のない Pod 再起動・削除、アラートの抑制。

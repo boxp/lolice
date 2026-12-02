@@ -1,0 +1,156 @@
+rule_files:
+  - __RULE_FILE__
+evaluation_interval: 1m
+# BOXP-913: 期待値は vault の仕様 Projects/argocd-sync-status-monitoring/spec.md 4 章の例 E1〜E6 から書いたもの。
+tests:
+  - name: E1 - 15 分未満の Unknown は短い揺れとして鳴らない
+    interval: 1m
+    input_series:
+      - series: 'up{job="argocd-metrics",namespace="argocd"}'
+        values: '1x40'
+      # 0-14 分 Unknown、15 分以降 Synced
+      - series: 'argocd_app_info{job="argocd-metrics",namespace="argocd",name="argocd",project="default",sync_status="Unknown",autosync_enabled="true"}'
+        values: '1x14 stale'
+      - series: 'argocd_app_info{job="argocd-metrics",namespace="argocd",name="argocd",project="default",sync_status="Synced",autosync_enabled="true"}'
+        values: '_x15 1x25'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: ArgoCDApplicationSyncUnknown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: ArgoCDApplicationSyncUnknown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: ArgoCDSyncStatusMetricsMissing
+        exp_alerts: []
+
+  - name: E2/E3 - 継続する Unknown はアプリ名つきで鳴り、5 分以内の欠測では解消せず、戻ると解消する
+    interval: 1m
+    input_series:
+      # 40-42 分だけ scrape 欠測
+      - series: 'up{job="argocd-metrics",namespace="argocd"}'
+        values: '1x39 0x2 1x30'
+      # 0-19 分 Synced、20-39 分 Unknown、40-42 分欠測（stale）、43-59 分 Unknown、60 分以降 Synced
+      - series: 'argocd_app_info{job="argocd-metrics",namespace="argocd",name="argocd",project="default",sync_status="Synced",autosync_enabled="true"}'
+        values: '1x19 stale _x40 1x12'
+      - series: 'argocd_app_info{job="argocd-metrics",namespace="argocd",name="argocd",project="default",sync_status="Unknown",autosync_enabled="true"}'
+        values: '_x20 1x19 stale stale stale 1x16 stale'
+      # 別の Application の OutOfSync は対象外
+      - series: 'argocd_app_info{job="argocd-metrics",namespace="argocd",name="longhorn",project="default",sync_status="OutOfSync",autosync_enabled="true"}'
+        values: '1x39 stale stale stale 1x28'
+    alert_rule_test:
+      - eval_time: 33m
+        alertname: ArgoCDApplicationSyncUnknown
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: ArgoCDApplicationSyncUnknown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              component: argocd-sync-status
+              name: argocd
+              project: default
+            exp_annotations:
+              summary: Argo CD Application argocd の Sync Status が 15 分以上 Unknown
+              description: "Argo CD Application argocd（project default）の差分比較が 15 分以上できていない（Sync Status Unknown）。自動同期もスキップされる。`kubectl -n argocd get application argocd -o jsonpath='{.status.conditions}'` で ComparisonError などの理由を確認する。"
+              runbook_next_actions: 許可 = Application の conditions・repo-server のログの確認と票への記録、Owner への報告、承認済みの範囲での refresh。禁止 = 強制同期・Replace・Application や資源の削除・新しい権限の付与、通常の配備経路を無断で迂回する変更。
+      # 欠測中（40-42 分）も発火のまま
+      - eval_time: 42m
+        alertname: ArgoCDApplicationSyncUnknown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              component: argocd-sync-status
+              name: argocd
+              project: default
+            exp_annotations:
+              summary: Argo CD Application argocd の Sync Status が 15 分以上 Unknown
+              description: "Argo CD Application argocd（project default）の差分比較が 15 分以上できていない（Sync Status Unknown）。自動同期もスキップされる。`kubectl -n argocd get application argocd -o jsonpath='{.status.conditions}'` で ComparisonError などの理由を確認する。"
+              runbook_next_actions: 許可 = Application の conditions・repo-server のログの確認と票への記録、Owner への報告、承認済みの範囲での refresh。禁止 = 強制同期・Replace・Application や資源の削除・新しい権限の付与、通常の配備経路を無断で迂回する変更。
+      # 60 分に Synced へ戻る（最後の Unknown は 59 分）。63 分は keep_firing_for の間で発火のまま、66 分で解消。
+      - eval_time: 63m
+        alertname: ArgoCDApplicationSyncUnknown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              component: argocd-sync-status
+              name: argocd
+              project: default
+            exp_annotations:
+              summary: Argo CD Application argocd の Sync Status が 15 分以上 Unknown
+              description: "Argo CD Application argocd（project default）の差分比較が 15 分以上できていない（Sync Status Unknown）。自動同期もスキップされる。`kubectl -n argocd get application argocd -o jsonpath='{.status.conditions}'` で ComparisonError などの理由を確認する。"
+              runbook_next_actions: 許可 = Application の conditions・repo-server のログの確認と票への記録、Owner への報告、承認済みの範囲での refresh。禁止 = 強制同期・Replace・Application や資源の削除・新しい権限の付与、通常の配備経路を無断で迂回する変更。
+      - eval_time: 66m
+        alertname: ArgoCDApplicationSyncUnknown
+        exp_alerts: []
+      # 3 分の欠測では欠測アラートは鳴らない
+      - eval_time: 42m
+        alertname: ArgoCDSyncStatusMetricsMissing
+        exp_alerts: []
+
+  - name: E4 - 自動同期なしの Application も鳴る
+    interval: 1m
+    input_series:
+      - series: 'up{job="argocd-metrics",namespace="argocd"}'
+        values: '1x30'
+      - series: 'argocd_app_info{job="argocd-metrics",namespace="argocd",name="manual-app",project="default",sync_status="Unknown",autosync_enabled="false"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ArgoCDApplicationSyncUnknown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              component: argocd-sync-status
+              name: manual-app
+              project: default
+            exp_annotations:
+              summary: Argo CD Application manual-app の Sync Status が 15 分以上 Unknown
+              description: "Argo CD Application manual-app（project default）の差分比較が 15 分以上できていない（Sync Status Unknown）。自動同期もスキップされる。`kubectl -n argocd get application manual-app -o jsonpath='{.status.conditions}'` で ComparisonError などの理由を確認する。"
+              runbook_next_actions: 許可 = Application の conditions・repo-server のログの確認と票への記録、Owner への報告、承認済みの範囲での refresh。禁止 = 強制同期・Replace・Application や資源の削除・新しい権限の付与、通常の配備経路を無断で迂回する変更。
+
+  - name: E5 - scrape 失敗は Unknown ではなく欠測として鳴る
+    interval: 1m
+    input_series:
+      - series: 'up{job="argocd-metrics",namespace="argocd"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ArgoCDSyncStatusMetricsMissing
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: ArgoCDSyncStatusMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              component: argocd-sync-status
+            exp_annotations:
+              summary: Argo CD の Sync Status を観測できない（argocd-metrics の欠測）
+              description: "argocd-metrics（application-controller の 8082）の scrape が失敗しているか argocd_app_info が 1 本も無い状態が 10 分続いている。この間 ArgoCDApplicationSyncUnknown は評価できない。monitoring/argocd-metrics ServiceMonitor の target と application-controller の状態を確認する。"
+              runbook_next_actions: 許可 = Prometheus の target・application-controller の状態の確認と票への記録、Owner への報告。禁止 = 承認のない Pod 再起動・削除、アラートの抑制。
+      - eval_time: 30m
+        alertname: ArgoCDApplicationSyncUnknown
+        exp_alerts: []
+
+  - name: E6 - target は up でも argocd_app_info が無ければ欠測
+    interval: 1m
+    input_series:
+      - series: 'up{job="argocd-metrics",namespace="argocd"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: ArgoCDSyncStatusMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              component: argocd-sync-status
+            exp_annotations:
+              summary: Argo CD の Sync Status を観測できない（argocd-metrics の欠測）
+              description: "argocd-metrics（application-controller の 8082）の scrape が失敗しているか argocd_app_info が 1 本も無い状態が 10 分続いている。この間 ArgoCDApplicationSyncUnknown は評価できない。monitoring/argocd-metrics ServiceMonitor の target と application-controller の状態を確認する。"
+              runbook_next_actions: 許可 = Prometheus の target・application-controller の状態の確認と票への記録、Owner への報告。禁止 = 承認のない Pod 再起動・削除、アラートの抑制。
