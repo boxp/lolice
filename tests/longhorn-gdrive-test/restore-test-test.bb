@@ -138,7 +138,7 @@
                             ct/src-backup-volume (constantly {:name "bv-1" :dataStored (str size)})
                             ct/lh (fn [m path & _]
                                     (cond (= path "/v1/volumes") (vols)
-                                          (= m :post) (do (swap! posts inc) {:status 200 :body {}})
+                                          (= m :post) (do (swap! posts inc) {:status 200 :body {:pollInterval "0s" :available true}})
                                           :else {:status 200 :body {:pollInterval "0s" :available true}}))]
                 (let [st (atom {:b1 {:name "b1" :url "s3://b1" :size (str size)}})
                       r (rt/run-stages (constantly nil) [[:t3 #(rt/t3! st)] [:t5 #(rt/t5! st)]])]
@@ -203,7 +203,7 @@
                               ct/lh (fn [m path & _]
                                       (cond (= path "/v1/volumes")
                                             {:status 200 :body {:data [{:name "boxp891-c1-restore" :restoreInitiated true :restoreRequired false}]}}
-                                            (= m :post) (do (swap! posts conj @clock) {:status 200 :body {}})
+                                            (= m :post) (do (swap! posts conj @clock) {:status 200 :body {:pollInterval "0s" :available true}})
                                             :else {:status 200 :body {:pollInterval "0s" :available true}}))]
                   (let [st (atom {:b1 {:name "b1" :url "s3://b1" :size (str size)}})
                         r (rt/run-stages (constantly nil) [[:t3 #(rt/t3! st)] [:t5 #(rt/t5! st)]])]
@@ -280,7 +280,7 @@
                               ct/src-backup-volume (fn [] (call :bv bv {:name "bv-1" :dataStored (str size)}))
                               ct/lh (fn [m path & _]
                                       (if (= m :post)
-                                        (do (swap! posts inc) ((or post (constantly {:status 200 :body {}}))))
+                                        (do (swap! posts inc) ((or post (constantly {:status 200 :body {:pollInterval "0s" :available true}}))))
                                         (call :target target off)))]
                   (let [r (get-in (rt/run-stages (constantly nil) [[:t5 #(rt/t5! (atom {:b1 {:name "b1"}}))]]) [:stages :t5])]
                     [@posts (or (:step r) (:cluster_ok r)) (:backup_volume r) (:b1 r) (some? (:requested_at r)) (:unread_polls r)]))))
@@ -295,6 +295,16 @@
       (is (= ok (run {:post io})))
       (is (= ok (run {:post (constantly {:status 504})})))
       (is (= [1 "t5_sync" nil nil false nil] (run {:post (constantly {:status 400 :body {}})}))))
+    (testing "every answer after the request was sent is judged, also the answer of the request"
+      (is (= ok (run {:post (constantly off)})))
+      (is (= ok (run {:post (constantly {:status 200 :body nil})})))
+      (is (= [1 false "bv-1" "b1" true 0] (run {:post (constantly (assoc-in off [:body :available] false))})))
+      (is (= [1 false "bv-1" "b1" true 0] (run {:post (constantly {:status 200 :body {:pollInterval "0s"}})})))
+      (is (= [1 "t5_poll" nil nil false nil] (run {:post (constantly (assoc-in off [:body :pollInterval] "10m0s"))})))
+      (is (= [1 "t5_poll" nil nil false nil]
+             (run {:target (fn [s i] (if (and s (= i 5)) (assoc-in off [:body :pollInterval] "10m0s") off))})))
+      (is (= [1 false "bv-1" "b1" true 0]
+             (run {:target (fn [s i] (if (and s (= i 40)) (assoc-in off [:body :available] false) off))}))))
     (testing "polls: not read is counted, read and not true is a failure"
       (is (= [1 true "bv-1" "b1" true 1] (run {:target (fn [s i] (if (and s (= i 5)) (io) off))})))
       (is (= [1 true "bv-1" "b1" true 1] (run {:target (fn [s i] (if (and s (= i 5)) {:status 503} off))})))
@@ -336,7 +346,7 @@
                                               (swap! clock + (* 1000 (or post-secs 0)))
                                               (if (false? post-ok)
                                                 (throw (java.net.http.HttpTimeoutException. "timeout"))
-                                                {:status 200 :body {}}))
+                                                {:status 200 :body {:pollInterval "0s" :available true}}))
                                           (let [[secs ok] (if (pos? @posts) (get reads (swap! n inc) [0 true]) [0 true])]
                                             (swap! clock + (* 1000 secs))
                                             (if ok
