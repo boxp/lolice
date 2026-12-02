@@ -49,6 +49,14 @@ Alertmanager は label `notify_hermes="true"` を持つアラートの写しを 
 
 テストは `tests/run-promtool-tests.sh`（ルール）と `tests/chainsaw/hermes-agent/alertmanager-relay`（kind 上の Alertmanager → 受信口 → 整形）です。
 
+### BOXP-913: Argo CD Application の Sync Status Unknown
+
+`argocd-servicemonitor.yaml` が application-controller（`argocd/argocd-metrics` の 8082）から `argocd_app_info` などを取り込み、`argocd-sync-status-rules.yaml` が全 Application（自動同期の有無を問わない）を見ます。仕様は vault `Projects/argocd-sync-status-monitoring/spec.md`。
+
+- `ArgoCDApplicationSyncUnknown`（warning、`notify_hermes`）: Application ごと（`name`, `project`）に Sync Status Unknown が 15 分続くと発火し、Unknown でない状態が 5 分続くと解消（`keep_firing_for: 5m`、短い scrape 欠測で解消通知を出さない）。Hermes route は `name` で group するのでアプリごとに通知されます。
+- `ArgoCDSyncStatusMetricsMissing`（warning、`notify_hermes`）: scrape 失敗、または `argocd_app_info` が 1 本も無い状態が 10 分続く。欠測を Unknown と見なさず、別に知らせます。
+- どちらも通知と記録だけで、同期・refresh・再起動は起動しません。
+
 ### BOXP-463: Gemini API 前払い残高
 
 `AI / Gemini API 前払い残高` ダッシュボードは Owner が AI Studio Billing タブで確認した基準と、この環境の利用 ledger に基づく推計を表示する。実残高は Google 公式 API がなく取得不能。基準入力 `baseline.json` と `usage.jsonl` の形式および更新方法は [codex-workspace README](../codex-workspace/README.md) を参照。購入・付与・失効後は Owner が再確認し agent が基準を更新する。他 client・project の消費、課金遅延、購入・付与・失効や価格改定は推計に反映されない。未取得はゼロではない。 stat パネルは instant query・最新値のみで表示し、現在値が消えた場合に過去の残額や ok 状態を表示し続けない。
