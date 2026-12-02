@@ -69,13 +69,14 @@
   (boolean (and status (<= 400 status 499) (not= 408 status))))
 
 (defn restore-ended?
-  "§9.5 T5: no restore can still read through the relay. `vols` is the Longhorn
+  "§9.5 T5: no restore can still read through the relay. Only a completed
+  restore counts: while restoreRequired is true Longhorn keeps the attachment and may
+  resume, also from faulted and detached. `vols` is the Longhorn
   volume list; a missing volume is only fine when its create was never sent or refused."
   [vols n create-sent?]
   (and (sequential? vols)
        (if-let [v (first (filter #(= n (:name %)) vols))]
-         (or (and (true? (:restoreInitiated v)) (false? (:restoreRequired v)))
-             (and (= "faulted" (:robustness v)) (= "detached" (:state v))))
+         (and (true? (:restoreInitiated v)) (false? (:restoreRequired v)))
          (not create-sent?))))
 
 (defn relay-settled?

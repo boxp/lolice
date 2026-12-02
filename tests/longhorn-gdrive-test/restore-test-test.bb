@@ -152,12 +152,15 @@
                  {:state "detached" :robustness "unknown" :restoreInitiated true :restoreRequired true}
                  {:state "creating" :robustness "unknown" :restoreInitiated false :restoreRequired false}
                  {:state "attached" :robustness "faulted" :restoreInitiated true :restoreRequired true}
+                 ;; Longhorn keeps the restore attachment and may salvage it
+                 {:state "detached" :robustness "faulted" :restoreInitiated true :restoreRequired true}
+                 {:state "detached" :robustness "faulted"}
                  {:state "detached" :robustness "unknown"}]]
         (is (= refused (run {:vols (listed other (vol v))})) (pr-str v))))
-    (testing "completed or stopped: resync"
+    (testing "completed: resync"
       (doseq [v [{:state "detached" :robustness "unknown" :restoreInitiated true :restoreRequired false}
                  {:state "attached" :robustness "healthy" :restoreInitiated true :restoreRequired false}
-                 {:state "detached" :robustness "faulted" :restoreInitiated true :restoreRequired true}]]
+                 {:state "detached" :robustness "faulted" :restoreInitiated true :restoreRequired false}]]
         (is (= synced (run {:vols (listed other (vol v))})) (pr-str v))))
     (testing "the list cannot be read"
       (is (= refused (run {:vols (constantly {:status 500 :body nil})})))
@@ -199,7 +202,7 @@
                                            {:status 200 :body {:items (if @gone (pods (- @clock @gone)) (or start [old]))}})))
                               ct/lh (fn [m path & _]
                                       (cond (= path "/v1/volumes")
-                                            {:status 200 :body {:data [{:name "boxp891-c1-restore" :state "detached" :robustness "faulted"}]}}
+                                            {:status 200 :body {:data [{:name "boxp891-c1-restore" :restoreInitiated true :restoreRequired false}]}}
                                             (= m :post) (do (swap! posts conj @clock) {:status 200 :body {}})
                                             :else {:status 200 :body {:pollInterval "0s" :available true}}))]
                   (let [st (atom {:b1 {:name "b1" :url "s3://b1" :size (str size)}})
