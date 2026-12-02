@@ -275,8 +275,19 @@
                      {:id "organize" :options {:excludeByName {"Time" true}
                                                :renameByName {"Value #A" "中央値" "Value #B" "p90" "Value #C" "件数" "step" "工程" "event" "種類"
                                                               "ci_job" "job" "runner" "runner" "phase" "区分" "app" "製品"}}}]
-   :fieldConfig {:defaults {:mappings phase-names :noValue "対象なし"}
+   :fieldConfig {:defaults {:mappings phase-names :noValue "値なし（対象なし、または未読あり）"}
                  :overrides (for [c ["中央値" "p90"]] {:matcher {:id "byName" :options c} :properties [{:id "unit" :value "s"} {:id "mappings" :value []}]})}
+   :options {:showHeader true}})
+
+;; 配備と CI は別の表にする（merge は共通の列だけで結合し、CI の件数が配備の結果の行に重複する）
+(defn count-table [id title x by metric]
+  {:id id :type "table" :title title :gridPos {:h 10 :w 6 :x x :y 88} :datasource ds
+   :targets [(q "A" (str "max by (" by ") (" metric "{" dsel "})"))]
+   :transformations [{:id "organize" :options {:excludeByName {"Time" true}
+                                                :renameByName {"Value" "件数" "Value #A" "件数" "trigger" "起動" "outcome" "結果"
+                                                               "event" "種類" "conclusion" "結果" "app" "製品" "target" "配信先"}}}]
+   :fieldConfig {:defaults {:mappings phase-names :noValue "値なし（対象なし、または未読あり）"}
+                 :overrides [{:matcher {:id "byName" :options "件数"} :properties [{:id "mappings" :value []}]}]}
    :options {:showHeader true}})
 
 (def delivery-panels
@@ -291,21 +302,21 @@
     :fieldConfig {:defaults {:noValue "収集なし"
                              :mappings [{:type "value" :options {"1" {:text "成功" :color "green"} "0" {:text "失敗" :color "red"}}}]} :overrides []}
     :options {:reduceOptions {:calcs ["lastNotNull"]} :colorMode "background"}}
-   {:id 63 :type "stat" :title "期間内の試遊の配信（本番とは足さない）" :gridPos {:h 4 :w 8 :x 16 :y 75} :datasource ds
+   {:id 63 :type "stat" :title "期間内の試遊の配信（本番とは足さない）" :gridPos {:h 4 :w 4 :x 16 :y 75} :datasource ds
     :targets [(q "A" (str "sum(delivery_dora_deployments{" dsel ",stage=\"trial\"})") :format "time_series")]
     :fieldConfig {:defaults {:noValue "値なし（未観測か判定不能）"} :overrides []}
     :options {:reduceOptions {:calcs ["lastNotNull"]}}}
+   {:id 69 :type "stat" :title "期間内の未読（あると診断の値を出さない）" :gridPos {:h 4 :w 4 :x 20 :y 75} :datasource ds
+    :targets [(q "A" (str "sum(delivery_diag_ci_unread_runs{" dsel "})") :format "time_series" :legendFormat "CI")
+              (q "B" (str "sum(delivery_diag_deploy_unread_runs{" dsel "})") :format "time_series" :legendFormat "配備")]
+    :fieldConfig {:defaults {:noValue "未取得"
+                             :thresholds {:mode "absolute" :steps [{:color "green" :value nil} {:color "red" :value 1}]}} :overrides []}
+    :options {:reduceOptions {:calcs ["lastNotNull"]} :colorMode "background"}}
    (diag-table 64 "診断: 届いた配信の工程別の時間（期間 $window）" 0 79 12 9 "app, target, step" "delivery_diag_step_seconds" :count-metric "delivery_diag_step_deliveries")
    (diag-table 65 "診断: CI の実行全体（runner 別、キューと実行を分ける）" 12 79 12 9 "app, event, runner, phase" "delivery_diag_ci_run_seconds")
    (diag-table 66 "診断: CI の job 別（キューと実行）" 0 88 12 10 "app, ci_job, event, runner, phase" "delivery_diag_ci_job_seconds")
-   {:id 67 :type "table" :title "診断: 配備の実行の結果 と CI の結果" :gridPos {:h 10 :w 12 :x 12 :y 88} :datasource ds
-    :targets [(q "A" (str "max by (app, target, trigger, outcome) (delivery_diag_deploy_runs{" dsel "})"))
-              (q "B" (str "max by (app, event, conclusion) (delivery_diag_ci_runs{" dsel "})"))]
-    :transformations [{:id "merge" :options {}}
-                      {:id "organize" :options {:excludeByName {"Time" true}
-                                                :renameByName {"Value #A" "配備の実行" "Value #B" "CI の実行" "trigger" "起動" "outcome" "結果"
-                                                               "event" "CI の種類" "conclusion" "CI の結果" "app" "製品" "target" "配信先"}}}]
-    :fieldConfig {:defaults {:mappings phase-names} :overrides []} :options {:showHeader true}}
+   (count-table 67 "診断: 配備の実行の結果" 12 "app, target, trigger, outcome" "delivery_diag_deploy_runs")
+   (count-table 70 "診断: CI の結果" 18 "app, event, conclusion" "delivery_diag_ci_runs")
    {:id 68 :type "timeseries" :title "診断: CI 実行全体の中央値の推移（キューと実行）" :gridPos {:h 9 :w 24 :x 0 :y 98} :datasource ds
     :targets [{:refId "A" :datasource ds :legendFormat "{{app}} {{event}} {{runner}} {{phase}}"
                :expr (str "max by (app, event, runner, phase) (delivery_diag_ci_run_seconds{" dsel ",quantile=\"0.5\",phase=~\"queue|run\"})")}]

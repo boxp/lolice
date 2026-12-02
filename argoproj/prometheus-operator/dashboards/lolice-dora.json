@@ -2098,7 +2098,7 @@
     "title" : "期間内の試遊の配信（本番とは足さない）",
     "gridPos" : {
       "h" : 4,
-      "w" : 8,
+      "w" : 4,
       "x" : 16,
       "y" : 75
     },
@@ -2127,6 +2127,65 @@
       "reduceOptions" : {
         "calcs" : [ "lastNotNull" ]
       }
+    }
+  }, {
+    "id" : 69,
+    "type" : "stat",
+    "title" : "期間内の未読（あると診断の値を出さない）",
+    "gridPos" : {
+      "h" : 4,
+      "w" : 4,
+      "x" : 20,
+      "y" : 75
+    },
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(delivery_diag_ci_unread_runs{app=~\"$app\",window=\"$window\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "CI"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(delivery_diag_deploy_unread_runs{app=~\"$app\",window=\"$window\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "配備"
+    } ],
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "未取得",
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "green",
+            "value" : null
+          }, {
+            "color" : "red",
+            "value" : 1
+          } ]
+        }
+      },
+      "overrides" : [ ]
+    },
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ]
+      },
+      "colorMode" : "background"
     }
   }, {
     "datasource" : {
@@ -2267,7 +2326,7 @@
             }
           }
         } ],
-        "noValue" : "対象なし"
+        "noValue" : "値なし（対象なし、または未読あり）"
       },
       "overrides" : [ {
         "matcher" : {
@@ -2428,7 +2487,7 @@
             }
           }
         } ],
-        "noValue" : "対象なし"
+        "noValue" : "値なし（対象なし、または未読あり）"
       },
       "overrides" : [ {
         "matcher" : {
@@ -2589,7 +2648,7 @@
             }
           }
         } ],
-        "noValue" : "対象なし"
+        "noValue" : "値なし（対象なし、または未読あり）"
       },
       "overrides" : [ {
         "matcher" : {
@@ -2628,26 +2687,23 @@
     },
     "gridPos" : {
       "h" : 10,
-      "w" : 12,
+      "w" : 6,
       "x" : 12,
       "y" : 88
     },
     "transformations" : [ {
-      "id" : "merge",
-      "options" : { }
-    }, {
       "id" : "organize",
       "options" : {
         "excludeByName" : {
           "Time" : true
         },
         "renameByName" : {
-          "Value #A" : "配備の実行",
-          "Value #B" : "CI の実行",
+          "Value" : "件数",
+          "Value #A" : "件数",
           "trigger" : "起動",
           "outcome" : "結果",
-          "event" : "CI の種類",
-          "conclusion" : "CI の結果",
+          "event" : "種類",
+          "conclusion" : "結果",
           "app" : "製品",
           "target" : "配信先"
         }
@@ -2664,18 +2720,8 @@
       "instant" : true,
       "range" : false,
       "format" : "table"
-    }, {
-      "refId" : "B",
-      "datasource" : {
-        "type" : "prometheus",
-        "uid" : "${datasource}"
-      },
-      "expr" : "max by (app, event, conclusion) (delivery_diag_ci_runs{app=~\"$app\",window=\"$window\"})",
-      "instant" : true,
-      "range" : false,
-      "format" : "table"
     } ],
-    "title" : "診断: 配備の実行の結果 と CI の結果",
+    "title" : "診断: 配備の実行の結果",
     "fieldConfig" : {
       "defaults" : {
         "mappings" : [ {
@@ -2748,11 +2794,153 @@
               "text" : "PR"
             }
           }
-        } ]
+        } ],
+        "noValue" : "値なし（対象なし、または未読あり）"
       },
-      "overrides" : [ ]
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "件数"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ ]
+        } ]
+      } ]
     },
     "id" : 67,
+    "options" : {
+      "showHeader" : true
+    }
+  }, {
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "h" : 10,
+      "w" : 6,
+      "x" : 18,
+      "y" : 88
+    },
+    "transformations" : [ {
+      "id" : "organize",
+      "options" : {
+        "excludeByName" : {
+          "Time" : true
+        },
+        "renameByName" : {
+          "Value" : "件数",
+          "Value #A" : "件数",
+          "trigger" : "起動",
+          "outcome" : "結果",
+          "event" : "種類",
+          "conclusion" : "結果",
+          "app" : "製品",
+          "target" : "配信先"
+        }
+      }
+    } ],
+    "type" : "table",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app, event, conclusion) (delivery_diag_ci_runs{app=~\"$app\",window=\"$window\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table"
+    } ],
+    "title" : "診断: CI の結果",
+    "fieldConfig" : {
+      "defaults" : {
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "deploy_queue" : {
+              "text" : "6. 配備キュー"
+            },
+            "total" : {
+              "text" : "全体"
+            },
+            "github" : {
+              "text" : "GitHub-hosted"
+            },
+            "ci_run" : {
+              "text" : "4. CI 実行"
+            },
+            "queue" : {
+              "text" : "キュー（runner 待ち）"
+            },
+            "delivered" : {
+              "text" : "届いた"
+            },
+            "log_unavailable" : {
+              "text" : "ログなし"
+            },
+            "already_live" : {
+              "text" : "空振り"
+            },
+            "run" : {
+              "text" : "実行"
+            },
+            "not_delivered" : {
+              "text" : "失敗（届いていない）"
+            },
+            "merge_to_ci" : {
+              "text" : "2. merge → CI 開始"
+            },
+            "deploy_run" : {
+              "text" : "7. 配備の実行"
+            },
+            "mixed" : {
+              "text" : "混在"
+            },
+            "deploy_wait" : {
+              "text" : "5. 配備待ち"
+            },
+            "main" : {
+              "text" : "main"
+            },
+            "no_bundle" : {
+              "text" : "配布物なし"
+            },
+            "self_hosted" : {
+              "text" : "自前 runner"
+            },
+            "unverified" : {
+              "text" : "判定不能"
+            },
+            "other" : {
+              "text" : "その他"
+            },
+            "ci_queue" : {
+              "text" : "3. CI キュー"
+            },
+            "commit_to_merge" : {
+              "text" : "1. commit → merge"
+            },
+            "pr" : {
+              "text" : "PR"
+            }
+          }
+        } ],
+        "noValue" : "値なし（対象なし、または未読あり）"
+      },
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "件数"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ ]
+        } ]
+      } ]
+    },
+    "id" : 70,
     "options" : {
       "showHeader" : true
     }

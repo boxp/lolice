@@ -2,6 +2,7 @@
 ;; BOXP-924: Kubernetes 外の配信の収集と定期レビュー（仕様: Obsidian Projects/lolice-dora-metrics/delivery-spec.md）。
 ;;   bb delivery_metrics.bb collect            # 既存の gh / git 認証で読み、台帳と delivery.prom を書く（cron・agent なし）
 ;;   bb delivery_metrics.bb review [--dry-run] # 台帳から所見を出し、vault に記録する（通知・起票はしない）
+;;   bb delivery_metrics.bb review --ack <ack> # notify を知らせた後に、知らせた値を残す
 ;; GitHub は読むだけ。metrics に出すのは数値と固定の列挙だけで、題名・SHA・branch・ログは出さない。
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -94,7 +95,7 @@
   "配布物を送る工程が成功していれば、その開始と終了。"
   [js]
   (first (for [j js st (:steps j) :when (and (str/starts-with? (:name st) (:publish-step product)) (= "success" (:conclusion st)))]
-           {:started (epoch (:started_at st)) :completed (epoch (:completed_at st))})))
+           {:job (:name j) :started (epoch (:started_at st)) :completed (epoch (:completed_at st))})))
 
 (defn read-ci [r]
   (let [js (raw-jobs (:source-repo product) (:id r) (:run_attempt r)) pub (publish-step js)]
@@ -202,19 +203,21 @@
 (defn load-bundles [deploy-runs d]
   (into {} (for [b (distinct (keep :bundle deploy-runs)) :let [i (bundle-info d b)] :when i] [b i])))
 
-(defn exposition [{:keys [t events steps ci windows deploy-runs ci-pending last-success]}]
+(defn exposition [{:keys [t events steps ci windows deploy-runs pending ci-pending last-success]}]
   (let [{:keys [app target stage]} product
         tl [["app" app] ["target" target] ["stage" stage]]
         rows (for [[w s] (sort dl/window-seconds)
-                   row (concat (map #(update % :labels (fn [l] (into [["app" app] ["window" w]] l))) (dl/ci-rows ci {:now t :window-s s}))
+                   row (concat (map #(update % :labels (fn [l] (into [["app" app] ["window" w]] l))) (concat (dl/ci-rows ci {:now t :window-s s :pending ci-pending})
+                                       (dl/unread-rows {:ci-pending ci-pending :deploy-pending pending} {:now t :window-s s})))
                                (map #(update % :labels (fn [l] (into (conj tl ["window" w]) l)))
-                                    (concat (dl/step-rows (steps-in steps t s)) (dl/deploy-run-rows deploy-runs {:now t :window-s s}))))]
+                                    (concat (dl/step-rows (steps-in steps t s) {:ci-pending ci-pending :incomplete? (= :incomplete (get-in windows [w :coverage]))})
+                                            (dl/deploy-run-rows deploy-runs {:now t :window-s s :pending pending}))))]
                row)]
     (str (dora/render {:prefix "delivery_dora_" :ok true :last-success last-success :records (count deploy-runs)
                        :apps [{:app app :labels tl :source-kind "deploy_log" :origin (dora/origin events) :windows windows}
                               {:app app :labels [["app" app] ["target" "production"] ["stage" "production"]] :source-kind "no_delivery_path"
                                :origin nil :windows (dl/windows [] [] {:now t :pending []})}]})
-         (dl/render-rows (concat rows [{:n "ci_unread_runs" :labels [["app" app]] :v (count ci-pending)}])))))
+         (dl/render-rows rows))))
 
 (defn collect! []
   (let [t (now)
@@ -225,7 +228,7 @@
         r (analyze t deploy-runs pending bundles sg)]
     (write-edn! "state.edn" {:last-success t})
     (write-edn! "review-input.edn" {:steps (:steps r) :windows (:windows r) :ci-pending ci-pending})
-    (atomic! prom-file (exposition (assoc r :t t :deploy-runs deploy-runs :ci-pending ci-pending :last-success t)))
+    (atomic! prom-file (exposition (assoc r :t t :deploy-runs deploy-runs :pending pending :ci-pending ci-pending :last-success t)))
     (println "collect ok: deploy runs" (count deploy-runs) "unread" (count pending) "ci unread" (count ci-pending)
              "delivered events" (frequencies (map :class (:events r))))))
 
@@ -252,8 +255,11 @@
         dora (fn [l m] (str "| " l " | " (name (get-in m [:status :deployment-frequency])) " | " (:deployments m "値なし") " | "
                             (fmt-h (get-in m [:lead :p50])) " | " (or (:failed m) (name (get-in m [:status :change-fail-rate]))) " | " (if-let [o (:observed-days m)] (format "%.1f" o) "-") " |\n"))]
     (str "# 配信の定期レビュー " day "\n\n対象: " (:app product) " / " (:target product) "（試遊。本番の配信経路はなく unobserved）。仕様: [[Projects/lolice-dora-metrics/delivery-spec]]\n\n"
-         "## DORA（試遊）\n\n| 期間 | 状態 | 配信 | リードタイム中央値 | 失敗した配信 | 観測日数 |\n|---|---|---|---|---|---|\n"
-         (dora "7d" w) (dora "28d" w28)
+         "## DORA（試遊）\n\n"
+         (if (nil? windows)
+           "収集の結果がなく値なし（0 ではない）。\n"
+           (str "| 期間 | 状態 | 配信 | リードタイム中央値 | 失敗した配信 | 観測日数 |\n|---|---|---|---|---|---|\n"
+                (dora "7d" w) (dora "28d" w28)))
          "\n## 詰まりの所見（直近 7 日・工程の診断。DORA ではない）\n\n"
          (if (seq items)
            (str "| key | 扱い | 根拠 |\n|---|---|---|\n"
@@ -270,17 +276,32 @@
             :steps (steps-in steps t (* 7 dora/day)) :incomplete? (or (nil? windows) (= :incomplete (get-in windows ["7d" :coverage])))
             :age-s (some->> (:last-success (read-edn "state.edn" {})) (- t))}
         res (dl/triage (dl/findings in {:now t}) (if (fs/exists? sf) (edn/read-string (slurp sf)) {}) (tracked))
+        acked (pr-str (into (sorted-map) (:acked res)))
+        ack (when (some #(= :notify (:disposition %)) (:items res)) (str day "-" (subs (sha256 acked) 0 12)))
         f (str (fs/path dir (str day ".md")))]
     (when-not dry?
       (atomic! f (report day res windows))
-      (atomic! sf (pr-str (:state res))))
-    (println (json/generate-string {:day day :report (when-not dry? f) :dry_run dry?
+      (atomic! sf (pr-str (:state res)))
+      ;; 知らせた値は、知らせた後の --ack で残す（途中で止まったら次も notify）
+      (atomic! (str (fs/path dir "pending-ack.edn")) (pr-str {:ack ack :state acked})))
+    (println (json/generate-string {:day day :report (when-not dry? f) :dry_run dry? :ack (when-not dry? ack)
                                     :notify (for [i (:items res) :when (= :notify (:disposition i))] (select-keys i [:key :text]))
                                     :items (map #(select-keys % [:key :disposition :ticket :text]) (:items res))}
                                    {:pretty true}))))
 
+(defn ack! [id]
+  (let [dir (fs/path vault "Projects" "lolice-dora-metrics" "reviews") f (fs/path dir "pending-ack.edn")
+        {:keys [ack state]} (when (fs/exists? f) (edn/read-string (slurp (str f))))]
+    (when-not (and ack (= ack id))
+      (binding [*out* *err*] (println "ack does not match the last review; nothing saved"))
+      (System/exit 1))
+    (atomic! (str (fs/path dir "state.edn")) state)
+    (println "ack ok")))
+
 (when (= *file* (System/getProperty "babashka.file"))
   (case (first *command-line-args*)
     "collect" (try (collect!) (catch Exception e (mark-failed!) (binding [*out* *err*] (println "collect failed:" (ex-message e) (pr-str (ex-data e)))) (System/exit 1)))
-    "review" (review! (= "--dry-run" (second *command-line-args*)))
-    (do (println "usage: delivery_metrics.bb <collect|review [--dry-run]>") (System/exit 2))))
+    "review" (if (= "--ack" (second *command-line-args*))
+               (ack! (nth *command-line-args* 2 nil))
+               (review! (= "--dry-run" (second *command-line-args*))))
+    (do (println "usage: delivery_metrics.bb <collect|review [--dry-run | --ack <ack>]>") (System/exit 2))))

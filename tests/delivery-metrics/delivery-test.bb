@@ -3,7 +3,9 @@
 ;; 期待値は仕様の例と規則から書いたもので、実装の出力を写していない。
 (require '[clojure.test :refer [deftest is testing run-tests]]
          '[clojure.string :as str]
-         '[babashka.fs :as fs])
+         '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[cheshire.core :as json])
 
 (def root (-> *file* fs/absolutize fs/parent fs/parent fs/parent))
 (load-file (str (fs/path root "argoproj/codex-workspace/delivery-metrics/dora.clj")))
@@ -87,7 +89,7 @@
       (is (= 1 (:deployments w))))))
 
 (deftest pipeline-steps
-  (let [ci {:id 9 :event "push" :head-sha "sb" :created 1010 :conclusion "success" :publish {:started 1980 :completed 1995}
+  (let [ci {:id 9 :event "push" :head-sha "sb" :created 1010 :conclusion "success" :publish {:job "test" :started 1980 :completed 1995}
             :jobs [{:name "action" :created 1010 :started 1020 :completed 1500 :conclusion "success" :runner "self_hosted"}
                    {:name "test" :created 1501 :started 1511 :completed 2000 :conclusion "success" :runner "self_hosted"}]}
         d {:t 4000 :run {:created 3500 :job-started 3520} :published 1990 :source "sb" :change-time 400 :commit-time 1000}]
@@ -99,8 +101,12 @@
         (is (= 20 (:ci_queue (dl/steps d [ci bad])) (:ci_queue (dl/steps d [bad ci]))))
         (is (nil? (:ci_queue (dl/steps d [bad]))))))
     (testing "送る工程がない・送信時刻がその外・候補が 2 件なら出さない"
-      (doseq [cs [[(dissoc ci :publish)] [(assoc ci :publish {:started 1991 :completed 1995})] [ci (assoc ci :id 7)]]]
+      (doseq [cs [[(dissoc ci :publish)] [(assoc ci :publish {:job "test" :started 1991 :completed 1995})] [ci (assoc ci :id 7)]]]
         (is (= {:commit_to_merge 600 :deploy_wait 1510 :deploy_queue 20 :deploy_run 480} (dl/steps d cs)))))
+    (testing "並列の job があっても、送った job の道筋だけを数える"
+      (let [par (assoc ci :jobs [{:name "action" :created 1010 :started 1800 :completed 2100 :conclusion "success" :runner "self_hosted"}
+                                 {:name "test" :created 1010 :started 1040 :completed 2000 :conclusion "success" :runner "self_hosted"}])]
+        (is (= [30 950] ((juxt :ci_queue :ci_run) (dl/steps d [par]) )))))
     (testing "取れない step は出さない"
       (is (= {:commit_to_merge 600 :deploy_wait 1510 :deploy_queue 20 :deploy_run 480} (dl/steps d [])))
       (is (= {:commit_to_merge 600 :deploy_wait 1510} (dl/steps (update d :run dissoc :job-started) []))))))
@@ -126,6 +132,39 @@
 (defn ci-run [id event jobs & {:as o}]
   (merge {:id id :event event :created (- now 5000) :completed (- now 100) :conclusion "success"
           :jobs (mapv #(-> % (update :created + (- now 5000)) (update :started + (- now 5000)) (update :completed + (- now 5000))) jobs)} o))
+
+(deftest critical-path
+  (testing "仕様 3 の例: 並列の待ちを二重に数えない"
+    (doseq [[js q r t] [[[[0 5 10] [0 5 10]] 5 5 10]
+                        [[[0 1 10] [10 12 20]] 3 17 20]
+                        [[[0 0 40] [0 30 35]] 0 40 40]
+                        [[[0 0 30] [0 30 35]] 30 5 35]]]
+      (let [x (ci-run 1 "push" (for [[c s e] js] (job (* 60 s) (* 60 (- e s)) :created (* 60 c))))
+            rows (dl/ci-rows [x] {:now now :window-s (* 7 D)})]
+        (is (= (map #(* 60 %) [q r t])
+               (for [p ["queue" "run" "total"]]
+                 (some #(when (and (= "ci_run_seconds" (:n %)) (some #{["phase" p]} (:labels %))) (:v %)) rows))))))))
+
+(deftest unread-suppresses-diagnostics
+  (let [ci [(ci-run 1 "push" [(job 10 100)])]
+        opts {:now now :window-s (* 7 D)}
+        in [{:created (- now (* 9 D)) :completed (- now 10)}]
+        out [{:created (- now (* 9 D)) :completed (- now (* 8 D))}]
+        names #(set (map :n %))]
+    (testing "期間内に CI の未読があれば、件数・取り消し・分位点を出さない。期間外なら出す"
+      (is (empty? (dl/ci-rows ci (assoc opts :pending in))))
+      (is (contains? (names (dl/ci-rows ci (assoc opts :pending out))) "ci_cancelled_seconds")))
+    (testing "配備の未読も同じ"
+      (is (empty? (dl/deploy-run-rows [(run 1 (- now 500) :already-live)] (assoc opts :pending in))))
+      (is (= 1 (count (dl/deploy-run-rows [(run 1 (- now 500) :already-live)] (assoc opts :pending out))))))
+    (testing "未読の件数は 0 も出す"
+      (is (= [1 0] (map :v (dl/unread-rows {:ci-pending in :deploy-pending out} opts)))))
+    (testing "CI の未読があれば CI 由来の工程を出さない。incomplete なら工程を全部出さない"
+      (let [s [{:merge_to_ci 1 :ci_queue 2 :ci_run 3 :deploy_wait 4}]
+            step-names (fn [o] (set (map #(second (first (:labels %))) (dl/step-rows s o))))]
+        (is (= #{"merge_to_ci" "ci_queue" "ci_run" "deploy_wait"} (step-names {})))
+        (is (= #{"deploy_wait"} (step-names {:ci-pending out})))
+        (is (= #{} (step-names {:incomplete? true})))))))
 
 (deftest ci-separation
   (let [rows (dl/ci-rows [(ci-run 1 "pull_request" [(job 10 2000)]) (ci-run 2 "push" [(job 300 1000)])
@@ -186,19 +225,51 @@
       (is (= {"ci-run:main:self_hosted" "BOXP-922" "deploy-wait" "BOXP-5"}
              (dl/tracking "本文 ci-cancelled → BOXP-922\n- ci-run:main:self_hosted → [[Tickets/BOXP-922|BOXP-922]]\n- deploy-wait → BOXP-5\n- ci-cancelled → BOXP-1\n" #{"BOXP-922" "BOXP-5"}))))
     (testing "読めない週は、知らせた値を消さない"
-      (let [r1 (t f {} {}) un (t [{:key "metrics-unreadable" :value 1}] (:state r1) {}) back (t f (:state un) {})]
+      (let [r1 (t f {} {}) un (t [{:key "metrics-unreadable" :value 1}] (:acked r1) {}) back (t f (:acked un) {})]
         (is (= :known (:disposition (first (:items back)))))))
     (testing "新しい → notify、同じ値で 2 回目 → known、1.5 倍 → notify"
       (let [r1 (t f {} {})
-            r2 (t f (:state r1) {})
-            r3 (t [(assoc (first f) :value 3600)] (:state r2) {})]
+            r2 (t f (:acked r1) {})
+            r3 (t [(assoc (first f) :value 3600)] (:acked r2) {})]
         (is (= [:notify :known :notify] (map #(:disposition (first (:items %))) [r1 r2 r3])))))
     (testing "消えて戻ったら notify"
-      (let [r1 (t f {} {}) gone (t [] (:state r1) {}) back (t f (:state gone) {})]
+      (let [r1 (t f {} {}) gone (t [] (:acked r1) {}) back (t f (:acked gone) {})]
         (is (= :notify (:disposition (first (:items back)))))))
     (testing "票が終わっても残っていれば 1 回知らせる"
-      (let [r1 (t f {} {"ci-run:main:self_hosted" "BOXP-922"}) r2 (t f (:state r1) {})]
+      (let [r1 (t f {} {"ci-run:main:self_hosted" "BOXP-922"}) r2 (t f (:acked r1) {})]
         (is (= :notify (:disposition (first (:items r2)))))))))
+
+(deftest review-notify-until-acked
+  (let [f (fn [k v] {:key k :value v}) d #(into {} (map (juxt :key :disposition) (:items %)))]
+    (testing "ack するまで notify のまま"
+      (is (= {"a" :notify} (d (dl/triage [(f "a" 10)] (:state (dl/triage [(f "a" 10)] {} {})) {})))))
+    (testing "悪化の notify も ack するまで残る（前に知らせた値は消さない）"
+      (let [s10 (:acked (dl/triage [(f "a" 10)] {} {})) r (dl/triage [(f "a" 15)] s10 {})]
+        (is (= s10 (:state r)))
+        (is (= {"a" :notify} (d (dl/triage [(f "a" 15)] (:state r) {}))))
+        (is (= {"a" :known} (d (dl/triage [(f "a" 15)] (:acked r) {}))))))
+    (testing "消えたことはその場で残る"
+      (let [s (:acked (dl/triage [(f "x" 10)] {} {})) r (dl/triage [(f "y" 1)] s {})]
+        (is (= {"x" :notify "y" :notify} (d (dl/triage [(f "x" 10) (f "y" 1)] (:state r) {}))))))))
+
+(deftest review-command
+  (let [tmp (str (fs/create-temp-dir)) script (str (fs/path root "argoproj/codex-workspace/delivery-metrics/delivery_metrics.bb"))
+        go (fn [& args] (let [r @(p/process (concat ["bb" script "review"] args)
+                                            {:out :string :err :string :extra-env {"DELIVERY_ROOT" (str tmp "/d") "DELIVERY_PROM" (str tmp "/d.prom") "CODEX_TASK_BOARD_VAULT" (str tmp "/v")}})]
+                          (assoc r :json (when (and (zero? (:exit r)) (str/starts-with? (:out r) "{")) (json/parse-string (:out r) true)))))
+        keys* #(map :key (:notify (:json %)))]
+    (try
+      (testing "初回の収集が失敗して結果がなくても、読めない所見を記録と出力に出す"
+        (let [r1 (go) r2 (go)]
+          (is (= ["metrics-unreadable"] (keys* r1)) (:err r1))
+          (is (str/includes? (slurp (:report (:json r1))) "metrics-unreadable"))
+          (testing "ack の前の再実行は同じ notify" (is (= (keys* r1) (keys* r2))))
+          (testing "dry-run は何も残さない" (is (= ["metrics-unreadable"] (keys* (go "--dry-run")))))
+          (testing "違う ack は残さない" (is (not= 0 (:exit (go "--ack" "bogus")))) (is (= (keys* r1) (keys* (go)))))
+          (testing "ack の後は known"
+            (is (= 0 (:exit (go "--ack" (:ack (:json r2))))))
+            (is (= [[] nil] ((juxt keys* #(:ack (:json %))) (go)))))))
+      (finally (fs/delete-tree tmp)))))
 
 (deftest exposition-has-no-private-text
   (let [text (dl/render-rows [{:n "ci_runs" :labels [["app" "hitohako-gbc"] ["event" "pr"]] :v 3}])]

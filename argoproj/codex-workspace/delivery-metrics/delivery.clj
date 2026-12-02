@@ -76,20 +76,29 @@
 ;; ---- 工程別の時間（仕様 3） ----
 
 (defn- secs [a b] (when (and a b) (max 0 (- b a))))
-(defn- queue-s [jobs] (reduce + (keep #(secs (:created %) (:started %)) jobs)))
 (defn- ran [r] (remove #(= "skipped" (:conclusion %)) (:jobs r)))
+(defn- path-queue
+  "end の job に至る道筋（その job の作成以前に最後に終わった job へさかのぼる）の待ちの合計。並列の待ちは二重に数えない。"
+  [r end]
+  (loop [j end q 0 seen #{}]
+    (let [q (+ q (or (secs (max (:created r) (:created j)) (:started j)) 0))
+          seen (conj seen j)
+          prev (->> (ran r) (remove seen) (filter #(<= (:completed %) (:created j)))
+                    (sort-by (juxt :completed :created)) last)]
+      (if prev (recur prev q seen) q))))
 
 (defn steps [{:keys [t run published source change-time commit-time]} ci-runs]
   (let [cands (filter #(and published (= "push" (:event %)) (= "success" (:conclusion %)) (= source (:head-sha %))
                             (:publish %) (<= (:started (:publish %)) published (:completed (:publish %))))
                       ci-runs)
         ci (when (= 1 (count cands)) (first cands))
-        q (when ci (queue-s (ran ci)))]
+        ends (when ci (filter #(= (:job (:publish ci)) (:name %)) (ran ci)))
+        q (when (= 1 (count ends)) (path-queue ci (first ends)))]
     (into {} (filter (comp some? val))
           {:commit_to_merge (secs change-time commit-time)
            :merge_to_ci (when ci (secs commit-time (:created ci)))
            :ci_queue q
-           :ci_run (when ci (max 0 (- (secs (:created ci) published) q)))
+           :ci_run (when q (max 0 (- (secs (:created ci) published) q)))
            :deploy_wait (secs published (:created run))
            :deploy_queue (secs (:created run) (:job-started run))
            :deploy_run (secs (:job-started run) t)})))
@@ -99,12 +108,14 @@
 (def event-kind {"pull_request" "pr" "push" "main"})
 (defn- kind [r] (get event-kind (:event r) "other"))
 (defn- in-window [now window-s xs] (filter #(and (:completed %) (> (:completed %) (- now window-s)) (<= (:completed %) now)) xs))
+(defn- unread-in [{:keys [now window-s pending]}] (seq (in-window now window-s pending)))
 
 (defn- run-totals
   "成功した実行 1 本の queue・run・total。"
   [r]
   (when-let [js (seq (ran r))]
-    (let [total (secs (:created r) (apply max (map :completed js))) q (min total (queue-s js))]
+    (let [end (last (sort-by (juxt :completed :created) js))
+          total (secs (:created r) (:completed end)) q (min total (path-queue r end))]
       {:queue q :run (- total q) :total total})))
 
 (defn- runner-of [r] (let [rs (set (map :runner (ran r)))] (if (= 1 (count rs)) (first rs) "mixed")))
@@ -117,8 +128,10 @@
 (defn- job-s [j] (or (secs (:started j) (:completed j)) 0))
 (defn- cancelled-s [rs] (reduce + (for [r rs :when (= "cancelled" (:conclusion r)) j (ran r)] (job-s j))))
 
-(defn ci-rows [runs {:keys [now window-s]}]
-  (let [rs (in-window now window-s runs)
+(defn ci-rows
+  "期間内に未読（:pending）があれば、残りの実行だけの値になるので何も出さない。"
+  [runs {:keys [now window-s] :as opts}]
+  (let [rs (when-not (unread-in opts) (in-window now window-s runs))
         ok (filter #(= "success" (:conclusion %)) rs)]
     (concat
      (for [[[e c] xs] (sort-by key (group-by (juxt kind :conclusion) rs))]
@@ -137,14 +150,21 @@
                            (keep #(when (= "success" (:conclusion %)) (secs (:started %) (:completed %))) js)))]
        row))))
 
-(defn step-rows [step-maps]
-  (for [[k xs] (sort-by key (group-by first (mapcat seq step-maps)))
+(def ^:private ci-steps #{:merge_to_ci :ci_queue :ci_run})
+
+(defn step-rows [step-maps {:keys [ci-pending incomplete?]}]
+  (for [[k xs] (when-not incomplete? (sort-by key (group-by first (mapcat seq step-maps))))
+        :when (not (and (seq ci-pending) (ci-steps k)))
         row (cons {:n "step_deliveries" :labels [["step" (name k)]] :v (count xs)}
                   (quantiles "step_seconds" [["step" (name k)]] (map second xs)))]
     row))
 
-(defn deploy-run-rows [runs {:keys [now window-s]}]
-  (for [[[e o] xs] (sort-by key (group-by (juxt :event #(str/replace (name (:outcome %)) "-" "_")) (in-window now window-s runs)))]
+(defn unread-rows [{:keys [ci-pending deploy-pending]} {:keys [now window-s]}]
+  (for [[n xs] [["ci_unread_runs" ci-pending] ["deploy_unread_runs" deploy-pending]]]
+    {:n n :labels [] :v (count (in-window now window-s xs))}))
+
+(defn deploy-run-rows [runs {:keys [now window-s] :as opts}]
+  (for [[[e o] xs] (when-not (unread-in opts) (sort-by key (group-by (juxt :event #(str/replace (name (:outcome %)) "-" "_")) (in-window now window-s runs))))]
     {:n "deploy_runs" :labels [["trigger" e] ["outcome" o]] :v (count xs)}))
 
 ;; ---- 出力 ----
@@ -212,7 +232,8 @@
   (into {} (for [[_ k id] (re-seq #"(?m)^- (\S+) → (?:\[\[Tickets/)?(BOXP-\d+)" text) :when (contains? open-ids id)] [k id])))
 
 (defn triage
-  "所見を tracked（key が完全に一致する対応中の票がある）/ notify（新しい・1.5 倍以上の悪化・再発）/ known に分け、次の state を返す。"
+  "所見を tracked（key が完全に一致する対応中の票がある）/ notify（新しい・1.5 倍以上の悪化・再発）/ known に分ける。
+  :state はすぐ残してよい次の state（知らせた値は入れない）、:acked は知らせた後の state。"
   [fs state tracked]
   (let [items (vec (for [{:keys [key value] :as f} fs
                          :let [t (get tracked key)
@@ -223,8 +244,9 @@
         ;; 読めないことは、消えたことではない
         keep-keys (if (some #(= "metrics-unreadable" (:key %)) items)
                     (set (keys state))
-                    (set (map :key (filter #(= :known (:disposition %)) items))))]
+                    (set (map :key (remove #(= :tracked (:disposition %)) items))))
+        kept (into {} (filter (comp keep-keys key)) state)]
     {:items items
-     :state (into {} (concat (for [[k v] state :when (keep-keys k)] [k v])
-                             (for [{:keys [key value disposition]} items :when (= :notify disposition)]
-                               [key {:value value :active true}])))}))
+     :state kept
+     :acked (into kept (for [{:keys [key value disposition]} items :when (= :notify disposition)]
+                         [key {:value value :active true}]))}))
