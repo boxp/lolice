@@ -1,0 +1,110 @@
+#!/bin/bash
+# upload-prep.sh を仕様（vault Projects/vrchat-avatar-on-lolice/upload-prep-spec.md の「合否」「例」「手順 2・11」）どおりか確かめる。
+set -u
+D="$(cd "$(dirname "$0")" && pwd)/../../argoproj/vrchat-unity/ops"
+S="${1:-$D/upload-prep.sh}"
+CS="$D/BoxpUploadPrep.cs"
+fail=0
+ok() { echo "ok   $1"; }
+ng() { echo "FAIL $1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/     | /'; fail=1; }
+t() { if eval "$2"; then ok "$1"; else ng "$1" "${3:-}"; fi; }
+
+if [ ! -f "$S" ]; then ng "upload-prep.sh がある" "$S"; echo "some FAILED"; exit 1; fi
+# shellcheck disable=SC1090
+VRCHAT_UNITY_OPS_DIR="$D" . "$S"
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+GOOD='mode: gui
+logged-in: False
+scene-opened: True path=Assets/Scenes/SampleScene.unity
+target-matches: 1
+target: active=True descriptor=VRCAvatarDescriptor pipeline=True blueprint-match=True missing-scripts=0 root=True
+perf-overall: Poor
+perf: PolyCount=Poor
+selected: True
+panel-window: open title=VRChat SDK size=500x700
+logged-in: False
+ready: editor left open for owner (no build, no upload)'
+F="$TMP/r.txt"
+j() { printf '%s\n' "$1" > "$F"; judge_prep "$F" "${2:-yes}"; }
+ja() { j "$GOOD"$'\n'"$1" "${2:-yes}"; }
+sub() { j "$(sed "$1" <<<"$GOOD")"; }
+
+# ---- 合否 ----
+t "ready の行がそろい動作中なら ready for owner" '[ "$(j "$GOOD")" = "ready for owner" ]' "$(j "$GOOD")"
+t "Editor 終了なら failed: editor not running" 'j "$GOOD" no | grep -q "^failed: .*editor not running"' "$(j "$GOOD" no)"
+t "target-matches 2 は一意でない" 'sub "s/^target-matches: 1/target-matches: 2/" | grep -q "^failed: .*target not unique (2)"'
+t "target-matches 行なしは不合格" 'j "$(grep -v ^target-matches <<<"$GOOD")" | grep -q "^failed: "'
+t "blueprint-match=False は不合格" 'sub "s/blueprint-match=True/blueprint-match=False/" | grep -q "target check failed"'
+t "descriptor=none は不合格" 'sub "s/descriptor=VRCAvatarDescriptor/descriptor=none/" | grep -q "target check failed"'
+t "pipeline=False は不合格" 'sub "s/pipeline=True/pipeline=False/" | grep -q "target check failed"'
+t "VeryPoor でも ready for owner" '[ "$(sub "s/^perf-overall: Poor/perf-overall: VeryPoor/")" = "ready for owner" ]'
+t "Excellent も ready for owner" '[ "$(sub "s/^perf-overall: Poor/perf-overall: Excellent/")" = "ready for owner" ]'
+t "perf-overall が評価名でなければ不合格" 'sub "s/^perf-overall: Poor/perf-overall: error System.MissingMethodException: x/" | grep -q "perf rank not recorded"'
+t "perf-overall 行なしは不合格" 'j "$(grep -v ^perf-overall <<<"$GOOD")" | grep -q "perf rank not recorded"'
+t "パネル未表示は不合格" 'sub "s/^panel-window: .*/panel-window: not open after 180s/" | grep -q "panel window not open"'
+t "not-ready 行は不合格" 'ja "not-ready: target not confirmed" | grep -q "not-ready recorded"'
+t "ready 行なしは不合格" 'j "$(grep -v ^ready <<<"$GOOD")" | grep -q "^failed: .*no ready line"'
+t "build 行が混ざれば不合格" 'ja "build: ok" | grep -q "build/upload line recorded"'
+t "upload 行が混ざれば不合格" 'ja "upload-start: x" | grep -q "build/upload line recorded"'
+t "例外行は不合格" 'ja "tick-exception phase=0: System.Exception: x" | grep -q "exception recorded"'
+t "シーンを開けなければ不合格" 'sub "s/^scene-opened: True.*/scene-opened: False/" | grep -q "scene not opened"'
+t "logged-in True でも ready for owner" '[ "$(sub "s/^logged-in: False/logged-in: True/")" = "ready for owner" ]'
+t "logged-in 行なしは不合格" 'j "$(grep -v ^logged-in <<<"$GOOD")" | grep -q "logged-in not recorded"'
+t "結果ファイルが無ければ不合格" 'judge_prep "$TMP/none.txt" yes | grep -q "^failed: "'
+
+# ---- 待ち ----
+W="$TMP/w.txt"; printf '%s\n' "mode: gui" > "$W"
+t "待ち: ready なし・動作中は running" '[ "$(prep_wait_state "$W" yes)" = running ]'
+t "待ち: ready なし・終了は exited" '[ "$(prep_wait_state "$W" no)" = exited ]'
+t "待ち: 結果ファイルなし・動作中は running" '[ "$(prep_wait_state "$TMP/none.txt" yes)" = running ]'
+printf '%s\n' "ready: editor left open for owner (no build, no upload)" >> "$W"
+t "待ち: ready あり・動作中は ready" '[ "$(prep_wait_state "$W" yes)" = ready ]'
+t "待ち: ready あり・終了は exited" '[ "$(prep_wait_state "$W" no)" = exited ]'
+
+# ---- シェーダーコンパイラプラグイン ----
+t "plugin: mapped=1 errors=0 は loaded" '[ "$(shader_plugin_state 1 0 0)" = loaded ]'
+t "plugin: mapped=0 lines=2 errors=0 は loaded-per-log" '[ "$(shader_plugin_state 0 2 0)" = loaded-per-log ]'
+t "plugin: errors=1 は load-errors（mapped=1 でも）" '[ "$(shader_plugin_state 1 3 1)" = load-errors ]'
+t "plugin: 何も見えなければ not-observed" '[ "$(shader_plugin_state 0 0 0)" = not-observed ]'
+
+# ---- 事後確認（手順 2・11）と再実行しないこと ----
+run_ops() { # $1=id → upload-prep.sh を一時ディレクトリで実行（START_DELAY 0、Editor は起動されない場面だけ）
+  OPS="$TMP/ops"; mkdir -p "$OPS"; printf '%s\n' "$1" > "$OPS/upload-prep-id"
+  VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$TMP/work/projects/p" \
+    UPLOAD_PREP_START_DELAY=0 DISPLAY= bash "$S" 2>&1
+}
+P="$TMP/work/projects/p"; mkdir -p "$P/Assets/Scenes"; echo orig > "$P/Assets/Scenes/SampleScene.unity"
+O="$TMP/work/.ops/upload-prep/prep-1"; mkdir -p "$O/scene-orig"; cp "$P/Assets/Scenes/SampleScene.unity" "$O/scene-orig/"
+printf 'scene: sha256=%s\n' "$(sha256sum < "$P/Assets/Scenes/SampleScene.unity" | cut -c1-64)" > "$O/scene-sha256"
+touch -d '1 hour ago' "$O/marker"
+printf 'result: ready for owner\n' > "$O/summary.txt"
+echo changed-by-upload > "$P/Assets/Scenes/SampleScene.unity"
+t "none は何もしない" 'run_ops none | grep -q "no request"'
+out=$(run_ops prep-1)
+t "結果ありで post-check なしなら事後確認だけ（シーンを戻す）" '[ "$(cat "$P/Assets/Scenes/SampleScene.unity")" = orig ] && grep -q "^post-check: scene restored" "$O/summary.txt"' "$out$(cat "$O/summary.txt")"
+t "事後確認は Assets の新規・変更数を書く" 'grep -qE "^post-check: .* assets-new-or-changed=[0-9]+" "$O/summary.txt"'
+echo changed-again > "$P/Assets/Scenes/SampleScene.unity"
+out=$(run_ops prep-1)
+t "post-check 済みなら何もしない（シーンを戻さない）" '[ "$(cat "$P/Assets/Scenes/SampleScene.unity")" = changed-again ] && [ "$(grep -c "^post-check:" "$O/summary.txt")" = 1 ]' "$out"
+echo orig > "$P/Assets/Scenes/SampleScene.unity"
+O2="$TMP/work/.ops/upload-prep/prep-2"; mkdir -p "$O2/scene-orig"; cp "$P/Assets/Scenes/SampleScene.unity" "$O2/scene-orig/"
+printf 'scene: sha256=%s\n' "$(sha256sum < "$P/Assets/Scenes/SampleScene.unity" | cut -c1-64)" > "$O2/scene-sha256"
+touch "$O2/marker"; : > "$O2/summary.txt"
+out=$(run_ops prep-2)
+t "結果なしの出力ディレクトリは interrupted と事後確認（シーン変化なし）" 'grep -q "^result: interrupted" "$O2/summary.txt" && grep -q "^post-check: scene unchanged" "$O2/summary.txt"' "$out$(cat "$O2/summary.txt")"
+
+# ---- init cli-build からの事後確認だけのモード ----
+out=$(OPS="$TMP/ops"; printf '%s\n' prep-3 > "$OPS/upload-prep-id"; VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_POST_CHECK_ONLY=1 DISPLAY= timeout 20 bash "$S" 2>&1)
+t "post-check only: 結果の無い新しい id では準備を始めない（出力ディレクトリを作らない）" '[ ! -d "$TMP/work/.ops/upload-prep/prep-3" ]' "$out"
+
+# ---- 呼ばないもの（Editor スクリプトとシェル）----
+t "cs がある" '[ -f "$CS" ]'
+t "cs: Build/BuildAndUpload/Upload を呼ばない" '[ -f "$CS" ] && ! grep -nE "BuildAndUpload|GetMethod\(\"Build|\.Upload[A-Za-z]*\(|TryGetBuilder" "$CS"'
+t "cs: ログイン・同意を操作しない" '[ -f "$CS" ] && ! grep -nE "Login\(|SignIn|CopyrightAgreement|APIUser\.Log|AuthTokenCookie" "$CS"'
+t "cs: シーンを保存しない" '[ -f "$CS" ] && ! grep -nE "SaveScene|SaveOpenScenes|SaveCurrentModifiedScenes|MarkSceneDirty|SaveAssets" "$CS"'
+t "cs: 名前・説明・公開設定を書き換えない" '[ -f "$CS" ] && ! grep -nE "releaseStatus|\.description *=[^=]|\.name *=[^=]|SetValue\(pm" "$CS"'
+t "cs: ready のときは Exit を呼ばない（Exit は NotReady だけ）" 'b=$(sed -n "/static void Ready/,/^    }/p" "$CS"); [ -n "$b" ] && ! printf %s "$b" | grep -q "Exit(" && sed -n "/static void NotReady/,/^    }/p" "$CS" | grep -q "Exit("'
+t "sh: PVC 外へ送らない（curl/scp/rsync/nc なし）" '! grep -nE "^[^#]*\b(curl|wget|scp|rsync|nc|ssh)\b" "$S"'
+t "sh: VRChat の Cookie・認証情報を読まない（伏せ字の除外パターン以外）" '! grep -nE "^[^#]*(Cookie|authcookie|twoFactor|EditorPrefs)" "$S" | grep -v "grep -viE"'
+
+[ "$fail" = 0 ] && echo "all ok" || { echo "some FAILED"; exit 1; }

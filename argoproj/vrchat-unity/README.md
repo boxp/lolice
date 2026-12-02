@@ -128,10 +128,27 @@ EmptyProject はこの版で開けなくなる（Owner 了承済み）（`ops/ho
 ライセンス・`/work` には触れない。結果（回収量・残り・`cd01: met`・ライセンス不変）は termination message の先頭に出る。
 以後 Hub GUI で Editor を足すときも `/opt/unity` を使い、home には入れないこと。
 
+## 段階 4 の準備: Owner 立ち会いの初回アップロード（BOXP-920）
+
+仕様は vault `Projects/vrchat-avatar-on-lolice/upload-prep-spec.md`、試験は `tests/vrchat-unity/upload-prep-test.sh`。
+`ops/upload-prep-id` を `none` 以外にすると、本体コンテナの ops（`ops/upload-prep.sh`）が Pod の起動ごとに 1 回だけ次を行う。
+
+1. avatar-build と同じ前提を確かめ、SampleScene.unity の sha256 とコピーを `/work/.ops/upload-prep/<id>/` に取る。
+2. 画面付き Editor（Windows ターゲット）で SampleScene を開き、完全一致名 1 体・記述子・PipelineManager・blueprintId `avtr_6b1ce8f3…` を照合する。
+3. SDK 公開の `AvatarPerformance.CalculatePerformanceStats`（PC）で総合ランクと Good より悪いカテゴリを記録する（SDK パネルの Builder タブと同じ計算）。
+4. シェーダーコンパイラプラグインがプロセスに載っているか（`/proc/*/maps`）と、Editor ログの読み込み失敗の有無を記録する。
+5. 対象を選び、VRChat SDK パネルを開いた Editor を **閉じずに残す**（`result: ready for owner`）。照合できない・パネルが開かないときは保存せずに閉じる。
+
+ログイン・Build・アップロード・著作権同意・公開設定の変更・シーンの保存はしない。Owner が
+`https://vrchat-unity.b0xp.io/vnc.html?autoconnect=1&resize=remote` で自分でログインし、Builder タブで対象と blueprintId を照合してから
+アップロードし、同意の窓を押す。次に Pod が起動したとき、init `cli-build` が Editor の起動前に事後確認（SampleScene が変わっていれば
+開始前のコピーから戻す）を 1 回だけ行い、要約（result・post-check・ランク・プラグイン）を termination message に出す。
+準備をやり直すときは id を変える。
+
 ## 守ること
 
 - プロジェクト・購入素材・ビルド成果物・認証情報をイメージ・git・vault に入れない。
-- VRChat へのログインとアップロードはこの段階では行わない（段階 4 で Owner が行う）。
+- VRChat へのログイン・アップロード・著作権同意は agent・スクリプトが行わない（段階 4 で Owner が noVNC で行う）。
 - SDK を改変しない。非公式のアップローダや規約の迂回をしない。
 
 ## 将来のバックアップ（いまは設定しない）

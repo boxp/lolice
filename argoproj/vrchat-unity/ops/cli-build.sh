@@ -27,6 +27,11 @@ TERM_LOG="${TERM_LOG:-/dev/termination-log}"
 if [ -f "$OPS_DIR/home-editor-prune.sh" ]; then
   /bin/bash "$OPS_DIR/home-editor-prune.sh" >/dev/null 2>&1 || true
 fi
+# BOXP-920: Owner 立ち会いアップロードの準備（ops/upload-prep.sh）の事後確認だけを、Editor の起動前に 1 回行う
+# （結果がある id でまだなら、SampleScene が変わっていれば開始前のコピーから戻す。新しい準備は始めない）。
+if [ -f "$OPS_DIR/upload-prep.sh" ]; then
+  UPLOAD_PREP_POST_CHECK_ONLY=1 /bin/bash "$OPS_DIR/upload-prep.sh" >/dev/null 2>&1 || true
+fi
 prune_summary() {
   local s key
   s=$(ls -t "$WORK"/.ops/home-editor-prune/*/summary.txt 2>/dev/null | head -n1)
@@ -69,8 +74,17 @@ if [ -z "$ID" ] || [ "$ID" = "none" ]; then
   # BOXP-915: 現用アバターのビルド（ops/avatar-build.sh）の要約がほかのどれより新しければ、そちらを出す（読むだけ）。
   # 成否を決める行（result・total・gui・scene 等）と結果ファイルの要点（target・build・logged-in 等）を先に出す。
   abuild=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/avatar-build/*/summary.txt 2>/dev/null | head -n1)
-  newest=$(ls -t $abuild $import $intake $probe $last 2>/dev/null | head -n1)
-  if [ -n "$abuild" ] && [ "$newest" = "$abuild" ]; then
+  # BOXP-920: 段階 4 の準備（ops/upload-prep.sh）の要約がほかのどれより新しければ、そちらを出す（読むだけ）。
+  uprep=$(ls -t "${VRCHAT_UNITY_WORK:-/work}"/.ops/upload-prep/*/summary.txt 2>/dev/null | head -n1)
+  newest=$(ls -t $uprep $abuild $import $intake $probe $last 2>/dev/null | head -n1)
+  if [ -n "$uprep" ] && [ "$newest" = "$uprep" ]; then
+    key='^(result|post-check|total|gui|scene|shader-plugin|memory|home avail|probe-package|  pre-fail|  plugin-log|  gui: (target|target-matches|scene-opened|perf[a-z-]*|selected|panel-window|logged-in|ready|not-ready|[a-z-]*exception[^:]*)): '
+    {
+      echo "upload-prep[$(basename "$(dirname "$uprep")")]: last summary"
+      grep -E "$key" "$uprep" | cut -c1-300
+      grep -vE "$key" "$uprep" | cut -c1-200 | awk '{ n += length($0) + 1; if (n > 1500) exit; print }'
+    } | head -c 4000 | tee "$TERM_LOG"
+  elif [ -n "$abuild" ] && [ "$newest" = "$abuild" ]; then
     key='^(result|total|gui|scene|assets-new-or-changed|memory|disk|home avail|probe-package|  pre-fail|  artifact-dir|  gui: (target|target-matches|scene-opened|panel-window|try-get-builder|build[a-z-]*|logged-in|done|[a-z-]*exception[^:]*)): '
     {
       echo "avatar-build[$(basename "$(dirname "$abuild")")]: last summary"

@@ -1,0 +1,205 @@
+#!/bin/bash
+# BOXP-920（plan.md 段階 4 の準備）: Owner 立ち会いの初回アップロードの前に、SampleScene 内の現用アバター 1 体
+# （一箱-春浦-2024-05-30-001-PS-FTTemplate(VRChat)、blueprintId avtr_6b1ce8f3…）を照合し、SDK 公開の計算で PC 版の
+# パフォーマンスランクを記録し、シェーダーコンパイラプラグインの読み込みを確かめ、対象を選んで VRChat SDK パネルを
+# 開いた Editor を Owner のために残す。仕様: vault Projects/vrchat-avatar-on-lolice/upload-prep-spec.md
+#
+# - 本体コンテナ `unity` の supervisord [program:ops] が run.sh 経由で Pod の起動ごとに 1 回呼ぶ。
+#   ops/upload-prep-id が none 以外で、その id の結果がまだ無いときだけ準備する。結果があって事後確認がまだなら、
+#   事後確認（シーンが変わっていたら開始前のコピーから戻す）だけを行う。
+# - VRChat ログイン（代理を含む）・Build・BuildAndUpload・アップロード・著作権同意・公開設定の変更・シーンの保存・
+#   SDK の改変はしない。それらは Owner が noVNC で自分で行う。
+# - PVC の外へは何も送らない。VRChat の Cookie・認証情報は読まない。
+set -uo pipefail
+
+_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 対象・前提の判定は avatar-build.sh と同じものを使う（source では関数と定数だけ読まれる）。
+# shellcheck disable=SC1091
+. "$_here/avatar-build.sh"
+
+PREP_TIMEOUT="${UPLOAD_PREP_GUI_TIMEOUT:-1800}"
+PLUGIN_SO=libvrc_shader_compiler_plugin.so
+
+# ---- 判定（結果ファイルの行だけで決める）----
+judge_prep() { # $1=gui-result.txt $2=Editor が動いているか yes/no → ready for owner | failed: ...
+  local f="$1" r=() m
+  if [ ! -f "$f" ]; then echo "failed: no result file"; return; fi
+  grep -qE '^(exception|tick-exception[^:]*|menu-exception|scene-exception|select-exception): ' "$f" && r+=("exception recorded")
+  grep -qE '^scene-opened: True' "$f" || r+=("scene not opened")
+  m=$(sed -n 's/^target-matches: \([0-9]*\)$/\1/p' "$f" | head -n1)
+  [ "$m" = 1 ] || r+=("target not unique (${m:-none})")
+  grep -qE '^target: active=[A-Za-z]+ descriptor=[A-Za-z_]+ pipeline=True blueprint-match=True ' "$f" \
+    && ! grep -qE '^target: .*descriptor=none ' "$f" || r+=("target check failed")
+  grep -qE '^perf-overall: (Excellent|Good|Medium|Poor|VeryPoor)$' "$f" || r+=("perf rank not recorded")
+  grep -qE '^panel-window: open ' "$f" || r+=("panel window not open")
+  grep -qE '^logged-in: ' "$f" || r+=("logged-in not recorded")
+  grep -qE '^not-ready: ' "$f" && r+=("not-ready recorded")
+  grep -qE '^ready: ' "$f" || r+=("no ready line")
+  grep -qiE '^(build|upload)[a-z-]*: ' "$f" && r+=("build/upload line recorded")
+  [ "$2" = yes ] || r+=("editor not running")
+  if [ ${#r[@]} -eq 0 ]; then echo "ready for owner"; else local IFS=';'; echo "failed: ${r[*]}"; fi
+}
+prep_wait_state() { # $1=gui-result.txt $2=Editor が動いているか yes/no → ready | running | exited
+  [ "$2" = yes ] || { echo exited; return; }
+  if [ -f "$1" ] && grep -q '^ready: ' "$1"; then echo ready; else echo running; fi
+}
+shader_plugin_state() { # $1=maps に載っているプロセス数 $2=ログでプラグイン名を含む行数 $3=そのうち失敗らしい行数
+  if [ "${3:-0}" -gt 0 ] 2>/dev/null; then echo load-errors
+  elif [ "${1:-0}" -gt 0 ] 2>/dev/null; then echo loaded
+  elif [ "${2:-0}" -gt 0 ] 2>/dev/null; then echo loaded-per-log
+  else echo not-observed; fi
+}
+post_check() { # $1=出力ディレクトリ $2=シーン $3=プロジェクト → post-check の 1 行（必要ならシーンを戻す）
+  local o="$1" scene="$2" proj="$3" want now st n
+  want=$(sed -n 's/^scene: sha256=\([0-9a-f]\{64\}\).*/\1/p' "$o/scene-sha256" 2>/dev/null | head -n1)
+  if [ -z "$want" ] || [ ! -f "$o/scene-orig/SampleScene.unity" ]; then
+    st="no scene copy (nothing to restore)"
+  else
+    now=$(sha256sum < "$scene" 2>/dev/null | cut -c1-64)
+    if [ "$now" = "$want" ]; then st=unchanged
+    elif cp -p "$o/scene-orig/SampleScene.unity" "$scene" && [ "$(sha256sum < "$scene" | cut -c1-64)" = "$want" ]; then st=restored
+    else st="restore FAILED"; fi
+  fi
+  n=0
+  [ -f "$o/marker" ] && n=$(cd "$proj" 2>/dev/null && find Assets -type f -newer "$o/marker" 2>/dev/null | grep -c .)
+  echo "post-check: scene $st sha256=${want:0:12} assets-new-or-changed=$n $(date -u +%FT%TZ)"
+}
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+
+OPS_DIR="${VRCHAT_UNITY_OPS_DIR:-/etc/vrchat-unity/ops}"
+ID="$(tr -d '[:space:]' < "$OPS_DIR/upload-prep-id" 2>/dev/null || echo none)"
+WORK="${VRCHAT_UNITY_WORK:-/work}"
+PROJECT="${UPLOAD_PREP_PROJECT:-$WORK/projects/vrchat_9-Migrated-Migrated}"
+START_DELAY="${UPLOAD_PREP_START_DELAY:-300}"
+EDITOR_LINK="$HOME/.vrchat-unity/editors/$EDITOR_VERSION"
+EDITOR_BIN="$EDITOR_LINK/Editor/Unity"
+PROBE_PKG="$PROJECT/Packages/jp.boxp.ops-probe"
+REQUEST="$PROJECT/BoxpUploadPrep.request"
+SCENE="$PROJECT/$SCENE_REL"
+
+if [ -z "$ID" ] || [ "$ID" = "none" ]; then echo "upload-prep: no request"; exit 0; fi
+if ! printf '%s' "$ID" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then echo "upload-prep: invalid id"; exit 0; fi
+
+OUT="$WORK/.ops/upload-prep/$ID"
+SUMMARY="$OUT/summary.txt"
+PROGRESS="$OUT/progress.txt"
+if [ -f "$SUMMARY" ] && grep -q '^result: ' "$SUMMARY"; then
+  if grep -q '^post-check: ' "$SUMMARY"; then echo "upload-prep[$ID]: already done and post-checked (not rerun)"; exit 0; fi
+  post_check "$OUT" "$SCENE" "$PROJECT" | tee -a "$SUMMARY"
+  exit 0
+fi
+if [ -d "$OUT" ]; then
+  echo "result: interrupted (Pod restarted or stopped before the preparation finished; not rerun, change upload-prep-id to retry) $(date -u +%FT%TZ)" >> "$SUMMARY"
+  post_check "$OUT" "$SCENE" "$PROJECT" | tee -a "$SUMMARY"
+  exit 0
+fi
+# init `cli-build`（Editor の起動前）からは事後確認だけを呼ぶ（新しい準備は本体コンテナの ops だけが始める）。
+if [ "${UPLOAD_PREP_POST_CHECK_ONLY:-0}" = 1 ]; then echo "upload-prep[$ID]: post-check only (no result yet; preparation starts in the unity container)"; exit 0; fi
+mkdir -p "$OUT"
+: > "$SUMMARY"; : > "$PROGRESS"
+say() { echo "$*" | tee -a "$SUMMARY" >> "$PROGRESS"; }
+if [ -n "${DISPLAY:-}" ] && command -v xterm >/dev/null 2>&1; then
+  xterm -geometry 110x24-10-10 -title "upload-prep $ID" -e tail -n 200 -F "$PROGRESS" >/dev/null 2>&1 &
+fi
+redact() {
+  grep -viE 'token|password|passwd|cookie|bearer|secret|serial|session|credential|email|username|userid|user_id|entitlementgroup|machinebinding|authcookie|twofactor' \
+    | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g; s#[A-Za-z]+://[^ "]*#<url>#g; s/[A-Za-z0-9_+/=-]{32,}/<long>/g' \
+    | cut -c1-"${2:-200}" | tail -n "$1"
+}
+probe_lines() { [ -f "$1" ] && sed "s/^/  $2: /" "$1" | cut -c1-240 | tee -a "$SUMMARY" >> "$PROGRESS"; }
+cleanup_pkg() {
+  if [ -d "$PROBE_PKG" ]; then rm -rf "${PROBE_PKG:?}" "${PROBE_PKG:?}.meta" && say "probe-package: removed"; fi
+  rm -f "$REQUEST"
+}
+finish() {
+  cleanup_pkg
+  say "memory: container peak bytes=$(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo unknown)"
+  say "total: $((SECONDS))s end=$(date -u +%FT%TZ)"
+  say "result: $1"
+  exit 0
+}
+
+say "upload-prep[$ID]: queued $(date -u +%FT%TZ); start after ${START_DELAY}s (Hub の起動を待つ)"
+sleep "$START_DELAY"
+say "upload-prep[$ID]: start $(date -u +%FT%TZ) editor=$EDITOR_VERSION project=${PROJECT#"$WORK"/} scene=$SCENE_REL target-blueprint=${TARGET_BLUEPRINT_PREFIX}…"
+
+avail_mb="$(avail_mb_of_bytes "$(df -B1 --output=avail "$HOME" 2>/dev/null | tail -n1 | tr -dc 0-9)")"
+lic=no
+for f in "$HOME"/.config/unity3d/Unity/licenses/*.xml "$HOME"/.local/share/unity3d/Unity/Unity_lic.ulf; do [ -s "$f" ] && lic=yes; done
+ver=$(head -n1 "$PROJECT/ProjectSettings/ProjectVersion.txt" 2>/dev/null | tr -d '\r')
+so="$PROJECT/Packages/com.vrchat.base/Editor/VRCSDK/ShaderCompilerPlugin/Plugins/Linux/x86_64/$PLUGIN_SO"
+mnt_opts=$(findmnt -no OPTIONS --target "$PROJECT" 2>/dev/null | head -n1)
+[ -n "$mnt_opts" ] || mnt_opts=$(awk -v w="$WORK" '$2==w{print $4}' /proc/mounts | tail -n1)
+names=$(scene_name_count "$SCENE")
+say "home avail: ${avail_mb}M license: $lic version: $(printf %s "$ver" | cut -c1-60) mount: $(printf %s "$mnt_opts" | cut -c1-80) target-name-lines: $names"
+prf=$(pre_failures "$avail_mb" "$lic" "$ver" "$mnt_opts" "$so" "$SCENE" "$names")
+if [ -n "$prf" ]; then
+  printf '%s\n' "$prf" | sed 's/^/  pre-fail: /' | tee -a "$SUMMARY" >> "$PROGRESS"
+  finish "precondition failed (Editor は起動しない。コピーも変えていない)"
+fi
+
+mkdir -p "$OUT/scene-orig"
+cp -p "$SCENE" "$OUT/scene-orig/SampleScene.unity" || finish "scene copy failed (Editor は起動しない)"
+scene_sha=$(sha256sum < "$SCENE" | cut -c1-64)
+echo "scene: sha256=$scene_sha" > "$OUT/scene-sha256"
+touch "$OUT/marker"
+say "scene: sha256=${scene_sha:0:12} (開始前。保存しない。次の Pod 起動時に変わっていればコピーから戻す)"
+
+mkdir -p "$PROBE_PKG/Editor"
+cat > "$PROBE_PKG/package.json" <<'J'
+{ "name": "jp.boxp.ops-probe", "version": "0.0.1", "displayName": "boxp ops probe (temporary)", "unity": "2022.3" }
+J
+cat > "$PROBE_PKG/Editor/jp.boxp.ops-probe.Editor.asmdef" <<'J'
+{ "name": "jp.boxp.ops-probe.Editor", "includePlatforms": ["Editor"], "autoReferenced": false }
+J
+cp "$OPS_DIR/BoxpUploadPrep.cs" "$PROBE_PKG/Editor/BoxpUploadPrep.cs" || finish "prep script missing"
+printf 'out=%s\nscene=%s\nname=%s\nblueprint=%s\n' \
+  "$OUT/gui-result.txt" "$SCENE_REL" "$TARGET_NAME" "$TARGET_BLUEPRINT_PREFIX" > "$REQUEST"
+
+mkdir -p "$(dirname "$EDITOR_LINK")"
+[ -e "$EDITOR_LINK" ] || ln -sfn /opt/unity "$EDITOR_LINK"
+
+t=$SECONDS
+unity --non-interactive open "$PROJECT" --editor-path "$EDITOR_BIN" \
+  --build-target StandaloneWindows64 --wait --args "-logFile $OUT/gui-editor.log" \
+  > "$OUT/gui.out" 2> "$OUT/gui.err" &
+up=$!
+while :; do
+  if kill -0 "$up" 2>/dev/null; then alive=yes; else alive=no; fi
+  state=$(prep_wait_state "$OUT/gui-result.txt" "$alive")
+  [ "$state" = running ] || break
+  if [ $((SECONDS - t)) -ge "$PREP_TIMEOUT" ]; then state=timeout; say "gui: timeout after ${PREP_TIMEOUT}s"; break; fi
+  echo "  +$((SECONDS - t))s mem=$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo 0) result-lines=$(wc -l < "$OUT/gui-result.txt" 2>/dev/null || echo 0)" >> "$PROGRESS"
+  sleep 10
+done
+say "gui: state=$state $((SECONDS - t))s"
+probe_lines "$OUT/gui-result.txt" gui
+
+# シェーダーコンパイラプラグイン: 動いているプロセスに載っているか、ログに読み込みの失敗が無いか（読むだけ）。
+mapped=0
+for m in /proc/[0-9]*/maps; do grep -qF "$PLUGIN_SO" "$m" 2>/dev/null && mapped=$((mapped + 1)); done
+blog=$(ls -t "$WORK"/.ops/avatar-build/*/gui-editor.log 2>/dev/null | head -n1)
+loglines=0; logerr=0
+for lf in $blog "$OUT/gui-editor.log"; do
+  [ -f "$lf" ] || continue
+  loglines=$((loglines + $(grep -ciF vrc_shader_compiler "$lf")))
+  logerr=$((logerr + $(grep -iF vrc_shader_compiler "$lf" | grep -ciE 'fail|error|unable|cannot')))
+done
+say "shader-plugin: $(shader_plugin_state "$mapped" "$loglines" "$logerr") mapped=$mapped log-lines=$loglines log-errors=$logerr (logs: ${blog:+avatar-build $(basename "$(dirname "$blog")")}, this run)"
+[ "$logerr" -gt 0 ] && grep -iF vrc_shader_compiler $blog "$OUT/gui-editor.log" 2>/dev/null | grep -iE 'fail|error|unable|cannot' \
+  | redact 6 | sed 's/^/  plugin-log: /' | tee -a "$SUMMARY" >> "$PROGRESS"
+
+if [ "$state" = ready ]; then alive=yes; else alive=no; fi
+res=$(judge_prep "$OUT/gui-result.txt" "$alive")
+if [ "$res" = "ready for owner" ]; then
+  disown "$up" 2>/dev/null || true
+  say "gui: editor left open for owner (SDK パネルを開き対象を選択済み。ログイン・照合・アップロード・同意は Owner が noVNC で行う)"
+  finish "ready for owner (Editor は開いたまま。ログイン・Build・アップロード・同意はしていない)"
+fi
+if pgrep -f "Editor/Unity .*$(basename "$PROJECT")" >/dev/null 2>&1; then
+  unity --non-interactive close "$PROJECT" --force --timeout "$CLOSE_TIMEOUT" >/dev/null 2>&1 || true
+  say "gui: editor closed (not ready)"
+fi
+grep -E 'error|Error|Exception|Performance' "$OUT/gui-editor.log" 2>/dev/null | grep -v BoxpUploadPrep \
+  | redact 12 | sed 's/^/  gui-errors: /' | tee -a "$SUMMARY" >> "$PROGRESS"
+finish "$res"
