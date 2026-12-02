@@ -4,7 +4,8 @@
 //
 // - 画面付き（unity open）で、プロジェクト直下に BoxpAvatarBuild.request（key=value の行）があると起動後に 1 回だけ動く
 //   （依頼ファイルはすぐ消す）。指定シーンを開き、名前が完全一致する GameObject がちょうど 1 つで、記述子・PipelineManager・
-//   blueprintId の接頭辞が合うときだけ、SDK パネルを開いて TryGetBuilder → Build(target) を呼ぶ。
+//   blueprintId の接頭辞が合い、Build 直前に SDK が未ログイン（APIUser.IsLoggedIn が false）と確認できたときだけ、
+//   SDK パネルを開いて TryGetBuilder → Build(target) を呼ぶ。ログイン済み・不明ならビルドしない（未ログインのビルドに限る）。
 //   SDK がログインを求めたら回避せず login-required を書き、Editor を終了せずに残す（Owner が noVNC でログインする直前の状態）。
 // - ビルドだけ。アップロード・ログイン・著作権同意の操作は一切しない。シーンは保存しない（終了時も保存しない）。
 // - SDK は改変しない。SDK の型は名前で探す。
@@ -96,6 +97,14 @@ public static class BoxpAvatarBuild
         var p = t == null ? null : t.GetProperty("IsLoggedIn", BindingFlags.Public | BindingFlags.Static);
         if (p == null) return "unknown";
         try { return p.GetValue(null); } catch (Exception e) { return "error " + Short(e); }
+    }
+
+    // 依頼は未ログインでのビルドに限る。SDK の IsLoggedIn が bool の false と読めたときだけ未ログインとみなす
+    // （True・unknown・error は「未ログインと確認できない」としてビルドしない）。
+    static bool NotLoggedIn(out object state)
+    {
+        state = LoggedIn();
+        return state is bool && !(bool)state;
     }
 
     static int MissingScripts(GameObject root)
@@ -270,6 +279,13 @@ public static class BoxpAvatarBuild
         if (target == null) { W("build", "skipped (target not confirmed)"); return; }
         var build = apiType.GetMethod("Build", new[] { typeof(GameObject) });
         if (build == null) { W("build", "Build(GameObject) missing"); return; }
+        // Build を呼ぶ直前に未ログインを確かめる。ログイン済み（または不明）なら Build を呼ばずに終える。
+        object state;
+        if (!NotLoggedIn(out state))
+        {
+            W("build", "skipped (not a confirmed no-login state: logged-in=" + state + ")");
+            return;
+        }
         buildStart = EditorApplication.timeSinceStartup;
         W("build-start", DateTime.UtcNow.ToString("o"));
         try

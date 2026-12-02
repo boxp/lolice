@@ -103,6 +103,10 @@ t "cs: BuildAndUpload を呼ばない" '[ -f "$CS" ] && ! grep -nE "BuildAndUplo
 t "cs: ログイン要求時は Editor を終了しない（Tick を外し Exit を呼ばない）" 'b=$(sed -n "/static void HoldEditorForOwner/,/^    }/p" "$CS"); printf %s "$b" | grep -q "update -= Tick" && printf %s "$b" | grep -q "login-required" && ! printf %s "$b" | grep -q "Exit("'
 t "cs: SaveScene しない" '[ -f "$CS" ] && ! grep -nE "SaveScene|SaveOpenScenes|SaveCurrentModifiedScenes|MarkSceneDirty" "$CS"'
 t "cs: 公開 API の Build(GameObject) だけを呼ぶ" '[ -f "$CS" ] && grep -q "GetMethod(\"Build\", new\[\] { typeof(GameObject) })" "$CS"'
+t "cs: Build は未ログイン（IsLoggedIn が False と確認できた）ときだけ呼ぶ" 'b=$(sed -n "/static void StartBuild/,/^    }/p" "$CS"); g=$(printf %s "$b" | grep -n "!NotLoggedIn(" | head -n1 | cut -d: -f1); i=$(printf %s "$b" | grep -n "build.Invoke(" | head -n1 | cut -d: -f1); [ -n "$g" ] && [ -n "$i" ] && [ "$g" -lt "$i" ] && printf %s "$b" | grep -q "skipped (not a confirmed no-login state"'
+t "cs: NotLoggedIn は bool の false だけを未ログインとみなす（unknown・error・True は不可）" 'b=$(sed -n "/static bool NotLoggedIn/,/^    }/p" "$CS"); printf %s "$b" | grep -q "is bool" && printf %s "$b" | grep -q "!(bool)"'
+SK="$(sed "s/^build: ok/build: skipped (not a confirmed no-login state: logged-in=True)/; s/^logged-in: False/logged-in: True/" <<<"$GOOD")"
+t "ログイン済みで Build を呼ばなかった結果は login required ではなく failed" 'r=$(j "$SK"); [ "${r#failed: }" != "$r" ] && printf %s "$r" | grep -q "not a no-login run" && printf %s "$r" | grep -q "build not ok"' "$(j "$SK")"
 t "sh: 成果物を PVC 外へ送らない（curl/scp/rsync/nc なし）" '! grep -nE "^[^#]*\b(curl|wget|scp|rsync|nc|ssh)\b" "$S"'
 
 [ "$fail" = 0 ] && echo "all ok" || { echo "some FAILED"; exit 1; }
