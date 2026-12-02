@@ -121,6 +121,7 @@
                  {:target (assoc-in good [:spec :pollInterval] "10m0s")}
                  {:target (assoc-in good [:spec :pollInterval] nil)}
                  {:now "2026-12-03T10:10:00Z"} {:now nil}
+                 {:bv (bv "2026-12-03T10:00:02Z" "2026-12-03T10:21:30Z")} ;; log lines may still be on the way
                  {:target (assoc-in good [:status :available] false)}]]
         (is (= ["t5_unconfirmed" "unconfirmed"] (out m)) (pr-str m))))
     (testing "a sync error is a failure even when a later sync succeeded"
@@ -134,8 +135,22 @@
       (is (= ["t5_unconfirmed" "unconfirmed"] (out {:backup nil}))))
     (is (= "failed" (:result (rr/report (assoc res :result "failed") base))))
     (is (= "unconfirmed" (get-in (rr/report {:result "failed" :stages {}} base) [:stages :t5 :sync])))
-    (is (= ["2026-12-03T09:59:00.500Z" "2026-12-03T10:00:05Z"] (rr/window res base)))
-    (is (nil? (rr/window res (assoc base :bv nil))))))
+    (is (= {:errors ["2026-12-03T09:59:00.500Z" "2026-12-03T10:22:00Z"]
+            :nodes ["2026-12-03T09:59:00.500Z" "2026-12-03T10:00:05Z"]}
+           (rr/window res base)))
+    (is (nil? (rr/window res (assoc base :bv nil))))
+    (is (nil? (rr/window res (assoc base :now nil))))
+    (testing "a timeout followed by a retry and the BackupVolume sync within the same second"
+      (let [t "2026-12-03T10:00:05Z"
+            same (assoc base :target (tgt t t) :bv (bv t t))
+            at (fn [line-at]
+                 (with-redefs [rr/loki (fn [_ {:strs [start end]}]
+                                         (if (and (not (neg? (compare line-at start))) (neg? (compare line-at end)))
+                                           [{:values [[line-at "timeout"]]}]
+                                           []))]
+                   (out (assoc same :errors (rr/error-lines (:errors (rr/window res same)) "bv-1")))))]
+        (is (= ["failed" "error"] (at "2026-12-03T10:00:05.400Z")))
+        (is (= ["ok" "confirmed"] (at "2026-12-03T09:50:00.000Z")))))))
 
 (deftest names
   (let [n (ct/run-names "c1")]

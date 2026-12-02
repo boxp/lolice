@@ -18,7 +18,7 @@
   (:import (java.time Duration Instant)))
 
 (def target-name "gdrive-test-891")
-(def margin (Duration/ofSeconds 60)) ;; clocks of the nodes
+(def margin (Duration/ofSeconds 60)) ;; clocks of the nodes, delay of the log lines
 (def settle (Duration/ofMinutes 11)) ;; a timer still running at 10 minutes would have replaced the request
 
 ;; ---------------------------------------------------------------- pure (tested)
@@ -28,12 +28,16 @@
 (defn requested-at [res] (some-> (get-in res [:stages :t5 :requested_at]) Instant/parse))
 
 (defn window
-  "[start end] of the manager log to look at, or nil when a time is not known."
-  [res {:keys [target bv]}]
+  "Parts of the manager log to look at, or nil when a time is not known. :errors runs to
+  the end of the observation: lastSyncedAt is cut to the second, so a timeout and the
+  retry that succeeded can share it. :nodes ends with the sync: lines after it do not
+  show that a node was logging during it."
+  [res {:keys [target bv now]}]
   (let [r (requested-at res)
         ends (map synced-at [target bv])]
-    (when (and r (every? some? ends))
-      [(str (.minus r margin)) (str (last (sort ends)))])))
+    (when (and r now (every? some? ends))
+      (let [start (str (.minus r margin))]
+        {:errors [start now] :nodes [start (str (last (sort ends)))]}))))
 
 (defn requested-sync?
   "The last sync of target and bv is the one the Job asked for at R: request near
@@ -46,6 +50,7 @@
      (and r n req started handed done
           (= "0s" (get-in target [:spec :pollInterval]))
           (not (.isBefore n (.plus r settle)))
+          (not (.isBefore n (.plus done margin)))
           (not (pos? (compare (.abs (Duration/between r req)) margin)))
           (not (.isBefore started req))
           (= started handed)
@@ -111,12 +116,13 @@
         target (kubectl-json "backuptargets.longhorn.io" target-name)
         bv (when backup_volume (kubectl-json "backupvolumes.longhorn.io" backup_volume))
         backups (:items (kubectl-json "backups.longhorn.io"))
-        w (window res {:target target :bv bv})
-        seen {:target target :bv bv :now (str (Instant/now))
+        now (str (Instant/now))
+        w (window res {:target target :bv bv :now now})
+        seen {:target target :bv bv :now now
               :backup (when (and b1 (sequential? backups))
                         (or (first (filter #(= b1 (get-in % [:metadata :name])) backups)) :missing))
-              :errors (when w (error-lines w backup_volume))
-              :nodes (when w (manager-nodes w))}
+              :errors (when w (error-lines (:errors w) backup_volume))
+              :nodes (when w (manager-nodes (:nodes w)))}
         out (report res seen)]
     (println (json/generate-string (assoc out :t5_window w :t5_errors (some-> (:errors seen) count)) {:pretty true}))
     (System/exit (if (= "ok" (:result out)) 0 1))))
