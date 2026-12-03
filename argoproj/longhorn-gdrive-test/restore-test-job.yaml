@@ -7,9 +7,9 @@ kind: Job
 metadata:
   name: restore-1
 spec:
-  # Started after CD-05 was lifted (BOXP-926 finished 2026-12-03 13:51 UTC and recorded its
-  # cleanup). Set together with pollInterval: 0s of the test BackupTarget (§9.5).
-  suspend: false
+  # CD-06 (2026-12-03): the 2 MiB restore test is aborted, never resumed. Kept suspended;
+  # the in-progress restore volume is removed by restore-abort-1 (§9.6).
+  suspend: true
   backoffLimit: 0
   activeDeadlineSeconds: 79200
   template:

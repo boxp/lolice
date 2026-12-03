@@ -19,10 +19,16 @@ resources:
   - relay-key.yaml
   - relay.yaml
   - restore-test-job.yaml
+  - restore-abort-job.yaml
   - capacity-test-job.yaml
   - networkpolicy-test.yaml
 
 configMapGenerator:
+  # BOXP-891 §9.6 (CD-06): restore-abort.clj loads capacity-test.clj from the same directory.
+  - name: longhorn-gdrive-restore-abort-script
+    files:
+      - scripts/restore-abort.clj
+      - scripts/capacity-test.clj
   # BOXP-891 §9.5: restore-test.clj loads capacity-test.clj from the same directory.
   - name: longhorn-gdrive-restore-test-script
     files:
