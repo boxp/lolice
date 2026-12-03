@@ -8,6 +8,7 @@
 (alias 'ct 'capacity-test)
 ;; The Job Pod name (HOSTNAME) is not set on CI runners: fix it for every test.
 (alter-var-root (var bc/owner) (constantly (constantly "job-pod")))
+(defn reset-seen! [] (when-let [v (resolve (quote block-compare/relay-seen))] (reset! @v {})))
 
 (def gib 1073741824)
 
@@ -1293,7 +1294,11 @@
       (let [st (atom {:relay (bc/relay-start {:id ["r" "1"] :lines [start]})})
             {:keys [r asks secs]} (look #(bc/attempt (fn [] (bc/relay-clear! st "a"))))]
         (is (= ["a_rate_limit" 0 0] [(:step r) asks secs]))))
-    (testing "the cleanup look: not quiet, no second identification"
+    (testing "the cleanup look, the relay of the work known: not quiet, no identification"
+      (let [{:keys [r asks secs]} (look #(bc/relay-quiet?))]
+        (is (= [false 0 0] [r asks secs]))))
+    (testing "the cleanup look, no relay known yet: not quiet, no second identification"
+      (reset-seen!)
       (let [{:keys [r asks secs]} (look #(bc/relay-quiet?))]
         (is (= [false 1 0] [r asks secs]))))))
 
@@ -1332,14 +1337,15 @@
                       ct/k8s (fn [& _] (log))
                       bc/deleting-bvs (fn [] (reset! on true) [])]
           (is (= "a_rate_limit" (:step (bc/attempt #(bc/relay-clear! st "a"))))))))
-    (testing "relay-clear!: 429 reach 20 during the identification after the log: no start"
+    (testing "relay-clear!: the relay is known: no identification at all (§2 中継が分かった後はログだけ)"
       (reset! t 0) (reset! on nil) (reset! asks 0)
       (let [st (atom {:relay (bc/relay-start {:id ["r" "1"] :lines [start]})})]
         (with-redefs [ct/now-ms (fn [] @t)
-                      bc/relay-now (fn [] (reset! on true) ["r" "1"])
+                      bc/relay-now (fn [] (swap! asks inc) ["r" "1"])
                       ct/k8s (fn [& _] (log))
                       bc/deleting-bvs (constantly [])]
-          (is (= "a_rate_limit" (:step (bc/attempt #(bc/relay-clear! st "a"))))))))
+          (is (= "done" (:step (bc/attempt #(bc/relay-clear! st "a")))))
+          (is (= 0 @asks)))))
     (testing "relay-clear!: the known relay Pod is gone (404) at the last log: relay_changed"
       (let [n (atom 0)
             st (atom {:relay (bc/relay-start {:id ["r" "1"] :lines [start]})})]
@@ -1354,6 +1360,75 @@
                       bc/deleting-bvs (constantly [])]
           (is (= "done" (:step (bc/attempt #(bc/relay-clear! st "a")))))
           (is (= "2026-12-03T00:02:00Z ok" (get-in @st [:relay :cursor]))))))))
+
+(clojure.test/use-fixtures :each
+  (fn [f] (when-let [v (resolve 'block-compare/relay-seen)] (reset! @v {})) (f)))
+
+(deftest relay-log-only-once-known
+  ;; §2 中継が分かった後はログだけで読み直す: no Pod list / Pod detail after a log
+  ;; read, so 20 lines that arrive right after a read wait for one request only.
+  (let [t (atom 0) reads (atom 0) asks (atom 0) on (atom nil)
+        start "2026-12-03T00:00:00Z start"
+        err (vec (for [i (range 20)] (str "2026-12-03T00:01:00Z low level retry " i " (error googleapi: Error 429: x)")))
+        k8s (fn [& _] (let [r {:status 200 :raw (str/join "\n" (concat [start] (when @on err) ["partial"]))}]
+                        ;; 20 lines reach the log right after the first read
+                        (when (= 1 (swap! reads inc)) (reset! on @t))
+                        r))
+        run (fn [f]
+              (reset! t 0) (reset! reads 0) (reset! asks 0) (reset! on nil)
+              (with-redefs [ct/now-ms (fn [] @t)
+                            bc/relay-now (fn [] (swap! asks inc) (swap! t + 119000) ["r" "1"])
+                            ct/k8s k8s
+                            bc/target (constantly "gdrive-test-891")
+                            bc/deleting-bvs (fn [] (swap! t + 119000) [])
+                            bc/all-volumes (constantly [{:name "pvc-1" :robustness "healthy"}])
+                            bc/all-backup-volumes (constantly [])
+                            bc/available? (constantly true)
+                            bc/other-test-pods (constantly [])
+                            bc/volume-backups (constantly [])]
+                (let [r (f)] [(:step r) @asks (/ (- @t @on) 1000)])))]
+    (testing "guard!: right after the first log read: stopped after the BackupVolume list (119 s), no identification"
+      (let [st (atom {:phase "b" :healthy #{"pvc-1"} :foreign #{} :relay (bc/relay-start {:id ["r" "1"] :lines [start]})})]
+        (is (= ["b_rate_limit" 0 119] (run #(bc/attempt (fn [] (bc/guard! st))))))))
+    (testing "relay-clear!: the same, no start request"
+      (let [st (atom {:relay (bc/relay-start {:id ["r" "1"] :lines [start]})})]
+        (is (= ["a_rate_limit" 0 119] (run #(bc/attempt (fn [] (bc/relay-clear! st "a"))))))))))
+
+(deftest rate-limit-remembered-over-a-relay-restart
+  ;; §2 中継が再起動しても 403/429 の履歴を引き継ぐ
+  (let [ms (fn [s] (.toEpochMilli (java.time.Instant/parse s)))
+        t0 (ms "2026-12-03T10:00:00Z")
+        old-log (str/join "\n" (concat ["2026-12-03T09:59:00Z start"]
+                                       (for [i (range 20)] (str "2026-12-03T10:00:00Z low level retry " i " (error googleapi: Error 429: x)"))
+                                       [""]))
+        quiet (fn [now log ids]
+                (with-redefs [ct/now-ms (constantly now)
+                              ct/k8s (fn [& _] log)
+                              bc/relay-now (fn [] ids)
+                              bc/target (constantly "gdrive-test-891")
+                              bc/foreign-now (fn [& _] #{})
+                              bc/all-volumes (constantly [{:name "pvc-1"}])
+                              bc/deleting-bvs (constantly [])]
+                  (bc/relay-quiet?)))
+        seen! (fn [] (with-redefs [ct/now-ms (constantly t0) ct/k8s (fn [& _] {:status 200 :raw old-log})]
+                       (bc/read-log ["r" "1"])))]
+    (testing "a 429 stop, then the relay restarts in the same Pod (its new log is empty of 429)"
+      (seen!)
+      (let [new-log {:status 200 :raw "2026-12-03T10:00:40Z start\n"}]
+        (is (false? (quiet (+ t0 60000) new-log ["r" "2"])) "1 min after: not sent")
+        (is (false? (quiet (+ t0 300000) new-log ["r" "2"])) "5 min after the 429, but < 5 min after the restart was seen")
+        (is (true? (quiet (+ t0 400000) new-log ["r" "2"])) "5 min after the restart was seen: sent")))
+    (testing "the relay Pod is replaced (old one 404)"
+      (reset-seen!)
+      (seen!)
+      (is (false? (quiet (+ t0 60000) {:status 404} ["r2" "9"])) "gone: not sent")
+      (is (false? (quiet (+ t0 200000) {:status 200 :raw "2026-12-03T10:03:00Z start\n"} ["r2" "9"])) "a new relay, < 5 min after: not sent")
+      (is (true? (quiet (+ t0 400000) {:status 200 :raw "2026-12-03T10:03:00Z start\n"} ["r2" "9"])) "later: sent"))
+    (testing "no restart, no 429: sent"
+      (reset-seen!)
+      (let [log {:status 200 :raw "2026-12-03T09:59:00Z start\n"}]
+        (is (true? (quiet t0 log ["r" "1"])))
+        (is (true? (quiet (+ t0 1000) log ["r" "1"])))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

@@ -402,32 +402,53 @@
   Pod detail before it (§2 見直しの途中でも (iii))."
   nil)
 
+(def relay-seen
+  "§2 中継が再起動しても 403/429 の履歴を引き継ぐ: of every relay log the Job read,
+  {:id :cursor :rl-ms}: the relay read last, its last line, and the newest 403/429
+  (a line without a time, or a relay change = lines maybe missed, counts at the
+  time it was read)."
+  (atom {}))
+
+(defn seen-next
+  "relay-seen after reading lines (nil: the Pod was gone) of id at now-ms."
+  [{:keys [cursor rl-ms] prev :id} id lines now-ms]
+  (let [changed (and prev (or (nil? lines) (not= prev id)
+                              (and cursor (neg? (.indexOf (vec lines) cursor)))))
+        rl (keep #(when (pos? (http-rate-limit-count %)) (or (line-ms %) now-ms)) lines)
+        ms (let [xs (concat (keep identity [rl-ms]) rl (when changed [now-ms]))] (when (seq xs) (reduce max xs)))]
+    (cond-> {:id (when lines id) :cursor (last lines)}
+      (some? ms) (assoc :rl-ms ms))))
+
+(defn history-clear?
+  "No 403/429 (nor a relay change) remembered within sync-hold-secs before now-ms."
+  [{:keys [rl-ms]} now-ms hold-secs]
+  (or (nil? rl-ms) (< rl-ms (- now-ms (* 1000 hold-secs)))))
+
 (defn read-log
   "{:id :lines} of the Pod of id: one request. nil when that Pod is gone (404)."
   [id]
   (let [r (ct/k8s :get (ct/ns-path "/pods/" (first id) "/log?timestamps=true"))]
-    (cond (= 404 (:status r)) nil
+    (cond (= 404 (:status r)) (do (swap! relay-seen seen-next id nil (ct/now-ms)) nil)
           (not= 200 (:status r)) (ct/fail! "relay_log" {:http (:status r)})
-          :else {:id id :lines (log-lines (:raw r))})))
-
-(def ^:dynamic *confirm*
-  "false: the log alone, with no identification after it (the last request before a
-  request to the relay; a restart shows as the cursor line missing)."
-  true)
+          :else (let [lines (log-lines (:raw r))]
+                  (swap! relay-seen seen-next id lines (ct/now-ms))
+                  {:id id :lines lines}))))
 
 (defn relay-log
   "{:id :lines} of the one Ready relay; nil when there is none or it restarted
-  while its log was read. With *known* the log is the first request."
+  while its log was read. With *known* the log is the only request (§2 中継が分かった
+  後はログだけで読み直す): a gone Pod reads nil, a restart shows as the cursor line
+  missing. Without it the relay is found (Pod list, detail) and asked again after."
   []
   (when-let [id (or *known* (relay-now))]
     (when-let [l (read-log id)]
       (when *on-log* (*on-log* l))
-      (when (or (not *confirm*) (= id (relay-now))) l))))
+      (when (or *known* (= id (relay-now))) l))))
 
 (defn last-log
   "The log of the known relay alone: one request, the last before a relay request."
   [id]
-  (binding [*known* id *confirm* false] (relay-log)))
+  (binding [*known* id] (relay-log)))
 
 (defn judged-log
   "relay-log, judged by judge right after the log was read; known: the relay-id
@@ -775,10 +796,12 @@
   right before the request; any failed read = not quiet."
   []
   (try
-    (let [known (atom nil)
+    (let [known (atom (:id @relay-seen)) ;; the relay of the work: its log first
           hold! #(throw (ex-info "hold" {}))
-          calm! (fn [] (let [l (judged-log #(when-not (sync-clear? % [] #{} (ct/now-ms)) (hold!)) @known)]
-                         (when-not (sync-clear? l [] #{} (ct/now-ms)) (hold!))
+          clear? #(and (sync-clear? % [] #{} (ct/now-ms))
+                       (history-clear? @relay-seen (ct/now-ms) sync-hold-secs))
+          calm! (fn [] (let [l (judged-log #(when-not (clear? %) (hold!)) @known)]
+                         (when-not (clear? l) (hold!))
                          (reset! known (:id l))
                          l))
           _ (calm!)
@@ -788,7 +811,9 @@
           _ (calm!)
           _ (when restoring (hold!))
           bv (deleting-bvs)]
-      (sync-clear? (last-log @known) bv foreign (ct/now-ms)))
+      (let [l (last-log @known)]
+        (and (sync-clear? l bv foreign (ct/now-ms))
+             (history-clear? @relay-seen (ct/now-ms) sync-hold-secs))))
     (catch Exception _ false)))
 
 (defn via-relay
