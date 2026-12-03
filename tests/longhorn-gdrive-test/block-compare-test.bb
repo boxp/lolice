@@ -6,6 +6,8 @@
 (load-file "argoproj/longhorn-gdrive-test/scripts/block-compare.clj")
 (alias 'bc 'block-compare)
 (alias 'ct 'capacity-test)
+;; The Job Pod name (HOSTNAME) is not set on CI runners: fix it for every test.
+(alter-var-root (var bc/owner) (constantly (constantly "job-pod")))
 
 (def gib 1073741824)
 
