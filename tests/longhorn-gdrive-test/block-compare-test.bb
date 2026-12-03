@@ -396,7 +396,7 @@
 (defn fake-cluster
   "A cluster of our 3 volumes, 3 backup volumes and Pod. `fail?` [method path n-th]
   -> true: that request gets 503. Returns [state cleanup-result]."
-  [fail? & [late made]] ;; late: [seconds k name]: that object appears only then; made: volumes this run created (default all)
+  [fail? & [late made pods unanswered]] ;; late: [seconds k name]: that object appears only then; made: volumes this run created (default all); pods: test Job Pods listed; unanswered: creates without an answer
   (let [s (atom {:t 0 :pod true :vols (set bc/volumes) :bvs (if late #{} (set (map #(str % "-11") bc/volumes))) :bks #{} :n {}})
         tick (fn [ms] (let [[at k nm] late t0 (:t @s)]
                         (swap! s update :t + ms)
@@ -418,12 +418,14 @@
                                      (str/ends-with? path "backupDelete")
                                      (do (swap! s update :bks disj [vol (:name body)]) {:status 200 :body {}})
                                      :else {:status 200 :body {}}))
-                       (cond (str/includes? path "/pods/") (if (:pod @s) {:status 200 :body {:metadata {:uid "w1" :annotations {(keyword "boxp926-owner") "job-pod"}}}} {:status 404})
+                       (cond (str/includes? path "/pods?") {:status 200 :body {:items (or pods [])}}
+                             (str/includes? path "/pods/") (if (:pod @s) {:status 200 :body {:metadata {:uid "w1" :annotations {(keyword "boxp926-owner") "job-pod"}}}} {:status 404})
                              (str/includes? path "/persistentvolumeclaims/") {:status (if ((:vols @s) nm) 200 404)}
                              (str/includes? path "/backupvolumes")
                              {:status 200 :body {:data (for [n (:bvs @s)] {:name n :volumeName (subs n 0 12) :backupTargetName "gdrive-test-891"})}}
                              :else {:status 200 :body {:data (for [n (:vols @s)] {:name n})}})))))]
     (reset! bc/made (or made (set bc/volumes)))
+    (reset! bc/unanswered (or unanswered #{}))
     (with-redefs [bc/owner (constantly "job-pod") ct/now-ms (fn [] (:t @s)) bc/pause! tick
                   ct/lh (fn [m p & [b]] (answer m p b)) ct/k8s (fn [m p & _] (answer m p))]
       [s (bc/cleanup! 0)])))
@@ -507,6 +509,40 @@
                   ct/wait-volume (fn [& _] {:state "detached" :backupBlockSize "2097152"})]
       (is (= "volume_create" (:step (bc/attempt #(bc/setup! (atom {})))))))
     (is (= #{"boxp891-b1-a"} @bc/made))))
+
+(deftest unanswered-create
+  (testing "§2: a create without an answer (timeout, 503) is remembered, a 409 is not"
+    (doseq [[thrown expect] [[(ex-info "t" {:step "volume_create" :http 503}) #{"boxp891-b1-b"}]
+                             [(java.net.http.HttpTimeoutException. "timeout") #{"boxp891-b1-b"}]
+                             [(ex-info "t" {:step "volume_create" :http 409}) #{}]]]
+      (reset! bc/made #{}) (reset! bc/unanswered #{})
+      (with-redefs [bc/start-phase! (fn [& _]) bc/guard! (fn [& _])
+                    ct/create-volume! (fn [v _] (when (= v "boxp891-b1-b") (throw thrown)))
+                    ct/wait-volume (fn [& _] {:state "detached" :backupBlockSize "2097152"})]
+        (is (= "volume_create" (:step (bc/attempt #(bc/setup! (atom {})))))))
+      (is (= #{"boxp891-b1-a"} @bc/made))
+      (is (= expect @bc/unanswered) (str thrown))))
+  (let [deletes (fn [s] (set (filter #(re-find #"b1-b" %) (keep (fn [[[m p] _]] (when (= :delete m) p)) (:n @s)))))
+        other {:metadata {:name "block-compare-1-zz" :creationTimestamp "1970-01-01T00:00:10Z"} :status {:phase "Succeeded"}}
+        older {:metadata {:name "capacity-1-x" :creationTimestamp "1969-12-31T00:00:00Z"} :status {:phase "Failed"}}]
+    (testing "the volume was made after all and no other test Pod since ours: ours, deleted with its backup volume"
+      (let [[s r] (fake-cluster (constantly false) nil #{"boxp891-b1-a"} [older] #{"boxp891-b1-b"})]
+        (is (:ok r))
+        (is (= #{"boxp891-b1-c"} (:vols @s)))
+        (is (contains? (deletes s) "/v1/volumes/boxp891-b1-b"))
+        (is (= #{"boxp891-b1-c-11"} (:bvs @s)))))
+    (testing "the volume is not there: nothing is sent to it"
+      (let [[s r] (with-redefs [] (fake-cluster (constantly false) nil #{"boxp891-b1-a"} [] #{"boxp891-b1-x"}))]
+        (is (:ok r))
+        (is (empty? (filter #(re-find #"b1-x" %) (map (comp second first) (:n @s)))) "no DELETE to x")))
+    (testing "another test Pod was made after ours: not ours, never deleted"
+      (let [[s r] (fake-cluster (constantly false) nil #{"boxp891-b1-a"} [other] #{"boxp891-b1-b"})]
+        (is (:ok r))
+        (is (empty? (deletes s)))
+        (is (contains? (:vols @s) "boxp891-b1-b"))))
+    (testing "the volume list cannot be read: not ok, never taken as gone"
+      (let [[_ r] (fake-cluster (fn [m p _] (and (= :get m) (= p "/v1/volumes"))) nil #{} [] #{"boxp891-b1-b"})]
+        (is (= {:ok false :step "cleanup_volume"} r))))))
 
 (load-file "argoproj/longhorn-gdrive-test/scripts/block-compare-report.bb")
 (alias 'br 'block-compare-report)

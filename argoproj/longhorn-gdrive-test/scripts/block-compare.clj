@@ -5,7 +5,8 @@
 ;; Shared helpers come from capacity-test.clj (loaded, not changed: changing it
 ;; would change the finished Job capacity-1).
 ;; Only the exact names in `volumes` / `pod-name` are created, and only what this
-;; run made is deleted: a volume only after our create was answered 2xx (`made`),
+;; run made is deleted: a volume only after our create was answered 2xx (`made`)
+;; or, when the create got no answer, after its owner was checked (`unanswered`),
 ;; the Pod only by its owner annotation and uid, backups only of `made` volumes on
 ;; our own target. The relay itself is not
 ;; changed by this Job; it only reads the free space the relay logs (DRIVE-ABOUT).
@@ -281,8 +282,19 @@
 (def made
   "Volumes this run created: their create request was answered 2xx. Another run
   may make one of the same names after our preflight (our create gets 409); a
-  create that was not answered is not known to be ours. Neither is ever deleted."
+  create that was not answered is not known to be ours: see `unanswered`."
   (atom #{}))
+
+(def unanswered
+  "Volumes whose create got no answer (timeout, broken connection, 5xx): Longhorn
+  may have made them. The cleanup decides their owner (resolve-unanswered!)."
+  (atom #{}))
+
+(defn no-answer?
+  "The create may have been done: no HTTP answer, or a 5xx. A 4xx (409) was answered."
+  [e]
+  (let [h (:http (ex-data e))]
+    (or (not (instance? clojure.lang.ExceptionInfo e)) (nil? h) (<= 500 h))))
 
 (defn own-backups
   "[volume name] of every backup of volumes vs on our
@@ -445,7 +457,10 @@
 (defn setup! [st]
   (start-phase! st "setup")
   (doseq [{:keys [vol block]} trials]
-    (ct/create-volume! vol {:size volume-bytes :backupBlockSize block})
+    (try (ct/create-volume! vol {:size volume-bytes :backupBlockSize block})
+         (catch Exception e
+           (when (no-answer? e) (swap! unanswered conj vol))
+           (if (instance? clojure.lang.ExceptionInfo e) (throw e) (ct/fail! "volume_create"))))
     (swap! made conj vol)
     (let [v (ct/wait-volume vol #(= "detached" (:state %)) "volume_create" 600)]
       (when-not (= block (str (:backupBlockSize v))) (ct/fail! "block_size_mismatch"))))
@@ -555,7 +570,29 @@
 (defn pvcs-gone? []
   (every? #(= 404 (:status (ct/k8s :get (ct/ns-path "/persistentvolumeclaims/" %)))) @made))
 
-(defn volumes-gone? [] (and (not-any? @made (map :name (all-volumes))) (pvcs-gone?)))
+(defn volumes-gone? [] (and (empty? @unanswered) (not-any? @made (map :name (all-volumes))) (pvcs-gone?)))
+
+(defn test-pods-since
+  "Other test Job Pods that are running, or were made at or after start-ms."
+  [start-ms]
+  (remove #(or (= (System/getenv "HOSTNAME") (get-in % [:metadata :name]))
+               (and (#{"Succeeded" "Failed"} (get-in % [:status :phase]))
+                    (some-> (pod-start-ms %) (< start-ms))))
+          (k8s-list! "pod_list" (ct/ns-path "/pods?labelSelector=app%3Dboxp891-capacity-test"))))
+
+(defn resolve-unanswered!
+  "§2 Volume の持ち主: a volume of an unanswered create is ours when it is there and
+  no other test Pod was made since ours (preflight saw no such name, and the names are
+  reserved for this Job); it is gone from the question when it is not there, or when
+  another test Pod may have made it (then never deleted). A list that cannot be read
+  leaves it open."
+  [start-ms]
+  (when (seq @unanswered)
+    (let [there (set (map :name (all-volumes)))
+          others (seq (test-pods-since start-ms))]
+      (doseq [v @unanswered]
+        (when (and (there v) (not others)) (swap! made conj v))
+        (swap! unanswered disj v)))))
 (defn own-bvs []
   (->> (all-backup-volumes)
        (filter #(and (= (target) (:backupTargetName %)) (@made (:volumeName %))))
@@ -607,7 +644,9 @@
   [start-ms]
   (ct/log "cleanup")
   (let [end-ms (+ start-ms (* 1000 (- job-secs cleanup-end-margin-secs)))
-        delete-volumes (fn [] (for [v (sort @made)] #(ct/lh :delete (str "/v1/volumes/" (ct/guard-name! v)))))]
+        delete-volumes (fn []
+                         (attempted #(resolve-unanswered! start-ms))
+                         (for [v (sort @made)] #(ct/lh :delete (str "/v1/volumes/" (ct/guard-name! v)))))]
     (with-deadline end-ms "cleanup_deadline"
       (fn []
         (repeat-until (:pod phase-secs) end-ms delete-pod pod-gone?)
