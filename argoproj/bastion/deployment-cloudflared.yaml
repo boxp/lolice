@@ -1,0 +1,97 @@
+# BOXP-980: cloudflared for the bastion tunnel, separated from the sshd Pod so a
+# cloudflared update (Renovate) does not recreate the bastion Pod.
+# The tunnel is unchanged (arch terraform/cloudflare/b0xp.io/bastion: same token,
+# hostname, Access and ingress origin ssh://localhost:2222). The forwarder keeps
+# that origin working by listening on 127.0.0.1:2222 inside this Pod and dialing
+# the internal Service bastion:2222 (NetworkPolicy allows only this Pod to reach it).
+# Spec: vault Projects/lolice-cloudflared-separation/spec.md
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bastion-cloudflared
+  namespace: bastion
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cloudflared
+  template:
+    metadata:
+      labels:
+        app: cloudflared
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cloudflared
+          image: docker.io/cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+          args:
+            - tunnel
+            - --metrics
+            - 0.0.0.0:2000
+            - run
+            - --protocol
+            - http2
+            - --token
+            - $(TUNNEL_TOKEN)
+          ports:
+            - name: metrics
+              containerPort: 2000
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          resources:
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tunnel-credentials
+                  key: tunnel-token
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 2000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /ready
+              port: 2000
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            failureThreshold: 3
+        # Plain TCP forwarder (SSH stream passes through unchanged). Loopback only,
+        # so nothing outside this Pod can use it.
+        - name: forwarder
+          image: docker.io/alpine/socat:1.8.1.3@sha256:c95c67c1b4860a195bb2ea1351cb8388e1ec1bf4636633ccac7e0d19661ed5fe
+          args:
+            - TCP-LISTEN:2222,bind=127.0.0.1,fork,reuseaddr
+            - TCP:bastion.bastion.svc.cluster.local:2222
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          resources:
+            limits:
+              cpu: "100m"
+              memory: "64Mi"
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
