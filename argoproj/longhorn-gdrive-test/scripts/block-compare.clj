@@ -4,8 +4,10 @@
 ;; 2MiB through the existing relay and BackupTarget gdrive-test-891.
 ;; Shared helpers come from capacity-test.clj (loaded, not changed: changing it
 ;; would change the finished Job capacity-1).
-;; Only the exact names in `volumes` / `pod-name` are created or deleted, and
-;; only backup volumes of those volumes on our own target. The relay itself is not
+;; Only the exact names in `volumes` / `pod-name` are created, and only what this
+;; run made is deleted: a volume only after our create was answered 2xx (`made`),
+;; the Pod only by its owner annotation and uid, backups only of `made` volumes on
+;; our own target. The relay itself is not
 ;; changed by this Job; it only reads the free space the relay logs (DRIVE-ABOUT).
 ;; The result JSON goes to /dev/termination-log (no hashes, tokens, queries).
 (ns block-compare
@@ -265,11 +267,17 @@
     ;; listed under v, so it is of v whatever the backup itself says
     (map #(assoc % :volumeName v) d)))
 
+(def made
+  "Volumes this run created: their create request was answered 2xx. Another run
+  may make one of the same names after our preflight (our create gets 409); a
+  create that was not answered is not known to be ours. Neither is ever deleted."
+  (atom #{}))
+
 (defn own-backups
-  "[volume name] of every backup of our volumes on our target. A first backup
-  that was stopped early has no BackupVolume, only a random name."
-  []
-  (vec (for [v volumes, b (volume-backups v) :when (= (target) (:backupTargetName b))]
+  "[volume name] of every backup of volumes vs on our
+  target. A first backup that was stopped early has no BackupVolume, only a random name."
+  [vs]
+  (vec (for [v vs, b (volume-backups v) :when (= (target) (:backupTargetName b))]
          [v (:name b)])))
 
 (defn other-test-pods []
@@ -350,7 +358,7 @@
   (let [vols (all-volumes)
         bvs (all-backup-volumes)
         stored (stored-total bvs (target))]
-    (when (or (seq (own-volumes vols)) (seq (own-backup-volumes bvs (target))) (seq (own-backups))) (ct/fail! "leftover"))
+    (when (or (seq (own-volumes vols)) (seq (own-backup-volumes bvs (target))) (seq (own-backups volumes))) (ct/fail! "leftover"))
     ;; a Pod of our name that is not ours is never touched: none may exist before
     (when-not (= 404 (:status (ct/k8s :get (writer-pod-path)))) (ct/fail! "leftover"))
     (when (some #(true? (:restoreRequired %)) vols) (ct/fail! "restore_running"))
@@ -365,8 +373,10 @@
   ;; real free space of the Drive (§2), checked before anything is made
   ;; about runs beside the relay's serve: its line may come later (up to 900 s)
   (let [[l free] (ct/wait-until "drive_space" drive-about-wait-secs
-                                #(let [l (or (relay-log) (ct/fail! "relay_not_ready"))
-                                       free (drive-free (:lines l) (ct/now-ms))]
+                                ;; deployed with the relay: while it is rolled out (Recreate) there
+                                ;; is no Ready one, and the old one has no fresh line: wait
+                                #(let [l (relay-log)
+                                       free (when l (drive-free (:lines l) (ct/now-ms)))]
                                    (when (some? free)
                                      (when-not (drive-space-ok? free)
                                        (swap! st assoc :drive_free free)
@@ -424,6 +434,7 @@
   (start-phase! st "setup")
   (doseq [{:keys [vol block]} trials]
     (ct/create-volume! vol {:size volume-bytes :backupBlockSize block})
+    (swap! made conj vol)
     (let [v (ct/wait-volume vol #(= "detached" (:state %)) "volume_create" 600)]
       (when-not (= block (str (:backupBlockSize v))) (ct/fail! "block_size_mismatch"))))
   (let [ps (mapv #(placement (ct/wait-volume % placement "placement_unknown" 300)) volumes)]
@@ -530,10 +541,13 @@
   true)
 
 (defn pvcs-gone? []
-  (every? #(= 404 (:status (ct/k8s :get (ct/ns-path "/persistentvolumeclaims/" %)))) volumes))
+  (every? #(= 404 (:status (ct/k8s :get (ct/ns-path "/persistentvolumeclaims/" %)))) @made))
 
-(defn volumes-gone? [] (and (empty? (own-volumes (all-volumes))) (pvcs-gone?)))
-(defn own-bvs [] (own-backup-volumes (all-backup-volumes) (target)))
+(defn volumes-gone? [] (and (not-any? @made (map :name (all-volumes))) (pvcs-gone?)))
+(defn own-bvs []
+  (->> (all-backup-volumes)
+       (filter #(and (= (target) (:backupTargetName %)) (@made (:volumeName %))))
+       (map #(ct/guard-name! (:name %)))))
 
 (defn left-over
   "One look: the first of ours that is left or could not be asked about, or nil."
@@ -542,13 +556,13 @@
         (not (attempted volumes-gone?)) "cleanup_volume"
         (not synced) "cleanup_sync"
         (not (attempted #(empty? (own-bvs)))) "cleanup_backup_volume"
-        (not (attempted #(empty? (own-backups)))) "cleanup_backup"))
+        (not (attempted #(empty? (own-backups (sort @made))))) "cleanup_backup"))
 
 (defn delete-backups
   "Of our volumes without a BackupVolume; the others go with theirs."
   []
   (let [has-bv (set (map :volumeName (filter #(= (target) (:backupTargetName %)) (all-backup-volumes))))]
-    (for [[v n] (own-backups) :when (not (has-bv v))]
+    (for [[v n] (own-backups (sort @made)) :when (not (has-bv v))]
       #(ct/lh :post (str "/v1/backupvolumes/" (ct/guard-name! v) "?action=backupDelete") {:name n}))))
 
 (defn settle!
@@ -581,7 +595,7 @@
   [start-ms]
   (ct/log "cleanup")
   (let [end-ms (+ start-ms (* 1000 (- job-secs cleanup-end-margin-secs)))
-        delete-volumes (fn [] (for [v volumes] #(ct/lh :delete (str "/v1/volumes/" (ct/guard-name! v)))))]
+        delete-volumes (fn [] (for [v (sort @made)] #(ct/lh :delete (str "/v1/volumes/" (ct/guard-name! v)))))]
     (with-deadline end-ms "cleanup_deadline"
       (fn []
         (repeat-until (:pod phase-secs) end-ms delete-pod pod-gone?)

@@ -192,10 +192,10 @@
                                        [{:name "backup-1" :state "Error" :backupTargetName "gdrive-test-891" :volumeName "boxp891-b1-b"}
                                         {:name "backup-2" :state "" :backupTargetName "default" :volumeName "boxp891-b1-b"}]
                                        [])})]
-      (is (= [["boxp891-b1-b" "backup-1"]] (bc/own-backups)))))
+      (is (= [["boxp891-b1-b" "backup-1"]] (bc/own-backups bc/volumes)))))
   (testing "a list that cannot be read is not empty"
     (with-redefs [ct/lh-ok! (fn [& _] {})]
-      (is (= "backup_list" (:step (bc/attempt bc/own-backups)))))))
+      (is (= "backup_list" (:step (bc/attempt #(bc/own-backups bc/volumes))))))))
 
 (deftest completed-needs-sizes
   (let [b {:state "Completed" :newlyUploadDataSize "10" :size "20"}]
@@ -396,7 +396,7 @@
 (defn fake-cluster
   "A cluster of our 3 volumes, 3 backup volumes and Pod. `fail?` [method path n-th]
   -> true: that request gets 503. Returns [state cleanup-result]."
-  [fail? & [late]] ;; late: [seconds k name]: that object appears only then
+  [fail? & [late made]] ;; late: [seconds k name]: that object appears only then; made: volumes this run created (default all)
   (let [s (atom {:t 0 :pod true :vols (set bc/volumes) :bvs (if late #{} (set (map #(str % "-11") bc/volumes))) :bks #{} :n {}})
         tick (fn [ms] (let [[at k nm] late t0 (:t @s)]
                         (swap! s update :t + ms)
@@ -423,6 +423,7 @@
                              (str/includes? path "/backupvolumes")
                              {:status 200 :body {:data (for [n (:bvs @s)] {:name n :volumeName (subs n 0 12) :backupTargetName "gdrive-test-891"})}}
                              :else {:status 200 :body {:data (for [n (:vols @s)] {:name n})}})))))]
+    (reset! bc/made (or made (set bc/volumes)))
     (with-redefs [bc/owner (constantly "job-pod") ct/now-ms (fn [] (:t @s)) bc/pause! tick
                   ct/lh (fn [m p & [b]] (answer m p b)) ct/k8s (fn [m p & _] (answer m p))]
       [s (bc/cleanup! 0)])))
@@ -476,6 +477,7 @@
             t (atom (- end 2000 (* 1000 step)))
             late (atom 0)
             slow (fn [& _] (when (>= @t end) (swap! late inc)) (swap! t + 119000) {:status 503})]
+        (reset! bc/made (set bc/volumes))
         (with-redefs [ct/now-ms (fn [] @t) bc/pause! (fn [ms] (assert (<= 0 ms)) (swap! t + ms))
                       ct/lh slow ct/k8s slow]
           (is (false? (:ok (bc/cleanup! 0))))
@@ -489,6 +491,22 @@
           (is (false? (:ok (bc/with-deadline end "cleanup_deadline" (fn [] (bc/settle! end quick-pod (fn [] []))))))))
         (is (= 0 @late))
         (is (<= @t 28100000))))))
+
+(deftest only-what-this-run-made
+  (testing "§2: b and c were made by another run after our preflight (409 on our create): only a and its backup volume are deleted"
+    (let [deletes (atom [])
+          [s r] (with-redefs [ct/lh (let [lh ct/lh] (fn [m p & a] (when (= :delete m) (swap! deletes conj p)) (apply lh m p a)))]
+                  (fake-cluster (constantly false) nil #{"boxp891-b1-a"}))]
+      (is (:ok r))
+      (is (= [#{"boxp891-b1-b" "boxp891-b1-c"} #{"boxp891-b1-b-11" "boxp891-b1-c-11"}] ((juxt :vols :bvs) @s)))
+      (is (not-any? #(re-find #"b1-[bc]" %) @deletes))))
+  (testing "setup: a create that was not answered 2xx does not make the volume ours"
+    (reset! bc/made #{})
+    (with-redefs [bc/start-phase! (fn [& _]) bc/guard! (fn [& _])
+                  ct/create-volume! (fn [v _] (when (= v "boxp891-b1-b") (ct/fail! "volume_create" {:http 409})))
+                  ct/wait-volume (fn [& _] {:state "detached" :backupBlockSize "2097152"})]
+      (is (= "volume_create" (:step (bc/attempt #(bc/setup! (atom {})))))))
+    (is (= #{"boxp891-b1-a"} @bc/made))))
 
 (load-file "argoproj/longhorn-gdrive-test/scripts/block-compare-report.bb")
 (alias 'br 'block-compare-report)
@@ -675,7 +693,7 @@
                   ct/lh (fn [m & _] (when (not= :get m) (swap! made inc)) {:status 200 :body {:data []}})
                   bc/available? (constantly true) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
                   bc/own-backups (constantly []) bc/other-test-pods (constantly []) bc/foreign-now (constantly #{})
-                  bc/relay-log (fn [] {:id ["r" "1"] :lines (lines-at (- @now t0) @now)})]
+                  bc/relay-log (fn [] (when-let [ls (lines-at (- @now t0) @now)] {:id ["r" "1"] :lines ls}))]
       [(:step (bc/attempt #(bc/preflight! st))) (:drive_free @st) (some? (:relay @st)) @made (- @now t0)])))
 
 (deftest preflight-checks-drive-space
@@ -732,6 +750,15 @@
     (testing "gone, or not readable"
       (is (= [[] true] (run {:status 404})))
       (is (= [[] false] (run {:status 503}))))))
+
+(deftest deployed-with-the-relay
+  (testing "§2: no later sync wave (a failed Job of wave 0 would hold it back); the Job waits for the new relay itself"
+    (let [job (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/block-compare-job.yaml"))]
+      (is (nil? (get-in job [:metadata :annotations (keyword "argocd.argoproj.io/sync-wave")])))))
+  (testing "no Ready relay yet (Recreate rollout): wait, then start on the new one"
+    (let [[step _ relay? made waited] (preflight-run (fn [dt now] (when (>= dt 120000) [(about-line (- now 60000) "{\"total\":9,\"used\":1,\"free\":4500000000000}")])))]
+      (is (= ["done" true 0] [step relay? made]))
+      (is (<= 120000 waited 130000)))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
