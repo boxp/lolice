@@ -404,14 +404,18 @@
 
 (defn foreign-now
   "Of every volume and every backup volume: the first backup of a volume runs
-  before its BackupVolume exists. between (guard!: the relay log read again) runs
-  after each backup list, so a stop waits for one request, not for all."
+  before its BackupVolume exists. between (the relay log read again) runs after
+  every request of this look: the volume list, the BackupVolume list and each
+  backup list (§2 見直しの中のどの要求の後でも読み直す), so a stop waits for one
+  request, not for all."
   ([] (foreign-now (fn [])))
   ([between]
-   (foreign-backups
-    (mapcat (fn [v] (let [bs (doall (volume-backups v))] (between) bs))
-            (distinct (concat (map :name (all-volumes)) (map :volumeName (all-backup-volumes)))))
-    (target))))
+   (let [after (fn [x] (between) x)
+         vs (after (doall (map :name (all-volumes))))
+         bvs (after (doall (map :volumeName (all-backup-volumes))))]
+     (foreign-backups
+      (doall (mapcat (fn [v] (after (doall (volume-backups v)))) (distinct (concat vs bvs))))
+      (target)))))
 
 (defn with-deadline
   "Run f; from end-ms on no Longhorn / Kubernetes request leaves any more (fails
@@ -704,12 +708,25 @@
                   (:lines relay)))))
 
 (defn relay-quiet?
-  "Looked at again before every sync of the cleanup."
+  "Looked at again before every cleanup request to the relay, in the shape of the
+  stop look (§2 片付けの見直しも停止確認と同じ形にする): other backups (slow; the
+  relay log read again after each request, a bad one ends the look) -> restore of
+  any volume (busy) -> BackupVolume deletion -> the relay log last. Decided on
+  what was read right before the request; any failed read = not quiet."
   []
-  (sync-clear? (try (relay-log) (catch Exception _ nil))
-               (try (deleting-bvs) (catch Exception _ nil))
-               (try (foreign-now) (catch Exception _ nil))
-               (ct/now-ms)))
+  (try
+    (let [calm! (fn [] (let [l (relay-log)]
+                         (when-not (sync-clear? l [] #{} (ct/now-ms)) (throw (ex-info "hold" {})))
+                         l))
+          _ (calm!)
+          foreign (foreign-now calm!)
+          _ (when-not (all-idle? foreign) (throw (ex-info "hold" {})))
+          restoring (some #(true? (:restoreRequired %)) (all-volumes))
+          _ (calm!)
+          _ (when restoring (throw (ex-info "hold" {})))
+          bv (deleting-bvs)]
+      (sync-clear? (calm!) bv foreign (ct/now-ms)))
+    (catch Exception _ false)))
 
 (defn via-relay
   "A cleanup request that makes the relay touch Drive (sync, BackupVolume delete,

@@ -1151,6 +1151,7 @@
   (let [ok {:id ["r" "1"] :lines ["2026-12-03T00:00:00Z start"]}
         quiet (fn [foreign] (with-redefs [bc/relay-log (constantly ok) bc/deleting-bvs (constantly [])
                                           bc/foreign-now (fn [& _] (if (= :fail foreign) (throw (ex-info "x" {})) foreign))
+                                          bc/all-volumes (constantly [{:name "pvc-1"}])
                                           ct/now-ms (constantly 0)]
                               (bc/relay-quiet?)))]
     (is (false? (quiet #{["pvc-9" "backup-9" "InProgress"]})) "another's backup InProgress: no sync")
@@ -1158,6 +1159,57 @@
     (is (false? (quiet :fail)) "the look failed")
     (is (true? (quiet #{["pvc-9" "backup-9" "Completed"]})) "only Completed: quiet")
     (is (true? (quiet #{})) "none")))
+
+(deftest every-request-of-a-look-is-followed-by-the-relay-log
+  ;; §2 見直しの中のどの要求の後でも読み直す: the volume list and BackupVolume list of
+  ;; the look at other backups are requests too.
+  (let [t (atom 0) on (atom nil) called (atom [])
+        lines ["2026-12-03T00:00:00Z start"]
+        err (vec (for [i (range 20)] (str "2026-12-03T00:01:00Z low level retry " i " (error googleapi: Error 429: x)")))
+        vol-calls (atom 0)
+        st (atom {:phase "b" :healthy #{"pvc-1"} :foreign #{}
+                  :relay (bc/relay-start {:id ["r" "1"] :lines lines})})]
+    (with-redefs [ct/now-ms (fn [] @t)
+                  bc/target (constantly "gdrive-test-891")
+                  bc/relay-log (fn [] {:id ["r" "1"] :lines (if @on (into lines err) lines)})
+                  bc/deleting-bvs (constantly [])
+                  bc/all-volumes (fn [] (swap! called conj :volumes)
+                                   ;; the second volume list is the first request of the look at other backups
+                                   (when (= 2 (swap! vol-calls inc)) (reset! on @t) (swap! t + 119000))
+                                   [{:name "pvc-1" :robustness "healthy"}])
+                  bc/all-backup-volumes (fn [] (swap! called conj :bvs) (swap! t + 119000) [])
+                  bc/available? (constantly true)
+                  bc/other-test-pods (constantly [])
+                  bc/volume-backups (fn [_] (swap! called conj :backups) (swap! t + 119000) [])]
+      (let [r (bc/attempt #(bc/guard! st))]
+        (testing "429 reach 20 during the first volume list of the look at other backups: stopped right after it"
+          (is (= "b_rate_limit" (:step r)))
+          (is (not-any? #{:bvs :backups} @called))
+          (is (<= (/ (- @t @on) 1000) 119)))))))
+
+(deftest cleanup-look-has-the-shape-of-the-stop-look
+  ;; §2 片付けの見直しも停止確認と同じ形にする
+  (let [lines ["2026-12-03T00:00:00Z start"]
+        e429 "2026-12-03T00:00:30Z low level retry (error googleapi: Error 429: x)"
+        quiet (fn [{:keys [rl-during bv-during restore]}]
+                (let [lists (atom 0) backups (atom 0)]
+                  (with-redefs [ct/now-ms (constantly 60000)
+                                bc/target (constantly "gdrive-test-891")
+                                bc/relay-log (fn [] {:id ["r" "1"] :lines (if (and rl-during (pos? @lists)) (conj lines e429) lines)})
+                                bc/deleting-bvs (fn [] (if (and bv-during (pos? @lists)) ["boxp891-c1-src-x"] []))
+                                bc/all-volumes (constantly [{:name "pvc-1"} {:name "pvc-2" :restoreRequired (boolean restore)} {:name "pvc-3"}])
+                                bc/all-backup-volumes (constantly [])
+                                bc/volume-backups (fn [v] (swap! lists inc) (swap! backups inc) [{:name (str "b-" v) :state "Completed" :backupTargetName "gdrive-test-891"}])]
+                    [(bc/relay-quiet?) @backups])))]
+    (testing "a 429 during the backup lists: not sent, the rest of the lists not asked"
+      (let [[q n] (quiet {:rl-during true})]
+        (is (false? q)) (is (= 1 n))))
+    (testing "another's BackupVolume deletion begins during the backup lists: not sent"
+      (is (false? (first (quiet {:bv-during true})))))
+    (testing "a restore is running, every backup Completed: not sent (the same as busy)"
+      (is (false? (first (quiet {:restore true})))))
+    (testing "nothing: sent"
+      (is (= [true 3] (quiet {}))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
