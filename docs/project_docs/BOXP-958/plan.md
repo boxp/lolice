@@ -30,3 +30,16 @@ Renovate の更新対象にする。
 ## Lean / TLA+
 
 設定のみの変更で、状態や順序の規則が無いため使わない。Renovate の実抽出・lookup で確かめる。
+
+## 追補: proxy が operator を追い越さない検査 (レビュー P2 対応)
+
+Tailscale の互換性仕様 (https://tailscale.com/docs/kubernetes-operator/reference/compatibility) では
+operator は自分より新しい proxy を支援しない。proxy の非 major は自動 merge、operator chart は手動 merge なので、
+proxy の更新 PR が operator を追い越すことがある (例: proxy v1.106.3 / operator chart 1.104.7)。
+手動 merge の例外は作らず、static-policy に `scripts/tailscale-proxy-version-check.sh` を足し、
+proxy tag > operator chart targetRevision の PR を CI で落として自動 merge を止める。
+operator chart の更新 (手動 merge) が main に入れば、proxy の更新 PR は rebase 後に通り自動 merge される。
+
+仕様の例 (tests/tailscale-proxy-version/check-test.sh): v1.104.2/1.104.7 合格、v1.104.7/1.104.7 合格、
+v1.106.3/1.104.7 不合格、v1.104.10/1.104.9 不合格 (数値比較)、v2.0.0/1.200.0 不合格、latest 不合格 (比べられない)。
+大小比較だけの入出力関数で直接テストがあるため Lean / TLA+ は使わない。
