@@ -3,7 +3,7 @@
 # 中継の入替は relay.yaml の PR（試行 a の後に tuned、試行 b の後に current へ戻す）。Job は引数を見て待つだけで中継に触らない。
 # backoffLimit 0・TTL なし（終わった Job を消して Argo CD に作り直させない）。再実行は新しい名前・
 # 新しい RUN_NOT_AFTER の新しい PR だけ。RUN_NOT_AFTER より後に作られた Pod は何も作らず run_expired。
-# sync-wave 1: 確認 Job boxp926-check-1（wave 0、完了済み）の後。
+# sync-wave 2: 比較 Job boxp926-compare-1（wave 1、同じ boxp926-{a,b,c} を使う）が終わった後にだけ作る。
 # 結果は終了メッセージの JSON。
 # 時間上限は Pod 側（作成〜5 時間）。計測は Pod 作成から 3 時間で打ち切り、残りは片付け。
 apiVersion: batch/v1
@@ -12,7 +12,7 @@ metadata:
   name: boxp983-e1-1
   namespace: boxp926-compare
   annotations:
-    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/sync-wave: "2"
 spec:
   backoffLimit: 0
   template:

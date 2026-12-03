@@ -155,6 +155,9 @@
       (is (nil? (get-in job [:spec :ttlSecondsAfterFinished])))
       (is (= 0 (get-in job [:spec :backoffLimit])))
       (is (some? (try (java.time.Instant/parse (get env "RUN_NOT_AFTER")) (catch Exception _ nil)))))
+    (testing "比較 Job boxp926-compare-1（wave 1、同じ volume 名）の後の wave 2"
+      (is (= "2" (get-in job [:metadata :annotations :argocd.argoproj.io/sync-wave])))
+      (is (= "1" (get-in (rd (str dir "compare-job.yaml")) [:metadata :annotations :argocd.argoproj.io/sync-wave]))))
     (testing "隔離: SA block-compare・名前空間 boxp926-compare"
       (is (= "boxp926-compare" (get-in job [:metadata :namespace])))
       (is (= "block-compare" (get-in job [:spec :template :spec :serviceAccountName])))
