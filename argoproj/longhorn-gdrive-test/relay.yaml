@@ -50,10 +50,6 @@ spec:
           # "DRIVE-ABOUT error"); the
           # comparison Job waits for it (at most 900 s) before it starts. Its stderr
           # is dropped. It runs beside serve, so a slow about.get never delays serve.
-          # BOXP-983 E1（試行 b の間だけ、本人承認 BOXP-891 reply_id=6bd2679c）: tuned =
-          # --dir-cache-time 24h（中継だけが書くので一覧の取り直しを減らす）と --drive-chunk-size 32M
-          # （16 MiB ブロック＋圧縮の増分を 1 chunk で送る。メモリは 1 本あたり最大 32 MiB）。
-          # 試行 b の後に current（--dir-cache-time 30s、chunk 指定なし）へ戻す PR を入れる。
           args:
             - |
               set -eo pipefail
@@ -65,7 +61,7 @@ spec:
                 if echo "$a" | grep -Eq '^\{("[a-z]+":-?[0-9]+,?)+\}$'; then echo "DRIVE-ABOUT $a"; else echo "DRIVE-ABOUT error"; fi
               }
               (about; while sleep 300; do about; done) &
-              rclone serve s3 gd:boxp891-longhorn-test --addr :8080 --vfs-cache-mode off --dir-cache-time 24h --drive-chunk-size 32M --log-level DEBUG 2>&1 | awk -f /filter/relay-log-filter.awk
+              rclone serve s3 gd:boxp891-longhorn-test --addr :8080 --vfs-cache-mode off --dir-cache-time 30s --log-level DEBUG 2>&1 | awk -f /filter/relay-log-filter.awk
           env:
             - name: HOME
               value: /tmp
