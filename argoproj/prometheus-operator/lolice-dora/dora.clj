@@ -9,8 +9,10 @@
 (def day 86400)
 (def rework-window (* 7 day))
 
-(defn lolice-source? [{:keys [repo]}]
-  (boolean (and repo (re-find #"github\.com[/:]boxp/lolice(\.git)?/?$" repo))))
+(defn lolice-source?
+  "git の tree と変更を比べる source か。lolice のほか、収集器が :tracked を付けた source も比べる（BOXP-924）。"
+  [{:keys [repo tracked]}]
+  (boolean (or tracked (and repo (re-find #"github\.com[/:]boxp/lolice(\.git)?/?$" repo)))))
 
 (defn source-paths
   "lolice source の比べる path。収集器が :paths（Helm の ref source なら $ref/ の valueFiles）を入れる。
@@ -223,7 +225,9 @@
    "recoveries" "Failed deployments with a linked remediation deployment."
    "metric_status" "Status of each DORA metric (measured, partial, no_target, incomplete, unmeasured, unobserved)."})
 
-(defn render [{:keys [now last-success ok records hotfix-since apps]}]
+(defn render
+  ":prefix と app ごとの :labels を渡すと、Argo CD 以外の配信の系列も同じ形で出す（BOXP-924）。既定は lolice_dora_ と app。"
+  [{:keys [now last-success ok records hotfix-since apps prefix] :or {prefix "lolice_dora_"}}]
   (let [rows (transient [])
         add! (fn [n labels v] (when (and (number? v) (not (Double/isNaN (double v))))
                                 (conj! rows [n labels v])))]
@@ -231,11 +235,12 @@
     (add! "collector_last_run_ok" nil (if ok 1 0))
     (add! "ledger_records" nil records)
     (add! "hotfix_record_since_timestamp_seconds" nil hotfix-since)
-    (doseq [{:keys [app source-kind origin windows]} apps]
-      (add! "app_info" [["app" app] ["source_kind" source-kind]] 1)
-      (add! "observation_start_timestamp_seconds" [["app" app]] origin)
+    (doseq [{:keys [app source-kind origin windows labels]} apps
+            :let [base (or labels [["app" app]])]]
+      (add! "app_info" (conj base ["source_kind" source-kind]) 1)
+      (add! "observation_start_timestamp_seconds" base origin)
       (doseq [[w m] (sort-by key windows)
-              :let [l [["app" app] ["window" w]]]]
+              :let [l (conj base ["window" w])]]
         (doseq [k metric-keys]
           (add! "metric_status" (conj l ["metric" (snake k)] ["status" (snake (get-in m [:status k]))]) 1))
         (add! "observed_days" l (:observed-days m))
@@ -258,7 +263,7 @@
           order (distinct (map first rows))
           by (group-by first rows)]
       (str (str/join
-            (for [n order :let [full (str "lolice_dora_" n)]]
+            (for [n order :let [full (str prefix n)]]
               (str "# HELP " full " " (help n) "\n# TYPE " full " gauge\n"
                    (str/join (for [[_ labels v] (by n)]
                                (str full (when (seq labels)
