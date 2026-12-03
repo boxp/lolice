@@ -9,6 +9,8 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
+  # BOXP-920 TD-05（CD-07）: Editor.log を 1 回だけ読む Job（読み終えたら外す）。
+  - editor-log-read/job.yaml
   # BOXP-884 TD-05（CD-06・CD-07）: 初回取り込み前の短期スナップショット vrchat-unity-project-pre-import-20261201-1 は、
   # 取り込み結果（import-20261201-1）を確かめたので git から外した（Prune=false のため Argo は消さない。
   # Longhorn の trim/cleanup で消えたあと selfHeal が同名で撮り直さないように外す）。以後の戻し先は staging 原本。
@@ -67,3 +69,8 @@ configMapGenerator:
       - upload-prep.sh=ops/upload-prep.sh
       - upload-prep-id=ops/upload-prep-id
       - BoxpUploadPrep.cs=ops/BoxpUploadPrep.cs
+  # BOXP-920 TD-05（CD-07）: editor-log-read/job.yaml だけが使う。vrchat-unity-ops とは別にして、Editor の Pod を作り直さない。
+  - name: vrchat-unity-editor-log-read
+    namespace: vrchat-unity
+    files:
+      - summarize.sh=editor-log-read/summarize.sh
