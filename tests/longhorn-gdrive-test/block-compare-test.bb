@@ -976,15 +976,34 @@
           r (with-redefs [bc/deleting-bvs (fn [] @bvs)]
               (whole-run (fn [_ w] (when (= :write w) (reset! bvs ["x"])))))]
       (is (= ["setup_bv_deleting" 0] ((juxt :step :starts) r)))))
-  (testing "RBAC: only get/list of backupvolumes.longhorn.io in longhorn-system, for capacity-test"
+  (testing "RBAC: only get/list of backupvolumes.longhorn.io in longhorn-system, for the Job's own ServiceAccount block-compare (CD-01)"
     (let [docs (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/target/block-compare-rbac.yaml") :load-all true)
           role (some #(when (= "Role" (:kind %)) %) docs)
           rb (some #(when (= "RoleBinding" (:kind %)) %) docs)]
       (is (= 2 (count docs)))
       (is (= [{:apiGroups ["longhorn.io"] :resources ["backupvolumes"] :verbs ["get" "list"]}] (:rules role)))
       (is (= {:apiGroup "rbac.authorization.k8s.io" :kind "Role" :name (get-in role [:metadata :name])} (:roleRef rb)))
-      (is (= [{:kind "ServiceAccount" :name "capacity-test" :namespace "longhorn-gdrive-test"}] (:subjects rb)))
-      (is (some #{"block-compare-rbac.yaml"} (:resources (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/target/kustomization.yaml"))))))))
+      (is (= [{:kind "ServiceAccount" :name "block-compare" :namespace "longhorn-gdrive-test"}] (:subjects rb)))
+      (is (some #{"block-compare-rbac.yaml"} (:resources (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/target/kustomization.yaml")))))))
+  (testing "the Job runs as block-compare, not as capacity-test (the capacity Job gets nothing new)"
+    (let [job (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/block-compare-job.yaml"))
+          docs (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/block-compare-sa.yaml") :load-all true)
+          by (fn [k] (some #(when (= k (:kind %)) %) docs))
+          cap (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/capacity-test-job.yaml") :load-all true)
+          cap-rules (set (:rules (some #(when (= "Role" (:kind %)) %) cap)))]
+      (is (= "block-compare" (get-in job [:spec :template :spec :serviceAccountName])))
+      (is (= 3 (count docs)))
+      (is (= "block-compare" (get-in (by "ServiceAccount") [:metadata :name])))
+      (is (false? (:automountServiceAccountToken (by "ServiceAccount"))))
+      ;; what the Job uses of the capacity Job's Role, nothing more (no deployments/scale)
+      (is (= [{:apiGroups [""] :resources ["pods"] :verbs ["create" "get" "list" "delete"]}
+              {:apiGroups [""] :resources ["pods/log"] :verbs ["get"]}
+              {:apiGroups [""] :resources ["persistentvolumeclaims"] :verbs ["get" "list"]}]
+             (:rules (by "Role"))))
+      (is (every? cap-rules (:rules (by "Role"))))
+      (is (= [{:kind "ServiceAccount" :name "block-compare"}] (:subjects (by "RoleBinding"))))
+      (is (= (get-in (by "Role") [:metadata :name]) (get-in (by "RoleBinding") [:roleRef :name])))
+      (is (some #{"block-compare-sa.yaml"} (:resources (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/kustomization.yaml"))))))))
 
 (deftest sync-only-after-a-backup-was-sent
   ;; §2 同期は backup を送った時だけ
@@ -1268,14 +1287,73 @@
     (testing "guard!: 20 x 429 in the log just read: rate_limit with no second identification"
       (let [st (atom {:phase "b" :healthy #{} :foreign #{} :relay (bc/relay-start {:id ["r" "1"] :lines [start]})})
             {:keys [r asks secs]} (look #(bc/attempt (fn [] (bc/guard! st))))]
-        (is (= ["b_rate_limit" 1 0] [(:step r) asks secs]))))
+        ;; the relay is known: its log first, no identification at all (§2 (iii))
+        (is (= ["b_rate_limit" 0 0] [(:step r) asks secs]))))
     (testing "the look right before a start request: the same"
       (let [st (atom {:relay (bc/relay-start {:id ["r" "1"] :lines [start]})})
             {:keys [r asks secs]} (look #(bc/attempt (fn [] (bc/relay-clear! st "a"))))]
-        (is (= ["a_rate_limit" 1 0] [(:step r) asks secs]))))
+        (is (= ["a_rate_limit" 0 0] [(:step r) asks secs]))))
     (testing "the cleanup look: not quiet, no second identification"
       (let [{:keys [r asks secs]} (look #(bc/relay-quiet?))]
         (is (= [false 1 0] [r asks secs]))))))
+
+(deftest relay-log-read-first-with-the-known-relay
+  ;; §2 見直しの途中でも分かった時点で止める (iii): with the relay already known, its
+  ;; log is the first request of a re-read (no Pod list / Pod detail before it), and
+  ;; the look right before a start request ends with the log alone.
+  (let [t (atom 0) on (atom nil) asks (atom 0)
+        start "2026-12-03T00:00:00Z start"
+        err (vec (for [i (range 20)] (str "2026-12-03T00:01:00Z low level retry " i " (error googleapi: Error 429: x)")))
+        log (fn [] {:status 200 :raw (str/join "\n" (concat [start] (when @on err) ["partial"]))})]
+    (testing "guard!: 429 reach 20 during a 119 s backup list, the identification is 238 s: stopped 119 s after"
+      (reset! t 0) (reset! on nil) (reset! asks 0)
+      (let [lists (atom 0)
+            st (atom {:phase "b" :healthy #{"pvc-1"} :foreign #{}
+                      :relay (bc/relay-start {:id ["r" "1"] :lines [start]})})]
+        (with-redefs [ct/now-ms (fn [] @t)
+                      bc/relay-now (fn [] (swap! asks inc) (swap! t + 238000) ["r" "1"])
+                      ct/k8s (fn [& _] (log))
+                      bc/target (constantly "gdrive-test-891")
+                      bc/deleting-bvs (constantly [])
+                      bc/all-volumes (constantly [{:name "pvc-1" :robustness "healthy"} {:name "pvc-2" :robustness "healthy"}])
+                      bc/all-backup-volumes (constantly [])
+                      bc/available? (constantly true)
+                      bc/other-test-pods (constantly [])
+                      bc/volume-backups (fn [_] (when (= 1 (swap! lists inc)) (reset! on @t)) (swap! t + 119000) [])]
+          (let [r (bc/attempt #(bc/guard! st))]
+            (is (= "b_rate_limit" (:step r)))
+            (is (= 1 @lists))
+            (is (= 119 (/ (- @t @on) 1000)))))))
+    (testing "relay-clear!: 429 reach 20 during the BackupVolume list after the identification: no start"
+      (reset! t 0) (reset! on nil) (reset! asks 0)
+      (let [st (atom {:relay (bc/relay-start {:id ["r" "1"] :lines [start]})})]
+        (with-redefs [ct/now-ms (fn [] @t)
+                      bc/relay-now (fn [] (swap! asks inc) ["r" "1"])
+                      ct/k8s (fn [& _] (log))
+                      bc/deleting-bvs (fn [] (reset! on true) [])]
+          (is (= "a_rate_limit" (:step (bc/attempt #(bc/relay-clear! st "a"))))))))
+    (testing "relay-clear!: 429 reach 20 during the identification after the log: no start"
+      (reset! t 0) (reset! on nil) (reset! asks 0)
+      (let [st (atom {:relay (bc/relay-start {:id ["r" "1"] :lines [start]})})]
+        (with-redefs [ct/now-ms (fn [] @t)
+                      bc/relay-now (fn [] (reset! on true) ["r" "1"])
+                      ct/k8s (fn [& _] (log))
+                      bc/deleting-bvs (constantly [])]
+          (is (= "a_rate_limit" (:step (bc/attempt #(bc/relay-clear! st "a"))))))))
+    (testing "relay-clear!: the known relay Pod is gone (404) at the last log: relay_changed"
+      (let [n (atom 0)
+            st (atom {:relay (bc/relay-start {:id ["r" "1"] :lines [start]})})]
+        (with-redefs [bc/relay-now (constantly ["r" "1"])
+                      ct/k8s (fn [& _] (if (<= (swap! n inc) 1) {:status 200 :raw (str start "\n")} {:status 404}))
+                      bc/deleting-bvs (constantly [])]
+          (is (= "a_relay_changed" (:step (bc/attempt #(bc/relay-clear! st "a"))))))))
+    (testing "relay-clear!: nothing: no stop, the cursor moves on"
+      (let [st (atom {:relay (bc/relay-start {:id ["r" "1"] :lines [start]})})]
+        (with-redefs [bc/relay-now (constantly ["r" "1"])
+                      ct/k8s (fn [& _] {:status 200 :raw (str start "\n2026-12-03T00:02:00Z ok\n")})
+                      bc/deleting-bvs (constantly [])]
+          (is (= "done" (:step (bc/attempt #(bc/relay-clear! st "a")))))
+          (is (= "2026-12-03T00:02:00Z ok" (get-in @st [:relay :cursor]))))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

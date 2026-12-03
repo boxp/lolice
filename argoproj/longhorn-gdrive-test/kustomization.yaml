@@ -19,6 +19,7 @@ resources:
   - relay-key.yaml
   - relay.yaml
   - capacity-test-job.yaml
+  - block-compare-sa.yaml
   - block-compare-job.yaml
   - networkpolicy-test.yaml
 

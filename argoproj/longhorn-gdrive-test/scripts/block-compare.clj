@@ -397,21 +397,43 @@
   (lines missed, 403/429) throws there (§2 見直しの途中でも分かった時点で止める (i))."
   nil)
 
+(def ^:dynamic *known*
+  "relay-id already known to the caller: its log is read first, with no Pod list or
+  Pod detail before it (§2 見直しの途中でも (iii))."
+  nil)
+
+(defn read-log
+  "{:id :lines} of the Pod of id: one request. nil when that Pod is gone (404)."
+  [id]
+  (let [r (ct/k8s :get (ct/ns-path "/pods/" (first id) "/log?timestamps=true"))]
+    (cond (= 404 (:status r)) nil
+          (not= 200 (:status r)) (ct/fail! "relay_log" {:http (:status r)})
+          :else {:id id :lines (log-lines (:raw r))})))
+
+(def ^:dynamic *confirm*
+  "false: the log alone, with no identification after it (the last request before a
+  request to the relay; a restart shows as the cursor line missing)."
+  true)
+
 (defn relay-log
   "{:id :lines} of the one Ready relay; nil when there is none or it restarted
-  while its log was read."
+  while its log was read. With *known* the log is the first request."
   []
-  (when-let [id (relay-now)]
-    (let [r (ct/k8s :get (ct/ns-path "/pods/" (first id) "/log?timestamps=true"))]
-      (when-not (= 200 (:status r)) (ct/fail! "relay_log" {:http (:status r)}))
-      (let [l {:id id :lines (log-lines (:raw r))}]
-        (when *on-log* (*on-log* l))
-        (when (= id (relay-now)) l)))))
+  (when-let [id (or *known* (relay-now))]
+    (when-let [l (read-log id)]
+      (when *on-log* (*on-log* l))
+      (when (or (not *confirm*) (= id (relay-now))) l))))
+
+(defn last-log
+  "The log of the known relay alone: one request, the last before a relay request."
+  [id]
+  (binding [*known* id *confirm* false] (relay-log)))
 
 (defn judged-log
-  "relay-log, judged by judge right after the log was read."
-  [judge]
-  (binding [*on-log* judge] (relay-log)))
+  "relay-log, judged by judge right after the log was read; known: the relay-id
+  already known (nil: asked first)."
+  ([judge] (judged-log judge nil))
+  ([judge known] (binding [*on-log* judge *known* known] (relay-log))))
 
 
 (defn foreign-now
@@ -549,7 +571,9 @@
                         (ct/fail! (str (:phase @st) "_" why))))
         relay! (fn [] (let [l (relay-next (:relay @st)
                                           (judged-log #(let [n (relay-next (:relay @st) %)]
-                                                         (stop! {:relay-changed (nil? n) :rate-limit (:rl n)}))))]
+                                                         (stop! {:relay-changed (nil? n) :rate-limit (:rl n)}))
+                                                      ;; known: its log first (§2 見直しの途中でも (iii))
+                                                      (:id (:relay @st))))]
                         (stop! {:relay-changed (nil? l) :rate-limit (:rl l)})
                         (swap! st assoc :relay l)
                         l))
@@ -631,15 +655,18 @@
 (defn relay-clear!
   "Right before a request to the relay: its log read again (403/429 since the trial
   began below rate-limit-stop, the same relay, no line missed), then no BackupVolume
-  on it being deleted; or stop. The one look every relay request of the work passes
-  (§2 (c))."
+  on it being deleted, then its log alone once more as the last request before the
+  start request (no identification after it: a restart shows as the cursor line
+  missing, a gone Pod as relay_changed); or stop. The one look every relay request
+  of the work passes (§2 (c), 見直しの途中でも (iii))."
   [st k]
   (let [judge (fn [l] (cond (nil? l) (ct/fail! (str k "_relay_changed"))
                             (>= (:rl l) rate-limit-stop) (ct/fail! (str k "_rate_limit"))))
-        l (relay-next (:relay @st) (judged-log #(judge (relay-next (:relay @st) %))))]
-    (judge l)
-    (swap! st assoc :relay l))
-  (bv-clear! k))
+        step! (fn [l] (let [n (relay-next (:relay @st) l)] (judge n) (swap! st assoc :relay n)))
+        id (:id (:relay @st))]
+    (step! (judged-log #(judge (relay-next (:relay @st) %)) id))
+    (bv-clear! k)
+    (step! (last-log id))))
 
 (defn sent!
   "Make the request f and record that a backup start request left (left!)."
@@ -742,21 +769,26 @@
   "Looked at again before every cleanup request to the relay, in the shape of the
   stop look (§2 片付けの見直しも停止確認と同じ形にする): other backups (slow; the
   relay log read again after each request, a bad one ends the look) -> restore of
-  any volume (busy) -> BackupVolume deletion -> the relay log last. Decided on
-  what was read right before the request; any failed read = not quiet."
+  any volume (busy) -> BackupVolume deletion -> the relay log alone last. Once the
+  relay is known its log is the first request of every re-read and the last request
+  before the cleanup request (§2 見直しの途中でも (iii)). Decided on what was read
+  right before the request; any failed read = not quiet."
   []
   (try
-    (let [calm! (fn [] (let [l (judged-log #(when-not (sync-clear? % [] #{} (ct/now-ms)) (throw (ex-info "hold" {}))))]
-                         (when-not (sync-clear? l [] #{} (ct/now-ms)) (throw (ex-info "hold" {})))
+    (let [known (atom nil)
+          hold! #(throw (ex-info "hold" {}))
+          calm! (fn [] (let [l (judged-log #(when-not (sync-clear? % [] #{} (ct/now-ms)) (hold!)) @known)]
+                         (when-not (sync-clear? l [] #{} (ct/now-ms)) (hold!))
+                         (reset! known (:id l))
                          l))
           _ (calm!)
-          foreign (foreign-now calm! #(when-not (all-idle? %) (throw (ex-info "hold" {}))))
-          _ (when-not (all-idle? foreign) (throw (ex-info "hold" {})))
+          foreign (foreign-now calm! #(when-not (all-idle? %) (hold!)))
+          _ (when-not (all-idle? foreign) (hold!))
           restoring (some #(true? (:restoreRequired %)) (all-volumes))
           _ (calm!)
-          _ (when restoring (throw (ex-info "hold" {})))
+          _ (when restoring (hold!))
           bv (deleting-bvs)]
-      (sync-clear? (calm!) bv foreign (ct/now-ms)))
+      (sync-clear? (last-log @known) bv foreign (ct/now-ms)))
     (catch Exception _ false)))
 
 (defn via-relay
