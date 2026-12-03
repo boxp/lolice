@@ -598,5 +598,43 @@
                                      {:name "boxp891-b1-a-1" :volumeName "boxp891-b1-a" :backupTargetName "t"}] "t")))
   (is (= ["x"] (:foreign_bvs (bc/summary {:foreign_bvs ["x"]} {:step "done" :cleanup {:ok true}})))))
 
+(deftest engine-log-errors-hide-the-token
+  ;; spec §2: a failed Loki read leaves new_blocks unknown (verdict incomplete)
+  ;; and prints only the status, never the request (it carries the token).
+  (let [status (atom 503)
+        body (atom "{}")
+        stop (org.httpkit.server/run-server (fn [_] {:status @status :body @body}) {:port 0 :legacy-return-value? false})
+        port (org.httpkit.server/server-port stop)
+        secret "dummy-secret-token-926"
+        res {:at "1" :end "2" :verdict "fixed_wait"
+             :trials {:a {:snap "s" :block 2097152} :b {:snap "s" :block 16777216} :c {:snap "s" :block 2097152}}}
+        run (fn [url]
+              (let [err (java.io.StringWriter.) out (java.io.StringWriter.)
+                    v (binding [*err* err *out* out]
+                        (with-redefs [br/env {"GRAFANA_URL" url "LOKI_UID" "u" "GRAFANA_SERVICE_ACCOUNT_TOKEN" secret}]
+                          (try (br/engine-lines res) (catch Throwable t (str "thrown " t (ex-data t))))))]
+                [v (str err out)]))]
+    (try
+      (testing "HTTP 503: no lines, the status is printed, the token is not"
+        (let [[v printed] (run (str "http://127.0.0.1:" port))]
+          (is (nil? v))
+          (is (str/includes? printed "503"))
+          (is (not (str/includes? printed secret)))
+          (is (= "incomplete" (:verdict (br/report res v))))))
+      (testing "connection refused: no lines, no token"
+        (let [[v printed] (run "http://127.0.0.1:1")]
+          (is (nil? v))
+          (is (not (str/includes? (str v printed) secret)))))
+      (testing "HTTP 200 with a body that is not JSON: no lines, no token"
+        (reset! status 200) (reset! body "<html>")
+        (let [[v printed] (run (str "http://127.0.0.1:" port))]
+          (is (nil? v))
+          (is (not (str/includes? (str v printed) secret)))))
+      (testing "HTTP 200: the lines are returned"
+        (reset! body "{\"data\":{\"result\":[{\"values\":[[\"1\",\"line-x\"]]}]}}")
+        (let [[v _] (run (str "http://127.0.0.1:" port))]
+          (is (= ["line-x"] v))))
+      (finally (org.httpkit.server/server-stop! stop)))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

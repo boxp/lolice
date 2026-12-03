@@ -41,12 +41,26 @@
                       (:verdict res)
                       "incomplete"))))
 
-(defn engine-lines [{:keys [at end]}]
-  (let [r (http/get (str (System/getenv "GRAFANA_URL") "/api/datasources/proxy/uid/" (System/getenv "LOKI_UID") "/loki/api/v1/query_range")
-                    {:headers {"Authorization" (str "Bearer " (System/getenv "GRAFANA_SERVICE_ACCOUNT_TOKEN"))}
-                     :query-params {"query" "{namespace=\"longhorn-system\"} |= \"new blocks\" |= \"boxp891-b1-\""
-                                    "start" at "end" end "limit" "100"}})]
-    (for [s (get-in (json/parse-string (:body r) true) [:data :result]) [_ line] (:values s)] line)))
+(defn env [k] (System/getenv k))
+
+(defn engine-lines
+  "Engine lines from Loki, or nil when they cannot be read (then new_blocks stay
+  unknown and the verdict is incomplete). The request carries the token, so on
+  failure only the HTTP status or the exception class is printed, never the
+  request or the exception itself."
+  [{:keys [at end]}]
+  (try
+    (let [r (http/get (str (env "GRAFANA_URL") "/api/datasources/proxy/uid/" (env "LOKI_UID") "/loki/api/v1/query_range")
+                      {:headers {"Authorization" (str "Bearer " (env "GRAFANA_SERVICE_ACCOUNT_TOKEN"))}
+                       :query-params {"query" "{namespace=\"longhorn-system\"} |= \"new blocks\" |= \"boxp891-b1-\""
+                                      "start" at "end" end "limit" "100"}
+                       :throw false})]
+      (if (= 200 (:status r))
+        (vec (for [s (get-in (json/parse-string (:body r) true) [:data :result]) [_ line] (:values s)] line))
+        (binding [*out* *err*] (println "engine log not read: HTTP" (:status r)) nil)))
+    (catch Exception e
+      (binding [*out* *err*] (println "engine log not read:" (.getName (class e))) nil))))
+
 
 (def target-name "gdrive-test-891")
 (def own-volumes #{"boxp891-b1-a" "boxp891-b1-b" "boxp891-b1-c"})
