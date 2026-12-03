@@ -396,13 +396,14 @@
 (defn fake-cluster
   "A cluster of our 3 volumes, 3 backup volumes and Pod. `fail?` [method path n-th]
   -> true: that request gets 503. Returns [state cleanup-result]."
-  [fail? & [late made pods unanswered]] ;; late: [seconds k name]: that object appears only then; made: volumes this run created (default all); pods: test Job Pods listed; unanswered: creates without an answer
+  [fail? & [late made pods unanswered pv]] ;; late: [seconds k name]: that object appears only then; made: volumes this run created (default all); pods: test Job Pods listed; unanswered: creates without an answer; pv: volume -> second its pvName is recorded (nil: never) for volumes whose pvCreate was sent
   (let [s (atom {:t 0 :pod true :vols (set (remove #(and late (= :vols (second late)) (= % (last late)) (contains? unanswered %)) bc/volumes)) :bvs (if late #{} (set (map #(str % "-11") bc/volumes))) :bks #{} :n {}})
         tick (fn [ms] (let [[at k nm] late t0 (:t @s)]
                         (swap! s update :t + ms)
                         (when (and late (<= t0 (* 1000 at)) (> (:t @s) (* 1000 at))) (swap! s update k conj nm))))
         answer (fn [method path & [body]]
                  (swap! s update-in [:n [method path]] (fnil inc 0))
+                 (swap! s update-in [:first [method path]] #(or % (:t @s)))
                  (let [nm (last (str/split path #"/"))]
                    (if (fail? method path (get-in @s [:n [method path]]))
                      {:status 503}
@@ -423,9 +424,13 @@
                              (str/includes? path "/persistentvolumeclaims/") {:status (if ((:vols @s) nm) 200 404)}
                              (str/includes? path "/backupvolumes")
                              {:status 200 :body {:data (for [n (:bvs @s)] {:name n :volumeName (subs n 0 12) :backupTargetName "gdrive-test-891"})}}
-                             :else {:status 200 :body {:data (for [n (:vols @s)] {:name n})}})))))]
+                             :else {:status 200 :body {:data (for [n (:vols @s)]
+                                                              (let [at (get pv n)]
+                                                                (cond-> {:name n}
+                                                                  (and at (>= (:t @s) (* 1000 at))) (assoc :kubernetesStatus {:pvName n}))))}})))))]
     (reset! bc/made (or made (set bc/volumes)))
     (reset! bc/unanswered (or unanswered #{})) (reset! bc/absent-since {})
+    (reset! bc/pv-sent (set (keys pv))) (reset! bc/pv-waits {})
     (with-redefs [bc/owner (constantly "job-pod") ct/now-ms (fn [] (:t @s)) bc/pause! tick
                   ct/lh (fn [m p & [b]] (answer m p b)) ct/k8s (fn [m p & _] (answer m p))]
       [s (bc/cleanup! 0)])))
@@ -554,6 +559,31 @@
     (testing "the volume list cannot be read: not ok, never taken as gone"
       (let [[_ r] (fake-cluster (fn [m p _] (and (= :get m) (= p "/v1/volumes"))) nil #{} [] #{"boxp891-b1-b"})]
         (is (= {:ok false :step "cleanup_volume"} r))))))
+
+(deftest pv-recorded-before-volume-delete
+  (testing "§2: the volume is deleted only after Longhorn recorded its PV, or after pv-record-secs"
+    (let [first-delete (fn [s v] (get-in @s [:first [:delete (str "/v1/volumes/" v)]]))
+          [s r] (fake-cluster (constantly false) nil nil nil nil {"boxp891-b1-a" 40 "boxp891-b1-c" nil})]
+      (is (:ok r))
+      (is (= #{} (:vols @s)))
+      (is (<= 40000 (first-delete s "boxp891-b1-a")) "a: not before its PV was recorded")
+      (is (< (first-delete s "boxp891-b1-a") 60000) "a: at the next look after it was recorded")
+      (is (= 0 (first-delete s "boxp891-b1-b")) "b: pvCreate never sent, deleted at once")
+      (is (<= (* 1000 bc/pv-record-secs) (first-delete s "boxp891-b1-c")) "c: never recorded, deleted after pv-record-secs")
+      (is (< (first-delete s "boxp891-b1-c") (* 1000 (+ 30 bc/pv-record-secs))))))
+  (testing "a volume list that cannot be read: no delete for a volume whose pvCreate was sent, until pv-record-secs"
+    (let [[s _] (fake-cluster (fn [m p n] (and (= :get m) (= p "/v1/volumes") (<= n 3))) nil nil nil nil {"boxp891-b1-a" 0})]
+      (is (pos? (get-in @s [:first [:delete "/v1/volumes/boxp891-b1-a"]])))))
+  (testing "setup! marks a volume before its pvCreate is sent (an answer may be lost)"
+    (reset! bc/made #{}) (reset! bc/unanswered #{}) (reset! bc/pv-sent #{})
+    (with-redefs [bc/start-phase! (fn [& _]) bc/guard! (fn [& _])
+                  ct/create-volume! (fn [& _])
+                  ct/wait-volume (fn [v & _] {:state "detached" :backupBlockSize (:block (first (filter #(= v (:vol %)) bc/trials)))
+                                              :replicas [{:hostId "n1" :diskID "d1"}]})
+                  bc/placement (constantly {:node "n1" :disk "d1"})
+                  ct/expose-volume! (fn [v] (when (= v "boxp891-b1-b") (throw (java.net.http.HttpTimeoutException. "timeout"))))]
+      (bc/attempt #(bc/setup! (atom {}))))
+    (is (= #{"boxp891-b1-a" "boxp891-b1-b"} @bc/pv-sent))))
 
 (load-file "argoproj/longhorn-gdrive-test/scripts/block-compare-report.bb")
 (alias 'br 'block-compare-report)

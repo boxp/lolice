@@ -290,6 +290,29 @@
   may have made them. The cleanup decides their owner (resolve-unanswered!)."
   (atom #{}))
 
+(def pv-sent
+  "Volumes whose pvCreate was sent (answered or not): Longhorn deletes their PV with the
+  volume only after it recorded kubernetesStatus.pvName (§2 PV の記録を待ってから volume を消す)."
+  (atom #{}))
+
+(def pv-record-secs 300)
+
+(def pv-waits "Volume -> when the cleanup first waited for its PV record." (atom {}))
+
+(defn pv-ready
+  "Of vs, the volumes a delete may be sent to now: no pvCreate was sent, Longhorn
+  recorded the PV (the PV name is the volume name), or pv-record-secs passed since
+  the first wait. A list that cannot be read records nothing."
+  [vs]
+  (let [listed (into {} (for [v (try (all-volumes) (catch Exception _ []))] [(:name v) v]))
+        now (ct/now-ms)]
+    (filter (fn [v]
+              (or (not (@pv-sent v))
+                  (= v (get-in (listed v) [:kubernetesStatus :pvName]))
+                  (let [since (get (swap! pv-waits update v #(or % now)) v)]
+                    (>= (- now since) (* 1000 pv-record-secs)))))
+            vs)))
+
 (def absent-since
   "Unanswered volume -> when the lists began to show it not there (§2: dropped only
   after quiet-secs of such lists; a list that fails starts it again)."
@@ -474,7 +497,7 @@
   (let [ps (mapv #(placement (ct/wait-volume % placement "placement_unknown" 300)) volumes)]
     (swap! st assoc :placement ps)
     (when-not (same-placement? ps) (ct/fail! "placement_mismatch")))
-  (doseq [v volumes] (ct/expose-volume! v))
+  (doseq [v volumes] (swap! pv-sent conj v) (ct/expose-volume! v))
   (guard! st)
   (let [r (ct/k8s :post (ct/ns-path "/pods") (writer-pod))]
     (when-not (<= 200 (:status r) 299) (ct/fail! "data_write" {:http (:status r)})))
@@ -659,7 +682,7 @@
   (let [end-ms (+ start-ms (* 1000 (- job-secs cleanup-end-margin-secs)))
         delete-volumes (fn []
                          (attempted #(resolve-unanswered! start-ms))
-                         (for [v (sort @made)] #(ct/lh :delete (str "/v1/volumes/" (ct/guard-name! v)))))]
+                         (for [v (pv-ready (sort @made))] #(ct/lh :delete (str "/v1/volumes/" (ct/guard-name! v)))))]
     (with-deadline end-ms "cleanup_deadline"
       (fn []
         (repeat-until (:pod phase-secs) end-ms delete-pod pod-gone?)
