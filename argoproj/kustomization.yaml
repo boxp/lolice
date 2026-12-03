@@ -17,6 +17,7 @@ resources:
 - drive-broker/application.yaml
 - longhorn-gdrive-test/application.yaml
 - longhorn-gdrive-test/target-application.yaml
+- longhorn-gdrive-test/compare-application.yaml
 - descheduler/application.yaml
 - external-secrets-operator/application.yaml
 - etcd-defrag/application.yaml
