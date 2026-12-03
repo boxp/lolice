@@ -23,6 +23,10 @@ spec:
       app: unity-editor
   template:
     metadata:
+      annotations:
+        # BOXP-920: 本人の Editor が描画を止めたまま窓だけ消えて残り（メモリ 7.4GiB のまま）、Hub から開き直せないため、
+        # 本人の依頼で Pod を 1 回作り直す（値を変えると Recreate で作り直される）。
+        lolice.io/recreate: "BOXP-920-20261203-1"
       labels:
         app: unity-editor
     spec:
