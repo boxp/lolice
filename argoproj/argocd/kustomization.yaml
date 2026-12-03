@@ -16,4 +16,7 @@ patchesStrategicMerge:
 - overlays/argocd-cmd-params-cm.yaml
 - overlays/argocd-cm.yaml
 - overlays/argocd-rbac-cm.yaml
-- overlays/argocd-server-tailscale.yaml
+# BOXP-937 TD-04 / CD-10: lolice-argocd の Tailscale 公開を一時停止（露出した Tailscale 資格情報の止血）。
+# 本人入口と必須CI（argocd-prune-guard）は Cloudflare Access 経由（argocd.b0xp.io / argocd-api.b0xp.io）で継続する。
+# 再開はこの行のコメントを外すだけ（overlay ファイルは残している）。資格情報の交換後に本人判断で戻す。
+# - overlays/argocd-server-tailscale.yaml
