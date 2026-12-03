@@ -89,10 +89,16 @@ for port in (8090, 9464):
     assert permits(policy, 'egress', 'codex-workspace', 'codex-workspace', port)
     assert permits(get(workspace, 'NetworkPolicy', 'codex-workspace-network-policy')['spec'], 'ingress', 'kohako-studio', 'kohako-studio', port)
 assert not permits(get(workspace, 'NetworkPolicy', 'codex-workspace-network-policy')['spec'], 'ingress', 'kohako-studio', 'kohako-studio', 8080)
+# BOXP-982: the board / ticket Markdown port (8091) is reachable from the kohako-home BFF only, never from the G2 BFF.
+assert permits(policy, 'egress', 'codex-workspace', 'codex-workspace', 8091)
+assert permits(get(workspace, 'NetworkPolicy', 'codex-workspace-network-policy')['spec'], 'ingress', 'kohako-studio', 'kohako-studio', 8091)
+assert not permits(get(workspace, 'NetworkPolicy', 'codex-workspace-network-policy')['spec'], 'ingress', 'even-g2-lab', 'even-g2-main', 8091)
+assert [p['port'] for p in get(workspace, 'Service', 'codex-task-board-kanban')['spec']['ports']] == [8091]
 secret_role = get(hermes, 'Role', 'kohako-api-server-key-reader')
 assert secret_role['rules'] == [{'apiGroups': [''], 'resources': ['secrets'], 'resourceNames': ['hermes-agent-api-server-key'], 'verbs': ['get']}]
 assert {'kind': 'ServiceAccount', 'name': 'kohako-api-server-key-reader', 'namespace': 'kohako-studio'} in get(hermes, 'RoleBinding', 'kohako-api-server-key-reader')['subjects']
 # BOXP-657: principal g2 is read-only, bound to the dedicated G2 ServiceAccount and to the glasses' Access AUD (not the home AUD).
+assert env['KOHAKO_KANBAN_BASE_URL'] == 'http://codex-task-board-kanban.codex-workspace.svc.cluster.local:8091'
 assert env['KOHAKO_G2_MODE'] == 'read' and env['KOHAKO_G2_USERNAME'] == 'system:serviceaccount:even-g2-lab:kohako-g2-bff'
 assert env['KOHAKO_G2_ACCESS_AUD'] and env['KOHAKO_G2_ACCESS_AUD'] != env['KOHAKO_ACCESS_AUD']
 g2 = objects('even-g2-lab')

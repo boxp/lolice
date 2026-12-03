@@ -85,13 +85,14 @@ spec:
         ports: [8642]
     # BOXP-504: read-only Task Board projection (8090) and AI subscription usage metrics (9464)
     # in codex-workspace for the kohako-home status strip.
+    # BOXP-982: 8091 = board / ticket Markdown for the kohako-home Kanban (read only).
     - action: Allow
       protocol: TCP
       source: {}
       destination:
         selector: app == 'codex-workspace'
         namespaceSelector: kubernetes.io/metadata.name == 'codex-workspace'
-        ports: [8090, 9464]
+        ports: [8090, 9464, 8091]
     # BOXP-522: local AivisSpeech Engine (コハク／ノーマル) for kohako-home read-aloud.
     - action: Allow
       protocol: TCP
