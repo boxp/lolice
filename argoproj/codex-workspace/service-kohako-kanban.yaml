@@ -14,3 +14,7 @@ spec:
     - name: kohako-kanban
       port: 8091
       targetPort: 8091
+    # Task Board runner apply port (task-board-runner container): POST /apply only, bearer token.
+    - name: kohako-apply
+      port: 8092
+      targetPort: 8092

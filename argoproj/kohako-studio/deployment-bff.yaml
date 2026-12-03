@@ -97,6 +97,15 @@ spec:
             # BOXP-982 段1: 家の盤（閲覧のみ）。codex-workspace の 8091 から盤・票の Markdown を読む。外すと入口は出ない。
             - name: KOHAKO_KANBAN_BASE_URL
               value: http://codex-task-board-kanban.codex-workspace.svc.cluster.local:8091
+            # 段2a: 家の盤の並べ替え・メモ。URL と token の両方がある時だけ開く（外すと閲覧のみ）。
+            # token は runner の適用口と同じ値（codex-workspace で生成、ESO で写す）。
+            - name: KOHAKO_KANBAN_APPLY_URL
+              value: http://codex-task-board-kanban.codex-workspace.svc.cluster.local:8092/apply
+            - name: KOHAKO_KANBAN_APPLY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: kohako-kanban-apply-token
+                  key: password
             # BOXP-657 段1: 眼鏡の入口（principal g2）を読み取りだけで有効にする。外すと無効（段0 と同じ）。
             # 通すのは「even-g2-lab の専用 ServiceAccount の token（audience kohako-bff-g2）」と
             # 「眼鏡の Access アプリ（下の AUD。家の AUD とは別）で本人が通った証明」の両方がそろった時だけ。
