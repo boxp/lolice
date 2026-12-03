@@ -16,7 +16,7 @@ resources:
 # boxp/arch の .github/workflows/build-vrchat-unity-image.yml が main で push するタグに固定する。
 images:
   - name: ghcr.io/boxp/arch/vrchat-unity
-    newTag: sha-fb49929  # arch fb499296 (BOXP-865 #15951: 公式 unity-cli 1.1.0 を固定して追加) の build、digest sha256:8b638c4da6f7a3e48cf8925f2c08b5e5eb656daa099ec269d9c66afd124a690b
+    newTag: sha-30de7ed  # arch 30de7ed2 (BOXP-920: Xvfb 1600x900・x11vnc の -noxdamage 解除) の build、digest sha256:d712dd853ac73286cd6a64531b6d98d0442c96c189d19b670fd0cd2c24766ea1
 
 # 決まった操作の口（README.md「段階 1.5」）。cli-build-id を変えると ConfigMap の hash が変わり、
 # Pod が作り直されて init container `cli-build` が公式 Unity CLI で 1 回だけビルドする。none のときは何もしない。
