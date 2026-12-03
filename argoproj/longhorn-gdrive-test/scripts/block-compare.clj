@@ -322,6 +322,31 @@
   (§2 同期は backup を送った時だけ)."
   (atom false))
 
+(defn left!
+  "Make the request f; call mark! when it left: answered or not (timeout, broken
+  connection), but not when it was refused before leaving (:unsent, the deadline).
+  §2 送った記録は送った時に付ける, for every request whose effect is recorded."
+  [mark! f]
+  (try (let [r (f)] (mark!) r)
+       (catch clojure.lang.ExceptionInfo e
+         (when-not (:unsent (ex-data e)) (mark!))
+         (throw e))
+       (catch Exception e (mark!) (throw e))))
+
+(defn expose!
+  "PV and PVC of v (as ct/expose-volume!). The pvCreate is recorded in pv-sent only
+  when it left; answered 4xx: Longhorn made no PV, nothing to wait for (§2)."
+  [v]
+  (ct/guard-name! v)
+  (try (left! #(swap! pv-sent conj v)
+              #(ct/lh-ok! "pv_create" :post (str "/v1/volumes/" v "?action=pvCreate") {:pvName v :fsType "ext4"}))
+       (catch clojure.lang.ExceptionInfo e
+         (let [{:keys [step http]} (ex-data e)]
+           (when (and (= "pv_create" step) http (<= 400 http 499)) (swap! pv-sent disj v)))
+         (throw e)))
+  (ct/lh-ok! "pvc_create" :post (str "/v1/volumes/" v "?action=pvcCreate") {:namespace (:namespace ct/config) :pvcName v})
+  (ct/wait-until "pvc_bind" 600 #(= "Bound" (get-in (ct/k8s :get (ct/ns-path "/persistentvolumeclaims/" v)) [:body :status :phase]))))
+
 (def pv-held
   "Volumes kept back at the last look: their pvCreate was sent and Longhorn has not
   recorded the PV yet." (atom #{}))
@@ -527,14 +552,7 @@
   (let [ps (mapv #(placement (ct/wait-volume % placement "placement_unknown" 300)) volumes)]
     (swap! st assoc :placement ps)
     (when-not (same-placement? ps) (ct/fail! "placement_mismatch")))
-  (doseq [v volumes]
-    (swap! pv-sent conj v)
-    (try (ct/expose-volume! v)
-         (catch clojure.lang.ExceptionInfo e
-           ;; answered 4xx: Longhorn made no PV, nothing to wait for (§2)
-           (let [{:keys [step http]} (ex-data e)]
-             (when (and (= "pv_create" step) http (<= 400 http 499)) (swap! pv-sent disj v)))
-           (throw e))))
+  (doseq [v volumes] (expose! v))
   (guard! st)
   (let [r (ct/k8s :post (ct/ns-path "/pods") (writer-pod))]
     (when-not (<= 200 (:status r) 299) (ct/fail! "data_write" {:http (:status r)})))
@@ -565,15 +583,9 @@
           (seq b) (ct/fail! (str k "_bv_deleting") {:names b}))))
 
 (defn sent!
-  "Make the request f and record that a backup start request left: when it was
-  answered or not (timeout, broken connection), but not when it was refused before
-  leaving (:unsent, the deadline)."
+  "Make the request f and record that a backup start request left (left!)."
   [f]
-  (try (let [r (f)] (reset! backup-sent true) r)
-       (catch clojure.lang.ExceptionInfo e
-         (when-not (:unsent (ex-data e)) (reset! backup-sent true))
-         (throw e))
-       (catch Exception e (reset! backup-sent true) (throw e))))
+  (left! #(reset! backup-sent true) f))
 
 (defn start-trial-backup!
   "Every start request, also a repeated one, leaves only after the stop conditions
@@ -583,12 +595,13 @@
     (ct/start-backup!
      {:call! (fn []
                (check!)
-               (let [now (ct/now-ms)]
+               ;; §2 BackupVolume (c): the last look before a request to the relay
+               (bv-clear! k)
+               ;; timed after every look, right before the request (§2 (c))
+               (let [now (ct/now-ms)
+                     path (str "/v1/volumes/" (ct/guard-name! vol) "?action=snapshotBackup")]
                  (when (> now (+ (or @t0 now) (* 1000 trial-secs))) (ct/fail! (str k "_timeout")))
-                 (swap! t0 #(or % now)))
-               (let [path (str "/v1/volumes/" (ct/guard-name! vol) "?action=snapshotBackup")]
-                 ;; §2 BackupVolume (c): the last look before a request to the relay
-                 (bv-clear! k)
+                 (swap! t0 #(or % now))
                  (ct/log "backup" snap)
                  (sent! #(ct/lh :post path {:name snap}))))
       ;; not readable = not known = no second request
@@ -649,6 +662,27 @@
       (cond (and (< (ct/now-ms) end-ms) (attempted done?)) true
             (>= (ct/now-ms) until) nil
             :else (do (pause-until! end-ms 15000) (recur))))))
+
+(def sync-hold-secs 300)
+
+(defn sync-clear?
+  "§2 中継の異常・他者の削除が続く間は同期しない: relay = relay-log (nil: no one
+  Ready relay or not read), bv = deleting-bvs (nil: the look failed). True only for a
+  relay whose log has no 403/429 line in the last sync-hold-secs (a line without a
+  time counts as recent) and no BackupVolume on it being deleted."
+  [relay bv now-ms]
+  (boolean
+   (and relay (vector? bv) (empty? bv)
+        (not-any? #(and (pos? (http-rate-limit-count %))
+                        (let [ms (line-ms %)] (or (nil? ms) (>= ms (- now-ms (* 1000 sync-hold-secs))))))
+                  (:lines relay)))))
+
+(defn relay-quiet?
+  "Looked at again before every sync of the cleanup."
+  []
+  (sync-clear? (try (relay-log) (catch Exception _ nil))
+               (try (deleting-bvs) (catch Exception _ nil))
+               (ct/now-ms)))
 
 (defn sync-target! []
   (ct/lh-ok! "cleanup_sync" :post (str "/v1/backuptargets/" (target) "?action=backupTargetSync")
@@ -714,7 +748,7 @@
   [end-ms delete-pod delete-volumes]
   (let [until (min end-ms (+ (ct/now-ms) (* 1000 (:settle phase-secs))))]
     (loop [quiet-from nil]
-      (let [synced (if @backup-sent (attempted sync-target!) true)
+      (let [synced (if @backup-sent (and (relay-quiet?) (attempted sync-target!)) true)
             _ (pause-until! end-ms 60000)
             left (left-over synced)
             now (ct/now-ms)

@@ -292,7 +292,7 @@
                   bc/relay-log (fn [] {:id @id :lines @lines})
                   bc/available? (constantly true) bc/all-backup-volumes (constantly []) bc/other-test-pods (constantly [])
                   bc/all-volumes (fn [] [{:name "pvc-1" :robustness @robust}])
-                  ct/create-volume! (fn [& _]) ct/expose-volume! (fn [& _]) ct/snapshot! (fn [& _] (swap! t + 1000))
+                  ct/create-volume! (fn [& _]) bc/expose! (fn [& _]) ct/snapshot! (fn [& _] (swap! t + 1000))
                   ct/wait-volume (fn [n & _] {:backupBlockSize (blocks n) :replicas [{:hostId "n" :diskID "d"}]})
                   ct/k8s (fn [m path & _]
                            (cond (str/starts-with? path "/apis/longhorn.io/") {:status 200 :body {:items []}}
@@ -397,7 +397,7 @@
 (defn fake-cluster
   "A cluster of our 3 volumes, 3 backup volumes and Pod. `fail?` [method path n-th]
   -> true: that request gets 503. Returns [state cleanup-result]."
-  [fail? & [late made pods unanswered pv unsent]] ;; late: [seconds k name]: that object appears only then; made: volumes this run created (default all); pods: test Job Pods listed; unanswered: creates without an answer; pv: volume -> second its pvName is recorded (nil: never) for volumes whose pvCreate was sent
+  [fail? & [late made pods unanswered pv unsent quiet]] ;; late: [seconds k name]: that object appears only then; made: volumes this run created (default all); pods: test Job Pods listed; unanswered: creates without an answer; pv: volume -> second its pvName is recorded (nil: never) for volumes whose pvCreate was sent
   (let [s (atom {:t 0 :pod true :vols (set (remove #(and late (= :vols (second late)) (= % (last late)) (contains? unanswered %)) bc/volumes)) :bvs (if late #{} (set (map #(str % "-11") bc/volumes))) :bks #{} :n {}})
         tick (fn [ms] (let [[at k nm] late t0 (:t @s)]
                         (swap! s update :t + ms)
@@ -433,6 +433,7 @@
     (reset! bc/unanswered (or unanswered #{})) (reset! bc/absent-since {})
     (reset! bc/pv-sent (set (keys pv))) (reset! bc/pv-held #{}) (reset! bc/backup-sent (not unsent))
     (with-redefs [bc/owner (constantly "job-pod") ct/now-ms (fn [] (:t @s)) bc/pause! tick
+                  bc/relay-quiet? (fn [] (if quiet (quiet (:t @s)) true))
                   ct/lh (fn [m p & [b]] (answer m p b)) ct/k8s (fn [m p & _] (answer m p))]
       [s (bc/cleanup! 0)])))
 
@@ -581,7 +582,8 @@
                   ct/wait-volume (fn [v & _] {:state "detached" :backupBlockSize (:block (first (filter #(= v (:vol %)) bc/trials)))
                                               :replicas [{:hostId "n1" :diskID "d1"}]})
                   bc/placement (constantly {:node "n1" :disk "d1"})
-                  ct/expose-volume! (fn [v] (when (= v "boxp891-b1-b") (throw (java.net.http.HttpTimeoutException. "timeout"))))]
+                  ct/lh (fn [_ p & _] (if (and (str/includes? p "boxp891-b1-b") (str/includes? p "pvCreate")) (throw (java.net.http.HttpTimeoutException. "timeout")) {:status 200 :body {}}))
+                  ct/k8s (fn [& _] {:status 200 :body {:status {:phase "Bound"}}})]
       (bc/attempt #(bc/setup! (atom {}))))
     (is (= #{"boxp891-b1-a" "boxp891-b1-b"} @bc/pv-sent))))
 
@@ -1021,7 +1023,8 @@
                   ct/wait-volume (fn [v & _] {:state "detached" :backupBlockSize (:block (first (filter #(= v (:vol %)) bc/trials)))
                                               :replicas [{:hostId "n1" :diskID "d1"}]})
                   bc/placement (constantly {:node "n1" :disk "d1"})
-                  ct/expose-volume! (fn [v] (when (= v "boxp891-b1-b") (ct/fail! "pv_create" {:http 400})))]
+                  ct/lh (fn [_ p & _] {:status (if (and (str/includes? p "boxp891-b1-b") (str/includes? p "pvCreate")) 400 200) :body {}})
+                  ct/k8s (fn [& _] {:status 200 :body {:status {:phase "Bound"}}})]
       (is (= "pv_create" (:step (bc/attempt #(bc/setup! (atom {})))))))
     (is (= #{"boxp891-b1-a"} @bc/pv-sent)))
   (testing "a start request refused by the work deadline before it left: not sent"
@@ -1043,6 +1046,51 @@
     (let [n (atom 0)]
       (is (= [0 nil "a_bv_unknown"]
              (start-run {:bvs (fn [_] (if (<= (swap! n inc) 2) [] :unknown)) :done-at 1000}))))))
+
+(deftest effects-checked-and-timed-at-the-request
+  ;; §2 送った記録は送った時に付ける (pvCreate) / (c) 計時は送る直前 / 中継の異常・他者の削除が続く間は同期しない
+  (testing "a pvCreate refused by the work deadline before it left: not sent, not waited for"
+    (reset! bc/pv-sent #{})
+    (let [sent (atom 0)]
+      (with-redefs [ct/now-ms (constantly 1000) ct/lh (fn [& _] (swap! sent inc) {:status 200 :body {}})]
+        (is (= "work_deadline" (:step (bc/attempt #(bc/with-deadline 0 "work_deadline" (fn [] (bc/expose! "boxp891-b1-a"))))))))
+      (is (= 0 @sent)) (is (= #{} @bc/pv-sent))))
+  (testing "a pvCreate that left without an answer: sent (waited for)"
+    (reset! bc/pv-sent #{})
+    (with-redefs [ct/now-ms (constantly 0) ct/lh (fn [& _] (throw (java.net.http.HttpTimeoutException. "timeout")))]
+      (bc/attempt #(bc/with-deadline 1000 "work_deadline" (fn [] (bc/expose! "boxp891-b1-a")))))
+    (is (= #{"boxp891-b1-a"} @bc/pv-sent)))
+  (testing "the last BackupVolume look before the first request takes 240 s: the trial starts after it"
+    (let [n (atom 0)]
+      (is (= [1 760 "done"]
+             (start-run {:bvs (fn [{:keys [t]}] (when (= 3 (swap! n inc)) (swap! t + 240000)) []) :done-at 1000})))))
+  (testing "the last look before a repeated request passes the 60 min: no second request"
+    (let [n (atom 0)]
+      (is (= [1 nil "a_timeout"]
+             (start-run {:start (fn [_ _] 500)
+                         :bvs (fn [{:keys [t]}] (when (= 5 (swap! n inc)) (swap! t + 3601000)) [])
+                         :done-at 100})))))
+  (testing "sync-clear?: only a ready relay without recent 403/429 and no BackupVolume deletion"
+    (let [now 1000000 at (fn [ms s] (str (java.time.Instant/ofEpochMilli ms) " " s))
+          ok {:id ["r" "1"] :lines [(at 600000 "Error 403: rate") (at 900000 "serving")]}]
+      (is (true? (bc/sync-clear? ok [] now)) "403 older than 300 s")
+      (is (false? (bc/sync-clear? (update ok :lines conj (at 750000 "Error 429: x")) [] now)) "429 within 300 s")
+      (is (false? (bc/sync-clear? (update ok :lines conj "no time Error 403: x") [] now)) "time not known")
+      (is (false? (bc/sync-clear? nil [] now)) "no ready relay / log not read")
+      (is (false? (bc/sync-clear? ok ["x"] now)) "BackupVolume being deleted")
+      (is (false? (bc/sync-clear? ok :unknown now)) "deletion not known")
+      (is (false? (bc/sync-clear? ok nil now)) "the look failed")))
+  (let [syncs (fn [s] (get-in @s [:n [:post "/v1/backuptargets/gdrive-test-891?action=backupTargetSync"]] 0))]
+    (testing "the relay keeps answering 403 during the cleanup: no sync, not ok"
+      (let [[s r] (fake-cluster (constantly false) nil nil nil nil nil nil (constantly false))]
+        (is (= 0 (syncs s)))
+        (is (= {:ok false :step "cleanup_sync"} r))
+        (is (= [false #{}] ((juxt :pod :vols) @s)))))
+    (testing "the anomaly ends after 5 min: syncs from then on, ok"
+      (let [[s r] (fake-cluster (constantly false) nil nil nil nil nil nil #(>= % 300000))]
+        (is (pos? (syncs s)))
+        (is (:ok r))
+        (is (<= 300000 (get-in @s [:first [:post "/v1/backuptargets/gdrive-test-891?action=backupTargetSync"]])))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
