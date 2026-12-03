@@ -128,10 +128,60 @@ EmptyProject はこの版で開けなくなる（Owner 了承済み）（`ops/ho
 ライセンス・`/work` には触れない。結果（回収量・残り・`cd01: met`・ライセンス不変）は termination message の先頭に出る。
 以後 Hub GUI で Editor を足すときも `/opt/unity` を使い、home には入れないこと。
 
+## 段階 4 の事前確認: Owner 立ち会いの初回アップロード（BOXP-920）
+
+仕様は vault `Projects/vrchat-avatar-on-lolice/upload-prep-spec.md`、試験は `tests/vrchat-unity/upload-prep-test.sh`。
+`ops/upload-prep-id` を `none` 以外にすると、本体コンテナの ops（`ops/upload-prep.sh`）が Pod の起動ごとに 1 回だけ、
+**読み取りの確認をして Editor を必ず閉じる**（BOXP-921 停滞レビュー 案 B。引き渡し後に動き続ける処理は置かない）。
+
+1. avatar-build と同じ前提を確かめ、SampleScene.unity の sha256 を `/work/.ops/upload-prep/<id>/` に記録する。
+2. Editor を batch mode（`unity run -executeMethod`、Windows ターゲット）で起動して SampleScene を開き、完全一致名 1 体・記述子・PipelineManager・blueprintId `avtr_6b1ce8f3…` を照合する。
+3. SDK 公開の `AvatarPerformance.CalculatePerformanceStats`（PC）で総合ランクと Good より悪いカテゴリを記録する（SDK パネルの Builder タブと同じ計算）。
+4. SDK 公開の `PerPlatformOverrides.GetPlatformOverrides` で対象の Per-Platform Override の有無を記録する（1 件でもあれば不合格）。
+5. シェーダーコンパイラプラグインを今回の Editor 自身が `dlopen` で読み込めて自分の maps に載ったこと、今回の Editor ログに読み込み失敗が無いことを確かめる。
+6. **保存せずに Editor を終了**し、今回の Editor（コマンドラインに今回の `-boxpPrepOut` を持つプロセス）が残っていれば閉じる。シーンの sha256 を開始前と比べる。
+   変わっていても **戻さない**（`failed:` にして本人に知らせる）。一時パッケージを片付けられなかったときも `failed:` にする。
+
+SDK パネルを開かない。画面付きだと Unity が前回のレイアウトを復元して SDK パネルが開き、保存済みのログインが再開され得るので、batch mode で動かし、
+ログインしていない・SDK パネルの窓が無いことを合格の条件にする。ログイン・Build・アップロード・著作権同意・公開設定の変更・シーンの保存はしない。
+Editor 側のスクリプトは `-executeMethod` でだけ動くので、本人が開いた Editor では何もしない。
+開始時に一時パッケージ `Packages/jp.boxp.ops-probe`・同じプロジェクトの Editor があれば、触れずに `precondition failed` で止まる。
+一時パッケージを消すのは、そのプロジェクトを開いている Unity の中だけ（BOXP-920 CD-05）。確認の Editor が終了直前に自分で消し、
+途中で Pod が止まった回の残りは、次の起動で片付け専用の batch Editor（`-executeMethod BoxpUploadPrep.Cleanup`）を起動して消させてから `result: interrupted` を書く（シーンは比べて記録するだけ）。
+Unity は同じプロジェクトを 2 つ目の Editor で開かないので、片付けと本人の Editor は順序によらず重ならない。シェルは一時パッケージを消さない。
+同じプロジェクトの Editor が見えれば片付けの Editor を起動せず（`probe-package=kept-editor-open`）、開けなかったときは `kept-not-removed (...)` と記録し、次の Pod 起動でやり直す。やり直すときは id を変える。
+結果は Pod の起動のたびに noVNC の xterm `upload-prep <id>` に出る（終わった後の再起動でも）。
+
+### Owner の手順（noVNC）
+
+1. `https://vrchat-unity.b0xp.io/vnc.html?autoconnect=1&resize=remote` を開き、右下の xterm `upload-prep <id>` に
+   `result: checks ok`・ランク・`platform-overrides: none` が出ていることを見る。`failed:` なら進まずに知らせる。`result:` が出るまで Editor を開かない。
+   Unity が「another Unity instance is running with this project open」で開けないときは確認・片付けの Editor が動いているので、閉じて `result:` を待ってから開き直す。
+2. デスクトップの右クリックメニューから Unity Hub を開き、プロジェクト `vrchat_9-Migrated-Migrated`（Editor 2022.3.22f1）を開く（数分かかる）。
+3. `Assets/Scenes/SampleScene` を開き、Hierarchy で `一箱-春浦-2024-05-30-001-PS-FTTemplate(VRChat)` を選ぶ。Inspector に **Per-Platform Overrides** の設定が無く、
+   **Pipeline Manager** の Blueprint ID が `avtr_6b1ce8f3` で始まることを見る。
+4. `VRChat SDK > Show Control Panel` を自分で開き、ログインする（パスワード・2 段階認証は本人だけ。以前のログインが残っていれば自動で再開されることがある）。
+5. 上書き先の照合（SDK 3.10.1 の Builder タブには Blueprint ID の表示欄が無い）: Builder タブの選択欄がこの 1 体で、情報欄の名前・サムネイルが現用のものと一致し、
+   **Content Manager** タブに同じ ID のアバターがあること。どれかが一致しない・不明なとき、検証欄・アップロード中に警告・エラー・制限の表示が出たときは、
+   アップロードせずに止めて知らせる（判断できない表示も止める側に倒す）。
+6. アップロード前に控える（本人の手元に）: Builder タブ情報欄の **Last Updated**・**Version**・**Visibility**（Private/Public）と、
+   Content Manager の Avatars の **並び順（上から名前）と数**（Content Manager は更新の新しい順に並ぶが日時は表示しない）。
+7. 名前・説明・公開設定・タグ・サムネイルは変えずに Build Type が `Build & Publish Your Avatar Online`、**Platform(s) が Windows だけ**であることを見て
+   **`Build & Publish`** を押す（`Multi-Platform Build & Publish` と出ていたら Windows だけに直す）。著作権同意の窓は本人が読んで押す。
+
+更新後の確認（本人が行い、結果を知らせる）:
+
+1. Builder タブ情報欄の **Last Updated** が今回の時刻に変わり、**Version** が控えより 1 増え、**Visibility** が控えと同じこと。
+2. Content Manager を再読み込みし、対象 `avtr_6b1ce8f3…` が一番上に来て、ほかのアバターの名前・数・並び順が控えと同じこと。
+3. VRChat PC 版でこのアバターに切り替え（必要ならアバター一覧を再読み込み）、鏡で見た目（衣装・髪・顔・シェーダーの欠けやピンク表示が無いこと）と
+   動作（表情・ハンドジェスチャー・Expression メニュー・揺れもの・歩き）を確かめ、PC 版のパフォーマンスランク表示も控える。
+4. どれかが違う・崩れていれば、アップロードし直さずに知らせる（原本・ほかのアバター・公開設定には触れない）。シーンは保存しない（Don't Save）。
+   ログインを残したくなければ SDK パネルでログアウトする。段階 5（Quest/Android）は対象外。
+
 ## 守ること
 
 - プロジェクト・購入素材・ビルド成果物・認証情報をイメージ・git・vault に入れない。
-- VRChat へのログインとアップロードはこの段階では行わない（段階 4 で Owner が行う）。
+- VRChat へのログイン・アップロード・著作権同意は agent・スクリプトが行わない（段階 4 で Owner が noVNC で行う）。
 - SDK を改変しない。非公式のアップローダや規約の迂回をしない。
 
 ## 将来のバックアップ（いまは設定しない）
