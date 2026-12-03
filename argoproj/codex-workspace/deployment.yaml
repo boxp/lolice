@@ -447,6 +447,50 @@ spec:
             - name: delivery-metrics-app
               mountPath: /opt/delivery-metrics
               readOnly: true
+        # BOXP-944 TD-02/CD-03: Crystal701 telop relay. Every hour at :50 (06-22 JST) it asks golyat-4
+        # for the paper and sends it to the kohako-home BFF one-line entry (POST telop/generate), which
+        # writes with Codex Sol in the Owner's home conversation. Only this container gets the
+        # audience-bound kohako-bff-telop token; no agent runs here.
+        # Spec: vault Projects/kohako-home/crystal701-clock-spec.md §7.7
+        - name: kohako-telop-relay
+          image: ghcr.io/boxp/arch/codex-workspace:latest
+          imagePullPolicy: Always
+          command:
+            - bb
+            - /opt/codex-workspace/kohako-telop/relay.bb
+            - loop
+          env:
+            - name: HOME
+              value: /home/boxp
+            # grafana-auth-proxy replaces Authorization; the value below is not a secret.
+            - name: GRAFANA_URL
+              value: http://127.0.0.1:13000
+            - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
+              value: injected-by-grafana-auth-proxy
+            - name: KOHAKO_TELOP_TOKEN_FILE
+              value: /var/run/secrets/kohako-bff-telop/token
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: false
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "64Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          volumeMounts:
+            # ssh key for golyat-4 (same as the former cron job kohako-telop)
+            - name: home
+              mountPath: /home/boxp
+            - name: kohako-bff-telop
+              mountPath: /var/run/secrets/kohako-bff-telop
+              readOnly: true
         - name: task-board-runner
           image: ghcr.io/boxp/arch/codex-workspace:latest
           imagePullPolicy: Always
@@ -1156,6 +1200,14 @@ spec:
             sources:
               - serviceAccountToken:
                   audience: kohako-bff-notifier
+                  expirationSeconds: 3600
+                  path: token
+        # BOXP-944 CD-03: token for the Crystal701 one-line telop entry only (audience-bound, kohako-telop-relay only).
+        - name: kohako-bff-telop
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: kohako-bff-telop
                   expirationSeconds: 3600
                   path: token
         - name: home
