@@ -231,12 +231,12 @@
 
 (defn start-run
   "Trial a on a simulated clock. Returns [start requests, seconds, result]."
-  [{:keys [snapshot! start backups listing done-at] :or {snapshot! (fn [_]) start (fn [_ _] 200) listing 200}}]
+  [{:keys [snapshot! start backups listing done-at bvs] :or {snapshot! (fn [_]) start (fn [_ _] 200) listing 200}}]
   (let [t (atom 0) up (atom true) calls (atom 0) st (atom {:healthy #{} :foreign #{} :relay {:id ["r" "1"] :cursor "0 start" :rl 0 :events []}})
         full {:name "bk" :state "Completed" :size (str gib) :newlyUploadDataSize (str gib)
               :snapshotName "boxp891-b1-a-s1" :backupTargetName "gdrive-test-891"}
         env {:t t :up up}]
-    (with-redefs [bc/deleting-bvs (constantly []) ct/now-ms (fn [] @t) ct/sleep! (fn [] (swap! t + 5000)) bc/pause! (fn [ms] (swap! t + ms))
+    (with-redefs [bc/deleting-bvs (if bvs #(bvs env) (constantly [])) ct/now-ms (fn [] @t) ct/sleep! (fn [] (swap! t + 5000)) bc/pause! (fn [ms] (swap! t + ms))
                   bc/relay-log (fn [] {:id ["r" "1"] :lines ["0 start"]})
                   bc/available? (fn [_] @up) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
                   bc/other-test-pods (constantly [])
@@ -431,7 +431,7 @@
                                                                   (and at (>= (:t @s) (* 1000 at))) (assoc :kubernetesStatus {:pvName n}))))}})))))]
     (reset! bc/made (or made (set bc/volumes)))
     (reset! bc/unanswered (or unanswered #{})) (reset! bc/absent-since {})
-    (reset! bc/pv-sent (set (keys pv))) (reset! bc/pv-waits {}) (reset! bc/backup-sent (not unsent))
+    (reset! bc/pv-sent (set (keys pv))) (reset! bc/pv-held #{}) (reset! bc/backup-sent (not unsent))
     (with-redefs [bc/owner (constantly "job-pod") ct/now-ms (fn [] (:t @s)) bc/pause! tick
                   ct/lh (fn [m p & [b]] (answer m p b)) ct/k8s (fn [m p & _] (answer m p))]
       [s (bc/cleanup! 0)])))
@@ -562,17 +562,16 @@
         (is (= {:ok false :step "cleanup_volume"} r))))))
 
 (deftest pv-recorded-before-volume-delete
-  (testing "§2: the volume is deleted only after Longhorn recorded its PV, or after pv-record-secs"
+  (testing "§2: the volume is deleted only after Longhorn recorded its PV"
     (let [first-delete (fn [s v] (get-in @s [:first [:delete (str "/v1/volumes/" v)]]))
-          [s r] (fake-cluster (constantly false) nil nil nil nil {"boxp891-b1-a" 40 "boxp891-b1-c" nil})]
+          [s r] (fake-cluster (constantly false) nil nil nil nil {"boxp891-b1-a" 40 "boxp891-b1-c" 400})]
       (is (:ok r))
       (is (= #{} (:vols @s)))
       (is (<= 40000 (first-delete s "boxp891-b1-a")) "a: not before its PV was recorded")
       (is (< (first-delete s "boxp891-b1-a") 60000) "a: at the next look after it was recorded")
       (is (= 0 (first-delete s "boxp891-b1-b")) "b: pvCreate never sent, deleted at once")
-      (is (<= (* 1000 bc/pv-record-secs) (first-delete s "boxp891-b1-c")) "c: never recorded, deleted after pv-record-secs")
-      (is (< (first-delete s "boxp891-b1-c") (* 1000 (+ 30 bc/pv-record-secs))))))
-  (testing "a volume list that cannot be read: no delete for a volume whose pvCreate was sent, until pv-record-secs"
+      (is (<= 400000 (first-delete s "boxp891-b1-c") 460000) "c: recorded late (400 s), deleted at the next look after it")))
+  (testing "a volume list that cannot be read: no delete for a volume whose pvCreate was sent, until its record is seen"
     (let [[s _] (fake-cluster (fn [m p n] (and (= :get m) (= p "/v1/volumes") (<= n 3))) nil nil nil nil {"boxp891-b1-a" 0})]
       (is (pos? (get-in @s [:first [:delete "/v1/volumes/boxp891-b1-a"]])))))
   (testing "setup! marks a volume before its pvCreate is sent (an answer may be lost)"
@@ -1007,6 +1006,43 @@
       (reset! bc/backup-sent false)
       (whole-run (fn [& _]))
       (is (true? @bc/backup-sent)))))
+
+(deftest effects-recorded-where-they-happen
+  ;; §2 PV の記録を待ってから volume を消す / 送った記録は送った時に付ける / BackupVolume (c) 送る直前
+  (testing "a PV never recorded: the volume is never deleted (time is no proof), cleanup not ok"
+    (let [[s r] (fake-cluster (constantly false) nil nil nil nil {"boxp891-b1-c" nil})]
+      (is (= {:ok false :step "cleanup_pv_unrecorded"} r))
+      (is (nil? (get-in @s [:first [:delete "/v1/volumes/boxp891-b1-c"]])) "no delete ever sent to c")
+      (is (= #{"boxp891-b1-c"} (:vols @s)))))
+  (testing "setup!: a pvCreate answered 4xx made no PV: not waited for"
+    (reset! bc/made #{}) (reset! bc/unanswered #{}) (reset! bc/pv-sent #{})
+    (with-redefs [bc/start-phase! (fn [& _]) bc/guard! (fn [& _])
+                  ct/create-volume! (fn [& _])
+                  ct/wait-volume (fn [v & _] {:state "detached" :backupBlockSize (:block (first (filter #(= v (:vol %)) bc/trials)))
+                                              :replicas [{:hostId "n1" :diskID "d1"}]})
+                  bc/placement (constantly {:node "n1" :disk "d1"})
+                  ct/expose-volume! (fn [v] (when (= v "boxp891-b1-b") (ct/fail! "pv_create" {:http 400})))]
+      (is (= "pv_create" (:step (bc/attempt #(bc/setup! (atom {})))))))
+    (is (= #{"boxp891-b1-a"} @bc/pv-sent)))
+  (testing "a start request refused by the work deadline before it left: not sent"
+    (reset! bc/backup-sent false)
+    (let [sent (atom 0)]
+      (with-redefs [ct/now-ms (constantly 1000) ct/lh (fn [& _] (swap! sent inc) {:status 200}) bc/deleting-bvs (constantly [])]
+        (is (= "work_deadline" (:step (bc/attempt #(bc/with-deadline 0 "work_deadline" (fn [] (bc/start-trial-backup! (first bc/trials) (fn []))))))))
+        (is (= 0 @sent)) (is (false? @bc/backup-sent)))))
+  (testing "a start request that left without an answer: sent"
+    (reset! bc/backup-sent false)
+    (with-redefs [ct/now-ms (constantly 0) ct/lh (fn [& _] (throw (java.net.http.HttpTimeoutException. "timeout"))) bc/deleting-bvs (constantly [])]
+      (bc/attempt #(bc/with-deadline 1000 "work_deadline" (fn [] (bc/start-trial-backup! (first bc/trials) (fn [])))))
+      (is (true? @bc/backup-sent))))
+  (testing "BackupVolume deletion begins after the stop check, during 240 s of slower looks (start-phase and the check before the request saw none): no start request"
+    (let [n (atom 0)]
+      (is (= [0 nil "a_bv_deleting"]
+             (start-run {:bvs (fn [{:keys [t]}] (case (swap! n inc) 1 [] 2 (do (swap! t + 240000) []) ["boxp891-c1-src-27d8c37d"])) :done-at 1000})))))
+  (testing "the list cannot be read right before the request: no start request"
+    (let [n (atom 0)]
+      (is (= [0 nil "a_bv_unknown"]
+             (start-run {:bvs (fn [_] (if (<= (swap! n inc) 2) [] :unknown)) :done-at 1000}))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
