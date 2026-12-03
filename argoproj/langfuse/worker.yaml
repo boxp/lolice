@@ -28,7 +28,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: worker
-          image: docker.io/langfuse/langfuse-worker:4.91.0
+          image: docker.io/langfuse/langfuse-worker:4.92.0
           env:
             - name: TELEMETRY_ENABLED
               value: "false"
