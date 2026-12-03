@@ -10,7 +10,7 @@ spec:
     期待値は Obsidian Projects/longhorn-gdrive-test/block-compare-isolation-BOXP-926.md §3・§5・§9 の表から取る。
     本物の Longhorn は動かさない（CRD だけ）。Drive・本番クラスタには接続しない。Secret は合成値だけ。
   timeouts:
-    exec: 10m
+    exec: 12m
   steps:
   - name: require-isolated-kind
     try:
@@ -20,7 +20,7 @@ spec:
   - name: fixtures-and-isolation
     try:
     - script:
-        timeout: 300s
+        timeout: 480s
         content: '"${REPO_ROOT}/tests/chainsaw/longhorn-gdrive-test/checks.sh" setup'
   - name: permissions
     try:

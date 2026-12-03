@@ -206,7 +206,7 @@ EOF
 
 # --- setup -------------------------------------------------------------------
 setup() {
-  local tmp
+  local tmp i
   tmp="$(mktemp -d)"
   curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o "$tmp/longhorn.yaml" \
     "https://raw.githubusercontent.com/longhorn/longhorn/${LONGHORN_VERSION}/deploy/longhorn.yaml"
@@ -342,11 +342,23 @@ EOF
   } | kubectl apply --server-side -f - >/dev/null
 
   # 隔離方式（本番には適用しない kustomization）。
-  kustomize build "$ISOLATION_DIR" | kubectl apply --server-side -f -
+  # Calico の NetworkPolicy は calico-webhooks（tiered-rbac）を通るので、その起動を待ってから
+  # 適用し、起動直後の接続拒否は数回まで適用し直す（CI は calico-node の Ready までしか待たない）。
+  for i in $(seq 1 60); do
+    kubectl get deployment/calico-webhooks -n calico-system >/dev/null 2>&1 && break
+    sleep 3
+  done
+  kubectl wait --for=condition=Available --timeout=240s -n calico-system deployment/calico-webhooks
+  kustomize build "$ISOLATION_DIR" > "$tmp/isolation.yaml"
+  for i in $(seq 1 10); do
+    if kubectl apply --server-side -f "$tmp/isolation.yaml"; then break; fi
+    if [ "$i" -eq 10 ]; then echo "isolation manifests could not be applied" >&2; return 1; fi
+    sleep 6
+  done
 
   # VAP は作成後に効き始めるまで少し掛かる。明らかに拒否されるべき要求が拒否されるまで待つ。
   # pipefail の下で「拒否（非0）| grep」は grep が当たっても偽になるので、出力を受けてから見る。
-  local i out
+  local out
   for i in $(seq 1 60); do
     out="$(sa_dry "$(lh_volume boxp926-a default)" 2>&1)" || true
     if grep -q "$VAP" <<<"$out"; then
