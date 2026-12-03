@@ -72,10 +72,10 @@ test_exception_is_kind_specific if {
 	]))) == 1
 }
 
-# 段階1 (BOXP-980): bastion は別 Deployment と並走中のため例外。段階2で sidecar を消し、例外とこのテストを「不可」へ反転する。
-test_bastion_stage1_exception_allowed if {
+# 段階2 (BOXP-980): sidecar を消したので bastion の同居は他のアプリと同じく不可。
+test_bastion_sidecar_denied_after_stage2 if {
 	count(separation_denials(pod("Deployment", "bastion", [], [
 		{"name": "sshd", "image": "docker.io/panubo/sshd:1.5.0"},
 		{"name": "cloudflared", "image": cf_image},
-	]))) == 0
+	]))) == 1
 }

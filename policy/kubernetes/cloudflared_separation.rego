@@ -15,8 +15,6 @@ is_tunnel_forwarder(image) if regex.match(`^(docker\.io/)?alpine/socat([:@]|$)`,
 cloudflared_sidecar_exceptions := {
 	# BOXP-980: dashboard が loopback 専用で、分けるには認証境界の Owner 判断が要る。
 	"Deployment/hermes-agent",
-	# BOXP-980 段階1: 別 Deployment bastion-cloudflared と並走中。段階2で sidecar を消して例外も消す。
-	"Deployment/bastion",
 }
 
 deny contains msg if {
