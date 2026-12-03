@@ -760,5 +760,28 @@
       (is (= ["done" true 0] [step relay? made]))
       (is (<= 120000 waited 130000)))))
 
+
+(deftest schedule-window
+  (testing "§2 計測の時間帯: the Pod is made 02:45..18:00 UTC, else schedule_window"
+    (let [at #(.toEpochMilli (java.time.Instant/parse (str "2026-12-03T" % "Z")))]
+      (is (true? (bc/schedule-clear? (at "05:40:00"))))
+      (is (true? (bc/schedule-clear? (at "18:00:00"))))
+      (is (false? (bc/schedule-clear? (at "18:01:00"))))
+      (is (false? (bc/schedule-clear? (at "02:44:00"))))
+      (is (true? (bc/schedule-clear? (at "02:45:00"))))
+      (is (false? (bc/schedule-clear? (at "23:50:00"))))
+      (is (false? (bc/schedule-clear? (at "00:30:00"))))
+      (is (false? (bc/schedule-clear? nil)))))
+  (testing "preflight stops before anything is read or made"
+    (let [st (atom {}) calls (atom 0)]
+      (with-redefs [ct/k8s (fn [m p & _] (swap! calls inc)
+                             (if (str/ends-with? p "/pods/boxp891-b1-write")
+                               {:status 404}
+                               {:status 200 :body {:metadata {:creationTimestamp "2027-01-15T19:00:00Z"}}}))
+                    ct/lh (fn [& _] (swap! calls inc) {:status 200 :body {:data []}})
+                    bc/available? (fn [_] (swap! calls inc) true)]
+        (is (= "schedule_window" (:step (bc/attempt #(bc/preflight! st)))))
+        (is (= 1 @calls))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

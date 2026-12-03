@@ -104,6 +104,17 @@
 (defn pod-start-ms [pod]
   (some-> (get-in pod [:metadata :creationTimestamp]) Instant/parse .toEpochMilli))
 
+;; §2 計測の時間帯: the recurring jobs (00:00 backup, 01:30 snapshot-cleanup, 01:50
+;; trim label sync, 02:00 trim, UTC) run within 23:45..02:45 UTC. The measuring part
+;; (Pod creation .. +work-secs) must not reach into it: start 02:45..18:00 UTC only.
+(def day-ms 86400000)
+(def quiet-from-ms (* 1000 (+ (* 2 3600) (* 45 60))))
+(def quiet-to-ms (* 1000 (+ (* 23 3600) (* 45 60))))
+(defn schedule-clear? [start-ms]
+  (boolean (and start-ms
+                (let [t (mod start-ms day-ms)]
+                  (and (>= t quiet-from-ms) (<= (+ t (* 1000 work-secs)) quiet-to-ms))))))
+
 (defn own-volumes [vols] (filter (set volumes) (map :name vols)))
 
 (defn production? [n] (not (str/starts-with? (str n) ct/prefix)))
@@ -354,6 +365,7 @@
   (ct/log "preflight")
   (swap! st assoc :start-ms (or (pod-start-ms (:body (ct/k8s :get (ct/ns-path "/pods/" (System/getenv "HOSTNAME")))))
                                 (ct/fail! "pod_start_unknown")))
+  (when-not (schedule-clear? (:start-ms @st)) (ct/fail! "schedule_window"))
   (when-not (and (available? (target)) (available? "default")) (ct/fail! "target_unavailable"))
   (let [vols (all-volumes)
         bvs (all-backup-volumes)
