@@ -196,3 +196,10 @@ Unity は同じプロジェクトを 2 つ目の Editor で開かないので、
 
 `argoproj/kustomization.yaml` から `vrchat-unity/application.yaml` を外す。PVC は Prune=false なので
 残る。消すときは中身を確かめたうえで手で消す。
+
+## Editor.log の 1 回読み（BOXP-920 TD-05、一時）
+
+本人が Hub から開いた Editor の画面が描き直されない件の原因調査のため、`editor-log-read/job.yaml` の Job が
+`~/.config/unity3d/Editor.log` の 1 ファイルだけを readOnly で読み、要約を終了メッセージに書く（標準出力・Loki には出さない）。
+資格情報を含み得る語の行は件数だけにして捨てる。読み方: `kubectl get pod -n vrchat-unity -l app=editor-log-read -o jsonpath='{.items[0].status.containerStatuses[0].state.terminated.message}'`。
+Editor・Pod は作り直さない（vrchat-unity-ops の ConfigMap は変えない）。読み終えたら Job と ConfigMap を次の PR で外す。試験: `bash editor-log-read/summarize-test.sh`。
