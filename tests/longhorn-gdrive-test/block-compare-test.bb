@@ -2,7 +2,7 @@
 ;; BOXP-926 (Obsidian Projects/longhorn-gdrive-test/block-size-compare-BOXP-926.md §2):
 ;; pure parts of the block size comparison Job. Expected values come from the
 ;; spec examples. Real Longhorn / Drive behaviour is only observable from the Job.
-(require '[clojure.test :refer [deftest is testing run-tests]] '[clojure.string :as str] '[clj-yaml.core :as yaml])
+(require '[clojure.test :refer [deftest is testing run-tests]] '[clojure.string :as str] '[clj-yaml.core :as yaml] '[clojure.java.shell :as shell])
 (load-file "argoproj/longhorn-gdrive-test/scripts/block-compare.clj")
 (alias 'bc 'block-compare)
 (alias 'ct 'capacity-test)
@@ -722,6 +722,28 @@
       (is (some? serve))
       (is (not-any? #(= "about" %) (take serve lines)))
       (is (some #(re-matches #"\(about; while sleep 300; do about; done\) &" %) (take serve lines))))))
+
+(defn relay-about-line
+  "Runs the relay's about() from relay.yaml with rclone replaced by one that prints `json`."
+  [json]
+  (let [d (some #(when (= "Deployment" (:kind %)) %) (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/relay.yaml") :load-all true))
+        sh (first (:args (first (get-in d [:spec :template :spec :containers]))))
+        body (->> (str/split-lines sh)
+                  (drop-while #(not (str/starts-with? (str/trim %) "about() {")))
+                  (take-while #(not= "}" (str/trim %))))
+        script (str "rclone() { printf '%s' \"$RELAY_ABOUT_JSON\"; }\n" (str/join "\n" body) "\n}\nabout\n")]
+    (is (seq body))
+    (str/trim (:out (shell/sh "sh" "-c" script :env {"RELAY_ABOUT_JSON" json "PATH" (System/getenv "PATH")})))))
+
+(deftest relay-about-over-quota
+  (testing "§2: over the quota rclone gives a negative free; the relay logs the numbers and the Job stops at once"
+    (let [over "{\"total\":100,\"used\":110,\"free\":-10}"]
+      (is (= (str "DRIVE-ABOUT " over) (relay-about-line over)))
+      (is (= ["drive_space" -10 false 0 0] (preflight-run (fn [_ now] [(about-line (- now 60000) over)]))))))
+  (testing "a usual answer is logged on one line; anything else is error (no other text reaches the log)"
+    (is (= "DRIVE-ABOUT {\"total\":9,\"used\":1,\"free\":8}" (relay-about-line "{ \"total\": 9,\n \"used\": 1,\n \"free\": 8 }")))
+    (doseq [bad ["" "{\"free\":\"x\"}" "{\"free\":--1}" "{\"free\":1-2}" "{\"free\":-}" "{\"token\":\"abc\"}" "oops"]]
+      (is (= "DRIVE-ABOUT error" (relay-about-line bad)) bad))))
 
 (def owner-ann (keyword "boxp926-owner"))
 
