@@ -44,12 +44,22 @@ spec:
           # passes only those, NOTICE and ERROR lines and drops anything that
           # could carry a secret (§9.1-1). The auth key goes through the env
           # (CSV-quoted pair), never the command line.
+          # BOXP-926 §2: every 300 s the real free space of the Drive (rclone about,
+          # Drive about.get, allowed with drive.file) goes to the log as one line of
+          # numbers only (anything else is written as "DRIVE-ABOUT error"); the
+          # comparison Job waits for it (at most 900 s) before it starts. Its stderr
+          # is dropped. It runs beside serve, so a slow about.get never delays serve.
           args:
             - |
               set -eo pipefail
               export RCLONE_AUTH_KEY="\"boxp891,${RELAY_KEY}\""
               unset RELAY_KEY
               rclone mkdir gd:boxp891-longhorn-test/boxp891
+              about() {
+                a=$(rclone about gd: --json 2>/dev/null | tr -d ' \n\t') || a=
+                if echo "$a" | grep -Eq '^\{("[a-z]+":[0-9]+,?)+\}$'; then echo "DRIVE-ABOUT $a"; else echo "DRIVE-ABOUT error"; fi
+              }
+              (about; while sleep 300; do about; done) &
               rclone serve s3 gd:boxp891-longhorn-test --addr :8080 --vfs-cache-mode off --dir-cache-time 30s --log-level DEBUG 2>&1 | awk -f /filter/relay-log-filter.awk
           env:
             - name: HOME
