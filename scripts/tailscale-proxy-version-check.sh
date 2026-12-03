@@ -14,12 +14,12 @@ VALUES="${1:-$REPO_ROOT/argoproj/tailscale-operator/helm/values.yaml}"
 APP="${2:-$REPO_ROOT/argoproj/tailscale-operator/application.yaml}"
 
 # renovate コメント直後の tag 行
-proxy="$(awk '/# renovate: datasource=docker depName=tailscale\/tailscale/ {getline; if ($1 == "tag:") print $2; exit}' "$VALUES")"
+proxy="$(awk '/# renovate: datasource=docker depName=tailscale\/tailscale/ {getline; if ($1 == "tag:") { v = $2; gsub(/["\047]/, "", v); print v }; exit}' "$VALUES")"
 # tailscale helmcharts を repoURL に持つ source の targetRevision
 operator="$(awk '
   /^ *- / { in_ts = 0 }
   /repoURL: https:\/\/pkgs\.tailscale\.com\/helmcharts/ { in_ts = 1 }
-  in_ts && /targetRevision:/ { print $2; exit }
+  in_ts && /targetRevision:/ { v = $2; gsub(/["\047]/, "", v); print v; exit }
 ' "$APP")"
 
 semver='^v?([0-9]+)\.([0-9]+)\.([0-9]+)$'

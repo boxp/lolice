@@ -43,3 +43,10 @@ operator chart の更新 (手動 merge) が main に入れば、proxy の更新 
 仕様の例 (tests/tailscale-proxy-version/check-test.sh): v1.104.2/1.104.7 合格、v1.104.7/1.104.7 合格、
 v1.106.3/1.104.7 不合格、v1.104.10/1.104.9 不合格 (数値比較)、v2.0.0/1.200.0 不合格、latest 不合格 (比べられない)。
 大小比較だけの入出力関数で直接テストがあるため Lean / TLA+ は使わない。
+
+## 追補 2: minor と patch を分ける (レビュー P2 対応)
+
+Renovate は既定で最新の非 major (v1.106.3) だけを提案し、operator 1.104.7 を超えるため CI で止まる。
+その間、operator と同じ minor の patch (v1.104.7) が提案されないので、`tailscale/tailscale` (custom.regex) に
+`separateMinorPatch: true` を設定し、patch と minor を別 PR にする。automerge 系の設定は足さない。
+検査スクリプトは YAML の引用符付き値 (`"1.104.7"` / `'1.104.7'`) も読めるようにした。

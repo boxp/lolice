@@ -66,6 +66,16 @@
   ],
   "packageRules": [
     {
+      "description": "BOXP-958: Tailscale proxy image は operator chart を追い越すと CI で止まるため、minor と patch を別 PR にして operator と同じ minor 内の patch 更新を先に自動 merge できるようにする",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchPackageNames": [
+        "tailscale/tailscale"
+      ],
+      "separateMinorPatch": true
+    },
+    {
       "description": "CRD (prometheus-operator-crd) と operator (prometheus-operator の kustomize remote) の kube-prometheus は同じ tag で一緒に上げる (BOXP-795)",
       "matchPackageNames": [
         "prometheus-operator/kube-prometheus",

@@ -48,6 +48,8 @@ case_ "newer major"            v2.0.0    1.200.0  1
 case_ "operator caught up"     v1.106.3  1.106.3  0
 case_ "proxy latest"           latest    1.104.7  1
 case_ "operator not semver"    v1.104.2  main     1
+case_ "operator quoted"        v1.104.2  '"1.104.7"'  0
+case_ "operator single quoted" v1.104.2  "'1.104.7'"  0
 
 # 実ファイル（repo の現状）も合格すること
 if "$CHECK" >/dev/null 2>&1; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: repository files"; "$CHECK"; fi
