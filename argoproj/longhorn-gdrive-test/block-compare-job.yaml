@@ -1,7 +1,8 @@
 # BOXP-926 (Obsidian Projects/longhorn-gdrive-test/block-size-compare-BOXP-926.md):
 # one-shot comparison of backupBlockSize 2MiB -> 16MiB -> 2MiB with the same 1GiB.
-# backoffLimit 0: never retried. Reuses the ServiceAccount capacity-test (no new
-# permission) and the label of its NetworkPolicy. Cleans up its own objects only.
+# backoffLimit 0: never retried. Reuses the ServiceAccount capacity-test (plus only
+# get/list of BackupVolumes, target/block-compare-rbac.yaml, CD-01) and the label of
+# its NetworkPolicy. Cleans up its own objects only.
 apiVersion: batch/v1
 kind: Job
 metadata:

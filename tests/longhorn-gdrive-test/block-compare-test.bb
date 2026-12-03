@@ -210,7 +210,7 @@
         run (fn [rl bs]
               (let [st (atom {:healthy #{} :foreign #{} :relay {:id ["r" "1"] :cursor "0 NOTICE: start" :rl 0 :events []}}) looks (atom 0) backups (atom bs) stamp (delay (java.time.Instant/now))
                     l0 "0 NOTICE: start"]
-                (with-redefs [bc/relay-log (fn [] {:id ["r" "1"]
+                (with-redefs [bc/deleting-bvs (constantly []) bc/relay-log (fn [] {:id ["r" "1"]
                                                    :lines (into [l0] (when (> (swap! looks inc) 2)
                                                                        (map #(str @stamp " low level retry " % "/10 (error googleapi: Error 403: x)") (range rl))))})
                               bc/available? (constantly true) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
@@ -236,7 +236,7 @@
         full {:name "bk" :state "Completed" :size (str gib) :newlyUploadDataSize (str gib)
               :snapshotName "boxp891-b1-a-s1" :backupTargetName "gdrive-test-891"}
         env {:t t :up up}]
-    (with-redefs [ct/now-ms (fn [] @t) ct/sleep! (fn [] (swap! t + 5000)) bc/pause! (fn [ms] (swap! t + ms))
+    (with-redefs [bc/deleting-bvs (constantly []) ct/now-ms (fn [] @t) ct/sleep! (fn [] (swap! t + 5000)) bc/pause! (fn [ms] (swap! t + ms))
                   bc/relay-log (fn [] {:id ["r" "1"] :lines ["0 start"]})
                   bc/available? (fn [_] @up) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
                   bc/other-test-pods (constantly [])
@@ -295,7 +295,8 @@
                   ct/create-volume! (fn [& _]) ct/expose-volume! (fn [& _]) ct/snapshot! (fn [& _] (swap! t + 1000))
                   ct/wait-volume (fn [n & _] {:backupBlockSize (blocks n) :replicas [{:hostId "n" :diskID "d"}]})
                   ct/k8s (fn [m path & _]
-                           (cond (= :post m) (do (reset! writer @t) (event env :write) {:status 201})
+                           (cond (str/starts-with? path "/apis/longhorn.io/") {:status 200 :body {:items []}}
+                                 (= :post m) (do (reset! writer @t) (event env :write) {:status 201})
                                  (and (str/ends-with? path "/log") (>= (- @t @writer) 1800000))
                                  (do (when-not @written (reset! written true) (event env :written))
                                      {:raw (str "BEGIN-SHA\n" (str/join "\n" (for [k ["a" "b" "c"]] (str h "  " k "/f.bin"))) "\nEND-SHA\n")})
@@ -759,9 +760,10 @@
 (defn preflight-run
   "Preflight against a quiet cluster. `lines-at` gives the relay's log at a time;
   `pod` the GET answer for boxp891-b1-write. Returns [step drive_free relay? made waited-ms]."
-  [lines-at & [pod]]
+  [lines-at & [pod bvs-at]]
   (let [t0 1800000000000 now (atom t0) made (atom 0) st (atom {})]
     (with-redefs [ct/now-ms (fn [] @now)
+                  bc/deleting-bvs (fn [] (if bvs-at (bvs-at (- @now t0)) []))
                   ct/sleep! (fn [] (swap! now + 5000))
                   ct/k8s (fn [m p & _] (when (not= :get m) (swap! made inc))
                            (if (str/ends-with? p "/pods/boxp891-b1-write")
@@ -896,6 +898,7 @@
                               :relay (bc/relay-start {:id ["r" "1"] :lines lines})})]
                 (with-redefs [ct/now-ms (fn [] @t)
                               bc/relay-log (fn [] (swap! called conj :relay) {:id ["r" "1"] :lines log-lines})
+                              bc/deleting-bvs (fn [] (swap! called conj :bv) [])
                               bc/all-volumes (slow :volumes vols)
                               bc/available? (slow :target default?)
                               bc/other-test-pods (slow :pods [])
@@ -917,7 +920,70 @@
     (testing "nothing wrong: every look is made, the relay goes on"
       (let [r (run lines [{:name "pvc-1" :robustness "healthy"}] true)]
         (is (= "done" (:step r)))
-        (is (= #{:relay :volumes :target :pods :foreign} (set (:called r))))))))
+        (is (= #{:relay :bv :volumes :target :pods :foreign} (set (:called r))))))))
+
+(deftest backup-volume-deletion-seen-by-the-job
+  ;; §2 Job 自身が CR を見る (CD-01): get/list of backupvolumes.longhorn.io only.
+  (let [bv (fn [n t & [del]] {:metadata (cond-> {:name n :labels {:backup-target t}} del (assoc :deletionTimestamp del))
+                              :spec {:backupTargetName t}})
+        listed (fn [r] (with-redefs [ct/k8s (fn [m p & _] (is (= :get m))
+                                               (is (= "/apis/longhorn.io/v1beta2/namespaces/longhorn-system/backupvolumes" p))
+                                               r)]
+                         (bc/deleting-bvs)))]
+    (testing "nothing on the relay being deleted: []"
+      (is (= [] (listed {:status 200 :body {:items [(bv "boxp891-c1-src-27d8c37d" "gdrive-test-891") (bv "pvc-1-x" "default")]}}))))
+    (testing "ours being deleted: its name"
+      (is (= ["boxp891-c1-src-27d8c37d"]
+             (listed {:status 200 :body {:items [(bv "boxp891-c1-src-27d8c37d" "gdrive-test-891" "2026-12-03T07:00:00Z")]}}))))
+    (testing "another target being deleted: not ours"
+      (is (= [] (listed {:status 200 :body {:items [(bv "pvc-1-x" "default" "2026-12-03T07:00:00Z")]}}))))
+    (testing "target empty / unknown: may be on the relay"
+      (is (= ["x"] (listed {:status 200 :body {:items [{:metadata {:name "x" :deletionTimestamp "t"}}]}}))))
+    (testing "not readable: :unknown"
+      (doseq [r [{:status 403 :body {}} {:status 200 :body {}} {:status 200 :body {:items nil}} nil]]
+        (is (= :unknown (listed r)))))
+    (testing "no connection: :unknown"
+      (with-redefs [ct/k8s (fn [& _] (throw (java.net.ConnectException. "refused")))]
+        (is (= :unknown (bc/deleting-bvs))))))
+  (testing "preflight: deleting -> bv_deleting at once, nothing made, no relay taken"
+    (let [[step _ relay? made waited] (preflight-run (constantly []) nil (constantly ["boxp891-c1-src-27d8c37d"]))]
+      (is (= ["bv_deleting" false 0 0] [step relay? made waited]))))
+  (testing "preflight: not readable (Role not synced yet) -> wait; readable after 2 min -> goes on"
+    (let [good (fn [_ now] [(about-line (- now 60000) "{\"total\":9,\"used\":1,\"free\":4500000000000}")])
+          [step _ relay? made waited] (preflight-run good nil (fn [dt] (if (< dt 120000) :unknown [])))]
+      (is (= ["done" true 0] [step relay? made]))
+      (is (<= 120000 waited 130000))))
+  (testing "preflight: never readable -> bv_unknown after 900 s, nothing made"
+    (let [[step _ relay? made waited] (preflight-run (constantly []) nil (constantly :unknown))]
+      (is (= ["bv_unknown" false 0] [step relay? made]))
+      (is (<= 900000 waited 910000))))
+  (testing "preflight: readable after 2 min but being deleted -> bv_deleting"
+    (is (= "bv_deleting" (first (preflight-run (constantly []) nil (fn [dt] (if (< dt 120000) :unknown ["x"])))))))
+  (testing "while running: a deletion begins during trial b -> b_bv_deleting, c never starts"
+    (let [bvs (atom [])
+          r (with-redefs [bc/deleting-bvs (fn [] @bvs)]
+              (whole-run (fn [_ w] (when (= "boxp891-b1-b" w) (reset! bvs ["boxp891-c1-src-27d8c37d"])))))]
+      (is (= ["b_bv_deleting" 2] ((juxt :step :starts) r)))
+      (is (= ["a"] (sort (keys (:trials r)))))))
+  (testing "while running: the list becomes unreadable -> stop, no waiting"
+    (let [bvs (atom [])
+          r (with-redefs [bc/deleting-bvs (fn [] @bvs)]
+              (whole-run (fn [_ w] (when (= "a" w) (reset! bvs :unknown)))))]
+      (is (= ["b_bv_unknown" 1] ((juxt :step :starts) r)))))
+  (testing "while running: a deletion during the data write -> setup_bv_deleting, no transfer"
+    (let [bvs (atom [])
+          r (with-redefs [bc/deleting-bvs (fn [] @bvs)]
+              (whole-run (fn [_ w] (when (= :write w) (reset! bvs ["x"])))))]
+      (is (= ["setup_bv_deleting" 0] ((juxt :step :starts) r)))))
+  (testing "RBAC: only get/list of backupvolumes.longhorn.io in longhorn-system, for capacity-test"
+    (let [docs (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/target/block-compare-rbac.yaml") :load-all true)
+          role (some #(when (= "Role" (:kind %)) %) docs)
+          rb (some #(when (= "RoleBinding" (:kind %)) %) docs)]
+      (is (= 2 (count docs)))
+      (is (= [{:apiGroups ["longhorn.io"] :resources ["backupvolumes"] :verbs ["get" "list"]}] (:rules role)))
+      (is (= {:apiGroup "rbac.authorization.k8s.io" :kind "Role" :name (get-in role [:metadata :name])} (:roleRef rb)))
+      (is (= [{:kind "ServiceAccount" :name "capacity-test" :namespace "longhorn-gdrive-test"}] (:subjects rb)))
+      (is (some #{"block-compare-rbac.yaml"} (:resources (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/target/kustomization.yaml"))))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

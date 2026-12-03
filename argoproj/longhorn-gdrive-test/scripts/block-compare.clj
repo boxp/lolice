@@ -248,10 +248,12 @@
     b))
 
 (defn stop-reason
-  "§2 stop conditions 1-4, or nil."
-  [{:keys [rate-limit default-available impacted relay-changed others foreign]}]
+  "§2 stop conditions 1-4, or nil. bv: deleting-bvs (:unknown, or names being deleted)."
+  [{:keys [rate-limit default-available impacted relay-changed others foreign bv]}]
   (cond relay-changed "relay_changed"
         (and rate-limit (>= rate-limit rate-limit-stop)) "rate_limit"
+        (= :unknown bv) "bv_unknown"
+        (seq bv) "bv_deleting"
         (or (not default-available) (seq impacted)) "production_impact"
         (or foreign (seq others)) "busy"))
 
@@ -270,6 +272,25 @@
 (defn all-backup-volumes [] (lh-list! "backup_volume_list" "/v1/backupvolumes"))
 (defn target [] (:target ct/config))
 (defn available? [t] (true? (:available (ct/lh-ok! "target_get" :get (str "/v1/backuptargets/" t)))))
+
+(def bv-path "Only get/list of these are granted (CD-01)." "/apis/longhorn.io/v1beta2/namespaces/longhorn-system/backupvolumes")
+
+(defn deleting-bvs
+  "§2 Job 自身が CR を見る: names of the BackupVolumes that may be on the relay
+  (target ours, empty or unknown) and carry a deletionTimestamp; :unknown when the
+  list cannot be read. The Longhorn API does not show a deletion."
+  []
+  (let [r (try (ct/k8s :get bv-path)
+                 ;; a stop of ours (e.g. work_deadline) stays a stop; a broken connection is unknown
+                 (catch clojure.lang.ExceptionInfo e (if (:step (ex-data e)) (throw e) nil))
+                 (catch Exception _ nil))
+        items (get-in r [:body :items])]
+    (if (and (= 200 (:status r)) (sequential? items))
+      (vec (for [{:keys [metadata spec]} items
+                 :let [t (or (:backupTargetName spec) (get-in metadata [:labels :backup-target]))]
+                 :when (and (or (str/blank? t) (= (target) t)) (:deletionTimestamp metadata))]
+             (:name metadata)))
+      :unknown)))
 
 (defn volume-backups
   "Backups of volume v, also while v has no BackupVolume."
@@ -406,6 +427,9 @@
   (swap! st assoc :start-ms (or (pod-start-ms (:body (ct/k8s :get (ct/ns-path "/pods/" (System/getenv "HOSTNAME")))))
                                 (ct/fail! "pod_start_unknown")))
   (when-not (schedule-clear? (:start-ms @st)) (ct/fail! "schedule_window"))
+  ;; the Role is synced by another Application: wait for it to be readable (§2)
+  (let [bv (ct/wait-until "bv_unknown" drive-about-wait-secs #(let [b (deleting-bvs)] (when-not (= :unknown b) b)))]
+    (when (seq bv) (ct/fail! "bv_deleting" {:names bv})))
   (when-not (and (available? (target)) (available? "default")) (ct/fail! "target_unavailable"))
   (let [vols (all-volumes)
         bvs (all-backup-volumes)
@@ -453,13 +477,14 @@
 (defn guard!
   "Fails on a stop condition, named after the current phase; moves the one relay
   position on and returns its counts. Each condition stops as soon as it is known,
-  before the slower looks after it: relay (its log only) -> production -> other
+  before the slower looks after it: relay (its log only) -> BackupVolume deletion (one list) -> production -> other
   test Pods -> other backups (one request per volume)."
   [st]
   (let [stop! (fn [m] (when-let [why (stop-reason (merge {:default-available true} m))]
                         (ct/fail! (str (:phase @st) "_" why))))
         l (relay-next (:relay @st) (relay-log))
         _ (stop! {:relay-changed (nil? l) :rate-limit (:rl l)})
+        _ (stop! {:bv (deleting-bvs)})
         vols (all-volumes)
         _ (stop! {:impacted (impacted (:healthy @st) vols)})
         _ (stop! {:default-available (available? "default")})

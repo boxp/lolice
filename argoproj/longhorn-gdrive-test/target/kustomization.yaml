@@ -7,3 +7,5 @@ namespace: longhorn-system
 resources:
   - secret-store.yaml
   - backup-target.yaml
+  # BOXP-926 CD-01: read-only BackupVolume access for the block-compare Job
+  - block-compare-rbac.yaml
