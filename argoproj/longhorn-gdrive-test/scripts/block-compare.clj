@@ -316,6 +316,12 @@
   volume only after it recorded kubernetesStatus.pvName (§2 PV の記録を待ってから volume を消す)."
   (atom #{}))
 
+(def backup-sent
+  "A backup start request (snapshotBackup) of this run left, answered or not. Only then
+  can anything of ours be on the shared relay, and only then does the cleanup sync it
+  (§2 同期は backup を送った時だけ)."
+  (atom false))
+
 (def pv-record-secs 300)
 
 (def pv-waits "Volume -> when the cleanup first waited for its PV record." (atom {}))
@@ -557,6 +563,7 @@
                  (when (> now (+ (or @t0 now) (* 1000 trial-secs))) (ct/fail! (str k "_timeout")))
                  (swap! t0 #(or % now)))
                (ct/log "backup" snap)
+               (reset! backup-sent true)
                (ct/lh :post (str "/v1/volumes/" (ct/guard-name! vol) "?action=snapshotBackup") {:name snap}))
       ;; not readable = not known = no second request
       :exists? #(some? (ct/backup-for (volume-backups vol) snap (target)))
@@ -681,7 +688,7 @@
   [end-ms delete-pod delete-volumes]
   (let [until (min end-ms (+ (ct/now-ms) (* 1000 (:settle phase-secs))))]
     (loop [quiet-from nil]
-      (let [synced (attempted sync-target!)
+      (let [synced (if @backup-sent (attempted sync-target!) true)
             _ (pause-until! end-ms 60000)
             left (left-over synced)
             now (ct/now-ms)

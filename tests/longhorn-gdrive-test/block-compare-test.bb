@@ -397,7 +397,7 @@
 (defn fake-cluster
   "A cluster of our 3 volumes, 3 backup volumes and Pod. `fail?` [method path n-th]
   -> true: that request gets 503. Returns [state cleanup-result]."
-  [fail? & [late made pods unanswered pv]] ;; late: [seconds k name]: that object appears only then; made: volumes this run created (default all); pods: test Job Pods listed; unanswered: creates without an answer; pv: volume -> second its pvName is recorded (nil: never) for volumes whose pvCreate was sent
+  [fail? & [late made pods unanswered pv unsent]] ;; late: [seconds k name]: that object appears only then; made: volumes this run created (default all); pods: test Job Pods listed; unanswered: creates without an answer; pv: volume -> second its pvName is recorded (nil: never) for volumes whose pvCreate was sent
   (let [s (atom {:t 0 :pod true :vols (set (remove #(and late (= :vols (second late)) (= % (last late)) (contains? unanswered %)) bc/volumes)) :bvs (if late #{} (set (map #(str % "-11") bc/volumes))) :bks #{} :n {}})
         tick (fn [ms] (let [[at k nm] late t0 (:t @s)]
                         (swap! s update :t + ms)
@@ -431,7 +431,7 @@
                                                                   (and at (>= (:t @s) (* 1000 at))) (assoc :kubernetesStatus {:pvName n}))))}})))))]
     (reset! bc/made (or made (set bc/volumes)))
     (reset! bc/unanswered (or unanswered #{})) (reset! bc/absent-since {})
-    (reset! bc/pv-sent (set (keys pv))) (reset! bc/pv-waits {})
+    (reset! bc/pv-sent (set (keys pv))) (reset! bc/pv-waits {}) (reset! bc/backup-sent (not unsent))
     (with-redefs [bc/owner (constantly "job-pod") ct/now-ms (fn [] (:t @s)) bc/pause! tick
                   ct/lh (fn [m p & [b]] (answer m p b)) ct/k8s (fn [m p & _] (answer m p))]
       [s (bc/cleanup! 0)])))
@@ -984,6 +984,29 @@
       (is (= {:apiGroup "rbac.authorization.k8s.io" :kind "Role" :name (get-in role [:metadata :name])} (:roleRef rb)))
       (is (= [{:kind "ServiceAccount" :name "capacity-test" :namespace "longhorn-gdrive-test"}] (:subjects rb)))
       (is (some #{"block-compare-rbac.yaml"} (:resources (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/target/kustomization.yaml"))))))))
+
+(deftest sync-only-after-a-backup-was-sent
+  ;; §2 同期は backup を送った時だけ
+  (let [syncs (fn [s] (count (filter #(str/ends-with? (second %) "backupTargetSync") (keys (:n @s)))))]
+    (testing "no backup start request was ever sent (setup_bv_deleting): no sync to the relay, cleanup ok"
+      (let [[s r] (fake-cluster (constantly false) nil nil nil nil nil true)]
+        (is (:ok r))
+        (is (= 0 (syncs s)))
+        (is (= [false #{}] ((juxt :pod :vols) @s)))))
+    (testing "a start request was sent: synced as before"
+      (let [[s r] (fake-cluster (constantly false))]
+        (is (:ok r)) (is (pos? (syncs s)))))
+    (testing "the Job marks it: a setup that stops sends nothing and leaves it false"
+      (reset! bc/backup-sent false)
+      (let [bvs (atom [])
+            r (with-redefs [bc/deleting-bvs (fn [] @bvs)]
+                (whole-run (fn [_ w] (when (= :write w) (reset! bvs ["x"])))))]
+        (is (= "setup_bv_deleting" (:step r)))
+        (is (false? @bc/backup-sent))))
+    (testing "the Job marks it: once a start request leaves, it is true"
+      (reset! bc/backup-sent false)
+      (whole-run (fn [& _]))
+      (is (true? @bc/backup-sent)))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
