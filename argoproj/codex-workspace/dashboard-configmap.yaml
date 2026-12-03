@@ -27,6 +27,8 @@ data:
 
     import kohako_board
 
+    KANBAN_TICKET_PATH = re.compile(r"/tickets/(BOXP-\d{1,6})")
+
     def utc_now_iso():
       return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -376,12 +378,58 @@ data:
       def log_message(self, fmt, *args):
         print("kohako-board %s" % (fmt % args), flush=True)
 
+    class KohakoKanbanHandler(BaseHTTPRequestHandler):
+      """BOXP-982: separate port (8091) that returns the board / ticket Markdown as-is.
+
+      Only the kohako-home BFF (kohako-studio) may reach it (NetworkPolicy); the G2 BFF
+      in even-g2-lab keeps reaching only the masked projection on 8090. Never writes.
+      """
+
+      def do_GET(self):
+        path = urlparse(self.path).path
+        try:
+          if path == "/healthz":
+            self.send_json({"ok": True})
+          elif path == "/board":
+            self.send_json({"text": kohako_board.kanban_board_text(KOHAKO_VAULT_ROOT)})
+          else:
+            match = KANBAN_TICKET_PATH.fullmatch(path)
+            text = kohako_board.kanban_ticket_text(KOHAKO_VAULT_ROOT, match.group(1)) if match else None
+            if text is None:
+              self.send_json({"error": "not found"}, 404)
+            else:
+              self.send_json({"id": match.group(1), "text": text})
+        except Exception:
+          self.send_json({"error": "read failed"}, 500)
+
+      def do_POST(self):
+        self.send_error(405)
+
+      def do_PUT(self):
+        self.send_error(405)
+
+      def do_DELETE(self):
+        self.send_error(405)
+
+      def do_PATCH(self):
+        self.send_error(405)
+
+      send_json = Handler.send_json
+
+      def log_message(self, fmt, *args):
+        print("kohako-kanban %s" % (fmt % args), flush=True)
+
     if __name__ == "__main__":
       # Served on its own port so even-g2-lab can be allowed to reach the projection only.
       kohako_port = int(os.environ.get("KOHAKO_BOARD_PORT", "8090"))
       kohako_server = ThreadingHTTPServer(("0.0.0.0", kohako_port), KohakoBoardHandler)
       threading.Thread(target=kohako_server.serve_forever, daemon=True).start()
       print(f"kohako board projection listening on :{kohako_port}", flush=True)
+      # BOXP-982: raw board / ticket Markdown for the kohako-home BFF only (own port, own NetworkPolicy rule).
+      kanban_port = int(os.environ.get("KOHAKO_KANBAN_PORT", "8091"))
+      kanban_server = ThreadingHTTPServer(("0.0.0.0", kanban_port), KohakoKanbanHandler)
+      threading.Thread(target=kanban_server.serve_forever, daemon=True).start()
+      print(f"kohako kanban read listening on :{kanban_port}", flush=True)
       port = int(os.environ.get("PORT", "8080"))
       server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
       print(f"codex task board dashboard listening on :{port}; root={BOARD_ROOT}", flush=True)
@@ -440,6 +488,33 @@ data:
       with path.open("rb") as f:
         data = f.read(MAX_FILE_BYTES + 1)
       return data[:MAX_FILE_BYTES].decode("utf-8", errors="replace")
+
+
+    # BOXP-982: the kohako-home board reads whole files; larger ones fail instead of being cut.
+    KANBAN_MAX_BYTES = 2 * 1024 * 1024
+
+
+    def read_whole(path):
+      with path.open("rb") as f:
+        data = f.read(KANBAN_MAX_BYTES + 1)
+      if len(data) > KANBAN_MAX_BYTES:
+        raise ValueError("file too large")
+      return data.decode("utf-8", errors="replace")
+
+
+    def kanban_board_text(vault_root):
+      return read_whole(Path(vault_root) / "Boards" / "Task Board.md")
+
+
+    def kanban_ticket_text(vault_root, ticket_id):
+      """Full ticket Markdown, or None when the id is not a ticket id or the file is missing."""
+      if not TICKET_ID.fullmatch(ticket_id):
+        return None
+      tickets = (Path(vault_root) / "Tickets").resolve()
+      path = (tickets / f"{ticket_id}.md").resolve()
+      if path.parent != tickets or not path.is_file():
+        return None
+      return read_whole(path)
 
 
     def mask(text):

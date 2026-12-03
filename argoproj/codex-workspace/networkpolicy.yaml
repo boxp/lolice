@@ -35,6 +35,7 @@ spec:
     # BOXP-504: kohako-home BFF (kohako-studio Pod) -> read-only Task Board projection and
     # the read-only AI ops / subscription usage metrics (enum labels and numbers only).
     # The BFF returns only derived counts/percentages to the authenticated Owner.
+    # BOXP-982: 8091 returns the board / ticket Markdown in full; the BFF serves it to the Owner only.
     - action: Allow
       protocol: TCP
       source:
@@ -44,6 +45,7 @@ spec:
         ports:
           - 8090
           - 9464
+          - 8091
     - action: Allow
       protocol: TCP
       source:

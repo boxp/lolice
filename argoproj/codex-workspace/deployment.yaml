@@ -15,7 +15,7 @@ spec:
       annotations:
         # Bump when dashboard-configmap.yaml changes: the dashboard sidecar only
         # loads /app at process start. See README "Dashboard ConfigMap".
-        codex-workspace.boxp.tk/dashboard-config-revision: "BOXP-912-kohako-limit-60"
+        codex-workspace.boxp.tk/dashboard-config-revision: "BOXP-982-kohako-kanban-read"
       labels:
         app: codex-workspace
     spec:
