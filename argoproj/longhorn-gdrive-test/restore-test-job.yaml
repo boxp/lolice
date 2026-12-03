@@ -7,9 +7,9 @@ kind: Job
 metadata:
   name: restore-1
 spec:
-  # CD-05: applying this starts no Pod. The start PR sets suspend: false together with
-  # pollInterval: 0s of the test BackupTarget, only after BOXP-926 is recorded as finished.
-  suspend: true
+  # Started after CD-05 was lifted (BOXP-926 finished 2026-12-03 13:51 UTC and recorded its
+  # cleanup). Set together with pollInterval: 0s of the test BackupTarget (§9.5).
+  suspend: false
   backoffLimit: 0
   activeDeadlineSeconds: 79200
   template:

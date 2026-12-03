@@ -228,8 +228,8 @@
                         (reset! since nil))))))
 
 (defn preflight!
-  "Checks of what can be seen in the cluster. They do not replace CD-05: the Job is
-  suspended until the start PR (§9.5)."
+  "Checks of what can be seen in the cluster. They do not replace CD-05: the Job was
+  started only after CD-05 was lifted (§9.5)."
   [st]
   (wait-sync-quiet!) ;; first: the checks below are done right before the restart
   (ct/log "preflight")
