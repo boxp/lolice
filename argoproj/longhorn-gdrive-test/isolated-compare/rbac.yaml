@@ -1,0 +1,136 @@
+# §3.3: SA boxp926-compare/block-compare の最小権限。
+# - Secret・settings・engines・replicas・backuptargets の変更・deployments/scale は一切持たない。
+# - create は名前で限れないため admission-policy.yaml（この SA だけに効く VAP）で中身を限る。
+# - delete は resourceNames で固定名に限る（VAP でも同じ名前を確かめる）。
+# - update/patch はどこにも無い。
+
+# --- boxp926-compare: Job の書込 Pod と試験の PVC だけ（中は試験の物だけ。Pod Security restricted）。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: block-compare
+  namespace: boxp926-compare
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "persistentvolumeclaims"]
+    verbs: ["create", "get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: block-compare
+  namespace: boxp926-compare
+subjects:
+  - kind: ServiceAccount
+    name: block-compare
+    namespace: boxp926-compare
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: block-compare
+---
+# --- longhorn-system: Longhorn CR だけ。管理 API（longhorn-backend:9500）は使わない。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: boxp926-block-compare
+  namespace: longhorn-system
+rules:
+  # 読取: 本番 volume の健全性・backup の状態・BackupVolume の削除中・BackupTarget の available。
+  - apiGroups: ["longhorn.io"]
+    resources: ["volumes", "snapshots", "backups", "backupvolumes", "backuptargets"]
+    verbs: ["get", "list"]
+  # 作成: 中身は VAP boxp926-compare-guard が試験の名前・gdrive-test-891 に限る。
+  - apiGroups: ["longhorn.io"]
+    resources: ["volumes", "snapshots", "backups"]
+    verbs: ["create"]
+  - apiGroups: ["longhorn.io"]
+    resources: ["volumes"]
+    resourceNames: ["boxp926-a", "boxp926-b", "boxp926-c"]
+    verbs: ["delete"]
+  - apiGroups: ["longhorn.io"]
+    resources: ["snapshots"]
+    resourceNames: ["boxp926-a-snap", "boxp926-b-snap", "boxp926-c-snap"]
+    verbs: ["delete"]
+  - apiGroups: ["longhorn.io"]
+    resources: ["backups"]
+    resourceNames: ["boxp926-a-bk", "boxp926-b-bk", "boxp926-c-bk"]
+    verbs: ["delete"]
+  # BackupVolume の名前は <volume>-<hash> で事前に決まらない。削除対象は VAP が
+  # oldObject の volumeName と backupTargetName（gdrive-test-891）で確かめる。
+  - apiGroups: ["longhorn.io"]
+    resources: ["backupvolumes"]
+    verbs: ["delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: boxp926-block-compare
+  namespace: longhorn-system
+subjects:
+  - kind: ServiceAccount
+    name: block-compare
+    namespace: boxp926-compare
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: boxp926-block-compare
+---
+# --- longhorn-gdrive-test: 中継 rclone-s3 の Ready・コンテナ ID と、403/429・DRIVE-ABOUT 行の読取だけ。
+# Secret（Drive 資格情報・中継の鍵）・scale・Pod の作成/削除は持たない。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: boxp926-block-compare
+  namespace: longhorn-gdrive-test
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: boxp926-block-compare
+  namespace: longhorn-gdrive-test
+subjects:
+  - kind: ServiceAccount
+    name: block-compare
+    namespace: boxp926-compare
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: boxp926-block-compare
+---
+# --- cluster: 試験の静的 PV だけ。create の中身は VAP が限る。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: boxp926-block-compare
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    resourceNames: ["boxp926-a", "boxp926-b", "boxp926-c"]
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: boxp926-block-compare
+subjects:
+  - kind: ServiceAccount
+    name: block-compare
+    namespace: boxp926-compare
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: boxp926-block-compare

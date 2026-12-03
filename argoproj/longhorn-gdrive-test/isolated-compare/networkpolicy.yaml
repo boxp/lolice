@@ -1,0 +1,43 @@
+# §3.2: 名前空間全体を既定拒否にする。Calico の NetworkPolicy は、選ばれた Pod について
+# どの policy にも許可の無い通信を拒否する。
+# longhorn-backend（認証の無い Longhorn 管理 API）・中継 rclone-s3・インターネットには届かない。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: boxp926-default-deny
+  namespace: boxp926-compare
+spec:
+  selector: all()
+  types:
+    - Ingress
+    - Egress
+---
+# 比較 Job だけ kube-dns と Kubernetes API（Service 443 -> control-plane の 6443）へ出られる。
+# 書込 Pod（app == 'boxp926-data'）は上の既定拒否だけで、通信なし。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: boxp926-compare-job
+  namespace: boxp926-compare
+spec:
+  selector: app == 'boxp926-compare'
+  types:
+    - Egress
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        ports: [443, 6443]
+        nets: [10.96.0.1/32, 192.168.10.99/32, 192.168.10.102/32, 192.168.10.103/32, 192.168.10.104/32]

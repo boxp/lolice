@@ -1,0 +1,133 @@
+# §3.4・§9: SA boxp926-compare/block-compare の書込要求だけに効く ValidatingAdmissionPolicy。
+# 他の利用者（管理者・Longhorn 自身・Argo CD）の要求は matchConditions で評価しない。
+# RBAC（rbac.yaml）が先に動詞と名前を限り、ここで作る物の中身と削除対象を限る（二重）。
+#
+# 例（block-compare として）:
+#   volume boxp926-a（gdrive-test-891・1 副本・2Gi・2097152）作成 -> 許可
+#   volume boxp926-a を backupTargetName: default で作成          -> 拒否（本番 S3）
+#   backup の backup-volume ラベルが本番 volume                    -> 拒否
+#   BackupVolume boxp891-c1-src-27d8c37d の削除                    -> 拒否（891 の保全対象）
+#   PV の volumeHandle が本番 volume / hostPath の PV               -> 拒否
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: boxp926-compare-guard
+spec:
+  # 評価できない時は拒否（安全側）。
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["longhorn.io", "", "apps", "batch", "rbac.authorization.k8s.io", "admissionregistration.k8s.io", "storage.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["*/*"]
+  matchConditions:
+    - name: only-block-compare
+      expression: request.userInfo.username == 'system:serviceaccount:boxp926-compare:block-compare'
+  variables:
+    - name: names
+      expression: "['boxp926-a', 'boxp926-b', 'boxp926-c']"
+    - name: grp
+      expression: request.resource.group
+    - name: res
+      expression: request.resource.resource
+    - name: op
+      expression: request.operation
+    # DELETE では object が無いので oldObject を見る。
+    - name: obj
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: name
+      expression: "has(variables.obj.metadata.name) ? variables.obj.metadata.name : ''"
+    - name: labels
+      expression: "has(variables.obj.metadata.labels) ? variables.obj.metadata.labels : {}"
+  validations:
+    # 1. 通す種類の一覧（それ以外の書込は全て拒否。RBAC の誤りがあってもここで止まる）。
+    - expression: >-
+        (!has(request.subResource) || request.subResource == '') && (
+          (variables.grp == 'longhorn.io' && request.namespace == 'longhorn-system' &&
+            variables.res in ['volumes', 'snapshots', 'backups'] && variables.op in ['CREATE', 'DELETE']) ||
+          (variables.grp == 'longhorn.io' && request.namespace == 'longhorn-system' &&
+            variables.res == 'backupvolumes' && variables.op == 'DELETE') ||
+          (variables.grp == '' && variables.res == 'persistentvolumes' && variables.op in ['CREATE', 'DELETE']) ||
+          (variables.grp == '' && request.namespace == 'boxp926-compare' &&
+            variables.res in ['persistentvolumeclaims', 'pods'] && variables.op in ['CREATE', 'DELETE']))
+      messageExpression: "'boxp926-compare-guard: ' + variables.op + ' ' + variables.res + (has(request.subResource) && request.subResource != '' ? '/' + request.subResource : '') + ' is not allowed for block-compare'"
+    # 2. Longhorn volume: 試験の名前だけ。作成は gdrive-test-891・1 副本・2 GiB 以下・2/16 MiB・本番データを読まない。
+    - expression: >-
+        !(variables.grp == 'longhorn.io' && variables.res == 'volumes') || (
+          variables.name in variables.names && (
+            variables.op == 'DELETE' || (
+              has(object.spec) &&
+              has(object.spec.backupTargetName) && object.spec.backupTargetName == 'gdrive-test-891' &&
+              has(object.spec.numberOfReplicas) && object.spec.numberOfReplicas == 1 &&
+              has(object.spec.size) && string(object.spec.size).matches('^[0-9]{1,12}$') &&
+                int(string(object.spec.size)) <= 2147483648 &&
+              has(object.spec.backupBlockSize) && string(object.spec.backupBlockSize) in ['2097152', '16777216'] &&
+              (!has(object.spec.fromBackup) || object.spec.fromBackup == '') &&
+              (!has(object.spec.dataSource) || object.spec.dataSource == '') &&
+              (!has(object.spec.backingImage) || object.spec.backingImage == ''))))
+      messageExpression: "'boxp926-compare-guard: volume ' + variables.name + ' must be boxp926-{a,b,c} on gdrive-test-891 (1 replica, <=2Gi, 2097152|16777216, no fromBackup/dataSource/backingImage)'"
+    # 3. snapshot: boxp926-<x>-snap を volume boxp926-<x> にだけ。
+    - expression: >-
+        !(variables.grp == 'longhorn.io' && variables.res == 'snapshots') ||
+        variables.names.exists(n, variables.name == n + '-snap' &&
+          (variables.op == 'DELETE' || (has(object.spec) && has(object.spec.volume) && object.spec.volume == n)))
+      messageExpression: "'boxp926-compare-guard: snapshot ' + variables.name + ' must be boxp926-<x>-snap of volume boxp926-<x>'"
+    # 4. backup: boxp926-<x>-bk を snapshot boxp926-<x>-snap・volume boxp926-<x>・gdrive-test-891 にだけ。
+    - expression: >-
+        !(variables.grp == 'longhorn.io' && variables.res == 'backups') ||
+        variables.names.exists(n, variables.name == n + '-bk' && (
+          variables.op == 'DELETE' || (
+            has(object.spec) && has(object.spec.snapshotName) && object.spec.snapshotName == n + '-snap' &&
+            'backup-volume' in variables.labels && variables.labels['backup-volume'] == n &&
+            'backup-target' in variables.labels && variables.labels['backup-target'] == 'gdrive-test-891')))
+      messageExpression: "'boxp926-compare-guard: backup ' + variables.name + ' must be boxp926-<x>-bk of boxp926-<x>-snap on gdrive-test-891'"
+    # 5. BackupVolume: 削除だけ。試験の volume かつ gdrive-test-891 の物だけ（891 の保全対象・本番 S3 は消せない）。
+    - expression: >-
+        !(variables.grp == 'longhorn.io' && variables.res == 'backupvolumes') || (
+          variables.op == 'DELETE' && has(oldObject.spec) &&
+          has(oldObject.spec.volumeName) && oldObject.spec.volumeName in variables.names &&
+          has(oldObject.spec.backupTargetName) && oldObject.spec.backupTargetName == 'gdrive-test-891')
+      messageExpression: "'boxp926-compare-guard: BackupVolume ' + variables.name + ' is not a boxp926 volume on gdrive-test-891'"
+    # 6. PV: 試験の名前の Longhorn CSI 静的 PV だけ。PV の volume 種類は API の検証で 1 つに限られるので
+    #    csi があれば hostPath・local・nfs 等は無い。他の Secret 参照・本番 volume の取り込みは不可。
+    - expression: >-
+        !(variables.grp == '' && variables.res == 'persistentvolumes') || (
+          variables.name in variables.names && (
+            variables.op == 'DELETE' || (
+              has(object.spec.csi) &&
+              !has(object.spec.csi.nodePublishSecretRef) && !has(object.spec.csi.nodeStageSecretRef) &&
+              !has(object.spec.csi.nodeExpandSecretRef) && !has(object.spec.csi.controllerPublishSecretRef) &&
+              !has(object.spec.csi.controllerExpandSecretRef) &&
+              object.spec.csi.driver == 'driver.longhorn.io' &&
+              object.spec.csi.volumeHandle == variables.name &&
+              has(object.spec.claimRef) && has(object.spec.claimRef.namespace) &&
+                object.spec.claimRef.namespace == 'boxp926-compare' &&
+                has(object.spec.claimRef.name) && object.spec.claimRef.name == variables.name &&
+              has(object.spec.storageClassName) && object.spec.storageClassName == 'longhorn-static' &&
+              has(object.spec.persistentVolumeReclaimPolicy) && object.spec.persistentVolumeReclaimPolicy == 'Delete')))
+      messageExpression: "'boxp926-compare-guard: PV ' + variables.name + ' must be a static driver.longhorn.io PV of the same volume for boxp926-compare'"
+    # 7. PVC: 試験の名前を同名の PV に静的に結ぶ物だけ（動的確保・複製は不可）。
+    - expression: >-
+        !(variables.grp == '' && variables.res == 'persistentvolumeclaims') || (
+          variables.name in variables.names && (
+            variables.op == 'DELETE' || (
+              has(object.spec.volumeName) && object.spec.volumeName == variables.name &&
+              has(object.spec.storageClassName) && object.spec.storageClassName == 'longhorn-static' &&
+              !has(object.spec.dataSource) && !has(object.spec.dataSourceRef))))
+      messageExpression: "'boxp926-compare-guard: PVC ' + variables.name + ' must bind PV of the same name with longhorn-static'"
+    # 8. 書込 Pod: token の無い default SA で、volume は試験の PVC か emptyDir だけ（Pod の volume も種類は 1 つ）。
+    - expression: >-
+        !(variables.grp == '' && variables.res == 'pods') || variables.op == 'DELETE' || (
+          (!has(object.spec.serviceAccountName) || object.spec.serviceAccountName == 'default') &&
+          (!has(object.spec.volumes) || object.spec.volumes.all(v,
+            has(v.persistentVolumeClaim) ? v.persistentVolumeClaim.claimName in variables.names : has(v.emptyDir))))
+      messageExpression: "'boxp926-compare-guard: pods created by block-compare must use the default SA and only boxp926 PVCs / emptyDir'"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: boxp926-compare-guard
+spec:
+  policyName: boxp926-compare-guard
+  validationActions: [Deny]

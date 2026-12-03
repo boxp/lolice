@@ -1,0 +1,26 @@
+# §3.1: 比較 Job 専用の名前空間。Secret も既存の SA も置かない。
+# Pod Security restricted で hostPath・privileged・hostNetwork・root 実行の Pod を拒否する。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: boxp926-compare
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# 既定の SA には token を載せない（Pod がこれを使っても API を呼べない）。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+  namespace: boxp926-compare
+automountServiceAccountToken: false
+---
+# 比較 Job の実行主体。権限は rbac.yaml、作れる物の中身は admission-policy.yaml で限る。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: block-compare
+  namespace: boxp926-compare

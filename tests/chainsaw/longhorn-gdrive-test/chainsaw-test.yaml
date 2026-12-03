@@ -1,0 +1,38 @@
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: longhorn-gdrive-test-isolated-compare
+spec:
+  description: |
+    BOXP-926 TD-05: 2 MiB / 16 MiB 比較 Job の隔離方式
+    (argoproj/longhorn-gdrive-test/isolated-compare、まだ配備しない) を使い捨て kind に置き、
+    SA boxp926-compare/block-compare として試験外の操作が拒否され、試験資源だけが通ることを確かめる。
+    期待値は Obsidian Projects/longhorn-gdrive-test/block-compare-isolation-BOXP-926.md §3・§5・§9 の表から取る。
+    本物の Longhorn は動かさない（CRD だけ）。Drive・本番クラスタには接続しない。Secret は合成値だけ。
+  timeouts:
+    exec: 10m
+  steps:
+  - name: require-isolated-kind
+    try:
+    - script:
+        timeout: 15s
+        content: '"${REPO_ROOT}/tests/workflows/require-isolated-kind.sh"'
+  - name: fixtures-and-isolation
+    try:
+    - script:
+        timeout: 300s
+        content: '"${REPO_ROOT}/tests/chainsaw/longhorn-gdrive-test/checks.sh" setup'
+  - name: permissions
+    try:
+    - script:
+        timeout: 300s
+        content: '"${REPO_ROOT}/tests/chainsaw/longhorn-gdrive-test/checks.sh" permissions'
+  - name: network
+    try:
+    - script:
+        timeout: 420s
+        content: '"${REPO_ROOT}/tests/chainsaw/longhorn-gdrive-test/checks.sh" network'
+    catch:
+    - script:
+        timeout: 60s
+        content: '"${REPO_ROOT}/tests/chainsaw/longhorn-gdrive-test/checks.sh" diagnose'
