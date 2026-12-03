@@ -1,0 +1,68 @@
+# BOXP-983 E1: 16 MiB で中継の引数を ABA 比較する Job（current -> tuned -> current、本人承認 BOXP-891 reply_id=6bd2679c）。
+# 仕様: Obsidian Projects/longhorn-gdrive-test/relay-tuning-e1-BOXP-983.md（基盤は block-compare-isolation-BOXP-926.md §10）。
+# 中継の入替は relay.yaml の PR（試行 a の後に tuned、試行 b の後に current へ戻す）。Job は引数を見て待つだけで中継に触らない。
+# backoffLimit 0・TTL なし（終わった Job を消して Argo CD に作り直させない）。再実行は新しい名前・
+# 新しい RUN_NOT_AFTER の新しい PR だけ。RUN_NOT_AFTER より後に作られた Pod は何も作らず run_expired。
+# sync-wave 2: 比較 Job boxp926-compare-1（wave 1、同じ boxp926-{a,b,c} を使う）が終わった後にだけ作る。
+# 結果は終了メッセージの JSON。
+# 時間上限は Pod 側（作成〜5 時間）。計測は Pod 作成から 3 時間で打ち切り、残りは片付け。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: boxp983-e1-1
+  namespace: boxp926-compare
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: boxp926-compare  # NetworkPolicy boxp926-compare-job（Kubernetes API への通信）の対象
+    spec:
+      serviceAccountName: block-compare
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      activeDeadlineSeconds: 18000
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: compare
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/e1.clj"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+            - name: RUN_NOT_AFTER
+              value: "2026-12-05T20:45:00Z"
+            - name: DATA_IMAGE
+              value: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: boxp983-e1-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

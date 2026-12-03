@@ -17,6 +17,8 @@ resources:
   # 2 段目（§10.2・§10.3）: 1 段目の確認 Job boxp926-check-1 が result=ok（38 件）、
   # §5 #14（VAP・Binding あり、typeChecking 警告なし）を 2026-12-03 12:07 UTC に確認済み。
   - compare-job.yaml
+  # BOXP-983 E1（本人承認 BOXP-891 reply_id=6bd2679c）: 16 MiB で中継の引数を ABA 比較。
+  - e1-job.yaml
 
 configMapGenerator:
   - name: boxp926-isolation-check
@@ -27,6 +29,11 @@ configMapGenerator:
     namespace: boxp926-compare
     files:
       - scripts/compare.clj
+  - name: boxp983-e1-script
+    namespace: boxp926-compare
+    files:
+      - scripts/compare.clj
+      - scripts/e1.clj
 
 patches:
   - target:
