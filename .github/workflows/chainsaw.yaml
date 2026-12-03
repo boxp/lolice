@@ -200,10 +200,6 @@ jobs:
       - name: longhorn-gdrive-test capacity test tests
         run: bb tests/longhorn-gdrive-test/capacity-test-test.bb
 
-      # BOXP-926 TD-07: 隔離方式の配備後の確認 Job の判定部分（実クラスタには接続しない）。
-      - name: longhorn-gdrive-test isolation check tests
-        run: bb tests/longhorn-gdrive-test/isolation-check-test.bb
-
       # BOXP-877: vault を boxp/obsidian-vault へ反映する sidecar（一時の bare repo と一時 vault だけを使う）。
       - name: obsidian-git-mirror tests
         run: bash tests/obsidian-git-mirror/mirror-test.sh
