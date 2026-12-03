@@ -46,6 +46,8 @@ spec:
           - 8090
           - 9464
           - 8091
+          # Task Board runner apply port (reorder / note from kohako-home, bearer token).
+          - 8092
     - action: Allow
       protocol: TCP
       source:

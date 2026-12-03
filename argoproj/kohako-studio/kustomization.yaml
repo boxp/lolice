@@ -3,6 +3,7 @@ kind: Kustomization
 resources:
   - namespace.yaml
   - external-secret-hermes-api-key.yaml
+  - external-secret-kohako-home-apply.yaml
   - rbac.yaml
   - pvc.yaml
   - pvc-tts.yaml

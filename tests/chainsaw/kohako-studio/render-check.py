@@ -93,7 +93,6 @@ assert not permits(get(workspace, 'NetworkPolicy', 'codex-workspace-network-poli
 assert permits(policy, 'egress', 'codex-workspace', 'codex-workspace', 8091)
 assert permits(get(workspace, 'NetworkPolicy', 'codex-workspace-network-policy')['spec'], 'ingress', 'kohako-studio', 'kohako-studio', 8091)
 assert not permits(get(workspace, 'NetworkPolicy', 'codex-workspace-network-policy')['spec'], 'ingress', 'even-g2-lab', 'even-g2-main', 8091)
-assert [p['port'] for p in get(workspace, 'Service', 'codex-task-board-kanban')['spec']['ports']] == [8091]
 secret_role = get(hermes, 'Role', 'kohako-api-server-key-reader')
 assert secret_role['rules'] == [{'apiGroups': [''], 'resources': ['secrets'], 'resourceNames': ['hermes-agent-api-server-key'], 'verbs': ['get']}]
 assert {'kind': 'ServiceAccount', 'name': 'kohako-api-server-key-reader', 'namespace': 'kohako-studio'} in get(hermes, 'RoleBinding', 'kohako-api-server-key-reader')['subjects']
@@ -113,4 +112,32 @@ mounts = [(c['name'], m) for c in g2_spec['containers'] for m in c.get('volumeMo
 assert mounts == [('kohako-bff', {'name': 'kohako-home-token', 'mountPath': '/var/run/secrets/kohako-home', 'readOnly': True})]
 g2_egress = [r['destination'] for r in get(g2, 'NetworkPolicy', 'even-g2-main-network-policy')['spec']['egress'] if 'kohako-studio' in str(r['destination'])]
 assert g2_egress == [{'selector': "app == 'kohako-studio' && component == 'bff'", 'namespaceSelector': "kubernetes.io/metadata.name == 'kohako-studio'", 'ports': [8787]}], g2_egress
+# kohako-home board writes (stage 2a): the runner apply port 8092 and the BFF write entrance open together,
+# sharing one in-cluster generated token that only task-board-runner and bff receive.
+ws_policy = get(workspace, 'NetworkPolicy', 'codex-workspace-network-policy')['spec']
+assert [p['port'] for p in get(workspace, 'Service', 'codex-task-board-kanban')['spec']['ports']] == [8091, 8092]
+assert permits(ws_policy, 'ingress', 'kohako-studio', 'kohako-studio', 8092)
+assert not permits(ws_policy, 'ingress', 'even-g2-lab', 'even-g2-main', 8092)
+assert not any(rule.get('action') == 'Allow' and 8092 in rule['destination'].get('ports', []) and rule['source'].get('selector') != "app == 'kohako-studio'" for rule in ws_policy['ingress'])
+assert permits(policy, 'egress', 'codex-workspace', 'codex-workspace', 8092)
+def secret_refs(containers, secret):
+    return [(c['name'], e['name'], e['valueFrom']['secretKeyRef']['key']) for c in containers for e in c.get('env', []) if e.get('valueFrom', {}).get('secretKeyRef', {}).get('name') == secret]
+runner = next(c for c in ws['containers'] if c['name'] == 'task-board-runner')
+runner_env = {x['name']: x.get('value') for x in runner['env']}
+assert runner_env['CODEX_TASK_BOARD_HOME_APPLY_PORT'] == '8092'
+assert secret_refs(ws['containers'] + ws.get('initContainers', []), 'codex-task-board-home-apply') == [('task-board-runner', 'CODEX_TASK_BOARD_HOME_APPLY_TOKEN', 'password')]
+assert env['KOHAKO_KANBAN_APPLY_URL'] == 'http://codex-task-board-kanban.codex-workspace.svc.cluster.local:8092/apply'
+studio_deploys = [x['spec']['template']['spec'] for x in studio if x.get('kind') == 'Deployment']
+assert [ref for d in studio_deploys for ref in secret_refs(d['containers'] + d.get('initContainers', []), 'kohako-kanban-apply-token')] == [('bff', 'KOHAKO_KANBAN_APPLY_TOKEN', 'password')]
+generator = get(workspace, 'Password', 'codex-task-board-home-apply')['spec']
+assert generator['length'] == 48 and generator['symbols'] == 0
+source = get(workspace, 'ExternalSecret', 'codex-task-board-home-apply')['spec']
+assert source['refreshInterval'] == '0' and source['target']['name'] == 'codex-task-board-home-apply'
+assert get(workspace, 'Role', 'kohako-home-apply-secret-reader')['rules'] == [{'apiGroups': [''], 'resources': ['secrets'], 'resourceNames': ['codex-task-board-home-apply'], 'verbs': ['get']}]
+assert get(workspace, 'RoleBinding', 'kohako-home-apply-secret-reader')['subjects'] == [{'kind': 'ServiceAccount', 'name': 'kohako-home-apply-reader', 'namespace': 'kohako-studio'}]
+assert get(studio, 'ServiceAccount', 'kohako-home-apply-reader').get('automountServiceAccountToken') is False
+store = get(studio, 'SecretStore', 'codex-task-board-home-apply')['spec']['provider']['kubernetes']
+assert store['remoteNamespace'] == 'codex-workspace' and store['auth'] == {'serviceAccount': {'name': 'kohako-home-apply-reader'}}
+copy = get(studio, 'ExternalSecret', 'kohako-kanban-apply-token')['spec']
+assert copy['target']['name'] == 'kohako-kanban-apply-token' and copy['data'] == [{'secretKey': 'password', 'remoteRef': {'key': 'codex-task-board-home-apply', 'property': 'password'}}]
 print('kohako-studio render checks passed')

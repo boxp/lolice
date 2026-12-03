@@ -520,6 +520,15 @@ spec:
               value: /home/boxp/Documents/obsidian-headless/BOXP
             - name: CODEX_TASK_BOARD_POLL_SECONDS
               value: "30"
+            # 段2a: 家の盤の並べ替え・メモの適用口（POST /apply、bearer token）。
+            # PORT と TOKEN の両方がある時だけ待ち受ける。届くのは kohako-studio だけ（NetworkPolicy）。
+            - name: CODEX_TASK_BOARD_HOME_APPLY_PORT
+              value: "8092"
+            - name: CODEX_TASK_BOARD_HOME_APPLY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: codex-task-board-home-apply
+                  key: password
             - name: CODEX_TASK_BOARD_LOCK_STALE_SECONDS
               value: "180"
             # BOXP-883 S3: run の結果 `waiting`（時刻・依存票で機械判定できる待ち）を
