@@ -582,6 +582,18 @@
     (cond (= :unknown b) (ct/fail! (str k "_bv_unknown"))
           (seq b) (ct/fail! (str k "_bv_deleting") {:names b}))))
 
+(defn relay-clear!
+  "Right before a request to the relay: its log read again (403/429 since the trial
+  began below rate-limit-stop, the same relay, no line missed), then no BackupVolume
+  on it being deleted; or stop. The one look every relay request of the work passes
+  (§2 (c))."
+  [st k]
+  (let [l (relay-next (:relay @st) (relay-log))]
+    (cond (nil? l) (ct/fail! (str k "_relay_changed"))
+          (>= (:rl l) rate-limit-stop) (ct/fail! (str k "_rate_limit")))
+    (swap! st assoc :relay l))
+  (bv-clear! k))
+
 (defn sent!
   "Make the request f and record that a backup start request left (left!)."
   [f]
@@ -590,13 +602,13 @@
 (defn start-trial-backup!
   "Every start request, also a repeated one, leaves only after the stop conditions
   were looked at, and within trial-secs of the first one. Returns its ms."
-  [{:keys [k vol snap]} check!]
+  [{:keys [k vol snap]} check! last-look!]
   (let [t0 (atom nil)]
     (ct/start-backup!
      {:call! (fn []
                (check!)
-               ;; §2 BackupVolume (c): the last look before a request to the relay
-               (bv-clear! k)
+               ;; §2 (c): the last look (relay log, BackupVolume) before a request to the relay
+               (last-look!)
                ;; timed after every look, right before the request (§2 (c))
                (let [now (ct/now-ms)
                      path (str "/v1/volumes/" (ct/guard-name! vol) "?action=snapshotBackup")]
@@ -620,7 +632,7 @@
                        s (ct/backup-state b)]
                    (cond (= :error s) (ct/fail! (str k "_error") {:detail (ct/safe-detail (:error b))})
                          (done b) b)))
-          t0 (start-trial-backup! trial check!)
+          t0 (start-trial-backup! trial check! #(relay-clear! st k))
           ;; the transfer ends here, not when the sizes are read
           [_ t1] (wait-by (str k "_timeout") (+ t0 (* 1000 trial-secs)) (fn [] (poll #(= :completed (ct/backup-state %)))))
           secs (/ (- t1 t0) 1000.0)
@@ -684,6 +696,13 @@
                (try (deleting-bvs) (catch Exception _ nil))
                (ct/now-ms)))
 
+(defn via-relay
+  "A cleanup request that makes the relay touch Drive (sync, BackupVolume delete,
+  backupDelete) leaves only when relay-quiet? right before it (§2 中継に触れる片付けの
+  要求はすべて同じ見直しを通す). Pod and volume deletes do not touch the relay."
+  [f]
+  (fn [] (if (relay-quiet?) (f) (ct/log "cleanup hold relay"))))
+
 (defn sync-target! []
   (ct/lh-ok! "cleanup_sync" :post (str "/v1/backuptargets/" (target) "?action=backupTargetSync")
              {:syncBackupTarget true})
@@ -740,7 +759,7 @@
   []
   (let [has-bv (set (map :volumeName (filter #(= (target) (:backupTargetName %)) (all-backup-volumes))))]
     (for [[v n] (own-backups (sort @made)) :when (not (has-bv v))]
-      #(ct/lh :post (str "/v1/backupvolumes/" (ct/guard-name! v) "?action=backupDelete") {:name n}))))
+      (via-relay #(ct/lh :post (str "/v1/backupvolumes/" (ct/guard-name! v) "?action=backupDelete") {:name n})))))
 
 (defn settle!
   "Sync, wait, look and delete again whatever is left, until every look of
@@ -748,7 +767,7 @@
   [end-ms delete-pod delete-volumes]
   (let [until (min end-ms (+ (ct/now-ms) (* 1000 (:settle phase-secs))))]
     (loop [quiet-from nil]
-      (let [synced (if @backup-sent (and (relay-quiet?) (attempted sync-target!)) true)
+      (let [synced (if @backup-sent (attempted (via-relay sync-target!)) true)
             _ (pause-until! end-ms 60000)
             left (left-over synced)
             now (ct/now-ms)
@@ -757,7 +776,7 @@
               (>= now until) {:ok false :step (or left "cleanup_not_settled")}
               :else (do (when left
                           (doseq [a (concat (delete-pod) (delete-volumes)
-                                            (attempted #(for [bv (own-bvs)] (fn [] (ct/lh :delete (str "/v1/backupvolumes/" bv)))))
+                                            (attempted #(for [bv (own-bvs)] (via-relay (fn [] (ct/lh :delete (str "/v1/backupvolumes/" bv))))))
                                             (attempted delete-backups))
                                   :while (< (ct/now-ms) end-ms)]
                             (attempted a)))

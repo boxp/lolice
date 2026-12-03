@@ -231,13 +231,13 @@
 
 (defn start-run
   "Trial a on a simulated clock. Returns [start requests, seconds, result]."
-  [{:keys [snapshot! start backups listing done-at bvs] :or {snapshot! (fn [_]) start (fn [_ _] 200) listing 200}}]
+  [{:keys [snapshot! start backups listing done-at bvs relay-log] :or {snapshot! (fn [_]) start (fn [_ _] 200) listing 200}}]
   (let [t (atom 0) up (atom true) calls (atom 0) st (atom {:healthy #{} :foreign #{} :relay {:id ["r" "1"] :cursor "0 start" :rl 0 :events []}})
         full {:name "bk" :state "Completed" :size (str gib) :newlyUploadDataSize (str gib)
               :snapshotName "boxp891-b1-a-s1" :backupTargetName "gdrive-test-891"}
         env {:t t :up up}]
     (with-redefs [bc/deleting-bvs (if bvs #(bvs env) (constantly [])) ct/now-ms (fn [] @t) ct/sleep! (fn [] (swap! t + 5000)) bc/pause! (fn [ms] (swap! t + ms))
-                  bc/relay-log (fn [] {:id ["r" "1"] :lines ["0 start"]})
+                  bc/relay-log (if relay-log #(relay-log env) (fn [] {:id ["r" "1"] :lines ["0 start"]}))
                   bc/available? (fn [_] @up) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
                   bc/other-test-pods (constantly [])
                   ct/snapshot! (fn [& _] (snapshot! env))
@@ -1031,12 +1031,12 @@
     (reset! bc/backup-sent false)
     (let [sent (atom 0)]
       (with-redefs [ct/now-ms (constantly 1000) ct/lh (fn [& _] (swap! sent inc) {:status 200}) bc/deleting-bvs (constantly [])]
-        (is (= "work_deadline" (:step (bc/attempt #(bc/with-deadline 0 "work_deadline" (fn [] (bc/start-trial-backup! (first bc/trials) (fn []))))))))
+        (is (= "work_deadline" (:step (bc/attempt #(bc/with-deadline 0 "work_deadline" (fn [] (bc/start-trial-backup! (first bc/trials) (fn []) (fn [] (bc/bv-clear! "a")))))))))
         (is (= 0 @sent)) (is (false? @bc/backup-sent)))))
   (testing "a start request that left without an answer: sent"
     (reset! bc/backup-sent false)
     (with-redefs [ct/now-ms (constantly 0) ct/lh (fn [& _] (throw (java.net.http.HttpTimeoutException. "timeout"))) bc/deleting-bvs (constantly [])]
-      (bc/attempt #(bc/with-deadline 1000 "work_deadline" (fn [] (bc/start-trial-backup! (first bc/trials) (fn [])))))
+      (bc/attempt #(bc/with-deadline 1000 "work_deadline" (fn [] (bc/start-trial-backup! (first bc/trials) (fn []) (fn [] (bc/bv-clear! "a"))))))
       (is (true? @bc/backup-sent))))
   (testing "BackupVolume deletion begins after the stop check, during 240 s of slower looks (start-phase and the check before the request saw none): no start request"
     (let [n (atom 0)]
@@ -1091,6 +1091,35 @@
         (is (pos? (syncs s)))
         (is (:ok r))
         (is (<= 300000 (get-in @s [:first [:post "/v1/backuptargets/gdrive-test-891?action=backupTargetSync"]])))))))
+
+(deftest every-relay-request-passes-the-same-look
+  ;; §2 (c) 中継ログも読み直す / 中継に触れる片付けの要求はすべて同じ見直しを通す
+  (let [rl (fn [n] (vec (cons "0 start" (for [i (range n)] (str "1 Error 429: rate " i)))))]
+    (testing "403/429 reach 20 during the slower looks after the trial's first check: no start request"
+      (let [n (atom 0)]
+        (is (= [0 nil "a_rate_limit"]
+               (start-run {:relay-log (fn [_] {:id ["r" "1"] :lines (rl (if (<= (swap! n inc) 2) 0 20))}) :done-at 100})))))
+    (testing "the relay restarts right before the request: no start request"
+      (let [n (atom 0)]
+        (is (= [0 nil "a_relay_changed"]
+               (start-run {:relay-log (fn [_] {:id ["r" (if (<= (swap! n inc) 2) "1" "2")] :lines ["0 start"]}) :done-at 100})))))
+    (testing "19 lines right before the request: sent"
+      (let [n (atom 0)]
+        (is (= [1 100 "done"]
+               (start-run {:relay-log (fn [_] {:id ["r" "1"] :lines (rl (if (<= (swap! n inc) 2) 0 19))}) :done-at 100}))))))
+  (let [sent (fn [s pred] (count (filter #(pred (first %) (second %)) (keys (:n @s)))))
+        bv-del (fn [m p] (and (= :delete m) (str/includes? p "/v1/backupvolumes/")))
+        bk-del (fn [m p] (str/ends-with? p "backupDelete"))]
+    (testing "the relay keeps answering 403 in the cleanup: no BackupVolume delete, no backupDelete; Pod and volumes go"
+      (let [[s r] (fake-cluster (constantly false) [1 :bks ["boxp891-b1-a" "backup-1"]] nil nil nil nil nil (constantly false))]
+        (is (= 0 (sent s bv-del))) (is (= 0 (sent s bk-del)))
+        (is (= {:ok false :step "cleanup_sync"} r))
+        (is (= [false #{}] ((juxt :pod :vols) @s)))))
+    (testing "the anomaly ends after 5 min: deletes are sent from then on, ok"
+      (let [[s r] (fake-cluster (constantly false) nil nil nil nil nil nil #(>= % 300000))]
+        (is (:ok r))
+        (is (every? #(<= 300000 (get-in @s [:first %])) (filter #(apply bv-del %) (keys (:n @s)))))
+        (is (pos? (sent s bv-del)))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
