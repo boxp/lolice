@@ -1,0 +1,42 @@
+# BOXP-926 CD-01: the block-compare Job's own ServiceAccount, so that the
+# read-only BackupVolume access (target/block-compare-rbac.yaml) reaches this Job
+# only, not the capacity Job (capacity-test). Its Role is the part of the
+# capacity-test Role this Job uses (no deployments/scale).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: block-compare
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: block-compare
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list]
+  # delete only the Job's own write Pod (block-compare.clj pod-name), never
+  # BOXP-891's Pods or the relay. create cannot be limited by resourceName.
+  - apiGroups: [""]
+    resources: [pods]
+    resourceNames: [boxp891-b1-write]
+    verbs: [delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: block-compare
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: block-compare
+subjects:
+  - kind: ServiceAccount
+    name: block-compare

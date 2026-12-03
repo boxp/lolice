@@ -19,6 +19,8 @@ resources:
   - relay-key.yaml
   - relay.yaml
   - capacity-test-job.yaml
+  - block-compare-sa.yaml
+  - block-compare-job.yaml
   - networkpolicy-test.yaml
 
 configMapGenerator:
@@ -30,4 +32,9 @@ configMapGenerator:
       - scripts/relay-log-filter.awk
   - name: longhorn-gdrive-capacity-test-script
     files:
+      - scripts/capacity-test.clj
+  # BOXP-926: block-compare.clj loads capacity-test.clj from the same directory.
+  - name: longhorn-gdrive-block-compare-script
+    files:
+      - scripts/block-compare.clj
       - scripts/capacity-test.clj

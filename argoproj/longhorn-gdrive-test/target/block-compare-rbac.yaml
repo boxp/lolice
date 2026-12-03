@@ -1,0 +1,25 @@
+# BOXP-926 CD-01 (Owner approval 2026-12-03): the block-compare Job (ServiceAccount
+# block-compare of longhorn-gdrive-test, its own) may only read BackupVolumes, to see a
+# deletion (deletionTimestamp) on the shared relay before and while it measures.
+# No other resource, no write, no delete.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: block-compare-backupvolumes
+rules:
+  - apiGroups: ["longhorn.io"]
+    resources: ["backupvolumes"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: block-compare-backupvolumes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: block-compare-backupvolumes
+subjects:
+  - kind: ServiceAccount
+    name: block-compare
+    namespace: longhorn-gdrive-test
