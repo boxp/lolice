@@ -269,6 +269,70 @@
             (is (not-any? #(and (= :delete (first %)) (str/includes? (second %) "/backups/")) @reqs))))))))
 
 
+
+(deftest relay-deletes-one-at-a-time
+  ;; §10.4: 中継への削除は、自分の物を含め削除中（deletionTimestamp）が見える間は送らず、1 回の見直しで最大 1 つ。
+  (let [clock (atom (ms "2026-12-03T12:00:00Z"))
+        st {:pod-start-ms (ms "2026-12-03T06:00:00Z")}
+        bv (fn [n vol & [ts]] {:metadata (cond-> {:name n} ts (assoc :deletionTimestamp ts))
+                               :spec {:volumeName vol :backupTargetName "gdrive-test-891"}})
+        relay-del? (fn [[m p]] (and (= :delete m) (or (str/includes? p "/backups/") (str/includes? p "/backupvolumes/"))))
+        run (fn [world]
+              (let [reqs (atom [])]
+                (reset! clock (ms "2026-12-03T12:00:00Z"))
+                (with-redefs [c/now-ms (fn [] @clock)
+                              c/sleep-secs! (fn [s] (swap! clock + (* 1000 s)) (world :tick nil))
+                              c/ready-relays (constantly ["rclone-s3-1"])
+                              c/read-relay-log (constantly [])
+                              c/k8s (fn [method path & _]
+                                      (swap! reqs conj [method path])
+                                      (or (world method path)
+                                          (cond (= :delete method) {:status 200}
+                                                (str/includes? path "/persistentvolumes/") {:status 404}
+                                                :else {:status 200 :body {:items []}})))]
+                  (assoc (c/cleanup! st) :reqs @reqs))))]
+    (testing "自分の BackupVolume A が削除中、B が未削除 -> A が消えるまで B の DELETE を送らない"
+      (let [ticks (atom 0)
+            r (run (fn [m p]
+                     (cond (= :tick m) (do (swap! ticks inc) nil)
+                           (and (= :get m) (str/ends-with? p "/backupvolumes"))
+                           {:status 200 :body {:items (if (< @ticks 3)
+                                                        [(bv "boxp926-a-1" "boxp926-a" "t") (bv "boxp926-b-1" "boxp926-b")]
+                                                        [])}})))
+            dels (filter relay-del? (:reqs r))]
+        (is (empty? dels) "A 削除中の 3 回の見直しでは B を送らず、その後 B は一覧から消えている")
+        (is (pos? (:relay_held r)))))
+    (testing "A が消えた後の見直しで B を送る"
+      (let [ticks (atom 0) gone (atom #{})
+            r (run (fn [m p]
+                     (cond (= :tick m) (do (swap! ticks inc) nil)
+                           (= :delete m) (do (swap! gone conj p) {:status 200})
+                           (and (= :get m) (str/ends-with? p "/backupvolumes"))
+                           {:status 200 :body {:items (cond-> []
+                                                        (< @ticks 2) (conj (bv "boxp926-a-1" "boxp926-a" "t"))
+                                                        (empty? @gone) (conj (bv "boxp926-b-1" "boxp926-b")))}})))
+            dels (filter relay-del? (:reqs r))]
+        (is (= 1 (count dels)))
+        (is (str/ends-with? (second (first dels)) "/backupvolumes/boxp926-b-1"))
+        (is (= "ok" (:cleanup r)))))
+    (testing "自分の backup a・b・c -> 1 回目は a だけ、a が削除中の間は b を送らない"
+      (let [ticks (atom 0) deleting (atom {})
+            r (run (fn [m p]
+                     (cond (= :tick m) (do (swap! ticks inc) nil)
+                           (and (= :delete m) (str/includes? p "/backups/"))
+                           (do (swap! deleting assoc (last (str/split p #"/")) @ticks) {:status 200})
+                           (and (= :get m) (str/ends-with? p "/backups"))
+                           {:status 200 :body {:items (for [n ["boxp926-a-bk" "boxp926-b-bk" "boxp926-c-bk"]
+                                                            :let [t0 (@deleting n)]
+                                                            :when (or (nil? t0) (< (- @ticks t0) 2))]
+                                                        {:metadata (cond-> {:name n :labels {:backup-volume (str/replace n "-bk" "") :backup-target "gdrive-test-891"}}
+                                                                     t0 (assoc :deletionTimestamp "t"))
+                                                         :status {:state "Completed"}})}})))
+            dels (vec (filter relay-del? (:reqs r)))]
+        (is (= ["boxp926-a-bk" "boxp926-b-bk" "boxp926-c-bk"] (mapv #(last (str/split (second %) #"/")) dels)))
+        (is (= 3 (count (distinct (map #(last (str/split (second %) #"/")) dels)))) "同じ物を 2 度送らない")
+        (is (= "ok" (:cleanup r)))))))
+
 (deftest deleting-backup-is-busy
   (testing "§10.3: 削除が始まった他者の Backup は Completed のままでも使用中"
     (let [b {:metadata {:name "backup-891" :deletionTimestamp "2026-12-03T11:00:00Z"

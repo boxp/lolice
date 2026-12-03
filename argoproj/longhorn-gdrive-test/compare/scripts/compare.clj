@@ -509,11 +509,16 @@
 
 (defn relay-quiet?
   "片付けで中継に削除が掛かる要求（backup・BackupVolume の削除）を送ってよいか。
-  他者の backup が全て Completed・復元なし・BackupVolume の他者の削除なし・中継ログの直近 300 秒に 403/429 なし。"
+  他者の backup が全て Completed・復元なし・中継を使い得る BackupVolume と自分の backup に削除中（deletionTimestamp）
+  なし（§10.4: 自分の物も含め、前の削除が中継で終わるまで次を送らない）・中継ログの直近 300 秒に 403/429 なし。"
   [bvs]
   (boolean
-   (and (not-any? #(and (may-use-relay? (bv-target %)) (get-in % [:metadata :deletionTimestamp]) (not (own-bv? %))) bvs)
-        (when-let [backups (items-or-nil (str lh "/backups"))] (all-idle? (foreign-backups backups)))
+   (and (empty? (deleting-bvs bvs))
+        (when-let [backups (items-or-nil (str lh "/backups"))]
+          (and (all-idle? (foreign-backups backups))
+               (not-any? #(and ((set (map backup-of names)) (get-in % [:metadata :name]))
+                               (get-in % [:metadata :deletionTimestamp]))
+                         backups)))
         (when-let [vols (items-or-nil (str lh "/volumes"))] (not (restoring? vols)))
         (let [pods (try (ready-relays) (catch Exception _ nil))]
           (and (= 1 (count pods))
@@ -558,10 +563,13 @@
                             (relay-quiet? bvs))]
             (when (and seen (seq left))
               ;; 中継に削除が掛かる物は中継が落ち着いている時だけ。他は毎回。
+              ;; §10.4: 1 回の見直しで最大 1 つ（backup → BackupVolume の順）。削除中が見える間は relay-ok? が偽。
               (when relay-ok?
-                (doseq [v names :when (left (str "backup/" (backup-of v)))] (delete! (str lh "/backups/" (backup-of v))))
-                (doseq [bv bvs :when (and (own-bv? bv) (nil? (get-in bv [:metadata :deletionTimestamp])))]
-                  (delete! (str lh "/backupvolumes/" (get-in bv [:metadata :name])))))
+                (when-let [path (first (concat (for [v names :when (left (str "backup/" (backup-of v)))]
+                                                 (str lh "/backups/" (backup-of v)))
+                                               (for [bv bvs :when (own-bv? bv)]
+                                                 (str lh "/backupvolumes/" (get-in bv [:metadata :name])))))]
+                  (delete! path)))
               (when (left (str "pod/" pod-name)) (delete! (str own-core "/pods/" pod-name)))
               (doseq [v names]
                 (when (left (str "pvc/" v)) (delete! (str own-core "/persistentvolumeclaims/" v)))
