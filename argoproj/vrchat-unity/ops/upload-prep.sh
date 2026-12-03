@@ -46,7 +46,10 @@ judge_checks() { # $1=batch-result.txt $2=plugin_log_state $3=今回の Editor �
   [ "$m" = 1 ] || r+=("target not unique (${m:-none})")
   grep -qE '^target: active=[A-Za-z]+ descriptor=[A-Za-z_]+ pipeline=True blueprint-match=True ' "$f" \
     && ! grep -qE '^target: .*descriptor=none ' "$f" || r+=("target check failed")
-  grep -qE '^perf-overall: (Excellent|Good|Medium|Poor|VeryPoor)$' "$f" || r+=("perf rank not recorded")
+  if ! grep -qE '^perf-overall: (Excellent|Good|Medium|Poor|VeryPoor)$' "$f"; then
+    m=$(sed -n 's/^perf-overall: //p' "$f" | head -n1 | LC_ALL=C tr -d "\n" | LC_ALL=C tr -c '\040-\176' '?' | LC_ALL=C cut -c1-80)
+    r+=("perf rank not recorded (${m:-none})")
+  fi
   only_lines "$f" '^platform-overrides: ' 'platform-overrides: none' || r+=("platform overrides present or unknown (止めて本人に知らせる)")
   only_lines "$f" '^shader-plugin-self: ' 'shader-plugin-self: dlopen=ok mapped=True' || r+=("shader plugin self check failed")
   [ "${2:-}" = clean ] || r+=("shader plugin log ${2:-none}")

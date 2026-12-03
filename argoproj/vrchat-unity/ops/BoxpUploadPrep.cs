@@ -230,6 +230,15 @@ public static class BoxpUploadPrep
             var perfType = FindType("VRC.SDKBase.Validation.Performance.AvatarPerformance");
             var catType = FindType("VRC.SDKBase.Validation.Performance.AvatarPerformanceCategory");
             if (statsType == null || perfType == null || catType == null) { W("perf-overall", "error type missing"); return; }
+            // ランクの閾値（Resources の StatsLevels）を読み込むだけ。SDK では EnvConfig がエディタの更新ループの中で呼ぶが、
+            // batch の -executeMethod はその前に動くので未読込のまま評価になる（prep-20261202-1 で perf rank not recorded）。
+            try
+            {
+                var init = statsType.GetMethod("Initialize", BindingFlags.Public | BindingFlags.Static, null, Type.EmptyTypes, null);
+                if (init == null) W("perf-init", "error Initialize missing");
+                else { init.Invoke(null, null); W("perf-init", "ok"); }
+            }
+            catch (Exception e) { W("perf-init", "error " + Short(e)); }
             var stats = Activator.CreateInstance(statsType, new object[] { false });
             var calc = perfType.GetMethods(BindingFlags.Public | BindingFlags.Static)
                 .FirstOrDefault(m => m.Name == "CalculatePerformanceStats" && m.GetParameters().Length == 4);
