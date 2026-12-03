@@ -207,6 +207,10 @@ jobs:
       - name: longhorn-gdrive-test restore test tests
         run: bb tests/longhorn-gdrive-test/restore-test-test.bb
 
+      # BOXP-891 §9.6 (CD-06): 2 MiB 復元試験の打ち切り Job（模擬 Kubernetes・模擬 Longhorn、実クラスタは呼ばない）。
+      - name: longhorn-gdrive-test restore abort tests
+        run: bb tests/longhorn-gdrive-test/restore-abort-test.bb
+
       # BOXP-891 §9: 容量試験 Job の純粋部分と中継ログのフィルタ（実 Longhorn・実 Drive は呼ばない）。
       - name: longhorn-gdrive-test capacity test tests
         run: bb tests/longhorn-gdrive-test/capacity-test-test.bb

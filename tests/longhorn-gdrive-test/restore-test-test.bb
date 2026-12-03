@@ -50,10 +50,10 @@
   (is (true? (rt/poll-off? {:pollInterval "0s"})))
   (is (false? (rt/poll-off? {:pollInterval "10m0s"})))
   (is (false? (rt/poll-off? {})))
-  (testing "the start sets both together: suspend false and the periodic sync off (CD-05 lifted)"
+  (testing "CD-06: the test is aborted, kept suspended and the periodic sync is back to 10m0s"
     (let [value (fn [f k] (second (re-find (re-pattern (str "(?m)^  " k ": (\\S+)$"))
                                            (slurp (str "argoproj/longhorn-gdrive-test/" f)))))]
-      (is (= ["false" "0s"]
+      (is (= ["true" "10m0s"]
              [(value "restore-test-job.yaml" "suspend") (value "target/backup-target.yaml" "pollInterval")])))))
 
 (defn pod [n app phase] {:metadata {:name n :labels {:app app}} :status {:phase phase}})

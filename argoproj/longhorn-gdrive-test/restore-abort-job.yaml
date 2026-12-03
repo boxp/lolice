@@ -1,0 +1,60 @@
+# BOXP-891 §9.6 (CD-06): one-shot abort of the 2 MiB restore test. Waits until no
+# Pod of the suspended Job restore-1 is left, deletes only the restore volume
+# boxp891-c1-restore made from b1, and reads back that b1 is still Completed.
+# Reuses the ServiceAccount capacity-test (no new permission) and the label of its
+# NetworkPolicy. backoffLimit 0: never retried.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: restore-abort-1
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3000
+  template:
+    metadata:
+      labels:
+        app: boxp891-capacity-test
+    spec:
+      serviceAccountName: capacity-test
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: abort
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/restore-abort.clj"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+            - name: RUN_ID
+              value: c1
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: longhorn-gdrive-restore-abort-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
