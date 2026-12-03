@@ -18,10 +18,16 @@ resources:
   - networkpolicy.yaml
   - relay-key.yaml
   - relay.yaml
+  - restore-test-job.yaml
   - capacity-test-job.yaml
   - networkpolicy-test.yaml
 
 configMapGenerator:
+  # BOXP-891 §9.5: restore-test.clj loads capacity-test.clj from the same directory.
+  - name: longhorn-gdrive-restore-test-script
+    files:
+      - scripts/restore-test.clj
+      - scripts/capacity-test.clj
   - name: longhorn-gdrive-consent-script
     files:
       - scripts/consent.clj
