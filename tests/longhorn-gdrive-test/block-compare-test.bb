@@ -1073,13 +1073,13 @@
   (testing "sync-clear?: only a ready relay without recent 403/429 and no BackupVolume deletion"
     (let [now 1000000 at (fn [ms s] (str (java.time.Instant/ofEpochMilli ms) " " s))
           ok {:id ["r" "1"] :lines [(at 600000 "Error 403: rate") (at 900000 "serving")]}]
-      (is (true? (bc/sync-clear? ok [] now)) "403 older than 300 s")
-      (is (false? (bc/sync-clear? (update ok :lines conj (at 750000 "Error 429: x")) [] now)) "429 within 300 s")
-      (is (false? (bc/sync-clear? (update ok :lines conj "no time Error 403: x") [] now)) "time not known")
-      (is (false? (bc/sync-clear? nil [] now)) "no ready relay / log not read")
-      (is (false? (bc/sync-clear? ok ["x"] now)) "BackupVolume being deleted")
-      (is (false? (bc/sync-clear? ok :unknown now)) "deletion not known")
-      (is (false? (bc/sync-clear? ok nil now)) "the look failed")))
+      (is (true? (bc/sync-clear? ok [] #{} now)) "403 older than 300 s")
+      (is (false? (bc/sync-clear? (update ok :lines conj (at 750000 "Error 429: x")) [] #{} now)) "429 within 300 s")
+      (is (false? (bc/sync-clear? (update ok :lines conj "no time Error 403: x") [] #{} now)) "time not known")
+      (is (false? (bc/sync-clear? nil [] #{} now)) "no ready relay / log not read")
+      (is (false? (bc/sync-clear? ok ["x"] #{} now)) "BackupVolume being deleted")
+      (is (false? (bc/sync-clear? ok :unknown #{} now)) "deletion not known")
+      (is (false? (bc/sync-clear? ok nil #{} now)) "the look failed")))
   (let [syncs (fn [s] (get-in @s [:n [:post "/v1/backuptargets/gdrive-test-891?action=backupTargetSync"]] 0))]
     (testing "the relay keeps answering 403 during the cleanup: no sync, not ok"
       (let [[s r] (fake-cluster (constantly false) nil nil nil nil nil nil (constantly false))]
@@ -1120,6 +1120,44 @@
         (is (:ok r))
         (is (every? #(<= 300000 (get-in @s [:first %])) (filter #(apply bv-del %) (keys (:n @s)))))
         (is (pos? (sent s bv-del)))))))
+
+
+(deftest relay-looked-at-between-slow-requests
+  ;; §2 停止条件: the relay log is read again before every slower look of guard! and
+  ;; between the backup lists of each volume, so a stop waits at most one request.
+  (let [t (atom 0) lists (atom 0)
+        lines ["2026-12-03T00:00:00Z start"]
+        err (vec (for [i (range 20)] (str "2026-12-03T00:01:00Z low level retry " i " (error googleapi: Error 429: x)")))
+        st (atom {:phase "b" :healthy #{"pvc-1"} :foreign #{}
+                  :relay (bc/relay-start {:id ["r" "1"] :lines lines})})]
+    (with-redefs [ct/now-ms (fn [] @t)
+                  bc/target (constantly "gdrive-test-891")
+                  bc/relay-log (fn [] {:id ["r" "1"] :lines (if (pos? @lists) (into lines err) lines)})
+                  bc/deleting-bvs (constantly [])
+                  bc/all-volumes (constantly [{:name "pvc-1" :robustness "healthy"} {:name "pvc-2" :robustness "healthy"} {:name "pvc-3" :robustness "healthy"}])
+                  bc/all-backup-volumes (constantly [])
+                  bc/available? (constantly true)
+                  bc/other-test-pods (constantly [])
+                  bc/volume-backups (fn [v] (swap! lists inc) (swap! t + 119000) [])]
+      (let [r (bc/attempt #(bc/guard! st))]
+        (testing "429 reach 20 during the first of three 119 s backup lists: stopped after it"
+          (is (= "b_rate_limit" (:step r)))
+          (is (= 1 @lists))
+          (is (<= (/ @t 1000) 119)))))))
+
+(deftest cleanup-waits-for-others-backups
+  ;; §2 中継に触れる片付けの要求はすべて同じ見直しを通す: also no backup of another
+  ;; on the relay is running (the same look as b_busy); not known = not quiet.
+  (let [ok {:id ["r" "1"] :lines ["2026-12-03T00:00:00Z start"]}
+        quiet (fn [foreign] (with-redefs [bc/relay-log (constantly ok) bc/deleting-bvs (constantly [])
+                                          bc/foreign-now (fn [& _] (if (= :fail foreign) (throw (ex-info "x" {})) foreign))
+                                          ct/now-ms (constantly 0)]
+                              (bc/relay-quiet?)))]
+    (is (false? (quiet #{["pvc-9" "backup-9" "InProgress"]})) "another's backup InProgress: no sync")
+    (is (false? (quiet #{["pvc-9" "backup-9" ""]})) "state not known")
+    (is (false? (quiet :fail)) "the look failed")
+    (is (true? (quiet #{["pvc-9" "backup-9" "Completed"]})) "only Completed: quiet")
+    (is (true? (quiet #{})) "none")))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

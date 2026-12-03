@@ -404,12 +404,14 @@
 
 (defn foreign-now
   "Of every volume and every backup volume: the first backup of a volume runs
-  before its BackupVolume exists."
-  []
-  (foreign-backups
-   (mapcat volume-backups
-           (distinct (concat (map :name (all-volumes)) (map :volumeName (all-backup-volumes)))))
-   (target)))
+  before its BackupVolume exists. between (guard!: the relay log read again) runs
+  after each backup list, so a stop waits for one request, not for all."
+  ([] (foreign-now (fn [])))
+  ([between]
+   (foreign-backups
+    (mapcat (fn [v] (let [bs (doall (volume-backups v))] (between) bs))
+            (distinct (concat (map :name (all-volumes)) (map :volumeName (all-backup-volumes)))))
+    (target))))
 
 (defn with-deadline
   "Run f; from end-ms on no Longhorn / Kubernetes request leaves any more (fails
@@ -508,20 +510,30 @@
   "Fails on a stop condition, named after the current phase; moves the one relay
   position on and returns its counts. Each condition stops as soon as it is known,
   before the slower looks after it: relay (its log only) -> BackupVolume deletion (one list) -> production -> other
-  test Pods -> other backups (one request per volume)."
+  test Pods -> other backups (one request per volume). The relay log is read again
+  after every one of those requests (§2 中継ログは要求ごとに読み直す): a stop waits
+  for one request at most."
   [st]
   (let [stop! (fn [m] (when-let [why (stop-reason (merge {:default-available true} m))]
                         (ct/fail! (str (:phase @st) "_" why))))
-        l (relay-next (:relay @st) (relay-log))
-        _ (stop! {:relay-changed (nil? l) :rate-limit (:rl l)})
+        relay! (fn [] (let [l (relay-next (:relay @st) (relay-log))]
+                        (stop! {:relay-changed (nil? l) :rate-limit (:rl l)})
+                        (swap! st assoc :relay l)
+                        l))
+        _ (relay!)
         _ (stop! {:bv (deleting-bvs)})
+        _ (relay!)
         vols (all-volumes)
         _ (stop! {:impacted (impacted (:healthy @st) vols)})
+        _ (relay!)
         _ (stop! {:default-available (available? "default")})
-        _ (stop! {:others (other-test-pods)})]
-    (stop! {:foreign (foreign-activity? (:foreign @st) (foreign-now) vols)})
-    (swap! st assoc :relay l :guarded-ms (ct/now-ms))
-    l))
+        _ (relay!)
+        _ (stop! {:others (other-test-pods)})
+        _ (relay!)
+        foreign (foreign-now relay!)]
+    (stop! {:foreign (foreign-activity? (:foreign @st) foreign vols)})
+    (swap! st assoc :guarded-ms (ct/now-ms))
+    (:relay @st)))
 
 (defn start-phase!
   "The stop condition's count starts at zero; the relay and the place in its log stay the same."
@@ -681,10 +693,12 @@
   "§2 中継の異常・他者の削除が続く間は同期しない: relay = relay-log (nil: no one
   Ready relay or not read), bv = deleting-bvs (nil: the look failed). True only for a
   relay whose log has no 403/429 line in the last sync-hold-secs (a line without a
-  time counts as recent) and no BackupVolume on it being deleted."
-  [relay bv now-ms]
+  time counts as recent), no BackupVolume on it being deleted and, of foreign =
+  foreign-now (nil: the look failed), no backup of another that is not Completed
+  (the same look as b_busy)."
+  [relay bv foreign now-ms]
   (boolean
-   (and relay (vector? bv) (empty? bv)
+   (and relay (vector? bv) (empty? bv) (set? foreign) (all-idle? foreign)
         (not-any? #(and (pos? (http-rate-limit-count %))
                         (let [ms (line-ms %)] (or (nil? ms) (>= ms (- now-ms (* 1000 sync-hold-secs))))))
                   (:lines relay)))))
@@ -694,6 +708,7 @@
   []
   (sync-clear? (try (relay-log) (catch Exception _ nil))
                (try (deleting-bvs) (catch Exception _ nil))
+               (try (foreign-now) (catch Exception _ nil))
                (ct/now-ms)))
 
 (defn via-relay
