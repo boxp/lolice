@@ -104,10 +104,12 @@
 (defn backup-target [b] (or (get-in b [:metadata :labels :backup-target]) (get-in b [:status :backupTargetName])))
 
 (defn foreign-backups
-  "#{[volume name state]}: 自分の 3 本以外で中継を使い得る backup。"
+  "#{[volume name state]}: 自分の 3 本以外で中継を使い得る backup。削除が始まった物（deletionTimestamp）は
+  state が Completed のままでも \"Deleting\"（Longhorn は BackupVolume が削除中でなくてもリモート削除を中継で行う）。"
   [backups]
   (set (for [b backups :when (and (not ((set names) (backup-volume-name b))) (may-use-relay? (backup-target b)))]
-         [(backup-volume-name b) (get-in b [:metadata :name]) (str (get-in b [:status :state]))])))
+         [(backup-volume-name b) (get-in b [:metadata :name])
+          (if (get-in b [:metadata :deletionTimestamp]) "Deleting" (str (get-in b [:status :state])))])))
 
 (defn all-idle? [foreign] (every? #(= "Completed" (peek %)) foreign))
 
@@ -183,6 +185,14 @@
 (def day-ms 86400000)
 (def quiet-from-ms (* 1000 (+ (* 2 3600) (* 45 60))))
 (def quiet-to-ms (* 1000 (+ (* 23 3600) (* 45 60))))
+(defn run-allowed?
+  "Pod 作成時刻が RUN_NOT_AFTER（UTC の ISO 時刻）以前の時だけ。値が無い・読めない時も不可。"
+  [start-ms not-after]
+  (boolean (when-let [na (try (.toEpochMilli (Instant/parse (str not-after))) (catch Exception _ nil))]
+             (and start-ms (<= start-ms na)))))
+
+(defn run-not-after [] (System/getenv "RUN_NOT_AFTER"))
+
 (defn schedule-clear? [start-ms]
   (boolean (and start-ms (let [t (mod start-ms day-ms)]
                            (and (>= t quiet-from-ms) (<= (+ t (* 1000 work-secs)) quiet-to-ms))))))
@@ -344,6 +354,7 @@
   (log "preflight")
   (let [start (:pod-start-ms st)]
     (when-not start (stop! "pod_start_unknown"))
+    (when-not (run-allowed? start (run-not-after)) (stop! "run_expired"))
     (when-not (schedule-clear? start) (stop! "schedule_window")))
   (let [bvs (items! "bv" (str lh "/backupvolumes"))]
     (when (seq (deleting-bvs bvs)) (stop! "bv_deleting"))

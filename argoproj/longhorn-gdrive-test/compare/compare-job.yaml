@@ -1,16 +1,20 @@
 # BOXP-926 TD-07 2 段目: 2 MiB / 16 MiB の比較 Job（CR 版、隔離方式。本人承認 CD-05）。
 # 仕様: Obsidian Projects/longhorn-gdrive-test/block-compare-isolation-BOXP-926.md §10.2、
 #       block-size-compare-BOXP-926.md §2。
-# backoffLimit 0: 再実行は新しい名前で新しい PR。結果は終了メッセージの JSON。
+# backoffLimit 0・TTL なし（終わった Job を消して Argo CD に作り直させない）。再実行は新しい名前・
+# 新しい RUN_NOT_AFTER の新しい PR だけ。RUN_NOT_AFTER より後に作られた Pod は何も作らず run_expired。
+# sync-wave 1: 確認 Job boxp926-check-1（wave 0）が成功（全項目 ok）した同期でだけ適用される（§10.3）。
+# 結果は終了メッセージの JSON。
 # 時間上限は Pod 側（作成〜8 時間）。計測は Pod 作成から 5 時間 45 分で打ち切り、残りは片付け。
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: boxp926-compare-1
   namespace: boxp926-compare
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
 spec:
   backoffLimit: 0
-  ttlSecondsAfterFinished: 1209600
   template:
     metadata:
       labels:
@@ -34,6 +38,8 @@ spec:
           env:
             - name: HOME
               value: /tmp
+            - name: RUN_NOT_AFTER
+              value: "2026-12-06T17:30:00Z"
             - name: DATA_IMAGE
               value: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
           resources:

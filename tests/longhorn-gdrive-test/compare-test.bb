@@ -3,7 +3,7 @@
 ;; 純粋部分と、要求を模擬した停止条件・片付けの流れ。期待値は Obsidian
 ;; Projects/longhorn-gdrive-test/block-compare-isolation-BOXP-926.md §10.2 と
 ;; block-size-compare-BOXP-926.md §2 の例から取る（実装からは取らない）。実クラスタ・Drive は呼ばない。
-(require '[clojure.test :refer [deftest is testing run-tests]] '[clojure.string :as str])
+(require '[clojure.test :refer [deftest is testing run-tests]] '[clojure.string :as str] '[clj-yaml.core :as yaml])
 (load-file "argoproj/longhorn-gdrive-test/compare/scripts/compare.clj")
 (alias 'c 'compare)
 
@@ -268,5 +268,50 @@
             (is (pos? (:relay_held r)))
             (is (not-any? #(and (= :delete (first %)) (str/includes? (second %) "/backups/")) @reqs))))))))
 
+
+(deftest deleting-backup-is-busy
+  (testing "§10.3: 削除が始まった他者の Backup は Completed のままでも使用中"
+    (let [b {:metadata {:name "backup-891" :deletionTimestamp "2026-12-03T11:00:00Z"
+                        :labels {:backup-volume "boxp891-c1-src" :backup-target "gdrive-test-891"}}
+             :status {:state "Completed"}}]
+      (is (not (c/all-idle? (c/foreign-backups [b]))))
+      (is (c/all-idle? (c/foreign-backups [(update b :metadata dissoc :deletionTimestamp)])))
+      (is (not (c/all-idle? (c/foreign-backups [(update b :metadata update :labels dissoc :backup-target)])))))))
+
+(deftest run-not-after
+  (testing "§10.3: RUN_NOT_AFTER より後・無い・読めない時は開始しない"
+    (is (c/run-allowed? (ms "2026-12-05T05:00:00Z") "2026-12-06T17:30:00Z"))
+    (is (not (c/run-allowed? (ms "2026-12-07T05:00:00Z") "2026-12-06T17:30:00Z")))
+    (is (not (c/run-allowed? (ms "2026-12-05T05:00:00Z") nil)))
+    (is (not (c/run-allowed? (ms "2026-12-05T05:00:00Z") "")))
+    (is (not (c/run-allowed? (ms "2026-12-05T05:00:00Z") "tomorrow")))
+    (is (not (c/run-allowed? nil "2026-12-06T17:30:00Z"))))
+  (testing "開始前確認は時刻切れなら最初に止まり、何も要求しない"
+    (let [reqs (atom [])]
+      (with-redefs [c/k8s (fn [& a] (swap! reqs conj a) {:status 503})
+                    c/sleep-secs! (fn [_] (throw (ex-info "slept" {})))
+                    c/run-not-after (constantly "2026-12-06T17:30:00Z")]
+        (is (= "run_expired" (stop-of #(c/preflight! {:pod-start-ms (ms "2026-12-07T05:00:00Z")}))))
+        (is (empty? @reqs))))))
+
+(deftest manifests-do-not-start-on-their-own
+  (let [rd (fn [p] (yaml/parse-string (slurp p)))
+        dir "argoproj/longhorn-gdrive-test/compare/"
+        kz (rd (str dir "kustomization.yaml"))
+        job (rd (str dir "compare-job.yaml"))
+        check (rd (str dir "check-job.yaml"))]
+    (testing "§10.3: 比較 Job は #1644 では配備しない（確認の後に別 PR で足す）"
+      (is (not-any? #{"compare-job.yaml"} (:resources kz)))
+      (is (some #{"check-job.yaml"} (:resources kz))))
+    (testing "比較 Job は確認 Job（wave 0）の後の wave 1"
+      (is (= "1" (get-in job [:metadata :annotations :argocd.argoproj.io/sync-wave]))))
+    (testing "終わった Job を TTL で消して作り直させない"
+      (is (nil? (get-in job [:spec :ttlSecondsAfterFinished])))
+      (is (nil? (get-in check [:spec :ttlSecondsAfterFinished]))))
+    (testing "比較 Job は RUN_NOT_AFTER を持ち、読める時刻"
+      (let [v (some #(when (= "RUN_NOT_AFTER" (:name %)) (:value %))
+                    (:env (first (get-in job [:spec :template :spec :containers]))))]
+        (is (some? v))
+        (is (some? (try (java.time.Instant/parse v) (catch Exception _ nil))))))))
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
