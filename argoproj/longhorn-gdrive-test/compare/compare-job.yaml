@@ -1,0 +1,62 @@
+# BOXP-926 TD-07 2 段目: 2 MiB / 16 MiB の比較 Job（CR 版、隔離方式。本人承認 CD-05）。
+# 仕様: Obsidian Projects/longhorn-gdrive-test/block-compare-isolation-BOXP-926.md §10.2、
+#       block-size-compare-BOXP-926.md §2。
+# backoffLimit 0: 再実行は新しい名前で新しい PR。結果は終了メッセージの JSON。
+# 時間上限は Pod 側（作成〜8 時間）。計測は Pod 作成から 5 時間 45 分で打ち切り、残りは片付け。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: boxp926-compare-1
+  namespace: boxp926-compare
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 1209600
+  template:
+    metadata:
+      labels:
+        app: boxp926-compare
+    spec:
+      serviceAccountName: block-compare
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      activeDeadlineSeconds: 28800
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: compare
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/compare.clj"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+            - name: DATA_IMAGE
+              value: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: boxp926-compare-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

@@ -3,7 +3,8 @@
 #
 # 1 段目: ../isolated-compare（名前空間・ResourceQuota・NetworkPolicy・VAP/Binding・SA/RBAC。
 #   CI の kind でも同じ物を使う）と、§5 を Job 自身の要求で確かめる確認 Job だけ。
-#   比較 Job 本体はまだ置かない（確認が全て期待どおりになってから 2 段目で足す）。
+#   比較 Job 本体は確認が全て期待どおりになってから 2 段目で足す。
+# 2 段目: CR 版比較 Job boxp926-compare-1（compare-job.yaml、scripts/compare.clj）。
 #
 # 配備順（sync-wave）: 名前空間 -3 -> ResourceQuota・NetworkPolicy・VAP・Binding -2 ->
 #   SA・RBAC -1 -> Job 0。RBAC を VAP より先に置かない（§3.4）。
@@ -13,12 +14,18 @@ kind: Kustomization
 resources:
   - ../isolated-compare
   - check-job.yaml
+  # 2 段目（§10.2）: 1 段目の確認 Job が全て期待どおりだった後に足す。
+  - compare-job.yaml
 
 configMapGenerator:
   - name: boxp926-isolation-check
     namespace: boxp926-compare
     files:
       - scripts/isolation-check.clj
+  - name: boxp926-compare-script
+    namespace: boxp926-compare
+    files:
+      - scripts/compare.clj
 
 patches:
   - target:
