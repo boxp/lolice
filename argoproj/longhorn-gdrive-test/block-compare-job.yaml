@@ -6,6 +6,10 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: block-compare-1
+  annotations:
+    # After the relay (wave 0) is Ready: its first DRIVE-ABOUT line is written
+    # before it serves, and a relay restart after our preflight would stop us.
+    argocd.argoproj.io/sync-wave: "1"
 spec:
   backoffLimit: 0
   template:

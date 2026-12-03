@@ -636,5 +636,49 @@
           (is (= ["line-x"] v))))
       (finally (org.httpkit.server/server-stop! stop)))))
 
+
+(defn about-line [ms json] (str (java.time.Instant/ofEpochMilli ms) " DRIVE-ABOUT " json))
+
+(deftest drive-real-free-space
+  (let [now 1800000000000 min 60000 tb 4500000000000
+        ok (fn [free] (str "{\"total\":" (+ free 100) ",\"used\":100,\"free\":" free "}"))]
+    (testing "§2 examples: the newest DRIVE-ABOUT line, at most 900 s old, free >= 5 GiB"
+      (is (bc/drive-space-ok? (bc/drive-free [(about-line (- now (* 2 min)) (ok tb))] now)))
+      (is (not (bc/drive-space-ok? (bc/drive-free [(about-line (- now (* 2 min)) (ok gib))] now))))
+      (is (bc/drive-space-ok? (bc/drive-free [(about-line (- now (* 2 min)) (ok (* 5 gib)))] now)))
+      (is (not (bc/drive-space-ok? (bc/drive-free [(about-line (- now (* 2 min)) (ok (dec (* 5 gib))))] now)))))
+    (testing "too old, error after a good one, no free (no limit known), none at all"
+      (is (nil? (bc/drive-free [(about-line (- now (* 16 min)) (ok tb))] now)))
+      (is (= tb (bc/drive-free [(about-line (- now (* 15 min)) (ok tb))] now)))
+      (is (nil? (bc/drive-free [(about-line (- now (* 7 min)) (ok tb)) (about-line (- now min) "error")] now)))
+      (is (nil? (bc/drive-free [(about-line (- now min) "{\"total\":1,\"used\":1}")] now)))
+      (is (nil? (bc/drive-free ["2026-12-03T00:00:00Z NOTICE: start"] now)))
+      (is (nil? (bc/drive-free [] now)))
+      (is (not (bc/drive-space-ok? nil))))
+    (testing "the relay's other lines do not count it, and it does not count as a retry / 403 / 5xx"
+      (let [l (about-line (- now min) (ok tb))]
+        (is (not (bc/counted-line? l)))))))
+
+(deftest preflight-checks-drive-space
+  (let [now (atom 1800000000000)
+        made (atom 0)
+        run (fn [lines]
+              (let [st (atom {})]
+                (with-redefs [ct/now-ms (fn [] @now)
+                              ct/k8s (fn [m & _] (when (not= :get m) (swap! made inc))
+                                       {:status 200 :body {:metadata {:creationTimestamp "2027-01-15T08:00:00Z"} :items []}})
+                              ct/lh (fn [m & _] (when (not= :get m) (swap! made inc)) {:status 200 :body {:data []}})
+                              bc/available? (constantly true) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
+                              bc/own-backups (constantly []) bc/other-test-pods (constantly []) bc/foreign-now (constantly #{})
+                              bc/relay-log (fn [] {:id ["r" "1"] :lines lines})]
+                  [(:step (bc/attempt #(bc/preflight! st))) (:drive_free @st) (some? (:relay @st))])))]
+    (testing "1 GiB free: drive_space, nothing made, no relay position taken"
+      (is (= ["drive_space" gib false] (run [(about-line (- @now 60000) (str "{\"total\":2,\"used\":1,\"free\":" gib "}"))])))
+      (is (= 0 @made)))
+    (testing "no DRIVE-ABOUT line: drive_space"
+      (is (= ["drive_space" nil false] (run ["2026-12-03T00:00:00Z NOTICE: start"]))))
+    (testing "4.5 TB free: preflight passes and keeps the relay"
+      (is (= ["done" 4500000000000 true] (run [(about-line (- @now 60000) "{\"total\":4600000000000,\"used\":1,\"free\":4500000000000}")]))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

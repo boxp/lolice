@@ -5,7 +5,8 @@
 ;; Shared helpers come from capacity-test.clj (loaded, not changed: changing it
 ;; would change the finished Job capacity-1).
 ;; Only the exact names in `volumes` / `pod-name` are created or deleted, and
-;; only backup volumes of those volumes on our own target. No relay change.
+;; only backup volumes of those volumes on our own target. The relay itself is not
+;; changed by this Job; it only reads the free space the relay logs (DRIVE-ABOUT).
 ;; The result JSON goes to /dev/termination-log (no hashes, tokens, queries).
 (ns block-compare
   (:require [cheshire.core :as json]
@@ -37,6 +38,9 @@
 (def cleanup-phase-secs "Longest cleanup." (reduce + (vals phase-secs)))
 (def capacity-limit 45000000000)
 (def planned-bytes (long (* 3.5 ct/gib)))
+;; §2: the real free space of the Drive, read by the relay (rclone about) every 300 s.
+(def drive-free-need (* 5 ct/gib))
+(def drive-about-max-age-secs 900)
 
 ;; ---------------------------------------------------------------- pure (tested)
 
@@ -177,6 +181,20 @@
     (update-vals {:e403_429 http-rate-limit-count :e5xx server-error-count :retries retry-count}
                  #(when known? (% text)))))
 
+(defn drive-free
+  "Free bytes of the Drive from the newest DRIVE-ABOUT line of the relay, when it
+  is not older than drive-about-max-age-secs at now-ms; else nil. The newest line
+  wins: an error after an older good line is not known."
+  [lines now-ms]
+  (let [l (last (filter #(str/includes? % " DRIVE-ABOUT ") lines))
+        ms (some-> l line-ms)
+        free (when (and ms (<= 0 (- now-ms ms) (* 1000 drive-about-max-age-secs)))
+               (try (:free (json/parse-string (second (str/split l #" DRIVE-ABOUT " 2)) true))
+                    (catch Exception _ nil)))]
+    (when (integer? free) free)))
+
+(defn drive-space-ok? [free] (boolean (and (integer? free) (>= free drive-free-need))))
+
 (defn active-test-pods
   "Other test Job Pods that are not finished."
   [pods self]
@@ -273,7 +291,6 @@
       (when (= id (relay-now))
         {:id id :lines (log-lines (:raw r))}))))
 
-(defn relay-start! [] (or (relay-start (relay-log)) (ct/fail! "relay_not_ready")))
 
 (defn foreign-now
   "Of every volume and every backup volume: the first backup of a volume runs
@@ -318,8 +335,13 @@
   (let [f (foreign-now)]
     (when-not (all-idle? f) (ct/fail! "backup_running"))
     (swap! st assoc :foreign f))
-  ;; taken once: the same relay for the setup and all trials
-  (swap! st assoc :relay (relay-start!)))
+  ;; taken once: the same relay for the setup and all trials; its log also has the
+  ;; real free space of the Drive (§2), checked before anything is made
+  (let [l (or (relay-log) (ct/fail! "relay_not_ready"))
+        free (drive-free (:lines l) (ct/now-ms))]
+    (swap! st assoc :drive_free free)
+    (when-not (drive-space-ok? free) (ct/fail! "drive_space" {:free free}))
+    (swap! st assoc :relay (or (relay-start l) (ct/fail! "relay_not_ready")))))
 
 (def data-script
   (str "set -e; head -c " ct/gib " /dev/urandom > /data/a/f.bin; cp /data/a/f.bin /data/b/f.bin; cp /data/a/f.bin /data/c/f.bin; sync; "
@@ -560,7 +582,7 @@
   (let [m (into {} (for [k ["a" "b" "c"]] [(keyword k) (get-in st [:trials k :mib_s])]))]
     (cond-> {:result (if (and (= "done" (:step r)) (:ok (:cleanup r))) "drive_unconfirmed" "failed")
              :step (:step r) :verdict (verdict m) :trials (:trials st) :placement (:placement st)
-             :stored_before (:stored_before st) :foreign_bvs (:foreign_bvs st) :cleanup (:cleanup r) :at (:at st) :end (ct/now)}
+             :stored_before (:stored_before st) :drive_free (:drive_free st) :foreign_bvs (:foreign_bvs st) :cleanup (:cleanup r) :at (:at st) :end (ct/now)}
       (:http r) (assoc :http (:http r))
       (:detail r) (assoc :detail (ct/safe-detail (:detail r))))))
 
