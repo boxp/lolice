@@ -391,6 +391,12 @@
   (when-let [pod (ct/relay-ready-pod)]
     (relay-id (:body (ct/k8s :get (ct/ns-path "/pods/" pod))))))
 
+(def ^:dynamic *on-log*
+  "Called with {:id :lines} right after the relay log is read, before the relay is
+  asked again whether it is the same one (two requests). A stop known from the log
+  (lines missed, 403/429) throws there (§2 見直しの途中でも分かった時点で止める (i))."
+  nil)
+
 (defn relay-log
   "{:id :lines} of the one Ready relay; nil when there is none or it restarted
   while its log was read."
@@ -398,8 +404,14 @@
   (when-let [id (relay-now)]
     (let [r (ct/k8s :get (ct/ns-path "/pods/" (first id) "/log?timestamps=true"))]
       (when-not (= 200 (:status r)) (ct/fail! "relay_log" {:http (:status r)}))
-      (when (= id (relay-now))
-        {:id id :lines (log-lines (:raw r))}))))
+      (let [l {:id id :lines (log-lines (:raw r))}]
+        (when *on-log* (*on-log* l))
+        (when (= id (relay-now)) l)))))
+
+(defn judged-log
+  "relay-log, judged by judge right after the log was read."
+  [judge]
+  (binding [*on-log* judge] (relay-log)))
 
 
 (defn foreign-now
@@ -409,13 +421,28 @@
   backup list (§2 見直しの中のどの要求の後でも読み直す), so a stop waits for one
   request, not for all."
   ([] (foreign-now (fn [])))
-  ([between]
+  ([between] (foreign-now between (fn [_])))
+  ([between seen]
+   ;; seen gets what was read so far after every backup list (no request): a stop
+   ;; known from it does not wait for the other volumes (§2 見直しの途中でも (ii))
    (let [after (fn [x] (between) x)
          vs (after (doall (map :name (all-volumes))))
-         bvs (after (doall (map :volumeName (all-backup-volumes))))]
+         bvs (after (doall (map :volumeName (all-backup-volumes))))
+         t (target)]
      (foreign-backups
-      (doall (mapcat (fn [v] (after (doall (volume-backups v)))) (distinct (concat vs bvs))))
-      (target)))))
+      (reduce (fn [acc v]
+                (let [acc (into acc (volume-backups v))]
+                  (seen (foreign-backups acc t))
+                  (between)
+                  acc))
+              [] (distinct (concat vs bvs)))
+      t))))
+
+(defn foreign-seen-activity?
+  "Of a part of the look: a backup not Completed, or one that was not there before.
+  One that went away is only known from the whole look (foreign-activity?)."
+  [foreign-before part]
+  (boolean (or (not (all-idle? part)) (not-every? (set foreign-before) part))))
 
 (defn with-deadline
   "Run f; from end-ms on no Longhorn / Kubernetes request leaves any more (fails
@@ -478,7 +505,7 @@
            :healthy (healthy-production vols))
     (when-not (capacity-ok? stored) (ct/fail! "capacity_45gb")))
   (when (seq (other-test-pods)) (ct/fail! "busy"))
-  (let [f (foreign-now)]
+  (let [f (foreign-now (fn []) #(when-not (all-idle? %) (ct/fail! "backup_running")))]
     (when-not (all-idle? f) (ct/fail! "backup_running"))
     (swap! st assoc :foreign f))
   ;; taken once: the same relay for the setup and all trials; its log also has the
@@ -520,7 +547,9 @@
   [st]
   (let [stop! (fn [m] (when-let [why (stop-reason (merge {:default-available true} m))]
                         (ct/fail! (str (:phase @st) "_" why))))
-        relay! (fn [] (let [l (relay-next (:relay @st) (relay-log))]
+        relay! (fn [] (let [l (relay-next (:relay @st)
+                                          (judged-log #(let [n (relay-next (:relay @st) %)]
+                                                         (stop! {:relay-changed (nil? n) :rate-limit (:rl n)}))))]
                         (stop! {:relay-changed (nil? l) :rate-limit (:rl l)})
                         (swap! st assoc :relay l)
                         l))
@@ -528,13 +557,14 @@
         _ (stop! {:bv (deleting-bvs)})
         _ (relay!)
         vols (all-volumes)
-        _ (stop! {:impacted (impacted (:healthy @st) vols)})
+        _ (stop! {:impacted (impacted (:healthy @st) vols)
+                  :foreign (boolean (some #(true? (:restoreRequired %)) vols))})
         _ (relay!)
         _ (stop! {:default-available (available? "default")})
         _ (relay!)
         _ (stop! {:others (other-test-pods)})
         _ (relay!)
-        foreign (foreign-now relay!)]
+        foreign (foreign-now relay! #(stop! {:foreign (foreign-seen-activity? (:foreign @st) %)}))]
     (stop! {:foreign (foreign-activity? (:foreign @st) foreign vols)})
     (swap! st assoc :guarded-ms (ct/now-ms))
     (:relay @st)))
@@ -604,9 +634,10 @@
   on it being deleted; or stop. The one look every relay request of the work passes
   (§2 (c))."
   [st k]
-  (let [l (relay-next (:relay @st) (relay-log))]
-    (cond (nil? l) (ct/fail! (str k "_relay_changed"))
-          (>= (:rl l) rate-limit-stop) (ct/fail! (str k "_rate_limit")))
+  (let [judge (fn [l] (cond (nil? l) (ct/fail! (str k "_relay_changed"))
+                            (>= (:rl l) rate-limit-stop) (ct/fail! (str k "_rate_limit"))))
+        l (relay-next (:relay @st) (judged-log #(judge (relay-next (:relay @st) %))))]
+    (judge l)
     (swap! st assoc :relay l))
   (bv-clear! k))
 
@@ -715,11 +746,11 @@
   what was read right before the request; any failed read = not quiet."
   []
   (try
-    (let [calm! (fn [] (let [l (relay-log)]
+    (let [calm! (fn [] (let [l (judged-log #(when-not (sync-clear? % [] #{} (ct/now-ms)) (throw (ex-info "hold" {}))))]
                          (when-not (sync-clear? l [] #{} (ct/now-ms)) (throw (ex-info "hold" {})))
                          l))
           _ (calm!)
-          foreign (foreign-now calm!)
+          foreign (foreign-now calm! #(when-not (all-idle? %) (throw (ex-info "hold" {}))))
           _ (when-not (all-idle? foreign) (throw (ex-info "hold" {})))
           restoring (some #(true? (:restoreRequired %)) (all-volumes))
           _ (calm!)

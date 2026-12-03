@@ -1211,5 +1211,71 @@
     (testing "nothing: sent"
       (is (= [true 3] (quiet {}))))))
 
+(deftest stop-known-in-the-middle-of-a-look
+  ;; §2 見直しの途中でも分かった時点で止める (ii): each backup list is judged as it is read.
+  (let [t (atom 0)
+        run (fn [first-list vols]
+              (reset! t 0)
+              (let [lists (atom 0)
+                    st (atom {:phase "b" :healthy #{"pvc-1"} :foreign #{["pvc-1" "b0" "Completed"]}
+                              :relay (bc/relay-start {:id ["r" "1"] :lines ["2026-12-03T00:00:00Z start"]})})]
+                (with-redefs [ct/now-ms (fn [] @t)
+                              bc/target (constantly "gdrive-test-891")
+                              bc/relay-log (fn [] {:id ["r" "1"] :lines ["2026-12-03T00:00:00Z start"]})
+                              bc/deleting-bvs (constantly [])
+                              bc/all-volumes (constantly vols)
+                              bc/all-backup-volumes (constantly [])
+                              bc/available? (constantly true)
+                              bc/other-test-pods (constantly [])
+                              bc/volume-backups (fn [v] (swap! t + 119000)
+                                                  (if (= 1 (swap! lists inc)) first-list
+                                                      (when (= "pvc-1" v) [{:volumeName "pvc-1" :name "b0" :state "Completed" :backupTargetName "gdrive-test-891"}])))]
+                  (let [r (bc/attempt #(bc/guard! st))]
+                    {:step (:step r) :lists @lists :secs (/ @t 1000)}))))
+        vols (fn [& r] (vec (for [[i rr] (map vector [1 2 3] (concat r (repeat false)))] {:name (str "pvc-" i) :robustness "healthy" :restoreRequired rr})))]
+    (testing "the first of three lists shows another's backup InProgress: busy right after it"
+      (is (= {:step "b_busy" :lists 1 :secs 119}
+             (run [{:volumeName "pvc-1" :name "b0" :state "Completed" :backupTargetName "gdrive-test-891"}
+                   {:volumeName "pvc-1" :name "x" :state "InProgress" :backupTargetName "gdrive-test-891"}] (vols)))))
+    (testing "a backup that was not there before appears (Completed): busy right after it"
+      (is (= {:step "b_busy" :lists 1 :secs 119}
+             (run [{:volumeName "pvc-1" :name "b0" :state "Completed" :backupTargetName "gdrive-test-891"}
+                   {:volumeName "pvc-1" :name "new" :state "Completed" :backupTargetName "gdrive-test-891"}] (vols)))))
+    (testing "a restore in the volume list: busy before any backup list"
+      (is (= {:step "b_busy" :lists 0 :secs 0}
+             (run [] (vols false true)))))
+    (testing "a backup that went away is only known at the end: all three lists"
+      (is (= {:step "b_busy" :lists 3 :secs 357} (run [] (vols)))))
+    (testing "nothing wrong: all three lists, done"
+      (is (= {:step "done" :lists 3 :secs 357}
+             (run [{:volumeName "pvc-1" :name "b0" :state "Completed" :backupTargetName "gdrive-test-891"}] (vols)))))))
+
+(deftest relay-log-judged-before-the-relay-is-asked-again
+  ;; §2 見直しの途中でも分かった時点で止める (i): the log is judged before the Pod list
+  ;; and Pod detail that make sure the relay is still the same one.
+  (let [t (atom 0) asks (atom 0)
+        start "2026-12-03T00:00:00Z start"
+        err (vec (for [i (range 20)] (str "2026-12-03T00:01:00Z low level retry " i " (error googleapi: Error 429: x)")))
+        look (fn [f]
+               (reset! t 0) (reset! asks 0)
+               (with-redefs [ct/now-ms (fn [] @t)
+                             ;; every identification after the first is two slow requests
+                             bc/relay-now (fn [] (when (> (swap! asks inc) 1) (swap! t + 238000)) ["r" "1"])
+                             ct/k8s (fn [& _] {:status 200 :raw (str/join "\n" (concat [start] err ["partial"]))})
+                             bc/deleting-bvs (constantly [])
+                             bc/target (constantly "gdrive-test-891")]
+                 (let [r (f)] {:r r :asks @asks :secs (/ @t 1000)})))]
+    (testing "guard!: 20 x 429 in the log just read: rate_limit with no second identification"
+      (let [st (atom {:phase "b" :healthy #{} :foreign #{} :relay (bc/relay-start {:id ["r" "1"] :lines [start]})})
+            {:keys [r asks secs]} (look #(bc/attempt (fn [] (bc/guard! st))))]
+        (is (= ["b_rate_limit" 1 0] [(:step r) asks secs]))))
+    (testing "the look right before a start request: the same"
+      (let [st (atom {:relay (bc/relay-start {:id ["r" "1"] :lines [start]})})
+            {:keys [r asks secs]} (look #(bc/attempt (fn [] (bc/relay-clear! st "a"))))]
+        (is (= ["a_rate_limit" 1 0] [(:step r) asks secs]))))
+    (testing "the cleanup look: not quiet, no second identification"
+      (let [{:keys [r asks secs]} (look #(bc/relay-quiet?))]
+        (is (= [false 1 0] [r asks secs]))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
