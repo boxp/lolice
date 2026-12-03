@@ -5,7 +5,10 @@
 # 仕様: vault Projects/vrchat-avatar-on-lolice/upload-prep-spec.md（BOXP-921 案 B: 読み取りの確認だけ）
 #
 # - 本体コンテナ `unity` の supervisord [program:ops] が run.sh 経由で Pod の起動ごとに 1 回呼ぶ。
-#   まず各回が作った一時パッケージの残りを消し（同じプロジェクトの Editor が開いている間は消さない）、途中で止まった回（result の無い回）に interrupted を書く（シーンは戻さない）。
+#   まず各回が作った一時パッケージの残りを片付けの Editor（batch mode の BoxpUploadPrep.Cleanup）に消させ（同じプロジェクトの Editor が見えれば起動しない）、
+#   途中で止まった回（result の無い回）に interrupted を書く（シーンは戻さない）。
+# - 一時パッケージを消すのは、そのプロジェクトを開いている Unity の中だけ（確認の Editor は終了直前に自分で消す）。Unity は同じプロジェクトを
+#   2 つ目の Editor で開かないので、片付けと本人の Editor は順序によらず重ならない（BOXP-920 CD-05）。シェルは置くときの mv だけで、消さない。
 #   その後、ops/upload-prep-id が none 以外で、その id の出力がまだ無いときだけ確認する。
 # - Editor は batch mode（unity run -executeMethod）で動かす。画面付きだと Unity がレイアウトを復元して SDK パネルが開き、保存済み
 #   ログインが再開され得るため。SDK パネルを開かない。VRChat ログイン（代理を含む）・Build・BuildAndUpload・アップロード・著作権同意・公開設定の変更・
@@ -110,11 +113,32 @@ probe_pkg_is_ours() { # $1=一時パッケージ $2=その回の出力ディレ�
     ! -path ./package.json ! -path ./Editor/jp.boxp.ops-probe.Editor.asmdef ! -path ./Editor/BoxpUploadPrep.cs | head -n1)
   [ -z "$other" ]
 }
-stale_cleanup() { # $1=その回の出力ディレクトリ $2=プロジェクト $3=/proc → その回が作った一時パッケージだけ消す（同じプロジェクトの Editor が開いている間は消さない。何度呼んでもよい。途中で止まっても Packages に消しかけを残さない）
-  local o="${1%/}" pk=absent pkg="$2/Packages/jp.boxp.ops-probe"
+editor_bin() { # 確認・片付けの Editor（Hub と同じ 2022.3.22f1。/opt/unity を ~/.vrchat-unity/editors/<版> から指す）
+  local link="$HOME/.vrchat-unity/editors/$EDITOR_VERSION"
+  mkdir -p "$(dirname "$link")"
+  [ -e "$link" ] || ln -sfn /opt/unity "$link"
+  echo "$link/Editor/Unity"
+}
+# 一時パッケージを消すのは、そのプロジェクトを開いている Unity の中だけ（BOXP-920 CD-05）。Unity は同じプロジェクトを 2 つ目の Editor で開かないので、
+# 片付けと本人の Editor は順序によらず重ならない。シェルは消さない（project_editor_pids は無駄な起動を避ける見送りだけ）。
+stale_cleanup() { # $1=その回の出力ディレクトリ $2=プロジェクト $3=/proc → その回が作った一時パッケージだけ、片付けの Editor（BoxpUploadPrep.Cleanup）に消させる（何度呼んでもよい）
+  local o="${1%/}" pk=absent pkg="$2/Packages/jp.boxp.ops-probe" res why
   if probe_pkg_is_ours "$pkg" "$o"; then
     if [ -n "$(project_editor_pids "$2" "${3:-/proc}")" ]; then pk=kept-editor-open
-    elif rm -rf "${o:?}/pkg-removed" && rm -f "$pkg.meta" && mv -T "$pkg" "$o/pkg-removed"; then pk=removed; rm -rf "${o:?}/pkg-removed"; else pk="remove FAILED"; fi
+    else
+      res="$o/cleanup-result.txt"
+      rm -f "$res"
+      timeout $(( ${UPLOAD_PREP_CLEANUP_TIMEOUT:-900} + 60 )) unity --non-interactive run "$2" --editor-path "$(editor_bin)" \
+        --log-file "$o/cleanup-editor.log" --no-tail --timeout "${UPLOAD_PREP_CLEANUP_TIMEOUT:-900}" -- \
+        -buildTarget Win64 -executeMethod BoxpUploadPrep.Cleanup -boxpPrepOwner "$o" -boxpPrepOut "$res" \
+        > "$o/cleanup.out" 2> "$o/cleanup.err"
+      stop_our_editor "$res" "${3:-/proc}" > /dev/null
+      if [ "$(pkg_gone "$pkg")" = yes ]; then pk=removed
+      else
+        why=$(sed -n 's/^probe-cleanup: //p' "$res" 2>/dev/null | head -n1 | cut -c1-120)
+        pk="kept-not-removed (${why:-editor did not run})"
+      fi
+    fi
   elif [ -e "$pkg" ]; then pk=kept-other; fi
   echo "stale-cleanup: probe-package=$pk"
 }
@@ -127,19 +151,23 @@ scene_compare() { # $1=開始前の sha256 $2=シーン → unchanged | changed 
   now=$(sha256sum < "$2" 2>/dev/null | cut -c1-64)
   if [ -z "$now" ]; then echo unknown; elif [ "$now" = "$1" ]; then echo unchanged; else echo changed; fi
 }
-settle_runs() { # $1=.ops/upload-prep $2=シーン $3=プロジェクト $4=/proc → 各回の一時パッケージの残りを消し、result の無い回には片付けの後に interrupted を書く（シーンは戻さない）
-  local d s want c
+settle_runs() { # $1=.ops/upload-prep $2=シーン $3=プロジェクト $4=/proc → 各回の一時パッケージの残りを片付けの Editor に消させ、result の無い回には片付けの後に interrupted を書く（シーンは戻さない）
+  local d s want c waited=0
   for d in "$1"/*/; do
     [ -d "$d" ] || continue
     d="${d%/}"; s="$d/summary.txt"
+    # 片付けの Editor を起動するときだけ、Pod の起動で 1 回 Hub の起動を待つ。
+    if [ "$waited" = 0 ] && probe_pkg_is_ours "$3/Packages/jp.boxp.ops-probe" "$d" && [ -z "$(project_editor_pids "$3" "${4:-/proc}")" ]; then
+      sleep "${UPLOAD_PREP_START_DELAY:-300}"; waited=1
+    fi
     c=$(stale_cleanup "$d" "$3" "${4:-/proc}")
     if grep -q '^result: ' "$s" 2>/dev/null; then
-      case "$c" in *removed|*FAILED|*kept-editor-open) echo "$c" >> "$s" ;; esac
+      case "$c" in *=removed|*=kept-not-removed*|*=kept-editor-open) echo "$c" >> "$s" ;; esac
       continue
     fi
     echo "upload-prep[$(basename "$d")]: interrupted; $c"
     echo "$c" >> "$s"
-    case "$c" in *FAILED|*kept-editor-open) continue ;; esac
+    case "$c" in *=kept-not-removed*|*=kept-editor-open) continue ;; esac
     want=$(sed -n 's/^scene: sha256=\([0-9a-f]\{64\}\).*/\1/p' "$d/scene-sha256" 2>/dev/null | head -n1)
     [ -n "$want" ] && echo "scene-after-interrupt: $(scene_compare "$want" "$2") (not restored; 本人に知らせる) sha256=${want:0:12}" >> "$s"
     echo "result: interrupted (Pod restarted or stopped before the checks finished; not rerun, change upload-prep-id to retry) $(date -u +%FT%TZ)" >> "$s"
@@ -157,8 +185,6 @@ ID="$(tr -d '[:space:]' < "$OPS_DIR/upload-prep-id" 2>/dev/null || echo none)"
 WORK="${VRCHAT_UNITY_WORK:-/work}"
 PROJECT="${UPLOAD_PREP_PROJECT:-$WORK/projects/vrchat_9-Migrated-Migrated}"
 START_DELAY="${UPLOAD_PREP_START_DELAY:-300}"
-EDITOR_LINK="$HOME/.vrchat-unity/editors/$EDITOR_VERSION"
-EDITOR_BIN="$EDITOR_LINK/Editor/Unity"
 PROBE_PKG="$PROJECT/Packages/jp.boxp.ops-probe"
 SCENE="$PROJECT/$SCENE_REL"
 PROC_ROOT="${UPLOAD_PREP_PROC:-/proc}"
@@ -188,9 +214,9 @@ redact() {
     | cut -c1-"${2:-200}" | tail -n "$1"
 }
 made_pkg=0
-cleanup_ours() { # この実行が作った一時パッケージだけ消す（前提で止まったときは何も消さない）
+cleanup_ours() { # この実行が置いた一時パッケージがまだ残っていれば、片付けの Editor に消させる（シェルは消さない。前提で止まったときは何もしない）
   [ "$made_pkg" = 1 ] || return 0
-  say "$(stale_cleanup "$OUT" "$PROJECT" "$PROC_ROOT")"
+  [ "$(pkg_gone "$PROBE_PKG")" = yes ] || say "$(stale_cleanup "$OUT" "$PROJECT" "$PROC_ROOT")"
   made_pkg=0
 }
 finish() {
@@ -249,19 +275,18 @@ made_pkg=1
 printf 'scene=%s\nname=%s\nblueprint=%s\nplugin=%s\n' \
   "$SCENE_REL" "$TARGET_NAME" "$TARGET_BLUEPRINT_PREFIX" "$so" > "$OUT/params.txt" || finish "params write failed (Editor は起動しない)"
 
-mkdir -p "$(dirname "$EDITOR_LINK")"
-[ -e "$EDITOR_LINK" ] || ln -sfn /opt/unity "$EDITOR_LINK"
+EDITOR_BIN="$(editor_bin)"
 
 t=$SECONDS
 unity --non-interactive run "$PROJECT" --editor-path "$EDITOR_BIN" \
   --log-file "$LOG" --no-tail --timeout "$PREP_TIMEOUT" -- \
-  -buildTarget Win64 -executeMethod BoxpUploadPrep.Batch -boxpPrepOut "$RESULT" -boxpPrepParams "$OUT/params.txt" \
+  -buildTarget Win64 -executeMethod BoxpUploadPrep.Batch -boxpPrepOwner "$OUT" -boxpPrepOut "$RESULT" -boxpPrepParams "$OUT/params.txt" \
   > "$OUT/batch.out" 2> "$OUT/batch.err" &
 up=$!
 state=exited
 while kill -0 "$up" 2>/dev/null; do
   if [ $((SECONDS - t)) -ge "$PREP_TIMEOUT" ]; then state=timeout; say "editor: timeout after ${PREP_TIMEOUT}s"; break; fi
-  echo "  +$((SECONDS - t))s mem=$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo 0) result-lines=$(wc -l < "$RESULT" 2>/dev/null || echo 0)" >> "$PROGRESS"
+  echo "  +$((SECONDS - t))s mem=$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo 0) result-lines=$(cat "$RESULT" 2>/dev/null | wc -l)" >> "$PROGRESS"
   sleep 10
 done
 say "editor: state=$state $((SECONDS - t))s"

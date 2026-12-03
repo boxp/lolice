@@ -146,14 +146,17 @@ SDK パネルを開かない。画面付きだと Unity が前回のレイアウ
 ログインしていない・SDK パネルの窓が無いことを合格の条件にする。ログイン・Build・アップロード・著作権同意・公開設定の変更・シーンの保存はしない。
 Editor 側のスクリプトは `-executeMethod` でだけ動くので、本人が開いた Editor では何もしない。
 開始時に一時パッケージ `Packages/jp.boxp.ops-probe`・同じプロジェクトの Editor があれば、触れずに `precondition failed` で止まる。
-途中で Pod が止まった回は、次の起動でその回が作った一時パッケージだけを消してから `result: interrupted` を書く（シーンは比べて記録するだけ）。やり直すときは id を変える。
-同じプロジェクトの Editor が開いている間は一時パッケージを片付けず（`probe-package=kept-editor-open`）、閉じた後の次の Pod 起動で片付ける。
+一時パッケージを消すのは、そのプロジェクトを開いている Unity の中だけ（BOXP-920 CD-05）。確認の Editor が終了直前に自分で消し、
+途中で Pod が止まった回の残りは、次の起動で片付け専用の batch Editor（`-executeMethod BoxpUploadPrep.Cleanup`）を起動して消させてから `result: interrupted` を書く（シーンは比べて記録するだけ）。
+Unity は同じプロジェクトを 2 つ目の Editor で開かないので、片付けと本人の Editor は順序によらず重ならない。シェルは一時パッケージを消さない。
+同じプロジェクトの Editor が見えれば片付けの Editor を起動せず（`probe-package=kept-editor-open`）、開けなかったときは `kept-not-removed (...)` と記録し、次の Pod 起動でやり直す。やり直すときは id を変える。
 結果は Pod の起動のたびに noVNC の xterm `upload-prep <id>` に出る（終わった後の再起動でも）。
 
 ### Owner の手順（noVNC）
 
 1. `https://vrchat-unity.b0xp.io/vnc.html?autoconnect=1&resize=remote` を開き、右下の xterm `upload-prep <id>` に
    `result: checks ok`・ランク・`platform-overrides: none` が出ていることを見る。`failed:` なら進まずに知らせる。`result:` が出るまで Editor を開かない。
+   Unity が「another Unity instance is running with this project open」で開けないときは確認・片付けの Editor が動いているので、閉じて `result:` を待ってから開き直す。
 2. デスクトップの右クリックメニューから Unity Hub を開き、プロジェクト `vrchat_9-Migrated-Migrated`（Editor 2022.3.22f1）を開く（数分かかる）。
 3. `Assets/Scenes/SampleScene` を開き、Hierarchy で `一箱-春浦-2024-05-30-001-PS-FTTemplate(VRChat)` を選ぶ。Inspector に **Per-Platform Overrides** の設定が無く、
    **Pipeline Manager** の Blueprint ID が `avtr_6b1ce8f3` で始まることを見る。

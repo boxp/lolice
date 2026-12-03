@@ -156,9 +156,49 @@ public static class BoxpUploadPrep
         }
         W("sdk-panel", SdkPanel());
         W("logged-in", LoggedIn());
-        // 合否に関係なく、保存せずに必ず終了する（Editor を Owner の前に残さない）。
+        // この Editor がプロジェクトを開いている間に一時パッケージを消す（本人の Editor はこの間このプロジェクトを開けない）。
+        W("probe-cleanup", RemoveProbePackage(Arg("-boxpPrepOwner")));
+        Finish();
+    }
+
+    // unity run（batch mode）の -executeMethod から呼ぶ片付け専用（途中で止まった回の一時パッケージ）。ほかには何もしない。
+    public static void Cleanup()
+    {
+        outPath = Arg("-boxpPrepOut");
+        W("mode", Application.isBatchMode ? "batch" : "gui");
+        W("probe-cleanup", RemoveProbePackage(Arg("-boxpPrepOwner")));
+        Finish();
+    }
+
+    // 合否に関係なく、保存せずに必ず終了する（Editor を Owner の前に残さない）。
+    static void Finish()
+    {
         W("done", DateTime.UtcNow.ToString("o"));
         EditorApplication.Exit(0);
+    }
+
+    // 一時パッケージ Packages/jp.boxp.ops-probe を消す。この Editor がプロジェクトを開いている間だけ呼ばれるので、本人の Editor が同じプロジェクトを
+    // 開いている時間とは重ならない（Unity は同じプロジェクトを 2 つ目の Editor で開かない。BOXP-920 CD-05）。
+    // 持ち主ファイルの 1 行目が owner（その回の出力ディレクトリ）と一致するときだけ。.meta を消し、owner/pkg-removed へ 1 操作で移してから中身を消す。
+    static string RemoveProbePackage(string owner)
+    {
+        try
+        {
+            var pkg = Path.Combine(Path.GetDirectoryName(Application.dataPath), "Packages", "jp.boxp.ops-probe");
+            var meta = pkg + ".meta";
+            if (!Directory.Exists(pkg)) return File.Exists(meta) ? "kept-other meta-only" : "absent";
+            var ownerFile = Path.Combine(pkg, ".upload-prep-owner");
+            if (string.IsNullOrEmpty(owner) || !File.Exists(ownerFile)) return "kept-other no-owner";
+            var first = File.ReadAllLines(ownerFile).FirstOrDefault();
+            if (first != owner) return "kept-other owner-mismatch";
+            var trash = Path.Combine(owner, "pkg-removed");
+            if (Directory.Exists(trash)) Directory.Delete(trash, true);
+            if (File.Exists(meta)) File.Delete(meta);
+            Directory.Move(pkg, trash);
+            Directory.Delete(trash, true);
+            return Directory.Exists(pkg) || File.Exists(meta) ? "remove FAILED still-present" : "removed";
+        }
+        catch (Exception e) { return "remove FAILED " + Short(e); }
     }
 
     static void CheckTarget(GameObject g)

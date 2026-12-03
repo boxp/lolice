@@ -14,6 +14,7 @@ if [ ! -f "$S" ]; then ng "upload-prep.sh がある" "$S"; echo "some FAILED"; e
 # shellcheck disable=SC1090
 VRCHAT_UNITY_OPS_DIR="$D" . "$S"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP/home"   # editor_bin が ~/.vrchat-unity に作るリンクを試験の外に出さない
 GOOD='mode: batch
 logged-in: False
 scene-opened: True path=Assets/Scenes/SampleScene.unity
@@ -106,83 +107,135 @@ t "閉じるのは今回の -boxpPrepOut のプロセスだけ（13・14 には�
 t "今回の Editor が無ければ何も送らない" '[ ! -s "$KL" ]' "$out"
 unset -f kill
 t "editor_closed: 今回の Editor が残れば no、無ければ yes" '[ "$(editor_closed /o/batch-result.txt "$PR")" = no ] && [ "$(editor_closed /nothing/batch-result.txt "$PR")" = yes ]'
+# ---- 偽の unity（試験用のモデル）----
+# 実 Unity の「1 プロジェクト 1 Editor」を <project>/Temp/UnityLockfile の flock で模す（実 Unity のロックの方式そのものは試験で覆わない）。
+# プロジェクトを開けたときだけ -executeMethod を動かし、BoxpUploadPrep.cs の RemoveProbePackage と同じ規則で一時パッケージを消す（Unity の中での片付け）。
+FB="$TMP/fakebin"; mkdir -p "$FB"; printf '%s\n' "$GOOD" > "$TMP/good.txt"
+cat > "$FB/unity" <<STUB
+#!/bin/bash
+proj= log= m= out= own=
+while [ \$# -gt 0 ]; do
+  case "\$1" in run) proj="\$2"; shift;; --log-file) log="\$2"; shift;; -executeMethod) m="\$2"; shift;; -boxpPrepOut) out="\$2"; shift;; -boxpPrepOwner) own="\$2"; shift;; esac
+  shift
+done
+echo "\$m \$own" >> "$TMP/unity-calls.log"
+mkdir -p "\$proj/Temp"; exec 9>"\$proj/Temp/UnityLockfile"
+if ! flock -n 9; then echo "It looks like another Unity instance is running with this project open." > "\$log"; exit 1; fi
+echo "start \$m" > "\$log"
+if [ -n "\${FAKE_HOLD:-}" ]; then touch "\$FAKE_HOLD.held"; for i in \$(seq 200); do [ -e "\$FAKE_HOLD.go" ] && break; sleep 0.05; done; fi
+[ "\$m" = BoxpUploadPrep.Batch ] && grep -v '^done:' "$TMP/good.txt" > "\$out"
+pkg="\$proj/Packages/jp.boxp.ops-probe"
+if [ "\${FAKE_NO_REMOVE:-}" = 1 ]; then r="remove FAILED fake"
+elif [ -d "\$pkg" ] && [ "\$(head -n1 "\$pkg/.upload-prep-owner" 2>/dev/null)" = "\$own" ]; then rm -f "\$pkg.meta"; mv -T "\$pkg" "\$own/pkg-removed" && rm -rf "\$own/pkg-removed"; r=removed
+elif [ -e "\$pkg" ]; then r=kept-other; else r=absent; fi
+echo "probe-cleanup: \$r" >> "\$out"
+echo "done: x" >> "\$out"
+STUB
+chmod +x "$FB/unity"
+export PATH="$FB:$PATH" UPLOAD_PREP_START_DELAY=0 CLOSE_TIMEOUT=1
+mkpkg() { # $1=その回の out $2=プロジェクト → その回の一時パッケージ（4 つ）と .meta を置く
+  mkdir -p "$1" "$2/Packages/jp.boxp.ops-probe/Editor"; echo x > "$2/Packages/jp.boxp.ops-probe/Editor/BoxpUploadPrep.cs"; echo x > "$2/Packages/jp.boxp.ops-probe.meta"
+  printf '%s\n' "$1" > "$2/Packages/jp.boxp.ops-probe/.upload-prep-owner"
+}
 
 # ---- 手順 0: 途中で止まった回の片付け（戻さない）----
-run_ops() { # $1=id → upload-prep.sh を一時ディレクトリで実行（START_DELAY 0、Editor は起動されない場面だけ）
+run_ops() { # $1=id → upload-prep.sh を一時ディレクトリで実行（START_DELAY 0、偽の unity）
   OPS="$TMP/ops"; mkdir -p "$OPS"; printf '%s\n' "$1" > "$OPS/upload-prep-id"
   VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$TMP/work/projects/p" \
-    UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_PROC="$TMP/proc-empty" DISPLAY= timeout 20 bash "$S" 2>&1
+    UPLOAD_PREP_PROC="$TMP/proc-empty" DISPLAY= timeout 30 bash "$S" 2>&1
 }
 mkdir -p "$TMP/proc-empty"
 P="$TMP/work/projects/p"; SC="$P/Assets/Scenes/SampleScene.unity"; mkdir -p "$P/Assets/Scenes"; echo orig > "$SC"
+OP="$P/Packages/jp.boxp.ops-probe"
 t "none で残りが無ければ no request" 'run_ops none | grep -q "no request"'
+: > "$TMP/unity-calls.log"; run_ops none >/dev/null
+t "残りが無ければ片付けの Editor を起動しない" '[ ! -s "$TMP/unity-calls.log" ]' "$(cat "$TMP/unity-calls.log")"
 O2="$TMP/work/.ops/upload-prep/prep-2"; mkdir -p "$O2"
 printf 'scene: sha256=%s\n' "$(sha256sum < "$SC" | cut -c1-64)" > "$O2/scene-sha256"; : > "$O2/summary.txt"
-mkdir -p "$P/Packages/jp.boxp.ops-probe/Editor"; echo x > "$P/Packages/jp.boxp.ops-probe/Editor/BoxpUploadPrep.cs"; echo x > "$P/Packages/jp.boxp.ops-probe.meta"
-printf "%s\n" "$O2" > "$P/Packages/jp.boxp.ops-probe/.upload-prep-owner"
+mkpkg "$O2" "$P"
 echo saved-by-owner > "$SC"
-out=$(run_ops none)
-t "interrupted を書き、その回の一時パッケージを消す" 'grep -q "^result: interrupted" "$O2/summary.txt" && [ ! -e "$P/Packages/jp.boxp.ops-probe" ] && [ ! -e "$P/Packages/jp.boxp.ops-probe.meta" ] && grep -q "^stale-cleanup: probe-package=removed" "$O2/summary.txt" && tail -n1 "$O2/summary.txt" | grep -q "^result: "' "$out$(cat "$O2/summary.txt")"
+: > "$TMP/unity-calls.log"; out=$(run_ops none)
+t "interrupted を書き、その回の一時パッケージを片付けの Editor（Cleanup）に消させる" 'grep -q "^result: interrupted" "$O2/summary.txt" && [ ! -e "$OP" ] && [ ! -e "$OP.meta" ] && grep -q "^stale-cleanup: probe-package=removed" "$O2/summary.txt" && tail -n1 "$O2/summary.txt" | grep -q "^result: " && grep -qx "BoxpUploadPrep.Cleanup $O2" "$TMP/unity-calls.log"' "$out$(cat "$O2/summary.txt")"
 t "interrupted でもシーンは戻さず changed を記録するだけ" '[ "$(cat "$SC")" = saved-by-owner ] && grep -q "^scene-after-interrupt: changed (not restored" "$O2/summary.txt"' "$(cat "$O2/summary.txt")"
 out=$(run_ops none)
 t "result は 1 行だけ（もう一度起動しても増えない）" '[ "$(grep -c "^result: " "$O2/summary.txt")" = 1 ]'
-# result がある回でも、その回の一時パッケージが残っていれば次の起動で消す（どこで止まっても取りこぼさない）
-mkdir -p "$P/Packages/jp.boxp.ops-probe/Editor"; echo x > "$P/Packages/jp.boxp.ops-probe/Editor/BoxpUploadPrep.cs"; echo x > "$P/Packages/jp.boxp.ops-probe.meta"
-printf "%s\n" "$O2" > "$P/Packages/jp.boxp.ops-probe/.upload-prep-owner"
+mkpkg "$O2" "$P"; out=$(run_ops none)
+t "result がある回でも、残った一時パッケージは次の起動で消す（result は増えない）" '[ ! -e "$OP" ] && [ ! -e "$OP.meta" ] && [ "$(grep -c "^result: " "$O2/summary.txt")" = 1 ]' "$out"
+# 片付けの Editor が消せなければ result を書かず、次の起動でやり直す（シェルは消さない）
+O5="$TMP/work/.ops/upload-prep/prep-5"; mkpkg "$O5" "$P"; : > "$O5/summary.txt"
+out=$(FAKE_NO_REMOVE=1 run_ops none)
+t "片付けの Editor が消せなかった回には result を書かず、シェルも消さない" '[ -e "$OP" ] && [ -e "$OP.meta" ] && ! grep -q "^result: " "$O5/summary.txt" && grep -q "probe-package=kept-not-removed (remove FAILED fake)" "$O5/summary.txt"' "$out$(cat "$O5/summary.txt")"
 out=$(run_ops none)
-t "result がある回でも、残った一時パッケージは次の起動で消す（result は増えない）" '[ ! -e "$P/Packages/jp.boxp.ops-probe" ] && [ ! -e "$P/Packages/jp.boxp.ops-probe.meta" ] && [ "$(grep -c "^result: " "$O2/summary.txt")" = 1 ]' "$out"
-# 片付けに失敗したら result を書かず、次の起動でやり直す
-O5="$TMP/work/.ops/upload-prep/prep-5"; mkdir -p "$O5"; : > "$O5/summary.txt"; : > "$TMP/mark"
-mkdir -p "$P/Packages/jp.boxp.ops-probe/Editor"; echo x > "$P/Packages/jp.boxp.ops-probe/Editor/BoxpUploadPrep.cs"
-printf "%s\n" "$O5" > "$P/Packages/jp.boxp.ops-probe/.upload-prep-owner"
-mv() { return 1; }; settle_runs "$TMP/work/.ops/upload-prep" "$SC" "$P" >/dev/null 2>&1; unset -f mv
-t "片付けに失敗した回には result を書かない" '[ -e "$P/Packages/jp.boxp.ops-probe" ] && ! grep -q "^result: " "$O5/summary.txt" && grep -q "remove FAILED" "$O5/summary.txt"' "$(cat "$O5/summary.txt")"
-out=$(run_ops none)
-t "次の起動で片付けて result: interrupted を書く" '[ ! -e "$P/Packages/jp.boxp.ops-probe" ] && [ "$(grep -c "^result: interrupted" "$O5/summary.txt")" = 1 ]' "$(cat "$O5/summary.txt")"
+t "次の起動で片付けて result: interrupted を書く" '[ ! -e "$OP" ] && [ "$(grep -c "^result: interrupted" "$O5/summary.txt")" = 1 ]' "$(cat "$O5/summary.txt")"
 echo orig > "$SC"
 O3="$TMP/work/.ops/upload-prep/prep-3"; mkdir -p "$O3"; printf 'result: checks ok\n' > "$O3/summary.txt"
 out=$(run_ops none)
 t "result がある回のシーンには触れない（自動復元なし）" '[ "$(cat "$SC")" = orig ] && ! grep -q "^scene-after-interrupt" "$O3/summary.txt"'
 O4="$TMP/work/.ops/upload-prep/prep-4"; mkdir -p "$O4"; : > "$O4/summary.txt"
-mkdir -p "$P/Packages/jp.boxp.ops-probe/Editor"; echo x > "$P/Packages/jp.boxp.ops-probe/Editor/BoxpAvatarBuild.cs"
-printf "%s\n" "$O4" > "$P/Packages/jp.boxp.ops-probe/.upload-prep-owner"; echo x > "$P/Packages/jp.boxp.ops-probe/Editor/BoxpUploadPrep.cs"
-out=$(run_ops none)
-t "別の操作のファイルが混ざる一時パッケージは残す" '[ -f "$P/Packages/jp.boxp.ops-probe/Editor/BoxpAvatarBuild.cs" ] && grep -q "^stale-cleanup: probe-package=kept-other" "$O4/summary.txt"' "$out$(cat "$O4/summary.txt")"
+mkpkg "$O4" "$P"; echo x > "$OP/Editor/BoxpAvatarBuild.cs"
+: > "$TMP/unity-calls.log"; out=$(run_ops none)
+t "別の操作のファイルが混ざる一時パッケージは残し、Editor も起動しない" '[ -f "$OP/Editor/BoxpAvatarBuild.cs" ] && grep -q "^stale-cleanup: probe-package=kept-other" "$O4/summary.txt" && ! grep -q Cleanup "$TMP/unity-calls.log"' "$out$(cat "$O4/summary.txt")"
 out=$(run_ops prep-7)
-t "新しい準備: 既存の一時パッケージがあれば precondition failed で触れない" '[ -f "$P/Packages/jp.boxp.ops-probe/Editor/BoxpAvatarBuild.cs" ] && grep -q "pre-fail: .*probe package already exists" "$TMP/work/.ops/upload-prep/prep-7/summary.txt" && grep -q "^result: precondition failed" "$TMP/work/.ops/upload-prep/prep-7/summary.txt"' "$out"
-rm -rf "$P/Packages/jp.boxp.ops-probe"
+t "新しい準備: 既存の一時パッケージがあれば precondition failed で触れない" '[ -f "$OP/Editor/BoxpAvatarBuild.cs" ] && grep -q "pre-fail: .*probe package already exists" "$TMP/work/.ops/upload-prep/prep-7/summary.txt" && grep -q "^result: precondition failed" "$TMP/work/.ops/upload-prep/prep-7/summary.txt"' "$out"
+rm -rf "$OP" "$OP.meta"
 out=$(run_ops prep-7)
 t "出力がある id はやり直さない" 'printf %s "$out" | grep -q "already done" && [ "$(grep -c "^result: " "$TMP/work/.ops/upload-prep/prep-7/summary.txt")" = 1 ]' "$out"
 # 結果は起動のたびに noVNC の xterm に出す（終わった後・中断した後の再起動でも）
 XB="$TMP/xbin"; mkdir -p "$XB"; printf '#!/bin/sh\necho "$*" >> "%s"\n' "$TMP/xterm.log" > "$XB/xterm"; chmod +x "$XB/xterm"
 OPSX="$TMP/ops"; printf '%s\n' prep-7 > "$OPSX/upload-prep-id"
-PATH="$XB:$PATH" VRCHAT_UNITY_OPS_DIR="$OPSX" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_PROC="$TMP/proc-empty" DISPLAY=:9 timeout 20 bash "$S" >/dev/null 2>&1; sleep 1
+PATH="$XB:$PATH" VRCHAT_UNITY_OPS_DIR="$OPSX" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_PROC="$TMP/proc-empty" DISPLAY=:9 timeout 20 bash "$S" >/dev/null 2>&1; sleep 1
 t "終わった id の再起動でも xterm に summary.txt を出す" 'grep -q "upload-prep prep-7 .*prep-7/summary.txt" "$TMP/xterm.log"' "$(cat "$TMP/xterm.log" 2>&1)"
 PP="$TMP/proc2"; mkdir -p "$PP/21"; printf '/opt/unity/Editor/Unity\0-projectpath\0%s\0' "$P" > "$PP/21/cmdline"
-out=$(OPS="$TMP/ops"; printf '%s\n' prep-30 > "$OPS/upload-prep-id"; VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_PROC="$PP" DISPLAY= timeout 20 bash "$S" 2>&1)
+out=$(OPS="$TMP/ops"; printf '%s\n' prep-30 > "$OPS/upload-prep-id"; VRCHAT_UNITY_OPS_DIR="$OPS" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_PROC="$PP" DISPLAY= timeout 20 bash "$S" 2>&1)
 t "新しい準備: 同じプロジェクトの Editor があれば precondition failed" 'grep -q "pre-fail: .*editor already open for this project" "$TMP/work/.ops/upload-prep/prep-30/summary.txt"' "$out"
 
-# 同じプロジェクトの Editor が開いている間は一時パッケージを片付けない（BOXP-920 CD-04）
-PPO="$TMP/proc-open"; mkdir -p "$PPO/31"; OP="$P/Packages/jp.boxp.ops-probe"; O6="$TMP/work/.ops/upload-prep/prep-6"
-mk6() { mkdir -p "$O6" "$OP/Editor"; echo x > "$OP/Editor/BoxpUploadPrep.cs"; echo x > "$OP.meta"; printf '%s\n' "$O6" > "$OP/.upload-prep-owner"; }
+# 同じプロジェクトの Editor が開いている間は一時パッケージを片付けない（BOXP-920 CD-04・CD-05）
+PPO="$TMP/proc-open"; mkdir -p "$PPO/31"; O6="$TMP/work/.ops/upload-prep/prep-6"
 run_open() { # $1=開いているプロジェクト $2=id
   printf '/opt/unity/Editor/Unity\0-projectpath\0%s\0' "$1" > "$PPO/31/cmdline"; printf '%s\n' "$2" > "$TMP/ops/upload-prep-id"
-  VRCHAT_UNITY_OPS_DIR="$TMP/ops" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_PROC="$PPO" DISPLAY= timeout 20 bash "$S" 2>&1
+  VRCHAT_UNITY_OPS_DIR="$TMP/ops" VRCHAT_UNITY_WORK="$TMP/work" UPLOAD_PREP_PROJECT="$P" UPLOAD_PREP_PROC="$PPO" DISPLAY= timeout 30 bash "$S" 2>&1
 }
-mk6; : > "$O6/summary.txt"; out=$(run_open "$P" none)
-t "編集中: 中断した回の一時パッケージと .meta を残し、result を書かない" '[ -f "$OP/Editor/BoxpUploadPrep.cs" ] && [ -e "$OP.meta" ] && grep -q "probe-package=kept-editor-open" "$O6/summary.txt" && ! grep -q "^result: " "$O6/summary.txt"' "$out$(cat "$O6/summary.txt")"
-mk6; out=$(run_open "$P" prep-40)
+mkpkg "$O6" "$P"; : > "$O6/summary.txt"; : > "$TMP/unity-calls.log"; out=$(run_open "$P" none)
+t "編集中が見えれば: 片付けの Editor を起動せず、パッケージと .meta を残し、result を書かない" '[ -f "$OP/Editor/BoxpUploadPrep.cs" ] && [ -e "$OP.meta" ] && grep -q "probe-package=kept-editor-open" "$O6/summary.txt" && ! grep -q "^result: " "$O6/summary.txt" && [ ! -s "$TMP/unity-calls.log" ]' "$out$(cat "$O6/summary.txt")"
+mkpkg "$O6" "$P"; out=$(run_open "$P" prep-40)
 t "編集中: 新しい id でも片付けず precondition failed" '[ -f "$OP/Editor/BoxpUploadPrep.cs" ] && [ -e "$OP.meta" ] && grep -q "^result: precondition failed" "$TMP/work/.ops/upload-prep/prep-40/summary.txt"' "$out"
 out=$(run_ops none)
 t "編集が終わった後の起動で片付けて result: interrupted を 1 行書く" '[ ! -e "$OP" ] && [ ! -e "$OP.meta" ] && [ "$(grep -c "^result: interrupted" "$O6/summary.txt")" = 1 ]' "$out$(cat "$O6/summary.txt")"
-mk6; out=$(run_open "$P" none)
+mkpkg "$O6" "$P"; out=$(run_open "$P" none)
 t "編集中: result のある回の残りも消さない（result は増えない）" '[ -f "$OP/Editor/BoxpUploadPrep.cs" ] && [ -e "$OP.meta" ] && [ "$(grep -c "^result: " "$O6/summary.txt")" = 1 ]' "$out"
 out=$(run_open "$TMP/work/projects/other" none)
 t "別のプロジェクトの Editor だけなら片付ける" '[ ! -e "$OP" ] && [ ! -e "$OP.meta" ]' "$out"
-# 確認の終わり（手順 8）に、今回以外の Editor が同じプロジェクトを開いていれば消さない
-mk6; printf '/opt/unity/Editor/Unity\0-projectpath\0%s\0' "$P" > "$PPO/31/cmdline"; out=$(stale_cleanup "$O6" "$P" "$PPO")
-t "手順 8 と共通の stale_cleanup: 編集中は kept-editor-open で残す" '[ "$out" = "stale-cleanup: probe-package=kept-editor-open" ] && [ -f "$OP/Editor/BoxpUploadPrep.cs" ] && [ -e "$OP.meta" ]' "$out"
-rm -rf "$OP" "$OP.meta"
+
+# ---- 競合の順序（CD-05: 片付けと同じプロジェクトの Editor 起動が重ならない）----
+# 本人の Editor = Temp/UnityLockfile を flock で持ち続けるプロセス（偽の unity と同じモデル）。
+cat > "$TMP/owner.sh" <<'OW'
+# $1=プロジェクト $2=印の接頭辞 → ロックを取って $2.held を作り、$2.stop が出るまで持ち続ける（別プロセスで起動し、呼び出し側のパイプを持たない）
+mkdir -p "$1/Temp"; exec 9>"$1/Temp/UnityLockfile"; flock 9; touch "$2.held"
+for i in $(seq 400); do [ -e "$2.stop" ] && break; sleep 0.05; done
+OW
+owner_open() { rm -f "$TMP/owner.stop" "$TMP/owner.held"; bash "$TMP/owner.sh" "$P" "$TMP/owner" >/dev/null 2>&1 </dev/null & for i in $(seq 100); do [ -e "$TMP/owner.held" ] && break; sleep 0.05; done; }
+owner_close() { touch "$TMP/owner.stop"; for i in $(seq 100); do flock -n "$P/Temp/UnityLockfile" true && break; sleep 0.05; done; }
+# 順序 A: シェルが「同じプロジェクトの Editor は無い」と見た直後に、本人が同じプロジェクトを開く
+eval "orig_$(declare -f project_editor_pids)"
+project_editor_pids() { owner_open >/dev/null 2>&1; }   # 検査の時点では何も見えず、検査の直後に本人が開く
+mkpkg "$O6" "$P"; out=$(stale_cleanup "$O6" "$P" "$TMP/proc-empty")
+eval "$(declare -f orig_project_editor_pids | sed '1s/^orig_//')"
+t "順序 A: 検査の直後に本人が開いても、片付けは本人の Editor が開いている間に何も消さない" '[ -f "$OP/Editor/BoxpUploadPrep.cs" ] && [ -f "$OP/.upload-prep-owner" ] && [ -e "$OP.meta" ] && [ "$out" = "stale-cleanup: probe-package=kept-not-removed (editor did not run)" ]' "$out"
+owner_close
+out=$(stale_cleanup "$O6" "$P" "$TMP/proc-empty")
+t "順序 A の後: 本人が閉じた後の片付けで消える" '[ ! -e "$OP" ] && [ ! -e "$OP.meta" ] && [ "$out" = "stale-cleanup: probe-package=removed" ]' "$out"
+# 順序 B: 片付けの Editor がプロジェクトを開いている間に、本人が同じプロジェクトを開こうとする
+mkpkg "$O6" "$P"; rm -f "$TMP/hold.held" "$TMP/hold.go"
+( FAKE_HOLD="$TMP/hold" stale_cleanup "$O6" "$P" "$TMP/proc-empty" > "$TMP/b.out" ) & BG=$!
+for i in $(seq 200); do [ -e "$TMP/hold.held" ] && break; sleep 0.05; done
+held=no; [ -e "$TMP/hold.held" ] && held=yes
+owner_try=opened; mkdir -p "$P/Temp"; flock -n "$P/Temp/UnityLockfile" true || owner_try=refused
+present_during=no; [ -f "$OP/Editor/BoxpUploadPrep.cs" ] && present_during=yes
+touch "$TMP/hold.go"; wait "$BG"
+t "順序 B: 片付けの Editor が開いている間、本人の Editor は同じプロジェクトを開けない" '[ "$held" = yes ] && [ "$owner_try" = refused ] && [ "$present_during" = yes ]' "held=$held owner=$owner_try present=$present_during"
+t "順序 B の後: 片付けが終わればパッケージは消えている" '[ ! -e "$OP" ] && [ ! -e "$OP.meta" ] && grep -qx "stale-cleanup: probe-package=removed" "$TMP/b.out"' "$(cat "$TMP/b.out")"
+t "sh: シェルは一時パッケージを rm・mv しない（置くときの mv だけ）" '! grep -nE "^[^#]*\b(rm|mv)\b[^#]*(pkg\b|pkg\.meta|pkg\"|PROBE_PKG|ops-probe|pkg-removed)" "$S" | grep -vE "mv -T \"\\\$STAGE\" \"\\\$PROBE_PKG\""' "$(grep -nE "^[^#]*\b(rm|mv)\b" "$S")"
+t "sh: 片付けは batch mode の BoxpUploadPrep.Cleanup に持ち主を渡して行う" 'grep -q -- "-executeMethod BoxpUploadPrep.Cleanup -boxpPrepOwner" "$S"'
 
 # ---- 通し（unity は偽物。前提をそろえ、最後の合否まで動かす）----
 E="$TMP/e2e"; EB="$E/bin"; EP="$E/work/projects/p"; mkdir -p "$EB" "$E/home/.config/unity3d/Unity/licenses" "$EP/Assets/Scenes" "$EP/ProjectSettings" "$EP/Packages"
@@ -190,38 +243,29 @@ echo x > "$E/home/.config/unity3d/Unity/licenses/l.xml"
 echo "m_EditorVersion: $EDITOR_VERSION" > "$EP/ProjectSettings/ProjectVersion.txt"
 printf '  m_Name: "%s"\n' "$TARGET_NAME_ESC" > "$EP/Assets/Scenes/SampleScene.unity"
 ES="$EP/Packages/com.vrchat.base/Editor/VRCSDK/ShaderCompilerPlugin/Plugins/Linux/x86_64"; mkdir -p "$ES"; echo x > "$ES/$PLUGIN_SO"
-printf '%s\n' "$GOOD" > "$E/good.txt"
-cat > "$EB/unity" <<STUB
-#!/bin/bash
-while [ \$# -gt 0 ]; do case "\$1" in --log-file) echo start > "\$2";; -boxpPrepOut) cp "$E/good.txt" "\$2";; esac; shift; done
-[ -n "\${OPEN_PROC:-}" ] && { mkdir -p "\$OPEN_PROC/41"; printf '/opt/unity/Editor/Unity\\0-projectpath\\0%s\\0' "$EP" > "\$OPEN_PROC/41/cmdline"; }
-STUB
 printf '#!/bin/sh\nexit 0\n' > "$EB/sleep"
 printf '#!/bin/sh\nprintf "Avail\\n99999999999\\n"\n' > "$EB/df"
 printf '#!/bin/sh\necho rw\n' > "$EB/findmnt"
-REAL_MV=$(command -v mv)
-cat > "$EB/mv" <<STUB
-#!/bin/bash
-case "\${MV_FAIL:-}:\${!#}" in 1:*/pkg-removed) exit 1;; esac
-exec "$REAL_MV" "\$@"
-STUB
 chmod +x "$EB"/*
-e2e() { # $1=id $2=MV_FAIL
+e2e() { # $1=id（環境変数 FAKE_NO_REMOVE は偽の unity へ）
   mkdir -p "$E/ops"; cp "$CS" "$E/ops/"; printf '%s\n' "$1" > "$E/ops/upload-prep-id"
-  MV_FAIL="$2" PATH="$EB:$PATH" HOME="$E/home" VRCHAT_UNITY_OPS_DIR="$E/ops" VRCHAT_UNITY_WORK="$E/work" UPLOAD_PREP_PROJECT="$EP" \
-    UPLOAD_PREP_START_DELAY=0 UPLOAD_PREP_PROC="${OPEN_PROC:-$TMP/proc-empty}" DISPLAY= timeout 60 bash "$S" 2>&1
+  PATH="$EB:$PATH" HOME="$E/home" VRCHAT_UNITY_OPS_DIR="$E/ops" VRCHAT_UNITY_WORK="$E/work" UPLOAD_PREP_PROJECT="$EP" \
+    UPLOAD_PREP_PROC="$TMP/proc-empty" DISPLAY= timeout 60 bash "$S" 2>&1
 }
-out=$(e2e ok-1 0); SUM="$E/work/.ops/upload-prep/ok-1/summary.txt"
-t "通し: 片付けまで成功すれば checks ok、一時パッケージは無い" 'grep -q "^result: checks ok" "$SUM" && grep -qx "probe-package-gone: yes" "$SUM" && [ ! -e "$EP/Packages/jp.boxp.ops-probe" ]' "$out$(cat "$SUM" 2>&1)"
-out=$(e2e ng-1 1); SUM="$E/work/.ops/upload-prep/ng-1/summary.txt"
-t "通し: 片付けの mv が失敗すれば checks ok にしない" '[ -e "$EP/Packages/jp.boxp.ops-probe" ] && ! grep -q "^result: checks ok" "$SUM" && grep -q "^result: failed: .*probe package not removed" "$SUM" && grep -qx "probe-package-gone: no" "$SUM"' "$out$(cat "$SUM" 2>&1)"
-out=$(e2e none 0)
-t "通し: 残った一時パッケージは次の起動で消え、result は failed のまま 1 行" '[ ! -e "$EP/Packages/jp.boxp.ops-probe" ] && [ "$(grep -c "^result: " "$SUM")" = 1 ] && grep -q "^result: failed" "$SUM"' "$out$(cat "$SUM" 2>&1)"
-
-mkdir -p "$E/proc"; out=$(OPEN_PROC="$E/proc" e2e ng-2 0); SUM="$E/work/.ops/upload-prep/ng-2/summary.txt"
-t "通し: 確認中に本人が同じプロジェクトを開いたら片付けず、checks ok にしない" '[ -e "$EP/Packages/jp.boxp.ops-probe" ] && grep -q "probe-package=kept-editor-open" "$SUM" && grep -q "^result: failed: .*probe package not removed" "$SUM"' "$out$(cat "$SUM" 2>&1)"
-out=$(e2e none 0)
-t "通し: Editor が閉じた後の起動で消え、result は failed のまま 1 行" '[ ! -e "$EP/Packages/jp.boxp.ops-probe" ] && [ "$(grep -c "^result: " "$SUM")" = 1 ]' "$out$(cat "$SUM" 2>&1)"
+: > "$TMP/unity-calls.log"; out=$(e2e ok-1); SUM="$E/work/.ops/upload-prep/ok-1/summary.txt"
+t "通し: 確認の Editor が自分で消し、checks ok、一時パッケージは無い（片付けの Editor は起動しない）" 'grep -q "^result: checks ok" "$SUM" && grep -qx "probe-package-gone: yes" "$SUM" && [ ! -e "$EP/Packages/jp.boxp.ops-probe" ] && grep -q "check: probe-cleanup: removed" "$SUM" && ! grep -q Cleanup "$TMP/unity-calls.log"' "$out$(cat "$SUM" 2>&1)"
+out=$(FAKE_NO_REMOVE=1 e2e ng-1); SUM="$E/work/.ops/upload-prep/ng-1/summary.txt"
+t "通し: 確認の Editor も片付けの Editor も消せなければ checks ok にしない（シェルは消さない）" '[ -e "$EP/Packages/jp.boxp.ops-probe" ] && ! grep -q "^result: checks ok" "$SUM" && grep -q "^result: failed: .*probe package not removed" "$SUM" && grep -qx "probe-package-gone: no" "$SUM" && grep -q "kept-not-removed" "$SUM"' "$out$(cat "$SUM" 2>&1)"
+out=$(e2e none)
+t "通し: 残った一時パッケージは次の起動の片付けの Editor が消し、result は failed のまま 1 行" '[ ! -e "$EP/Packages/jp.boxp.ops-probe" ] && [ "$(grep -c "^result: " "$SUM")" = 1 ] && grep -q "^result: failed" "$SUM"' "$out$(cat "$SUM" 2>&1)"
+# 確認の Editor が開く前に本人が同じプロジェクトを開いていた（置いた後に開いた）: 確認の Editor は開けず不合格、パッケージは残る
+bash "$TMP/owner.sh" "$EP" "$TMP/eo" >/dev/null 2>&1 </dev/null & EO=$!
+for i in $(seq 100); do [ -e "$TMP/eo.held" ] && break; sleep 0.05; done
+out=$(e2e ng-2); SUM="$E/work/.ops/upload-prep/ng-2/summary.txt"
+t "通し: 本人の Editor が先に開いていれば確認も片付けも動かず、パッケージは残り checks ok にしない" '[ -e "$EP/Packages/jp.boxp.ops-probe" ] && grep -q "^result: failed" "$SUM" && grep -qx "probe-package-gone: no" "$SUM" && grep -q "kept-not-removed (editor did not run)" "$SUM"' "$out$(cat "$SUM" 2>&1)"
+touch "$TMP/eo.stop"; wait "$EO" 2>/dev/null
+out=$(e2e none)
+t "通し: 本人が閉じた後の起動で消え、result は failed のまま 1 行" '[ ! -e "$EP/Packages/jp.boxp.ops-probe" ] && [ "$(grep -c "^result: " "$SUM")" = 1 ]' "$out$(cat "$SUM" 2>&1)"
 
 # ---- 外したもの（BOXP-921 案 B）と呼ばないもの ----
 t "sh: シーンを戻さない（scene-orig のコピーも取らない）" '! grep -nE "^[^#]*(scene-orig|scene_restore|post_check|(cp|mv)( -[a-zA-Z]+)* [^|]*\"\\\$(SCENE|2)\" *(\||&|;|$))" "$S"' "$(grep -nE "scene-orig|restore|SCENE" "$S")"
@@ -245,5 +289,8 @@ t "cs: プラグインを自プロセスで dlopen し maps を確かめる（�
 t "cs: 起動時に自動で動く処理が無い（-executeMethod の Batch だけ）" '! grep -nE "InitializeOnLoad|DidReloadScripts|delayCall|InitializeOnEnterPlayMode" "$CS" && grep -q "public static void Batch()" "$CS"'
 t "cs: batch mode・SDK パネル無し・ログイン状態（2 回）を記録する" 'grep -q "Application.isBatchMode" "$CS" && grep -q "W(\"sdk-panel\"" "$CS" && [ "$(grep -c "W(\"logged-in\"" "$CS")" = 2 ]'
 t "cs: done を書いて必ず Exit する（Exit は 1 か所）" 'grep -q "\"done\"" "$CS" && [ "$(grep -c "EditorApplication.Exit(" "$CS")" = 1 ]'
+t "cs: 片付け Cleanup は -executeMethod でだけ動き、持ち主が -boxpPrepOwner と一致するときだけ Directory.Move してから消す" 'grep -q "public static void Cleanup()" "$CS" && grep -q "\"-boxpPrepOwner\"" "$CS" && grep -q "\.upload-prep-owner" "$CS" && grep -q "Directory.Move(" "$CS" && grep -q "W(\"probe-cleanup\"" "$CS"'
+t "cs: Batch も終了直前に同じ片付け（RemoveProbePackage）を呼ぶ（2 か所: Batch と Cleanup）" '[ "$(grep -c "RemoveProbePackage(Arg(\"-boxpPrepOwner\"))" "$CS")" = 2 ]'
+t "sh: 確認の Editor にも持ち主を渡す" 'grep -q -- "-executeMethod BoxpUploadPrep.Batch .*-boxpPrepOwner" "$S"'
 
 [ "$fail" = 0 ] && echo "all ok" || { echo "some FAILED"; exit 1; }
