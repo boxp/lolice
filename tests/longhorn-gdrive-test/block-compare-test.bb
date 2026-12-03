@@ -852,5 +852,42 @@
         (is (= "schedule_window" (:step (bc/attempt #(bc/preflight! st)))))
         (is (= 1 @calls))))))
 
+
+(deftest stop-as-soon-as-known
+  ;; §2 停止条件: each condition stops the run as soon as it is known, before the
+  ;; slower looks after it (relay → production → other test Pods → other backups).
+  (let [t (atom 0) called (atom [])
+        slow (fn [k v] (fn [& _] (swap! called conj k) (swap! t + 119000) v))
+        lines ["2026-12-03T00:00:00Z start"]
+        err (vec (for [i (range 20)] (str "2026-12-03T00:01:00Z low level retry " i " (error googleapi: Error 429: x)")))
+        run (fn [log-lines vols default?]
+              (reset! t 0) (reset! called [])
+              (let [st (atom {:phase "b" :healthy #{"pvc-1"} :foreign #{}
+                              :relay (bc/relay-start {:id ["r" "1"] :lines lines})})]
+                (with-redefs [ct/now-ms (fn [] @t)
+                              bc/relay-log (fn [] (swap! called conj :relay) {:id ["r" "1"] :lines log-lines})
+                              bc/all-volumes (slow :volumes vols)
+                              bc/available? (slow :target default?)
+                              bc/other-test-pods (slow :pods [])
+                              bc/foreign-now (slow :foreign #{})]
+                  (let [r (bc/attempt #(bc/guard! st))]
+                    {:step (:step r) :called @called :secs (/ @t 1000)}))))]
+    (testing "20 x 403/429 in the relay log: stopped before any slow look"
+      (let [r (run (into lines err) [{:name "pvc-1" :robustness "healthy"}] true)]
+        (is (= "b_rate_limit" (:step r)))
+        (is (= [:relay] (:called r)))
+        (is (= 0 (:secs r)))))
+    (testing "the relay changed: stopped before any slow look"
+      (let [r (run ["other"] [{:name "pvc-1" :robustness "healthy"}] true)]
+        (is (= ["b_relay_changed" [:relay]] [(:step r) (:called r)]))))
+    (testing "production degraded: other test Pods and other backups are not waited for"
+      (let [r (run lines [{:name "pvc-1" :robustness "degraded"}] true)]
+        (is (= "b_production_impact" (:step r)))
+        (is (not-any? #{:pods :foreign} (:called r)))))
+    (testing "nothing wrong: every look is made, the relay goes on"
+      (let [r (run lines [{:name "pvc-1" :robustness "healthy"}] true)]
+        (is (= "done" (:step r)))
+        (is (= #{:relay :volumes :target :pods :foreign} (set (:called r))))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

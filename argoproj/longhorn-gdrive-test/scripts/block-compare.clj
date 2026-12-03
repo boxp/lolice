@@ -429,17 +429,19 @@
 
 (defn guard!
   "Fails on a stop condition, named after the current phase; moves the one relay
-  position on and returns its counts."
+  position on and returns its counts. Each condition stops as soon as it is known,
+  before the slower looks after it: relay (its log only) -> production -> other
+  test Pods -> other backups (one request per volume)."
   [st]
-  (let [l (relay-next (:relay @st) (relay-log))
-        vols (all-volumes)]
-    (when-let [why (stop-reason {:relay-changed (nil? l)
-                                 :rate-limit (:rl l)
-                                 :default-available (available? "default")
-                                 :impacted (impacted (:healthy @st) vols)
-                                 :others (other-test-pods)
-                                 :foreign (foreign-activity? (:foreign @st) (foreign-now) vols)})]
-      (ct/fail! (str (:phase @st) "_" why)))
+  (let [stop! (fn [m] (when-let [why (stop-reason (merge {:default-available true} m))]
+                        (ct/fail! (str (:phase @st) "_" why))))
+        l (relay-next (:relay @st) (relay-log))
+        _ (stop! {:relay-changed (nil? l) :rate-limit (:rl l)})
+        vols (all-volumes)
+        _ (stop! {:impacted (impacted (:healthy @st) vols)})
+        _ (stop! {:default-available (available? "default")})
+        _ (stop! {:others (other-test-pods)})]
+    (stop! {:foreign (foreign-activity? (:foreign @st) (foreign-now) vols)})
     (swap! st assoc :relay l :guarded-ms (ct/now-ms))
     l))
 
