@@ -17,6 +17,14 @@ spec:
       destination:
         ports:
           - 2222
+    # BOXP-980: the separate cloudflared Pod (bastion-cloudflared) via Service bastion
+    - action: Allow
+      protocol: TCP
+      source:
+        selector: app == 'cloudflared'
+      destination:
+        ports:
+          - 2222
   egress:
     # Allow DNS to cluster DNS service
     - action: Allow

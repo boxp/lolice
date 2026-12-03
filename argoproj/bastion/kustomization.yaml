@@ -5,4 +5,7 @@ resources:
   - external-secret.yaml
   - configmap.yaml
   - deployment.yaml
+  - service.yaml
+  - deployment-cloudflared.yaml
   - networkpolicy.yaml
+  - networkpolicy-cloudflared.yaml

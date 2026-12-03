@@ -1,0 +1,50 @@
+# BOXP-980: the separate cloudflared Pod may reach only DNS, the bastion sshd
+# (port 2222, through the internal Service) and Cloudflare (443/7844).
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: bastion-cloudflared-network-policy
+  namespace: bastion
+spec:
+  selector: app == 'cloudflared'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    # cloudflared metrics scrape (PodMonitor monitoring/cloudflared-pod-monitor)
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'monitoring'
+        selector: app.kubernetes.io/name == 'prometheus'
+      destination:
+        ports:
+          - 2000
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: app == 'bastion'
+        ports:
+          - 2222
+    # Cloudflare tunnel (http2 protocol) and its API
+    - action: Allow
+      protocol: TCP
+      destination:
+        ports:
+          - 443
+          - 7844
