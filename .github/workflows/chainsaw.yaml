@@ -167,6 +167,13 @@ jobs:
       - name: ArgoCD prune guard scope tests
         run: bash tests/argocd-prune-guard/scope-test.sh
 
+      # BOXP-958: Tailscale proxy image が operator chart の版を超えない（互換性仕様）。
+      # proxy の非 major 更新は自動 merge されるので、operator を追い越す更新 PR はここで止める。
+      - name: Tailscale proxy version does not exceed operator
+        run: |
+          bash tests/tailscale-proxy-version/check-test.sh
+          bash scripts/tailscale-proxy-version-check.sh
+
       - name: Task Board webhook filter unit tests
         run: bb tests/hermes-agent/task-board-webhook-filter-test.bb
 
@@ -224,6 +231,9 @@ jobs:
         run: |
           bb tests/lolice-dora/dora-test.bb
           bb tests/lolice-dora/collector-git-test.bb
+          # BOXP-924: Kubernetes 外の配信の判定（仕様の例）と、判定の写しが正本と同じであること。
+          bb tests/delivery-metrics/delivery-test.bb
+          diff -u argoproj/prometheus-operator/lolice-dora/dora.clj argoproj/codex-workspace/delivery-metrics/dora.clj
           bb tests/incident/incident-cli-test.bb
           # BOXP-785: 自動起票・起票後の流れ・runner 側サイドカー・Hermes 側の受信 script（一時 vault だけを使う）。
           bb tests/incident/incident-auto-test.bb

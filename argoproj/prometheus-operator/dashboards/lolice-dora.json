@@ -31,7 +31,7 @@
         "value" : "28d"
       } ]
     }, {
-      "definition" : "label_values(lolice_dora_app_info, app)",
+      "definition" : "label_values({__name__=~\"lolice_dora_app_info|delivery_dora_app_info\"}, app)",
       "datasource" : {
         "type" : "prometheus",
         "uid" : "${datasource}"
@@ -48,7 +48,7 @@
         "value" : "$__all"
       },
       "query" : {
-        "query" : "label_values(lolice_dora_app_info, app)",
+        "query" : "label_values({__name__=~\"lolice_dora_app_info|delivery_dora_app_info\"}, app)",
         "refId" : "app"
       },
       "includeAll" : true
@@ -73,7 +73,7 @@
       } ]
     } ]
   },
-  "tags" : [ "dora", "lolice", "boxp-762", "boxp-769" ],
+  "tags" : [ "dora", "lolice", "boxp-762", "boxp-769", "boxp-924" ],
   "timezone" : "browser",
   "refresh" : "5m",
   "editable" : false,
@@ -82,7 +82,7 @@
     "from" : "now-7d",
     "to" : "now"
   },
-  "title" : "lolice 本番デリバリー DORA 指標（BOXP-762）",
+  "title" : "配信の DORA 指標（lolice 本番・Kubernetes 外の試遊）",
   "version" : 1,
   "panels" : [ {
     "id" : 1,
@@ -334,10 +334,12 @@
           "Value #J" : 11,
           "rw_status" : 14,
           "app" : 0,
+          "target" : 0.1,
           "Value #B" : 3,
           "Value #N" : 1,
           "Value #H" : 9,
-          "lt_status" : 7
+          "lt_status" : 7,
+          "stage" : 0.2
         },
         "renameByName" : {
           "cfr_status" : "失敗率の状態",
@@ -350,11 +352,13 @@
           "df_status" : "頻度の状態",
           "Value #J" : "復旧時間 中央値",
           "rw_status" : "手直しの状態",
-          "app" : "サービス",
+          "app" : "製品・サービス",
+          "target" : "配信先",
           "Value #B" : "配備/日",
           "Value #N" : "観測日数",
           "Value #H" : "失敗配備",
-          "lt_status" : "LT の状態"
+          "lt_status" : "LT の状態",
+          "stage" : "段階"
         }
       }
     } ],
@@ -365,7 +369,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app) (lolice_dora_deployments{app=~\"$app\",window=\"$window\"})",
+      "expr" : "max by (app, target, stage) (label_replace(label_replace(lolice_dora_deployments{app=~\"$app\",window=\"$window\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_deployments{app=~\"$app\",window=\"$window\"})",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -375,7 +379,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app) (lolice_dora_deployments_per_day{app=~\"$app\",window=\"$window\"})",
+      "expr" : "max by (app, target, stage) (label_replace(label_replace(lolice_dora_deployments_per_day{app=~\"$app\",window=\"$window\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_deployments_per_day{app=~\"$app\",window=\"$window\"})",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -385,7 +389,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app, df_status) (label_replace(lolice_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"deployment_frequency\"}, \"df_status\", \"$1\", \"status\", \"(.*)\"))",
+      "expr" : "max by (app, target, stage, df_status) (label_replace(label_replace(label_replace(lolice_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"deployment_frequency\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"deployment_frequency\"}, \"df_status\", \"$1\", \"status\", \"(.*)\"))",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -395,7 +399,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app) (lolice_dora_lead_time_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.5\"})",
+      "expr" : "max by (app, target, stage) (label_replace(label_replace(lolice_dora_lead_time_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.5\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_lead_time_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.5\"})",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -405,7 +409,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app) (lolice_dora_lead_time_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.9\"})",
+      "expr" : "max by (app, target, stage) (label_replace(label_replace(lolice_dora_lead_time_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.9\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_lead_time_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.9\"})",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -415,7 +419,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app, lt_status) (label_replace(lolice_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"lead_time\"}, \"lt_status\", \"$1\", \"status\", \"(.*)\"))",
+      "expr" : "max by (app, target, stage, lt_status) (label_replace(label_replace(label_replace(lolice_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"lead_time\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"lead_time\"}, \"lt_status\", \"$1\", \"status\", \"(.*)\"))",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -425,7 +429,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app) (lolice_dora_change_fail_ratio{app=~\"$app\",window=\"$window\"})",
+      "expr" : "max by (app, target, stage) (label_replace(label_replace(lolice_dora_change_fail_ratio{app=~\"$app\",window=\"$window\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_change_fail_ratio{app=~\"$app\",window=\"$window\"})",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -435,7 +439,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app) (lolice_dora_failed_deployments{app=~\"$app\",window=\"$window\"})",
+      "expr" : "max by (app, target, stage) (label_replace(label_replace(lolice_dora_failed_deployments{app=~\"$app\",window=\"$window\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_failed_deployments{app=~\"$app\",window=\"$window\"})",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -445,7 +449,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app, cfr_status) (label_replace(lolice_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"change_fail_rate\"}, \"cfr_status\", \"$1\", \"status\", \"(.*)\"))",
+      "expr" : "max by (app, target, stage, cfr_status) (label_replace(label_replace(label_replace(lolice_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"change_fail_rate\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"change_fail_rate\"}, \"cfr_status\", \"$1\", \"status\", \"(.*)\"))",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -455,7 +459,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app) (lolice_dora_recovery_time_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.5\"})",
+      "expr" : "max by (app, target, stage) (label_replace(label_replace(lolice_dora_recovery_time_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.5\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_recovery_time_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.5\"})",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -465,7 +469,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app, rt_status) (label_replace(lolice_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"recovery_time\"}, \"rt_status\", \"$1\", \"status\", \"(.*)\"))",
+      "expr" : "max by (app, target, stage, rt_status) (label_replace(label_replace(label_replace(lolice_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"recovery_time\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"recovery_time\"}, \"rt_status\", \"$1\", \"status\", \"(.*)\"))",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -475,7 +479,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app) (lolice_dora_rework_ratio{app=~\"$app\",window=\"$window\"})",
+      "expr" : "max by (app, target, stage) (label_replace(label_replace(lolice_dora_rework_ratio{app=~\"$app\",window=\"$window\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_rework_ratio{app=~\"$app\",window=\"$window\"})",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -485,7 +489,7 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app, rw_status) (label_replace(lolice_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"rework_rate\"}, \"rw_status\", \"$1\", \"status\", \"(.*)\"))",
+      "expr" : "max by (app, target, stage, rw_status) (label_replace(label_replace(label_replace(lolice_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"rework_rate\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_metric_status{app=~\"$app\",window=\"$window\",metric=\"rework_rate\"}, \"rw_status\", \"$1\", \"status\", \"(.*)\"))",
       "instant" : true,
       "range" : false,
       "format" : "table"
@@ -495,12 +499,12 @@
         "type" : "prometheus",
         "uid" : "${datasource}"
       },
-      "expr" : "max by (app) (lolice_dora_observed_days{app=~\"$app\",window=\"$window\"})",
+      "expr" : "max by (app, target, stage) (label_replace(label_replace(lolice_dora_observed_days{app=~\"$app\",window=\"$window\"}, \"target\", \"argocd\", \"\", \"\"), \"stage\", \"production\", \"\", \"\") or delivery_dora_observed_days{app=~\"$app\",window=\"$window\"})",
       "instant" : true,
       "range" : false,
       "format" : "table"
     } ],
-    "title" : "サービス別 DORA 5 指標（期間 $window）",
+    "title" : "製品・配信先・段階別 DORA 5 指標（期間 $window。本番と試遊は別の行）",
     "fieldConfig" : {
       "defaults" : {
         "custom" : {
@@ -746,6 +750,25 @@
           "value" : {
             "type" : "color-text"
           }
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "段階"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ {
+            "type" : "value",
+            "options" : {
+              "production" : {
+                "text" : "本番"
+              },
+              "trial" : {
+                "text" : "試遊"
+              }
+            }
+          } ]
         } ]
       }, {
         "matcher" : {
@@ -1956,6 +1979,1059 @@
         "displayName" : "検知",
         "desc" : true
       } ]
+    }
+  }, {
+    "id" : 60,
+    "type" : "text",
+    "title" : "Kubernetes 外の配信の読み方",
+    "gridPos" : {
+      "h" : 8,
+      "w" : 16,
+      "x" : 0,
+      "y" : 71
+    },
+    "options" : {
+      "mode" : "markdown",
+      "content" : "**Kubernetes 外の配信と工程別の時間（BOXP-924）**。仕様: Obsidian `Projects/lolice-dora-metrics/delivery-spec.md`。DORA 5 指標は上の表の行（`hitohako-gbc / trial-web / trial`）、ここから下は **診断で DORA ではありません**。\n\n- 試遊の配信 = 配備の実行ログの `live: bundle …`（読み戻し後）だけ。PR の merge・CI の成功・30 分ごとの空振りは数えません。**試遊（trial）と本番（production）は別**で、GBC の本番は配信経路がないので未観測（0 ではない）。\n- **CI は queue（runner を待つ）と run（実行）と gap（job がまだない時間）を分けます**。runner の種類（自前 / GitHub）も混ぜません。`deploy_wait` は配布物の送信の終わりから配備の実行が始まるまでの待ちです。\n- 判定できない実行があると 5 指標は値を出しません。変更失敗率・復旧・手直しは、GBC に失敗を記録する決まりがないため未計測です。"
+    }
+  }, {
+    "id" : 61,
+    "type" : "stat",
+    "title" : "配信の収集の最終成功からの経過",
+    "gridPos" : {
+      "h" : 4,
+      "w" : 4,
+      "x" : 16,
+      "y" : 71
+    },
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "time() - max(delivery_dora_collector_last_success_timestamp_seconds)",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series"
+    } ],
+    "fieldConfig" : {
+      "defaults" : {
+        "unit" : "s",
+        "noValue" : "未取得（値を信じない）",
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "green",
+            "value" : null
+          }, {
+            "color" : "red",
+            "value" : 10800
+          } ]
+        }
+      },
+      "overrides" : [ ]
+    },
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ]
+      },
+      "colorMode" : "background"
+    }
+  }, {
+    "id" : 62,
+    "type" : "stat",
+    "title" : "配信の直近の収集",
+    "gridPos" : {
+      "h" : 4,
+      "w" : 4,
+      "x" : 20,
+      "y" : 71
+    },
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max(delivery_dora_collector_last_run_ok)",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series"
+    } ],
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "収集なし",
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "1" : {
+              "text" : "成功",
+              "color" : "green"
+            },
+            "0" : {
+              "text" : "失敗",
+              "color" : "red"
+            }
+          }
+        } ]
+      },
+      "overrides" : [ ]
+    },
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ]
+      },
+      "colorMode" : "background"
+    }
+  }, {
+    "id" : 63,
+    "type" : "stat",
+    "title" : "期間内の試遊の配信（本番とは足さない）",
+    "gridPos" : {
+      "h" : 4,
+      "w" : 4,
+      "x" : 16,
+      "y" : 75
+    },
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(delivery_dora_deployments{app=~\"$app\",window=\"$window\",stage=\"trial\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series"
+    } ],
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "値なし（未観測か判定不能）"
+      },
+      "overrides" : [ ]
+    },
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ]
+      }
+    }
+  }, {
+    "id" : 69,
+    "type" : "stat",
+    "title" : "期間内の未読（あると診断の値を出さない）",
+    "gridPos" : {
+      "h" : 4,
+      "w" : 4,
+      "x" : 20,
+      "y" : 75
+    },
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(delivery_diag_ci_unread_runs{app=~\"$app\",window=\"$window\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "CI"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum(delivery_diag_deploy_unread_runs{app=~\"$app\",window=\"$window\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "配備"
+    } ],
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "未取得",
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "green",
+            "value" : null
+          }, {
+            "color" : "red",
+            "value" : 1
+          } ]
+        }
+      },
+      "overrides" : [ ]
+    },
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ]
+      },
+      "colorMode" : "background"
+    }
+  }, {
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "h" : 9,
+      "w" : 12,
+      "x" : 0,
+      "y" : 79
+    },
+    "transformations" : [ {
+      "id" : "merge",
+      "options" : { }
+    }, {
+      "id" : "organize",
+      "options" : {
+        "excludeByName" : {
+          "Time" : true
+        },
+        "renameByName" : {
+          "Value #A" : "中央値",
+          "event" : "種類",
+          "ci_job" : "job",
+          "runner" : "runner",
+          "app" : "製品",
+          "Value #B" : "p90",
+          "phase" : "区分",
+          "Value #C" : "件数",
+          "step" : "工程"
+        }
+      }
+    } ],
+    "type" : "table",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app, target, step) (delivery_diag_step_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.5\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app, target, step) (delivery_diag_step_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.9\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table"
+    }, {
+      "refId" : "C",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app, target, step) (delivery_diag_step_deliveries{app=~\"$app\",window=\"$window\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table"
+    } ],
+    "title" : "診断: 届いた配信の工程別の時間（期間 $window）",
+    "fieldConfig" : {
+      "defaults" : {
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "deploy_queue" : {
+              "text" : "6. 配備キュー"
+            },
+            "total" : {
+              "text" : "全体"
+            },
+            "gap" : {
+              "text" : "job なし（作成待ち）"
+            },
+            "github" : {
+              "text" : "GitHub-hosted"
+            },
+            "ci_run" : {
+              "text" : "4. CI 実行"
+            },
+            "queue" : {
+              "text" : "キュー（runner 待ち）"
+            },
+            "delivered" : {
+              "text" : "届いた"
+            },
+            "log_unavailable" : {
+              "text" : "ログなし"
+            },
+            "already_live" : {
+              "text" : "空振り"
+            },
+            "run" : {
+              "text" : "実行"
+            },
+            "not_delivered" : {
+              "text" : "失敗（届いていない）"
+            },
+            "merge_to_ci" : {
+              "text" : "2. merge → CI 開始"
+            },
+            "deploy_run" : {
+              "text" : "7. 配備の実行"
+            },
+            "mixed" : {
+              "text" : "混在"
+            },
+            "deploy_wait" : {
+              "text" : "5. 配備待ち"
+            },
+            "main" : {
+              "text" : "main"
+            },
+            "no_bundle" : {
+              "text" : "配布物なし"
+            },
+            "cancelled" : {
+              "text" : "取り消し"
+            },
+            "self_hosted" : {
+              "text" : "自前 runner"
+            },
+            "unverified" : {
+              "text" : "判定不能"
+            },
+            "ci_gap" : {
+              "text" : "4b. CI の job なし（作成待ち）"
+            },
+            "other" : {
+              "text" : "その他"
+            },
+            "ci_queue" : {
+              "text" : "3. CI キュー"
+            },
+            "commit_to_merge" : {
+              "text" : "1. commit → merge"
+            },
+            "pr" : {
+              "text" : "PR"
+            }
+          }
+        } ],
+        "noValue" : "値なし（対象なし、または未読あり）"
+      },
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "中央値"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "s"
+        }, {
+          "id" : "mappings",
+          "value" : [ ]
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "p90"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "s"
+        }, {
+          "id" : "mappings",
+          "value" : [ ]
+        } ]
+      } ]
+    },
+    "id" : 64,
+    "options" : {
+      "showHeader" : true
+    }
+  }, {
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "h" : 9,
+      "w" : 12,
+      "x" : 12,
+      "y" : 79
+    },
+    "transformations" : [ {
+      "id" : "merge",
+      "options" : { }
+    }, {
+      "id" : "organize",
+      "options" : {
+        "excludeByName" : {
+          "Time" : true
+        },
+        "renameByName" : {
+          "Value #A" : "中央値",
+          "event" : "種類",
+          "ci_job" : "job",
+          "runner" : "runner",
+          "app" : "製品",
+          "Value #B" : "p90",
+          "phase" : "区分",
+          "Value #C" : "件数",
+          "step" : "工程"
+        }
+      }
+    } ],
+    "type" : "table",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app, event, runner, phase) (delivery_diag_ci_run_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.5\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app, event, runner, phase) (delivery_diag_ci_run_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.9\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table"
+    } ],
+    "title" : "診断: CI の実行全体（runner 別、キューと実行を分ける）",
+    "fieldConfig" : {
+      "defaults" : {
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "deploy_queue" : {
+              "text" : "6. 配備キュー"
+            },
+            "total" : {
+              "text" : "全体"
+            },
+            "gap" : {
+              "text" : "job なし（作成待ち）"
+            },
+            "github" : {
+              "text" : "GitHub-hosted"
+            },
+            "ci_run" : {
+              "text" : "4. CI 実行"
+            },
+            "queue" : {
+              "text" : "キュー（runner 待ち）"
+            },
+            "delivered" : {
+              "text" : "届いた"
+            },
+            "log_unavailable" : {
+              "text" : "ログなし"
+            },
+            "already_live" : {
+              "text" : "空振り"
+            },
+            "run" : {
+              "text" : "実行"
+            },
+            "not_delivered" : {
+              "text" : "失敗（届いていない）"
+            },
+            "merge_to_ci" : {
+              "text" : "2. merge → CI 開始"
+            },
+            "deploy_run" : {
+              "text" : "7. 配備の実行"
+            },
+            "mixed" : {
+              "text" : "混在"
+            },
+            "deploy_wait" : {
+              "text" : "5. 配備待ち"
+            },
+            "main" : {
+              "text" : "main"
+            },
+            "no_bundle" : {
+              "text" : "配布物なし"
+            },
+            "cancelled" : {
+              "text" : "取り消し"
+            },
+            "self_hosted" : {
+              "text" : "自前 runner"
+            },
+            "unverified" : {
+              "text" : "判定不能"
+            },
+            "ci_gap" : {
+              "text" : "4b. CI の job なし（作成待ち）"
+            },
+            "other" : {
+              "text" : "その他"
+            },
+            "ci_queue" : {
+              "text" : "3. CI キュー"
+            },
+            "commit_to_merge" : {
+              "text" : "1. commit → merge"
+            },
+            "pr" : {
+              "text" : "PR"
+            }
+          }
+        } ],
+        "noValue" : "値なし（対象なし、または未読あり）"
+      },
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "中央値"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "s"
+        }, {
+          "id" : "mappings",
+          "value" : [ ]
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "p90"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "s"
+        }, {
+          "id" : "mappings",
+          "value" : [ ]
+        } ]
+      } ]
+    },
+    "id" : 65,
+    "options" : {
+      "showHeader" : true
+    }
+  }, {
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "h" : 10,
+      "w" : 12,
+      "x" : 0,
+      "y" : 88
+    },
+    "transformations" : [ {
+      "id" : "merge",
+      "options" : { }
+    }, {
+      "id" : "organize",
+      "options" : {
+        "excludeByName" : {
+          "Time" : true
+        },
+        "renameByName" : {
+          "Value #A" : "中央値",
+          "event" : "種類",
+          "ci_job" : "job",
+          "runner" : "runner",
+          "app" : "製品",
+          "Value #B" : "p90",
+          "phase" : "区分",
+          "Value #C" : "件数",
+          "step" : "工程"
+        }
+      }
+    } ],
+    "type" : "table",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app, ci_job, event, runner, phase) (delivery_diag_ci_job_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.5\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table"
+    }, {
+      "refId" : "B",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app, ci_job, event, runner, phase) (delivery_diag_ci_job_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.9\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table"
+    } ],
+    "title" : "診断: CI の job 別（キューと実行）",
+    "fieldConfig" : {
+      "defaults" : {
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "deploy_queue" : {
+              "text" : "6. 配備キュー"
+            },
+            "total" : {
+              "text" : "全体"
+            },
+            "gap" : {
+              "text" : "job なし（作成待ち）"
+            },
+            "github" : {
+              "text" : "GitHub-hosted"
+            },
+            "ci_run" : {
+              "text" : "4. CI 実行"
+            },
+            "queue" : {
+              "text" : "キュー（runner 待ち）"
+            },
+            "delivered" : {
+              "text" : "届いた"
+            },
+            "log_unavailable" : {
+              "text" : "ログなし"
+            },
+            "already_live" : {
+              "text" : "空振り"
+            },
+            "run" : {
+              "text" : "実行"
+            },
+            "not_delivered" : {
+              "text" : "失敗（届いていない）"
+            },
+            "merge_to_ci" : {
+              "text" : "2. merge → CI 開始"
+            },
+            "deploy_run" : {
+              "text" : "7. 配備の実行"
+            },
+            "mixed" : {
+              "text" : "混在"
+            },
+            "deploy_wait" : {
+              "text" : "5. 配備待ち"
+            },
+            "main" : {
+              "text" : "main"
+            },
+            "no_bundle" : {
+              "text" : "配布物なし"
+            },
+            "cancelled" : {
+              "text" : "取り消し"
+            },
+            "self_hosted" : {
+              "text" : "自前 runner"
+            },
+            "unverified" : {
+              "text" : "判定不能"
+            },
+            "ci_gap" : {
+              "text" : "4b. CI の job なし（作成待ち）"
+            },
+            "other" : {
+              "text" : "その他"
+            },
+            "ci_queue" : {
+              "text" : "3. CI キュー"
+            },
+            "commit_to_merge" : {
+              "text" : "1. commit → merge"
+            },
+            "pr" : {
+              "text" : "PR"
+            }
+          }
+        } ],
+        "noValue" : "値なし（対象なし、または未読あり）"
+      },
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "中央値"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "s"
+        }, {
+          "id" : "mappings",
+          "value" : [ ]
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "p90"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "s"
+        }, {
+          "id" : "mappings",
+          "value" : [ ]
+        } ]
+      } ]
+    },
+    "id" : 66,
+    "options" : {
+      "showHeader" : true
+    }
+  }, {
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "h" : 10,
+      "w" : 6,
+      "x" : 12,
+      "y" : 88
+    },
+    "transformations" : [ {
+      "id" : "organize",
+      "options" : {
+        "excludeByName" : {
+          "Time" : true
+        },
+        "renameByName" : {
+          "Value" : "件数",
+          "Value #A" : "件数",
+          "trigger" : "起動",
+          "outcome" : "結果",
+          "event" : "種類",
+          "conclusion" : "結果",
+          "app" : "製品",
+          "target" : "配信先"
+        }
+      }
+    } ],
+    "type" : "table",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app, target, trigger, outcome) (delivery_diag_deploy_runs{app=~\"$app\",window=\"$window\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table"
+    } ],
+    "title" : "診断: 配備の実行の結果",
+    "fieldConfig" : {
+      "defaults" : {
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "deploy_queue" : {
+              "text" : "6. 配備キュー"
+            },
+            "total" : {
+              "text" : "全体"
+            },
+            "gap" : {
+              "text" : "job なし（作成待ち）"
+            },
+            "github" : {
+              "text" : "GitHub-hosted"
+            },
+            "ci_run" : {
+              "text" : "4. CI 実行"
+            },
+            "queue" : {
+              "text" : "キュー（runner 待ち）"
+            },
+            "delivered" : {
+              "text" : "届いた"
+            },
+            "log_unavailable" : {
+              "text" : "ログなし"
+            },
+            "already_live" : {
+              "text" : "空振り"
+            },
+            "run" : {
+              "text" : "実行"
+            },
+            "not_delivered" : {
+              "text" : "失敗（届いていない）"
+            },
+            "merge_to_ci" : {
+              "text" : "2. merge → CI 開始"
+            },
+            "deploy_run" : {
+              "text" : "7. 配備の実行"
+            },
+            "mixed" : {
+              "text" : "混在"
+            },
+            "deploy_wait" : {
+              "text" : "5. 配備待ち"
+            },
+            "main" : {
+              "text" : "main"
+            },
+            "no_bundle" : {
+              "text" : "配布物なし"
+            },
+            "cancelled" : {
+              "text" : "取り消し"
+            },
+            "self_hosted" : {
+              "text" : "自前 runner"
+            },
+            "unverified" : {
+              "text" : "判定不能"
+            },
+            "ci_gap" : {
+              "text" : "4b. CI の job なし（作成待ち）"
+            },
+            "other" : {
+              "text" : "その他"
+            },
+            "ci_queue" : {
+              "text" : "3. CI キュー"
+            },
+            "commit_to_merge" : {
+              "text" : "1. commit → merge"
+            },
+            "pr" : {
+              "text" : "PR"
+            }
+          }
+        } ],
+        "noValue" : "値なし（対象なし、または未読あり）"
+      },
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "件数"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ ]
+        } ]
+      } ]
+    },
+    "id" : 67,
+    "options" : {
+      "showHeader" : true
+    }
+  }, {
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "h" : 10,
+      "w" : 6,
+      "x" : 18,
+      "y" : 88
+    },
+    "transformations" : [ {
+      "id" : "organize",
+      "options" : {
+        "excludeByName" : {
+          "Time" : true
+        },
+        "renameByName" : {
+          "Value" : "件数",
+          "Value #A" : "件数",
+          "trigger" : "起動",
+          "outcome" : "結果",
+          "event" : "種類",
+          "conclusion" : "結果",
+          "app" : "製品",
+          "target" : "配信先"
+        }
+      }
+    } ],
+    "type" : "table",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app, event, conclusion) (delivery_diag_ci_runs{app=~\"$app\",window=\"$window\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table"
+    } ],
+    "title" : "診断: CI の結果",
+    "fieldConfig" : {
+      "defaults" : {
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "deploy_queue" : {
+              "text" : "6. 配備キュー"
+            },
+            "total" : {
+              "text" : "全体"
+            },
+            "gap" : {
+              "text" : "job なし（作成待ち）"
+            },
+            "github" : {
+              "text" : "GitHub-hosted"
+            },
+            "ci_run" : {
+              "text" : "4. CI 実行"
+            },
+            "queue" : {
+              "text" : "キュー（runner 待ち）"
+            },
+            "delivered" : {
+              "text" : "届いた"
+            },
+            "log_unavailable" : {
+              "text" : "ログなし"
+            },
+            "already_live" : {
+              "text" : "空振り"
+            },
+            "run" : {
+              "text" : "実行"
+            },
+            "not_delivered" : {
+              "text" : "失敗（届いていない）"
+            },
+            "merge_to_ci" : {
+              "text" : "2. merge → CI 開始"
+            },
+            "deploy_run" : {
+              "text" : "7. 配備の実行"
+            },
+            "mixed" : {
+              "text" : "混在"
+            },
+            "deploy_wait" : {
+              "text" : "5. 配備待ち"
+            },
+            "main" : {
+              "text" : "main"
+            },
+            "no_bundle" : {
+              "text" : "配布物なし"
+            },
+            "cancelled" : {
+              "text" : "取り消し"
+            },
+            "self_hosted" : {
+              "text" : "自前 runner"
+            },
+            "unverified" : {
+              "text" : "判定不能"
+            },
+            "ci_gap" : {
+              "text" : "4b. CI の job なし（作成待ち）"
+            },
+            "other" : {
+              "text" : "その他"
+            },
+            "ci_queue" : {
+              "text" : "3. CI キュー"
+            },
+            "commit_to_merge" : {
+              "text" : "1. commit → merge"
+            },
+            "pr" : {
+              "text" : "PR"
+            }
+          }
+        } ],
+        "noValue" : "値なし（対象なし、または未読あり）"
+      },
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "件数"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ ]
+        } ]
+      } ]
+    },
+    "id" : 70,
+    "options" : {
+      "showHeader" : true
+    }
+  }, {
+    "id" : 68,
+    "type" : "timeseries",
+    "title" : "診断: CI 実行全体の中央値の推移（キューと実行）",
+    "gridPos" : {
+      "h" : 9,
+      "w" : 24,
+      "x" : 0,
+      "y" : 98
+    },
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "legendFormat" : "{{app}} {{event}} {{runner}} {{phase}}",
+      "expr" : "max by (app, event, runner, phase) (delivery_diag_ci_run_seconds{app=~\"$app\",window=\"$window\",quantile=\"0.5\",phase=~\"queue|run|gap\"})"
+    } ],
+    "fieldConfig" : {
+      "defaults" : {
+        "unit" : "s",
+        "custom" : {
+          "drawStyle" : "line",
+          "lineWidth" : 1,
+          "fillOpacity" : 0
+        }
+      },
+      "overrides" : [ ]
+    },
+    "options" : {
+      "legend" : {
+        "displayMode" : "table",
+        "placement" : "right",
+        "calcs" : [ "lastNotNull" ]
+      },
+      "tooltip" : {
+        "mode" : "multi"
+      }
     }
   } ],
   "schemaVersion" : 39

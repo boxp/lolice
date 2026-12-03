@@ -1,0 +1,18 @@
+# BOXP-926 TD-05: 2 MiB / 16 MiB 比較 Job の隔離方式（Obsidian
+# Projects/longhorn-gdrive-test/block-compare-isolation-BOXP-926.md §3・§9）。
+#
+# 本番へは ../compare（Application longhorn-gdrive-test-compare、本人承認 CD-05、同ノート §10）が
+# sync-wave を付けて置く。ここには Job を入れない（通常 CI の使い捨て kind
+# (tests/chainsaw/longhorn-gdrive-test) でも同じ物を適用して許可／拒否を確かめるため）。
+#
+# 名前空間を跨ぐ（boxp926-compare・longhorn-system・longhorn-gdrive-test・cluster）ため
+# kustomize の namespace: は使わず、各リソースに明記する。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - resourcequota.yaml
+  - networkpolicy.yaml
+  - admission-policy.yaml
+  - rbac.yaml

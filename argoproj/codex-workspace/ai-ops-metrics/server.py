@@ -19,6 +19,10 @@ BOXP-909: also serves the obsidian-git-mirror cycle observation (~/.obsidian-git
 last cycle/success timestamps, consecutive failures, last result enum; no paths or bodies) with
 obsidian_git_mirror_metrics_file_present / _age_seconds.
 
+BOXP-924: also serves the non-Kubernetes delivery exposition (ai-ops/delivery.prom written by
+delivery_metrics.bb collect: numbers and fixed enums only, no titles, SHAs or URLs) with
+delivery_metrics_file_present / _age_seconds.
+
 BOXP-570: also serves ai_ops_ticket_title_info{ticket,title} so the authenticated Grafana
 dashboard can show each ticket ID with its current title. Every ticket file and every ticket
 with a run directory is listed (so no ticket in the Langfuse usage drops out of the selector),
@@ -44,6 +48,7 @@ SUBSCRIPTION_PATH = os.environ.get("AI_SUBSCRIPTION_METRICS_FILE", "")
 AGENT_AUTH_PATH = os.environ.get("AI_AGENT_AUTH_METRICS_FILE", "")
 WAIT_PATH = os.environ.get("AI_WAIT_METRICS_FILE", "")
 OBSIDIAN_GIT_MIRROR_PATH = os.environ.get("OBSIDIAN_GIT_MIRROR_METRICS_FILE", "")
+DELIVERY_PATH = os.environ.get("DELIVERY_METRICS_FILE", "")
 PREPAID_DIR = os.environ.get("AI_PREPAID_DIR", "")
 PORT = int(os.environ.get("PORT", "9464"))
 MAX_BYTES = 1024 * 1024
@@ -699,6 +704,9 @@ class Handler(BaseHTTPRequestHandler):
         if OBSIDIAN_GIT_MIRROR_PATH:
             mirror_body, mirror_present, mirror_age = read_exposition(OBSIDIAN_GIT_MIRROR_PATH)
             out += mirror_body + file_metrics("obsidian_git_mirror_metrics", "obsidian git mirror", mirror_present, mirror_age)
+        if DELIVERY_PATH:
+            delivery_body, delivery_present, delivery_age = read_exposition(DELIVERY_PATH)
+            out += delivery_body + file_metrics("delivery_metrics", "delivery", delivery_present, delivery_age)
         if PREPAID_DIR:
             out += prepaid_metrics(PREPAID_DIR)
         if TICKETS_DIR:

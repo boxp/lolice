@@ -443,6 +443,54 @@ spec:
             - name: kubernetes-api-token
               mountPath: /var/run/secrets/codex-workspace/k8s
               readOnly: true
+            # BOXP-924: 配信の収集とレビューの CLI（cron の command job が動かす）
+            - name: delivery-metrics-app
+              mountPath: /opt/delivery-metrics
+              readOnly: true
+        # BOXP-944 TD-02/CD-03: Crystal701 telop relay. Every hour at :50 (06-22 JST) it asks golyat-4
+        # for the paper and sends it to the kohako-home BFF one-line entry (POST telop/generate), which
+        # writes with Codex Sol in the Owner's home conversation. Only this container gets the
+        # audience-bound kohako-bff-telop token; no agent runs here.
+        # Spec: vault Projects/kohako-home/crystal701-clock-spec.md §7.7
+        - name: kohako-telop-relay
+          image: ghcr.io/boxp/arch/codex-workspace:latest
+          imagePullPolicy: Always
+          command:
+            - bb
+            - /opt/codex-workspace/kohako-telop/relay.bb
+            - loop
+          env:
+            - name: HOME
+              value: /home/boxp
+            # grafana-auth-proxy replaces Authorization; the value below is not a secret.
+            - name: GRAFANA_URL
+              value: http://127.0.0.1:13000
+            - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
+              value: injected-by-grafana-auth-proxy
+            - name: KOHAKO_TELOP_TOKEN_FILE
+              value: /var/run/secrets/kohako-bff-telop/token
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: false
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "64Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          volumeMounts:
+            # ssh key for golyat-4 (same as the former cron job kohako-telop)
+            - name: home
+              mountPath: /home/boxp
+            - name: kohako-bff-telop
+              mountPath: /var/run/secrets/kohako-bff-telop
+              readOnly: true
         - name: task-board-runner
           image: ghcr.io/boxp/arch/codex-workspace:latest
           imagePullPolicy: Always
@@ -705,7 +753,7 @@ spec:
         # Hermes sidecar (read-only). It holds no key: it reaches Grafana through
         # grafana-auth-proxy. Clients connect to http://127.0.0.1:13001/mcp.
         - name: grafana-mcp
-          image: docker.io/grafana/mcp-grafana:2.4.0@sha256:63d4501d3166c2b9242d8a2b5b7df8892c59c6c477be3a2a61bcf8a252671f31
+          image: docker.io/grafana/mcp-grafana:2.5.0@sha256:fcdba8b0cbab05b26699f4d22747d44616da3e5258fb4d8a47342d73fdd95ebd
           imagePullPolicy: IfNotPresent
           command: ["/app/mcp-grafana"]
           args: ["-t", "streamable-http", "--address", "127.0.0.1:13001", "--usage-stats=disabled", "--disable-write", "--enabled-tools", "search,datasource,prometheus,loki,dashboard,folder,alerting,annotations"]
@@ -962,6 +1010,9 @@ spec:
             # BOXP-909: obsidian-git-mirror の周期の観測（時刻・連続失敗数・結果の種類だけ）
             - name: OBSIDIAN_GIT_MIRROR_METRICS_FILE
               value: /home/boxp/.obsidian-git-mirror/metrics.prom
+            # BOXP-924: Kubernetes 外の配信の指標（数値と列挙だけ）
+            - name: DELIVERY_METRICS_FILE
+              value: /home/boxp/.codex-task-board/ai-ops/delivery.prom
             # BOXP-570: ticket titles for the Grafana ticket usage dashboard (all ticket files + run dirs)
             - name: TICKET_RUNS_DIR
               value: /home/boxp/.codex-task-board/runs
@@ -1151,6 +1202,14 @@ spec:
                   audience: kohako-bff-notifier
                   expirationSeconds: 3600
                   path: token
+        # BOXP-944 CD-03: token for the Crystal701 one-line telop entry only (audience-bound, kohako-telop-relay only).
+        - name: kohako-bff-telop
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: kohako-bff-telop
+                  expirationSeconds: 3600
+                  path: token
         - name: home
           persistentVolumeClaim:
             claimName: codex-workspace-home
@@ -1193,6 +1252,9 @@ spec:
         - name: incident-app
           configMap:
             name: codex-workspace-incident
+        - name: delivery-metrics-app
+          configMap:
+            name: codex-workspace-delivery-metrics
         - name: obsidian-git-mirror-app
           configMap:
             name: codex-workspace-obsidian-git-mirror

@@ -1,0 +1,58 @@
+# BOXP-926 TD-07 1 段目: 隔離方式の配備後の確認（§5・§10.1）。比較 Job 本体と同じ
+# SA block-compare・ラベル app: boxp926-compare で動き、権限・dry-run・通信の期待を確かめる。
+# 何も作らない・消さない（作成・削除は dryRun=All だけ）。結果は終了メッセージの JSON。
+# backoffLimit 0・TTL なし（終わった Job を Argo CD に作り直させない）: 再実行は新しい名前で新しい PR。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: boxp926-check-1
+  namespace: boxp926-compare
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app: boxp926-compare
+    spec:
+      serviceAccountName: block-compare
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: check
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/isolation-check.clj"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: boxp926-isolation-check
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

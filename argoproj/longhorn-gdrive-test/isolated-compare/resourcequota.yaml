@@ -1,0 +1,23 @@
+# §3.1: 試験の 3 本（各 2 GiB 以下）だけ。longhorn-static 以外の StorageClass は 0 にして、
+# 名前の制限を受けない動的確保の Longhorn volume を作れないようにする。
+# 後から増えた StorageClass はここで 0 にならないので、admission-policy.yaml でも
+# PVC の storageClassName と volumeName を確かめる（二重）。
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: boxp926-compare
+  namespace: boxp926-compare
+spec:
+  hard:
+    pods: "3"
+    persistentvolumeclaims: "3"
+    requests.storage: 6Gi
+    longhorn-static.storageclass.storage.k8s.io/persistentvolumeclaims: "3"
+    longhorn.storageclass.storage.k8s.io/persistentvolumeclaims: "0"
+    codex-workspace-longhorn.storageclass.storage.k8s.io/persistentvolumeclaims: "0"
+    forgejo-trial-longhorn.storageclass.storage.k8s.io/persistentvolumeclaims: "0"
+    langfuse-longhorn.storageclass.storage.k8s.io/persistentvolumeclaims: "0"
+    backup-storage.storageclass.storage.k8s.io/persistentvolumeclaims: "0"
+    monitoring-storage.storageclass.storage.k8s.io/persistentvolumeclaims: "0"
+    shared-ssd-storage.storageclass.storage.k8s.io/persistentvolumeclaims: "0"
+    ssd-storage.storageclass.storage.k8s.io/persistentvolumeclaims: "0"
