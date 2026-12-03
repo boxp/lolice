@@ -996,12 +996,18 @@
       (is (= 3 (count docs)))
       (is (= "block-compare" (get-in (by "ServiceAccount") [:metadata :name])))
       (is (false? (:automountServiceAccountToken (by "ServiceAccount"))))
-      ;; what the Job uses of the capacity Job's Role, nothing more (no deployments/scale)
-      (is (= [{:apiGroups [""] :resources ["pods"] :verbs ["create" "get" "list" "delete"]}
+      ;; what the Job uses of the capacity Job's Role, nothing more (no deployments/scale);
+      ;; delete only its own write Pod by name, so it cannot delete BOXP-891's Pods or the relay
+      (is (= [{:apiGroups [""] :resources ["pods"] :verbs ["create" "get" "list"]}
+              {:apiGroups [""] :resources ["pods"] :resourceNames ["boxp891-b1-write"] :verbs ["delete"]}
               {:apiGroups [""] :resources ["pods/log"] :verbs ["get"]}
               {:apiGroups [""] :resources ["persistentvolumeclaims"] :verbs ["get" "list"]}]
              (:rules (by "Role"))))
-      (is (every? cap-rules (:rules (by "Role"))))
+      (is (= "boxp891-b1-write" (second (re-find #"\(def pod-name \"([^\"]+)\"\)" (slurp "argoproj/longhorn-gdrive-test/scripts/block-compare.clj")))))
+      (is (not-any? #(and (some #{"delete"} (:verbs %)) (nil? (:resourceNames %))) (:rules (by "Role"))))
+      (is (every? (fn [r] (some #(and (= (:apiGroups r) (:apiGroups %)) (= (:resources r) (:resources %))
+                                      (every? (set (:verbs %)) (:verbs r))) cap-rules))
+                  (:rules (by "Role"))))
       (is (= [{:kind "ServiceAccount" :name "block-compare"}] (:subjects (by "RoleBinding"))))
       (is (= (get-in (by "Role") [:metadata :name]) (get-in (by "RoleBinding") [:roleRef :name])))
       (is (some #{"block-compare-sa.yaml"} (:resources (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/kustomization.yaml"))))))))

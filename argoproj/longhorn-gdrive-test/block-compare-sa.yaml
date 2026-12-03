@@ -15,7 +15,13 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [pods]
-    verbs: [create, get, list, delete]
+    verbs: [create, get, list]
+  # delete only the Job's own write Pod (block-compare.clj pod-name), never
+  # BOXP-891's Pods or the relay. create cannot be limited by resourceName.
+  - apiGroups: [""]
+    resources: [pods]
+    resourceNames: [boxp891-b1-write]
+    verbs: [delete]
   - apiGroups: [""]
     resources: [pods/log]
     verbs: [get]
