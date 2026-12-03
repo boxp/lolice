@@ -290,6 +290,11 @@
   may have made them. The cleanup decides their owner (resolve-unanswered!)."
   (atom #{}))
 
+(def absent-since
+  "Unanswered volume -> when the lists began to show it not there (§2: dropped only
+  after quiet-secs of such lists; a list that fails starts it again)."
+  (atom {}))
+
 (defn no-answer?
   "The create may have been done: no HTTP answer, or a 5xx. A 4xx (409) was answered."
   [e]
@@ -583,16 +588,22 @@
 (defn resolve-unanswered!
   "§2 Volume の持ち主: a volume of an unanswered create is ours when it is there and
   no other test Pod was made since ours (preflight saw no such name, and the names are
-  reserved for this Job); it is gone from the question when it is not there, or when
+  reserved for this Job); it is gone from the question when lists that could be read
+  showed it not there for quiet-secs (a create may show late), or when
   another test Pod may have made it (then never deleted). A list that cannot be read
   leaves it open."
   [start-ms]
   (when (seq @unanswered)
-    (let [there (set (map :name (all-volumes)))
-          others (seq (test-pods-since start-ms))]
+    (let [[there others] (try [(set (map :name (all-volumes))) (seq (test-pods-since start-ms))]
+                              (catch Exception e (reset! absent-since {}) (throw e)))
+          now (ct/now-ms)]
       (doseq [v @unanswered]
-        (when (and (there v) (not others)) (swap! made conj v))
-        (swap! unanswered disj v)))))
+        (cond (there v) (do (when-not others (swap! made conj v))
+                            (swap! unanswered disj v))
+              others (swap! unanswered disj v)
+              :else (let [since (get (swap! absent-since update v #(or % now)) v)]
+                      (when (>= (- now since) (* 1000 quiet-secs))
+                        (swap! unanswered disj v))))))))
 (defn own-bvs []
   (->> (all-backup-volumes)
        (filter #(and (= (target) (:backupTargetName %)) (@made (:volumeName %))))

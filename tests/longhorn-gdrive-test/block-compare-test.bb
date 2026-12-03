@@ -397,7 +397,7 @@
   "A cluster of our 3 volumes, 3 backup volumes and Pod. `fail?` [method path n-th]
   -> true: that request gets 503. Returns [state cleanup-result]."
   [fail? & [late made pods unanswered]] ;; late: [seconds k name]: that object appears only then; made: volumes this run created (default all); pods: test Job Pods listed; unanswered: creates without an answer
-  (let [s (atom {:t 0 :pod true :vols (set bc/volumes) :bvs (if late #{} (set (map #(str % "-11") bc/volumes))) :bks #{} :n {}})
+  (let [s (atom {:t 0 :pod true :vols (set (remove #(and late (= :vols (second late)) (= % (last late)) (contains? unanswered %)) bc/volumes)) :bvs (if late #{} (set (map #(str % "-11") bc/volumes))) :bks #{} :n {}})
         tick (fn [ms] (let [[at k nm] late t0 (:t @s)]
                         (swap! s update :t + ms)
                         (when (and late (<= t0 (* 1000 at)) (> (:t @s) (* 1000 at))) (swap! s update k conj nm))))
@@ -425,7 +425,7 @@
                              {:status 200 :body {:data (for [n (:bvs @s)] {:name n :volumeName (subs n 0 12) :backupTargetName "gdrive-test-891"})}}
                              :else {:status 200 :body {:data (for [n (:vols @s)] {:name n})}})))))]
     (reset! bc/made (or made (set bc/volumes)))
-    (reset! bc/unanswered (or unanswered #{}))
+    (reset! bc/unanswered (or unanswered #{})) (reset! bc/absent-since {})
     (with-redefs [bc/owner (constantly "job-pod") ct/now-ms (fn [] (:t @s)) bc/pause! tick
                   ct/lh (fn [m p & [b]] (answer m p b)) ct/k8s (fn [m p & _] (answer m p))]
       [s (bc/cleanup! 0)])))
@@ -531,10 +531,21 @@
         (is (= #{"boxp891-b1-c"} (:vols @s)))
         (is (contains? (deletes s) "/v1/volumes/boxp891-b1-b"))
         (is (= #{"boxp891-b1-c-11"} (:bvs @s)))))
-    (testing "the volume is not there: nothing is sent to it"
+    (testing "the volume is not there for quiet-secs: nothing is sent to it, then it is out of the question"
       (let [[s r] (with-redefs [] (fake-cluster (constantly false) nil #{"boxp891-b1-a"} [] #{"boxp891-b1-x"}))]
         (is (:ok r))
+        (is (<= (* 1000 2 bc/quiet-secs) (:t @s)) "absent for quiet-secs, then quiet for quiet-secs")
         (is (empty? (filter #(re-find #"b1-x" %) (map (comp second first) (:n @s)))) "no DELETE to x")))
+    (testing "§2: not in the first list, there in a later one: still ours, deleted"
+      (doseq [at [1 95 300 600]]
+        (let [[s r] (fake-cluster (constantly false) [at :vols "boxp891-b1-b"] #{"boxp891-b1-a"} [] #{"boxp891-b1-b"})]
+          (is (:ok r) (str at))
+          (is (not (contains? (:vols @s) "boxp891-b1-b")) (str at))
+          (is (contains? (deletes s) "/v1/volumes/boxp891-b1-b") (str at)))))
+    (testing "a list that fails in between starts the absent time again"
+      (let [[s r] (fake-cluster (fn [m p n] (and (= :get m) (= p "/v1/volumes") (= 30 n))) nil #{"boxp891-b1-a"} [] #{"boxp891-b1-x"})]
+        (is (:ok r))
+        (is (empty? (filter #(re-find #"b1-x" %) (map (comp second first) (:n @s)))))))
     (testing "another test Pod was made after ours: not ours, never deleted"
       (let [[s r] (fake-cluster (constantly false) nil #{"boxp891-b1-a"} [other] #{"boxp891-b1-b"})]
         (is (:ok r))
