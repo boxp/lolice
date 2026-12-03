@@ -78,6 +78,12 @@ spec:
               value: "true"
             - name: KOHAKO_NOTIFIER_USERNAME
               value: system:serviceaccount:codex-workspace:codex-workspace
+            # BOXP-944 CD-03: Crystal701 one-line entry (POST telop/generate only). Accepts only the
+            # codex-workspace ServiceAccount token issued for audience kohako-bff-telop (kohako-telop-relay).
+            - name: KOHAKO_TELOP_ENABLED
+              value: "true"
+            - name: KOHAKO_TELOP_USERNAME
+              value: system:serviceaccount:codex-workspace:codex-workspace
             # BOXP-522: local AivisSpeech Engine; the BFF resolves コハク／ノーマル by speaker UUID + style name.
             - name: KOHAKO_TTS_URL
               value: http://kohako-studio-tts.kohako-studio.svc.cluster.local:10101

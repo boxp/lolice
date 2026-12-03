@@ -56,6 +56,12 @@ assert volume['projected']['sources'] == [{'serviceAccountToken': {'audience': '
 mounts = [(c['name'], m) for c in ws['containers'] for m in c.get('volumeMounts', []) if m['name'] == 'kohako-bff-notifier']
 assert mounts == [('task-board-event-dispatcher', {'name': 'kohako-bff-notifier', 'mountPath': '/var/run/secrets/kohako-bff-notifier', 'readOnly': True})]
 assert env['KOHAKO_DATA_DIR'] == '/data' and env['KOHAKO_NOTIFIER_ENABLED'] == 'true' and env['KOHAKO_NOTIFIER_USERNAME'] == 'system:serviceaccount:codex-workspace:codex-workspace'
+# BOXP-944 CD-03: the telop token goes only to kohako-telop-relay, and the BFF accepts it.
+volume = next(x for x in ws['volumes'] if x['name'] == 'kohako-bff-telop')
+assert volume['projected']['sources'] == [{'serviceAccountToken': {'audience': 'kohako-bff-telop', 'expirationSeconds': 3600, 'path': 'token'}}]
+mounts = [(c['name'], m) for c in ws['containers'] + ws.get('initContainers', []) for m in c.get('volumeMounts', []) if m['name'] == 'kohako-bff-telop']
+assert mounts == [('kohako-telop-relay', {'name': 'kohako-bff-telop', 'mountPath': '/var/run/secrets/kohako-bff-telop', 'readOnly': True})]
+assert env['KOHAKO_TELOP_ENABLED'] == 'true' and env['KOHAKO_TELOP_USERNAME'] == 'system:serviceaccount:codex-workspace:codex-workspace'
 assert {'name': 'data', 'mountPath': '/data'} in bff['volumeMounts']
 assert bff_deploy['spec']['strategy'] == {'type': 'Recreate'}
 web_deploy = get(studio, 'Deployment', 'kohako-studio-web')
