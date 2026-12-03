@@ -211,7 +211,7 @@
               (let [st (atom {:healthy #{} :foreign #{} :relay {:id ["r" "1"] :cursor "0 NOTICE: start" :rl 0 :events []}}) looks (atom 0) backups (atom bs) stamp (delay (java.time.Instant/now))
                     l0 "0 NOTICE: start"]
                 (with-redefs [bc/deleting-bvs (constantly []) bc/relay-log (fn [] {:id ["r" "1"]
-                                                   :lines (into [l0] (when (> (swap! looks inc) 2)
+                                                   :lines (into [l0] (when (and (pos? (swap! looks inc)) (realized? stamp)) ; after the start request left (stamp is taken when it is sent)
                                                                        (map #(str @stamp " low level retry " % "/10 (error googleapi: Error 403: x)") (range rl))))})
                               bc/available? (constantly true) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
                               bc/other-test-pods (constantly []) bc/metadata-secs 1 ct/sleep! (fn [] (Thread/sleep 2))
