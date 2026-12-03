@@ -1,0 +1,23 @@
+# BOXP-926 TD-07（本人承認 CD-05）: 2 MiB / 16 MiB 比較 Job の隔離方式。
+# Obsidian Projects/longhorn-gdrive-test/block-compare-isolation-BOXP-926.md §10。
+# 名前空間 boxp926-compare と、SA boxp926-compare/block-compare だけに効く RBAC・VAP を置く。
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: longhorn-gdrive-test-compare
+  namespace: argocd
+spec:
+  destination:
+    namespace: boxp926-compare
+    server: https://kubernetes.default.svc
+  project: default
+  source:
+    repoURL: https://github.com/boxp/lolice
+    targetRevision: main
+    path: argoproj/longhorn-gdrive-test/compare
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
