@@ -215,6 +215,12 @@ jobs:
       - name: longhorn-gdrive-test capacity test tests
         run: bb tests/longhorn-gdrive-test/capacity-test-test.bb
 
+      # BOXP-926 / BOXP-983: 比較 Job（compare.clj）と E1 の中継 ABA 比較 Job（e1.clj）。模擬 Kubernetes だけ。
+      - name: longhorn-gdrive-test compare and E1 tests
+        run: |
+          bb tests/longhorn-gdrive-test/compare-test.bb
+          bb tests/longhorn-gdrive-test/e1-test.bb
+
       # BOXP-877: vault を boxp/obsidian-vault へ反映する sidecar（一時の bare repo と一時 vault だけを使う）。
       - name: obsidian-git-mirror tests
         run: bash tests/obsidian-git-mirror/mirror-test.sh
