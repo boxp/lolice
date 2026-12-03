@@ -14,8 +14,9 @@ kind: Kustomization
 resources:
   - ../isolated-compare
   - check-job.yaml
-  # 2 段目（§10.2・§10.3）: compare-job.yaml はここに入れない（merge しても配備されない）。
-  # 1 段目の確認 Job の成功と §5 #14 を確かめた後、この下に 1 行足す別の PR で配備する。
+  # 2 段目（§10.2・§10.3）: 1 段目の確認 Job boxp926-check-1 が result=ok（38 件）、
+  # §5 #14（VAP・Binding あり、typeChecking 警告なし）を 2026-12-03 12:07 UTC に確認済み。
+  - compare-job.yaml
 
 configMapGenerator:
   - name: boxp926-isolation-check

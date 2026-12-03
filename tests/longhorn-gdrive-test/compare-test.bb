@@ -300,8 +300,8 @@
         kz (rd (str dir "kustomization.yaml"))
         job (rd (str dir "compare-job.yaml"))
         check (rd (str dir "check-job.yaml"))]
-    (testing "§10.3: 比較 Job は #1644 では配備しない（確認の後に別 PR で足す）"
-      (is (not-any? #{"compare-job.yaml"} (:resources kz)))
+    (testing "§10.3: 比較 Job は確認 Job（12:07 UTC result=ok）の後に配備する"
+      (is (some #{"compare-job.yaml"} (:resources kz)))
       (is (some #{"check-job.yaml"} (:resources kz))))
     (testing "比較 Job は確認 Job（wave 0）の後の wave 1"
       (is (= "1" (get-in job [:metadata :annotations :argocd.argoproj.io/sync-wave]))))
