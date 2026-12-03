@@ -41,6 +41,7 @@
 ;; §2: the real free space of the Drive, read by the relay (rclone about) every 300 s.
 (def drive-free-need (* 5 ct/gib))
 (def drive-about-max-age-secs 900)
+(def drive-about-wait-secs "Longest wait for a usable DRIVE-ABOUT line." 900)
 
 ;; ---------------------------------------------------------------- pure (tested)
 
@@ -318,6 +319,29 @@
   [start-ms f]
   (with-deadline (+ start-ms (* 1000 work-secs)) "work_deadline" f))
 
+(def owner-key "Annotation of the writer Pod: the Job Pod that made it." "boxp926-owner")
+(defn owner [] (System/getenv "HOSTNAME"))
+(defn writer-pod-path [] (ct/ns-path "/pods/" (ct/guard-name! pod-name)))
+
+(defn own-pod
+  "The writer Pod's uid when the Pod of that name is ours (our annotation), :none
+  when there is none or it is someone else's, nil when not known."
+  [r]
+  (let [md (get-in r [:body :metadata])]
+    (cond (= 404 (:status r)) :none
+          (not= 200 (:status r)) nil
+          (and (some? (owner)) (= (owner) (get-in md [:annotations (keyword owner-key)]))) (or (:uid md) nil)
+          :else :none)))
+
+(defn pod-gone? [] (= :none (own-pod (ct/k8s :get (writer-pod-path)))))
+
+(defn delete-pod
+  "Only our own Pod, and only the one we read (uid precondition)."
+  []
+  [#(let [u (own-pod (ct/k8s :get (writer-pod-path)))]
+      (when (string? u)
+        (ct/k8s :delete (writer-pod-path) {:apiVersion "v1" :kind "DeleteOptions" :preconditions {:uid u}})))])
+
 (defn preflight! [st]
   (ct/log "preflight")
   (swap! st assoc :start-ms (or (pod-start-ms (:body (ct/k8s :get (ct/ns-path "/pods/" (System/getenv "HOSTNAME")))))
@@ -327,6 +351,8 @@
         bvs (all-backup-volumes)
         stored (stored-total bvs (target))]
     (when (or (seq (own-volumes vols)) (seq (own-backup-volumes bvs (target))) (seq (own-backups))) (ct/fail! "leftover"))
+    ;; a Pod of our name that is not ours is never touched: none may exist before
+    (when-not (= 404 (:status (ct/k8s :get (writer-pod-path)))) (ct/fail! "leftover"))
     (when (some #(true? (:restoreRequired %)) vols) (ct/fail! "restore_running"))
     (swap! st assoc :stored_before stored :foreign_bvs (foreign-backup-volumes bvs (target))
            :healthy (healthy-production vols))
@@ -337,10 +363,16 @@
     (swap! st assoc :foreign f))
   ;; taken once: the same relay for the setup and all trials; its log also has the
   ;; real free space of the Drive (§2), checked before anything is made
-  (let [l (or (relay-log) (ct/fail! "relay_not_ready"))
-        free (drive-free (:lines l) (ct/now-ms))]
+  ;; about runs beside the relay's serve: its line may come later (up to 900 s)
+  (let [[l free] (ct/wait-until "drive_space" drive-about-wait-secs
+                                #(let [l (or (relay-log) (ct/fail! "relay_not_ready"))
+                                       free (drive-free (:lines l) (ct/now-ms))]
+                                   (when (some? free)
+                                     (when-not (drive-space-ok? free)
+                                       (swap! st assoc :drive_free free)
+                                       (ct/fail! "drive_space" {:free free}))
+                                     [l free])))]
     (swap! st assoc :drive_free free)
-    (when-not (drive-space-ok? free) (ct/fail! "drive_space" {:free free}))
     (swap! st assoc :relay (or (relay-start l) (ct/fail! "relay_not_ready")))))
 
 (def data-script
@@ -349,6 +381,7 @@
 
 (defn writer-pod []
   (-> (ct/data-pod pod-name (first volumes) data-script false)
+      (assoc-in [:metadata :annotations] {(keyword owner-key) (or (owner) (ct/fail! "pod_start_unknown"))})
       (assoc-in [:spec :containers 0 :volumeMounts]
                 (vec (for [{:keys [k]} trials] {:name k :mountPath (str "/data/" k)})))
       (assoc-in [:spec :volumes]
@@ -504,8 +537,8 @@
 
 (defn left-over
   "One look: the first of ours that is left or could not be asked about, or nil."
-  [synced pod-path]
-  (cond (not (attempted #(= 404 (:status (ct/k8s :get pod-path))))) "cleanup_pod"
+  [synced]
+  (cond (not (attempted pod-gone?)) "cleanup_pod"
         (not (attempted volumes-gone?)) "cleanup_volume"
         (not synced) "cleanup_sync"
         (not (attempted #(empty? (own-bvs)))) "cleanup_backup_volume"
@@ -521,12 +554,12 @@
 (defn settle!
   "Sync, wait, look and delete again whatever is left, until every look of
   quiet-secs found nothing. Also what a late sync brings back is deleted."
-  [end-ms pod-path delete-pod delete-volumes]
+  [end-ms delete-pod delete-volumes]
   (let [until (min end-ms (+ (ct/now-ms) (* 1000 (:settle phase-secs))))]
     (loop [quiet-from nil]
       (let [synced (attempted sync-target!)
             _ (pause-until! end-ms 60000)
-            left (left-over synced pod-path)
+            left (left-over synced)
             now (ct/now-ms)
             quiet-from (when-not left (or quiet-from now))]
         (cond (and quiet-from (<= now end-ms) (>= (- now quiet-from) (* 1000 quiet-secs))) {:ok true :deleted_at (ct/now)}
@@ -548,14 +581,12 @@
   [start-ms]
   (ct/log "cleanup")
   (let [end-ms (+ start-ms (* 1000 (- job-secs cleanup-end-margin-secs)))
-        pod-path (ct/ns-path "/pods/" (ct/guard-name! pod-name))
-        delete-pod (fn [] [#(ct/k8s :delete pod-path)])
         delete-volumes (fn [] (for [v volumes] #(ct/lh :delete (str "/v1/volumes/" (ct/guard-name! v)))))]
     (with-deadline end-ms "cleanup_deadline"
       (fn []
-        (repeat-until (:pod phase-secs) end-ms delete-pod #(= 404 (:status (ct/k8s :get pod-path))))
+        (repeat-until (:pod phase-secs) end-ms delete-pod pod-gone?)
         (repeat-until (:volume phase-secs) end-ms delete-volumes volumes-gone?)
-        (settle! end-ms pod-path delete-pod delete-volumes)))))
+        (settle! end-ms delete-pod delete-volumes)))))
 
 (defn work! [st]
   (with-watch st (fn [] (setup! st) (doseq [t trials] (trial! st t)))))

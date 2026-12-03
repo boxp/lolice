@@ -416,12 +416,12 @@
                                      (str/ends-with? path "backupDelete")
                                      (do (swap! s update :bks disj [vol (:name body)]) {:status 200 :body {}})
                                      :else {:status 200 :body {}}))
-                       (cond (str/includes? path "/pods/") {:status (if (:pod @s) 200 404)}
+                       (cond (str/includes? path "/pods/") (if (:pod @s) {:status 200 :body {:metadata {:uid "w1" :annotations {(keyword "boxp926-owner") "job-pod"}}}} {:status 404})
                              (str/includes? path "/persistentvolumeclaims/") {:status (if ((:vols @s) nm) 200 404)}
                              (str/includes? path "/backupvolumes")
                              {:status 200 :body {:data (for [n (:bvs @s)] {:name n :volumeName (subs n 0 12) :backupTargetName "gdrive-test-891"})}}
                              :else {:status 200 :body {:data (for [n (:vols @s)] {:name n})}})))))]
-    (with-redefs [ct/now-ms (fn [] (:t @s)) bc/pause! tick
+    (with-redefs [bc/owner (constantly "job-pod") ct/now-ms (fn [] (:t @s)) bc/pause! tick
                   ct/lh (fn [m p & [b]] (answer m p b)) ct/k8s (fn [m p & _] (answer m p))]
       [s (bc/cleanup! 0)])))
 
@@ -484,7 +484,7 @@
             slow (fn [& _] (when (>= @t end) (swap! late inc)) (swap! t + 119000) {:status 503})
             quick-pod (fn [] [(fn [] (ct/k8s :delete "/p"))])]
         (with-redefs [ct/now-ms (fn [] @t) bc/pause! (fn [ms] (swap! t + ms)) ct/lh slow ct/k8s slow]
-          (is (false? (:ok (bc/with-deadline end "cleanup_deadline" (fn [] (bc/settle! end "/p" quick-pod (fn [] []))))))))
+          (is (false? (:ok (bc/with-deadline end "cleanup_deadline" (fn [] (bc/settle! end quick-pod (fn [] []))))))))
         (is (= 0 @late))
         (is (<= @t 28100000))))))
 
@@ -659,26 +659,77 @@
       (let [l (about-line (- now min) (ok tb))]
         (is (not (bc/counted-line? l)))))))
 
+(defn preflight-run
+  "Preflight against a quiet cluster. `lines-at` gives the relay's log at a time;
+  `pod` the GET answer for boxp891-b1-write. Returns [step drive_free relay? made waited-ms]."
+  [lines-at & [pod]]
+  (let [t0 1800000000000 now (atom t0) made (atom 0) st (atom {})]
+    (with-redefs [ct/now-ms (fn [] @now)
+                  ct/sleep! (fn [] (swap! now + 5000))
+                  ct/k8s (fn [m p & _] (when (not= :get m) (swap! made inc))
+                           (if (str/ends-with? p "/pods/boxp891-b1-write")
+                             (or pod {:status 404})
+                             {:status 200 :body {:metadata {:creationTimestamp "2027-01-15T08:00:00Z"} :items []}}))
+                  ct/lh (fn [m & _] (when (not= :get m) (swap! made inc)) {:status 200 :body {:data []}})
+                  bc/available? (constantly true) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
+                  bc/own-backups (constantly []) bc/other-test-pods (constantly []) bc/foreign-now (constantly #{})
+                  bc/relay-log (fn [] {:id ["r" "1"] :lines (lines-at (- @now t0) @now)})]
+      [(:step (bc/attempt #(bc/preflight! st))) (:drive_free @st) (some? (:relay @st)) @made (- @now t0)])))
+
 (deftest preflight-checks-drive-space
-  (let [now (atom 1800000000000)
-        made (atom 0)
-        run (fn [lines]
-              (let [st (atom {})]
-                (with-redefs [ct/now-ms (fn [] @now)
-                              ct/k8s (fn [m & _] (when (not= :get m) (swap! made inc))
-                                       {:status 200 :body {:metadata {:creationTimestamp "2027-01-15T08:00:00Z"} :items []}})
-                              ct/lh (fn [m & _] (when (not= :get m) (swap! made inc)) {:status 200 :body {:data []}})
-                              bc/available? (constantly true) bc/all-volumes (constantly []) bc/all-backup-volumes (constantly [])
-                              bc/own-backups (constantly []) bc/other-test-pods (constantly []) bc/foreign-now (constantly #{})
-                              bc/relay-log (fn [] {:id ["r" "1"] :lines lines})]
-                  [(:step (bc/attempt #(bc/preflight! st))) (:drive_free @st) (some? (:relay @st))])))]
-    (testing "1 GiB free: drive_space, nothing made, no relay position taken"
-      (is (= ["drive_space" gib false] (run [(about-line (- @now 60000) (str "{\"total\":2,\"used\":1,\"free\":" gib "}"))])))
-      (is (= 0 @made)))
-    (testing "no DRIVE-ABOUT line: drive_space"
-      (is (= ["drive_space" nil false] (run ["2026-12-03T00:00:00Z NOTICE: start"]))))
-    (testing "4.5 TB free: preflight passes and keeps the relay"
-      (is (= ["done" 4500000000000 true] (run [(about-line (- @now 60000) "{\"total\":4600000000000,\"used\":1,\"free\":4500000000000}")]))))))
+  (let [good (fn [free] (fn [_ now] [(about-line (- now 60000) (str "{\"total\":" (+ free 1) ",\"used\":1,\"free\":" free "}"))]))]
+    (testing "1 GiB free: drive_space at once, nothing made, no relay position taken"
+      (is (= ["drive_space" gib false 0 0] (preflight-run (good gib)))))
+    (testing "4.5 TB free: preflight passes at once and keeps the relay"
+      (is (= ["done" 4500000000000 true 0 0] (preflight-run (good 4500000000000)))))
+    (testing "§2: just after the relay started there is no line yet: wait; a line after 2 min -> start"
+      (let [[step free relay? made waited] (preflight-run (fn [dt now] (if (< dt 120000) ["2026-12-03T00:00:00Z NOTICE: start"] ((good 4500000000000) dt now))))]
+        (is (= ["done" 4500000000000 true 0] [step free relay? made]))
+        (is (<= 120000 waited 130000))))
+    (testing "§2: no line in 900 s (about.get hangs): drive_space, nothing made"
+      (let [[step free relay? made waited] (preflight-run (constantly ["2026-12-03T00:00:00Z NOTICE: start"]))]
+        (is (= ["drive_space" nil false 0] [step free relay? made]))
+        (is (<= 900000 waited 910000))))
+    (testing "the newest line is error: wait for a good one"
+      (is (= "done" (first (preflight-run (fn [dt now] (if (< dt 60000) [(about-line now "error")] ((good 4500000000000) dt now))))))))))
+
+(deftest relay-serves-before-about
+  (testing "§2: about runs in the background; serve is not behind a Drive about.get"
+    (let [d (some #(when (= "Deployment" (:kind %)) %) (yaml/parse-string (slurp "argoproj/longhorn-gdrive-test/relay.yaml") :load-all true))
+          sh (first (:args (first (get-in d [:spec :template :spec :containers]))))
+          lines (map str/trim (str/split-lines sh))
+          serve (first (keep-indexed #(when (str/starts-with? %2 "rclone serve s3") %1) lines))]
+      (is (some? serve))
+      (is (not-any? #(= "about" %) (take serve lines)))
+      (is (some #(re-matches #"\(about; while sleep 300; do about; done\) &" %) (take serve lines))))))
+
+(def owner-ann (keyword "boxp926-owner"))
+
+(deftest pod-owner
+  (testing "§2: a Pod of the same name left before the start: leftover, nothing made"
+    (let [r (preflight-run (fn [_ now] [(about-line now "{\"total\":9,\"used\":1,\"free\":9000000000000}")]) {:status 200 :body {:metadata {:uid "x"}}})]
+      (is (= ["leftover" 0] [(first r) (nth r 3)]))))
+  (testing "the writer Pod carries our Pod name"
+    (with-redefs [bc/owner (constantly "block-compare-1-abc")]
+      (is (= "block-compare-1-abc" (get-in (bc/writer-pod) [:metadata :annotations owner-ann])))))
+  (let [run (fn [pod]
+              (let [deletes (atom [])]
+                (with-redefs [bc/owner (constantly "job-pod")
+                              ct/k8s (fn [m p & [b]] (if (= :delete m) (do (swap! deletes conj [p b]) {:status 200}) pod))]
+                  (doseq [a (bc/delete-pod)] (a))
+                  [@deletes (bc/pod-gone?)])))]
+    (testing "ours: deleted with its uid as precondition"
+      (let [[ds gone?] (run {:status 200 :body {:metadata {:uid "u1" :annotations {owner-ann "job-pod"}}}})]
+        (is (= [["/api/v1/namespaces/longhorn-gdrive-test/pods/boxp891-b1-write" {:apiVersion "v1" :kind "DeleteOptions" :preconditions {:uid "u1"}}]]
+               (map (fn [[p b]] [(str/replace p #"namespaces/[^/]+" "namespaces/longhorn-gdrive-test") b]) ds)))
+        (is (false? gone?))))
+    (testing "someone else's Pod of the same name (HTTP 409 on our create): never deleted, not ours to wait for"
+      (doseq [pod [{:status 200 :body {:metadata {:uid "u2"}}}
+                   {:status 200 :body {:metadata {:uid "u2" :annotations {owner-ann "other-job"}}}}]]
+        (is (= [[] true] (run pod)))))
+    (testing "gone, or not readable"
+      (is (= [[] true] (run {:status 404})))
+      (is (= [[] false] (run {:status 503}))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
