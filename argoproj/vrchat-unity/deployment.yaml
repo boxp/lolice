@@ -24,9 +24,10 @@ spec:
   template:
     metadata:
       annotations:
-        # BOXP-920: 本人の Editor が描画を止めたまま窓だけ消えて残り（メモリ 7.4GiB のまま）、Hub から開き直せないため、
-        # 本人の依頼で Pod を 1 回作り直す（値を変えると Recreate で作り直される）。
-        lolice.io/recreate: "BOXP-920-20261203-1"
+        # BOXP-920: 値を変えると Recreate で Pod が 1 回作り直される（Editor が閉じ Hub に戻る）。
+        # 20261203-1: 描画を止めた Editor が窓だけ消えて残ったため。20261204-vulkan: SDK パネルが白い件で、
+        # 本人が Hub で -force-vulkan（イメージ既存の Mesa lavapipe）を付けて開き直す試行のため（本人承認）。
+        lolice.io/recreate: "BOXP-920-20261204-vulkan"
       labels:
         app: unity-editor
     spec:
