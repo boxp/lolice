@@ -1,0 +1,98 @@
+# BOXP-1026: sshd host keys shared by both bastion Pods. A connection may land on
+# either Pod (Service bastion), so the keys must be the same or a second connection
+# in the same Ansible job fails the known_hosts check (accept-new still refuses a
+# changed key). Generated once inside the cluster (no value in Git, SSM or the ticket);
+# CreatedOnce keeps the keys across Argo CD syncs and ESO refreshes.
+# Rotation: delete the three ExternalSecrets (Argo CD recreates them), then restart
+# Deployment/bastion. Spec: vault Projects/lolice-bastion-ha/spec.md
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: SSHKey
+metadata:
+  name: bastion-host-key-rsa
+  namespace: bastion
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  keyType: rsa
+  keySize: 3072
+  comment: bastion-host-key
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: SSHKey
+metadata:
+  name: bastion-host-key-ecdsa
+  namespace: bastion
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  keyType: ecdsa
+  keySize: 256
+  comment: bastion-host-key
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: SSHKey
+metadata:
+  name: bastion-host-key-ed25519
+  namespace: bastion
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  keyType: ed25519
+  comment: bastion-host-key
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: bastion-host-key-rsa
+  namespace: bastion
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: bastion-host-key-rsa
+    creationPolicy: Owner
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: SSHKey
+          name: bastion-host-key-rsa
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: bastion-host-key-ecdsa
+  namespace: bastion
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: bastion-host-key-ecdsa
+    creationPolicy: Owner
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: SSHKey
+          name: bastion-host-key-ecdsa
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: bastion-host-key-ed25519
+  namespace: bastion
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: bastion-host-key-ed25519
+    creationPolicy: Owner
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: SSHKey
+          name: bastion-host-key-ed25519
