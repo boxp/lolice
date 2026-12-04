@@ -80,3 +80,53 @@ test_hermes_agent_pending_exception_allowed if {
 		]}}},
 	})) == 0
 }
+
+# 決まり 7: tunnel token を読む ExternalSecret の refreshInterval (BOXP-1014)。
+# 期待値は vault Projects/lolice-cloudflared-separation/spec.md「新しい tunnel token を短い間で Pod に届ける決まり」の表から取る。
+
+tunnel_es(key, spec_extra) := {
+	"kind": "ExternalSecret",
+	"metadata": {"name": "x-tunnel-es"},
+	"spec": object.union(spec_extra, {"data": [{"secretKey": "tunnel-token", "remoteRef": {"key": key}}]}),
+}
+
+test_tunnel_es_1m_allowed if {
+	count(rollout_denials(tunnel_es("x-tunnel-token", {"refreshInterval": "1m"}))) == 0
+}
+
+test_tunnel_es_30s_allowed if {
+	count(rollout_denials(tunnel_es("x-tunnel-token", {"refreshInterval": "30s"}))) == 0
+}
+
+test_tunnel_es_1h_denied if {
+	count(rollout_denials(tunnel_es("x-tunnel-token", {"refreshInterval": "1h"}))) == 1
+}
+
+test_tunnel_es_2m_denied if {
+	count(rollout_denials(tunnel_es("x-tunnel-token", {"refreshInterval": "2m"}))) == 1
+}
+
+test_tunnel_es_missing_denied if {
+	count(rollout_denials(tunnel_es("x-tunnel-token", {}))) == 1
+}
+
+test_tunnel_es_zero_denied if {
+	count(rollout_denials(tunnel_es("x-tunnel-token", {"refreshInterval": "0"}))) == 1
+}
+
+test_tunnel_es_unparsable_denied if {
+	count(rollout_denials(tunnel_es("x-tunnel-token", {"refreshInterval": "soon"}))) == 1
+}
+
+test_tunnel_es_datafrom_1h_denied if {
+	es := {
+		"kind": "ExternalSecret",
+		"metadata": {"name": "x-tunnel-es"},
+		"spec": {"refreshInterval": "1h", "dataFrom": [{"extract": {"key": "x-tunnel-token"}}]},
+	}
+	count(rollout_denials(es)) == 1
+}
+
+test_non_tunnel_es_1h_out_of_scope if {
+	count(rollout_denials(tunnel_es("grafana-api-key", {"refreshInterval": "1h"}))) == 0
+}
