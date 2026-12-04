@@ -398,8 +398,8 @@ CREATE INDEX session_admissions_pending ON session_admissions(target_session_id,
                              " lineage_json, payload_json, payload_digest, intent, status, outcome, owner_epoch, generation)"
                              " VALUES (?, ?, 'p', 's1', '[]', ?, 'd', 'queue', ?, ?, ?, 1)",
                              (f'a{i}', f'r{i}', 'x' * 30000, status, outcome, i % 3))
-        conn.execute('PRAGMA journal_mode=WAL')
         conn.commit()
+        self.assertEqual(conn.execute('PRAGMA journal_mode=WAL').fetchone()[0], 'wal')
         conn.close()
         return db
 
@@ -458,12 +458,38 @@ CREATE INDEX session_admissions_pending ON session_admissions(target_session_id,
         self.assertIn('[bootstrap] WARNING state.db index not added:', out)
         self.assertEqual(db.read_bytes(), b'not a sqlite database' * 10)
 
-    def test_boot_index_runs_as_hermes_user(self):
-        """BOXP-981 rule 3: the block drops to uid 1000 / gid 10000 before opening state.db when run as root."""
+    def test_boot_index_needs_no_extra_capability(self):
+        """BOXP-981 rule 3: the block runs with the init container's capabilities only.
+
+        bootstrap-config is uid 0 with drop ALL + CHOWN/DAC_OVERRIDE/FOWNER, so os.setgroups/setgid/setuid
+        fail (EPERM) and the index would never be built. The block instead opens state.db as root and hands
+        any -wal/-shm it leaves to the owner of state.db with os.chown (CAP_CHOWN)."""
+        deployment = yaml.safe_load((ROOT / 'argoproj/hermes-agent/deployment.yaml').read_text())
+        init = deployment['spec']['template']['spec']['initContainers'][0]
+        caps = set(init['securityContext']['capabilities'].get('add', []))
         start = self.script.index("python3 - <<'PYBOOTINDEX'\n")
         block = self.script[start:self.script.index('\nPYBOOTINDEX\n', start)]
-        self.assertLess(block.index('os.setgid(10000)'), block.index('os.setuid(1000)'))
-        self.assertLess(block.index('os.setuid(1000)'), block.index('sqlite3.connect('))
+        for call, cap in (('os.setuid(', 'SETUID'), ('os.setgid(', 'SETGID'), ('os.setgroups(', 'SETGID')):
+            if call in block:
+                self.assertIn(cap, caps, f'{call} needs CAP_{cap}')
+        self.assertIn('CHOWN', caps)
+        self.assertLess(block.index('sqlite3.connect('), block.index('os.chown('))
+
+    def test_boot_index_sidecars_follow_db_owner(self):
+        """BOXP-981 rule 3: -wal/-shm left next to state.db get state.db's uid/gid (recorded chown calls)."""
+        db = self.make_state_db(self.ADMISSIONS_DDL)
+        (self.root / 'data/state.db-wal').write_bytes(b'')
+        prefix = "python3 - <<'PYBOOTINDEX'\n"
+        start = self.script.index(prefix) + len(prefix)
+        code = self.script[start:self.script.index('\nPYBOOTINDEX\n', start)].replace('/opt/data/', str(self.root / 'data') + '/')
+        code = ('import os, json\ncalls = []\nos.chown = lambda p, u, g: calls.append([os.path.basename(p), u, g])\n'
+                + code + '\nprint("CHOWN" + json.dumps(calls))\n')
+        out = subprocess.run(['python3', '-c', code], text=True, capture_output=True, check=True).stdout
+        self.assertIn(f'[bootstrap] created state.db index {self.BOOT_INDEX}', out)
+        calls = json.loads(out.split('CHOWN', 1)[1])
+        st = db.stat()
+        self.assertIn(['state.db-wal', st.st_uid, st.st_gid], calls)
+        self.assertNotIn('state.db', [c[0] for c in calls])
 
     def test_hikae_manifest_wiring(self):
         """The switch value, the three mounted files and the generated ConfigMap agree."""
