@@ -4,7 +4,19 @@ metadata:
   name: bastion
   namespace: bastion
 spec:
-  replicas: 1
+  # BOXP-1026: two Pods on different nodes so one node drain does not remove the
+  # Ansible entry. Rollout is maxSurge 1 / maxUnavailable 0: an old Pod is deleted
+  # only after a new Pod is Ready, so a rollout overlapping a one-node drain still
+  # keeps one Pod (maxSurge 0 could delete one while the PDB lets the drain evict
+  # the other). The surge Pod needs a third node; if none fits it stays Pending and
+  # the two old Pods keep serving.
+  # Spec: vault Projects/lolice-bastion-ha/spec.md
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app: bastion
@@ -13,6 +25,13 @@ spec:
       labels:
         app: bastion
     spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: bastion
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -73,6 +92,10 @@ spec:
               mountPath: /etc/ssh/sshd_config
               subPath: sshd_config
               readOnly: true
+            # BOXP-1026: host keys shared by both Pods (host-keys.yaml)
+            - name: host-keys
+              mountPath: /etc/ssh/keys
+              readOnly: true
           readinessProbe:
             tcpSocket:
               port: 2222
@@ -91,3 +114,23 @@ spec:
         - name: sshd-config
           configMap:
             name: sshd-config
+        - name: host-keys
+          projected:
+            # sshd refuses group/other-readable host keys
+            defaultMode: 0400
+            sources:
+              - secret:
+                  name: bastion-host-key-rsa
+                  items:
+                    - key: privateKey
+                      path: ssh_host_rsa_key
+              - secret:
+                  name: bastion-host-key-ecdsa
+                  items:
+                    - key: privateKey
+                      path: ssh_host_ecdsa_key
+              - secret:
+                  name: bastion-host-key-ed25519
+                  items:
+                    - key: privateKey
+                      path: ssh_host_ed25519_key

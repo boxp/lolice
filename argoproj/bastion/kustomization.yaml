@@ -4,8 +4,10 @@ resources:
   - namespace.yaml
   - external-secret.yaml
   - configmap.yaml
+  - host-keys.yaml
   - deployment.yaml
   - service.yaml
   - deployment-cloudflared.yaml
   - networkpolicy.yaml
   - networkpolicy-cloudflared.yaml
+  - pdb.yaml

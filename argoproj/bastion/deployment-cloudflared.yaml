@@ -14,7 +14,15 @@ metadata:
   name: bastion-cloudflared
   namespace: bastion
 spec:
-  replicas: 1
+  # BOXP-1026: two connectors on different nodes (same tunnel and token); one node
+  # drain leaves the other connector serving. Rollout maxSurge 1 / maxUnavailable 0
+  # (same reason as Deployment/bastion). Spec: vault Projects/lolice-bastion-ha/spec.md
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app: cloudflared
@@ -26,6 +34,13 @@ spec:
       # cloudflared drains for its default --grace-period (30s) on SIGTERM; keep the
       # forwarder alive longer (preStop) so open SSH streams are not cut first.
       terminationGracePeriodSeconds: 60
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: cloudflared
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true

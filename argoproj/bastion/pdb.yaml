@@ -1,0 +1,24 @@
+# BOXP-1026: a drain evicts at most one Pod of each Deployment and waits while the
+# other one is not Ready. Rollouts use maxUnavailable 0 (see deployment.yaml) because
+# Deployment deletes bypass this PDB; together one drain never removes the whole entry.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: bastion
+  namespace: bastion
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: bastion
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: bastion-cloudflared
+  namespace: bastion
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: cloudflared
