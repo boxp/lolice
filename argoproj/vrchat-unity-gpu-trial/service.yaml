@@ -12,7 +12,7 @@ spec:
       port: 6080
       targetPort: novnc
 ---
-# noVNC（閲覧専用。キー・マウス入力を受け付けない）。runner（codex-workspace）の画面確認用。
+# noVNC（閲覧専用。キー・マウス入力を受け付けない）。Calico で入りを許可していないので、どこからも接続できない（runner も見ない。#1706）。
 apiVersion: v1
 kind: Service
 metadata:
