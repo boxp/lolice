@@ -27,6 +27,7 @@ resources:
 - kohako-studio/application.yaml
 - lean-reading/application.yaml
 - vrchat-unity/application.yaml
+- vrchat-unity-gpu-trial/application.yaml
 - k8s-ecr-token-updater/application.yaml
 - k8s/application.yaml
 - kubernetes-dashboard/application.yaml
