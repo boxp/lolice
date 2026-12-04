@@ -88,11 +88,10 @@ class EsoVersionTest(unittest.TestCase):
             application.write_text(json.dumps({'spec': {'sources': sources}}))
             # The current base also derives isolated ArgoCD RBAC from this ref.
             # Keep that unrelated preparation input inside the test fixture.
-            argocd = root / 'argoproj/argocd/kustomization.yaml'
+            # BOXP-1008: base は vendor/ に取り込み済みで、版は upstream.env が正。
+            argocd = root / 'argoproj/argocd/upstream.env'
             argocd.parent.mkdir(parents=True)
-            argocd.write_text(json.dumps({
-                'resources': ['github.com/argoproj/argo-cd/manifests/base?ref=v3.6.1'],
-            }))
+            argocd.write_text('# renovate: datasource=github-tags depName=argoproj/argo-cd\nARGO_CD_VERSION=v3.6.1\n')
             binary_dir = root / 'bin'
             binary_dir.mkdir()
             for command in ['helm', 'kubectl', 'curl', 'kustomize']:

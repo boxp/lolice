@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# BOXP-1008: Argo CD 本体の upstream manifests/base を lolice に取り込む（vault Projects/argocd-upstream-vendor/spec.md）。
+#
+# INC-12 / BOXP-913: repo-server が生成のたびに GitHub から argo-cd を取得し、外向き帯域が落ちると timeout で
+# Sync Unknown になった。upstream の manifests/base を argoproj/argocd/vendor/argo-cd/ に改変せず置き、生成時の取得をなくす。
+#
+# 使い方:
+#   scripts/argocd-upstream/vendor.sh          argoproj/argocd/upstream.env の版で vendor を作り直す
+#   scripts/argocd-upstream/vendor.sh --check  取り込み済みの内容が upstream の同じ版と同一か検査する（違えば exit 1）
+# 版の更新: upstream.env の ARGO_CD_VERSION を変えて（Renovate PR ならそのブランチで）このスクリプトを実行し commit する。
+# 環境変数（テスト用）: REPO_ROOT（既定はこの repo）、ARGO_CD_REPO_URL（既定 https://github.com/argoproj/argo-cd.git）
+set -euo pipefail
+
+mode=update
+case "${1:-}" in
+  "") ;;
+  --check) mode=check ;;
+  *) echo "usage: $0 [--check]" >&2; exit 2 ;;
+esac
+
+REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+REPO_URL="${ARGO_CD_REPO_URL:-https://github.com/argoproj/argo-cd.git}"
+ENV_FILE="$REPO_ROOT/argoproj/argocd/upstream.env"
+VENDOR_DIR="$REPO_ROOT/argoproj/argocd/vendor/argo-cd"
+SUBDIR=manifests/base
+
+[ -f "$ENV_FILE" ] || { echo "版のファイルがありません: $ENV_FILE" >&2; exit 2; }
+version="$(sed -n 's/^ARGO_CD_VERSION=//p' "$ENV_FILE")"
+if [ "$(grep -c '^ARGO_CD_VERSION=' "$ENV_FILE")" -ne 1 ] || ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "ARGO_CD_VERSION は固定 tag (vX.Y.Z) を 1 行だけ書いてください: '$version'" >&2
+  exit 2
+fi
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+# tag の manifests/base だけを取る（blob は sparse で必要な分だけ）。
+src="$tmp/src"
+git -c advice.detachedHead=false clone --quiet --depth=1 --filter=blob:none --sparse --branch "$version" "$REPO_URL" "$src"
+git -C "$src" sparse-checkout set --no-cone "/$SUBDIR/"
+commit="$(git -C "$src" rev-parse HEAD)"
+[ -d "$src/$SUBDIR" ] || { echo "$version に $SUBDIR がありません" >&2; exit 1; }
+
+# 期待する vendor の木を組み立てる。
+expected="$tmp/expected"
+mkdir -p "$expected/$(dirname "$SUBDIR")"
+cp -a "$src/$SUBDIR" "$expected/$SUBDIR"
+cat > "$expected/UPSTREAM" <<META
+# BOXP-1008: scripts/argocd-upstream/vendor.sh が生成する。手で編集しない（lolice 側の変更は argoproj/argocd/overlays/ へ）。
+repository: https://github.com/argoproj/argo-cd
+path: $SUBDIR
+tag: $version
+commit: $commit
+META
+
+if [ "$mode" = check ]; then
+  if diff -r "$expected" "$VENDOR_DIR"; then
+    echo "argocd upstream vendor: $version ($commit) と一致"
+  else
+    echo "::error::argoproj/argocd/vendor/argo-cd が upstream $version と一致しません。scripts/argocd-upstream/vendor.sh を実行して commit してください" >&2
+    exit 1
+  fi
+else
+  rm -rf "$VENDOR_DIR"
+  mkdir -p "$(dirname "$VENDOR_DIR")"
+  cp -a "$expected" "$VENDOR_DIR"
+  echo "argocd upstream vendor: $version ($commit) を $VENDOR_DIR に取り込みました"
+fi

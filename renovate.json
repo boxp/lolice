@@ -18,6 +18,16 @@
   "customManagers": [
     {
       "customType": "regex",
+      "description": "BOXP-1008: Argo CD 本体の upstream 版（argoproj/argocd/vendor/argo-cd/ はこの版の manifests/base の取り込み）。版だけ上がった PR は vendor 検査で落ちるので、PR ブランチで scripts/argocd-upstream/vendor.sh を実行して commit してから merge する",
+      "managerFilePatterns": [
+        "/^argoproj/argocd/upstream\\.env$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\nARGO_CD_VERSION=(?<currentValue>\\S+)"
+      ]
+    },
+    {
+      "customType": "regex",
       "description": "ADR 検査のツール版。SHA-256 の更新が必要なので自動 merge しない",
       "managerFilePatterns": [
         "/^\\.regomark\\/tools\\.env$/"
@@ -65,6 +75,13 @@
     }
   ],
   "packageRules": [
+    {
+      "description": "BOXP-1008: Argo CD 本体は vendor の作り直しが要るので自動 merge しない（版だけ上がった PR は必須の static-policy の vendor 検査で落ちる。PR ブランチで scripts/argocd-upstream/vendor.sh を実行して commit する）",
+      "matchFileNames": [
+        "argoproj/argocd/upstream.env"
+      ],
+      "automerge": false
+    },
     {
       "description": "BOXP-958: Tailscale proxy image は operator chart を追い越すと CI で止まるため、minor と patch を別 PR にして operator と同じ minor 内の patch 更新を先に自動 merge できるようにする",
       "matchManagers": [
