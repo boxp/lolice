@@ -1,6 +1,9 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  annotations:
+    # BOXP-1014: tunnel token 交換後、ExternalSecret が Secret を更新したら reloader が再起動する。
+    secret.reloader.stakater.com/reload: "lean-reading-cloudflared-secret"
   name: lean-reading-cloudflared
   namespace: lean-reading
 spec:
