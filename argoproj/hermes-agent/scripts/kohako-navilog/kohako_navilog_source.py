@@ -119,17 +119,24 @@ def clean(text, limit):
     return text if len(text) <= limit else text[:limit] + "…（以下省略）"
 
 
+# boxp/arch apps/kohako-studio/bff/src/location.ts の NOTE_HEAD と同じ文字列に保つ。
+# BOXP-706（仕様 vault Projects/kohako-home/location-spec 決まり 10）: 家の BFF が発言の末尾に添える現在地メモ
+# （座標・精度・取得時刻）は、材料にも「記録しない」の抜粋にも入れない。ナビログの cron は家の指示文を持たないため。
+LOCATION_NOTE = re.compile(r"\n*^【家の画面からの現在地メモ】[^\n]*$", re.M)
+
+
 def as_text(content):
-    """多部分（画像付き）の発言は文字の部分だけを取り出す。"""
+    """多部分（画像付き）の発言は文字の部分だけを取り出す。現在地メモの行は除く。"""
     if isinstance(content, str) and content[:1] == "[" and '"type"' in content[:200]:
         try:
             parts = json.loads(content)
             if isinstance(parts, list):
                 texts = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("type") == "text"]
-                return "\n".join(t for t in texts if isinstance(t, str)) + ("\n（画像あり・中身は載せない）" if len(texts) < len(parts) else "")
+                text = "\n".join(t for t in texts if isinstance(t, str))
+                return LOCATION_NOTE.sub("", text) + ("\n（画像あり・中身は載せない）" if len(texts) < len(parts) else "")
         except ValueError:
             pass
-    return content if isinstance(content, str) else ""
+    return LOCATION_NOTE.sub("", content) if isinstance(content, str) else ""
 
 
 # boxp/arch apps/kohako-studio/bff の G2_ENTRY、plugin kohako-g2-context の _G2_ENTRY と同じ文字列に保つ。

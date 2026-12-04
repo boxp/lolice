@@ -180,6 +180,23 @@ class NavilogSourceTest(unittest.TestCase):
         for secret in ("someone@example.com", "090-1234-5678", "abcdef", "ghp_a"):
             self.assertNotIn(secret, out)
 
+    def test_location_note_is_dropped(self):
+        # BOXP-706 L1a: 仕様 Projects/kohako-home/location-spec 決まり 10・例 10（座標は架空）。
+        note = "【家の画面からの現在地メモ】緯度35.6812 経度139.7671（精度 約25m、11/18 08:09 取得・1分前）"
+        self.add("kohako-web-abc", "user", "近くのカフェは？\n\n" + note, ts("08:10"))
+        self.add("kohako-web-abc", "user", "これは記録しないで\n\n" + note, ts("08:20"))
+        self.add("kohako-web-abc", "user", "いまどこ？\n\n【家の画面からの現在地メモ】有効な現在地なし（共有OFF）", ts("08:30"))
+        parts = json.dumps([{"type": "text", "text": "この写真\n\n" + note},
+                            {"type": "image_url", "image_url": {"url": "x"}}])
+        self.add("kohako-web-abc", "user", parts, ts("08:40"))
+        out = self.run_main()[1]
+        self.assertIn("本人: 近くのカフェは？", out)
+        self.assertIn("本人: これは記録しないで", out)
+        self.assertIn("本人: いまどこ？", out)
+        self.assertIn("この写真", out)
+        for leak in ("35.6812", "139.7671", "約25m", "11/18 08:09", "現在地メモ", "有効な現在地なし"):
+            self.assertNotIn(leak, out)
+
     def test_multipart_and_limits(self):
         parts = json.dumps([{"type": "text", "text": "画像の話"}, {"type": "image_url", "image_url": {"url": "x"}}])
         self.add("kohako-web-abc", "user", parts, ts("07:00"))
