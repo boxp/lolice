@@ -42,6 +42,12 @@ has "$c" "package: com.x.a sha256 ok" && has "$c" "package: com.x.b sha256 ok" &
 [ -f "$c/work/TrialProject/Packages/com.x.a/package.json" ] && ok "c1 unzipped" || ng "c1 unzipped"
 grep -qx 'm_EditorVersion: 2022.3.22f1' "$c/work/TrialProject/ProjectSettings/ProjectVersion.txt" 2>/dev/null && ok "c1 version" || ng "c1 version"
 jq -e '.dependencies["com.unity.ugui"] and .dependencies["com.unity.modules.ui"]' "$c/work/TrialProject/Packages/manifest.json" >/dev/null 2>&1 && ok "c1 manifest" || ng "c1 manifest"
+# Unity 2022.3 の 3D テンプレートと同じ組み込みモジュール 31 個（仕様 §6.3）。SDK は imageconversion・unitywebrequesttexture などを直接使う。
+missing=""
+for m in ai androidjni animation assetbundle audio cloth director imageconversion imgui jsonserialize particlesystem physics physics2d screencapture terrain terrainphysics tilemap ui uielements umbra unityanalytics unitywebrequest unitywebrequestassetbundle unitywebrequestaudio unitywebrequesttexture unitywebrequestwww vehicles video vr wind xr; do
+  jq -e --arg k "com.unity.modules.$m" '.dependencies[$k] == "1.0.0"' "$c/work/TrialProject/Packages/manifest.json" >/dev/null 2>&1 || missing="$missing $m"
+done
+[ -z "$missing" ] && ok "c1 manifest all builtin modules" || ng "c1 manifest missing:$missing"
 jq -e '.locked' "$c/work/TrialProject/Packages/vpm-manifest.json" >/dev/null 2>&1 && ok "c1 vpm-manifest" || ng "c1 vpm-manifest"
 [ ! -e "$c/work/.trial-staging" ] && ok "c1 staging removed" || ng "c1 staging left"
 [ "$(readlink "$c/home/Unity/Hub/Editor/2022.3.22f1")" = "$c/opt-unity" ] && ok "c1 editor link" || ng "c1 editor link"
