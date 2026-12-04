@@ -271,6 +271,15 @@ jobs:
       - name: Alert entry dashboard tests
         run: bash scripts/alert-entry-dashboard/test.sh
 
+      # BOXP-1008: Argo CD 本体の upstream manifests/base の取り込み（vault Projects/argocd-upstream-vendor/spec.md）。
+      # 取り込み済みの内容が upstream.env の版の upstream と同一であること、ネットワークなしで argoproj/argocd が build できること。
+      # Renovate が upstream.env だけ上げた PR はここで落ちる（PR ブランチで vendor.sh を実行して commit する）。
+      - name: ArgoCD upstream vendor tests
+        run: |
+          set -euo pipefail
+          bash tests/argocd-upstream/test.sh
+          scripts/argocd-upstream/vendor.sh --check
+
       - name: kohako-hikae dashboard (BOXP-853)
         run: bash scripts/kohako-hikae-dashboard/test.sh
 
@@ -418,7 +427,8 @@ jobs:
                 kustomize_build argoproj/argocd/ > "$MANIFEST_DIR/argocd.yaml"
                 # repoのbase単体にはcluster RBACが含まれない。
                 # 隔離kindのみ同版upstream標準install相当のRBACを補完する。
-                ARGOCD_BASE_REF=$(yq '.resources[] | select(contains("argo-cd/manifests/base?ref=")) | split("?ref=")[1]' argoproj/argocd/kustomization.yaml)
+                # BOXP-1008: argocd base は vendor/ に取り込み済み。版は upstream.env が正。
+                ARGOCD_BASE_REF=$(sed -n 's/^ARGO_CD_VERSION=//p' argoproj/argocd/upstream.env)
                 test -n "$ARGOCD_BASE_REF"
                 kustomize_build "github.com/argoproj/argo-cd/manifests/cluster-rbac?ref=$ARGOCD_BASE_REF" > "$MANIFEST_DIR/argocd-cluster-rbac.yaml"
                 ;;

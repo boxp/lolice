@@ -1,6 +1,6 @@
 # kustomization.yaml の remote resource に関する policy (BOXP-266)
 #
-# github.com を参照する resource (argocd base, kube-prometheus, image-updater など) は
+# github.com を参照する resource (kube-prometheus, image-updater など。argocd base は BOXP-1008 で vendor に取り込み済み) は
 # Renovate が ?ref= を更新する。branch 名や HEAD ではなく固定 tag (vX.Y.Z / X.Y.Z) を要求する。
 # 固定 tag の後ろには取得の timeout（&timeout=<秒>s、BOXP-913）だけ付けてよい。
 package main

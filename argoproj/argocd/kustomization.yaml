@@ -2,10 +2,11 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: argocd
 resources:
-# BOXP-913: kustomize のリモート取得の既定 timeout は 27s。GitHub 側が遅いと 3 連続失敗で repo-server が生成を
-# 一時停止し Sync Unknown が続いた。controller / argocd-server → repo-server の既定 60s 以内の 50s に延ばす。
-# Renovate の kustomize manager は query string を解析するので ref の更新は続く。
-- github.com/argoproj/argo-cd/manifests/base?ref=v3.6.4&timeout=50s
+# BOXP-1008 (INC-12 / BOXP-913 の再発防止): 生成のたびに GitHub から argo-cd を取得していたため、外向き帯域が
+# 落ちると timeout → 3 連続失敗で repo-server が生成を止め Sync Unknown になった。upstream の manifests/base を
+# 改変せず vendor/ に取り込み、生成時のネットワーク取得をなくす。版は upstream.env（Renovate が監視）が正で、
+# 更新は scripts/argocd-upstream/vendor.sh。lolice 側の変更は vendor/ ではなく下の overlays/ に書く。
+- vendor/argo-cd/manifests/base
 - cloudflared-deployment.yaml
 - external-secret.yaml
 - base/external-secrets.yaml

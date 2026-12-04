@@ -311,7 +311,8 @@ jobs:
             | kubectl apply --server-side --force-conflicts -f -
           if [ "$COMPONENT" = argocd ]; then
             # base単体にない標準cluster RBACを隔離kindへ補完する。
-            ARGOCD_BASE_REF=$(yq '.resources[] | select(contains("argo-cd/manifests/base?ref=")) | split("?ref=")[1]' argoproj/argocd/kustomization.yaml)
+            # BOXP-1008: argocd base は vendor/ に取り込み済み。版は upstream.env が正。
+            ARGOCD_BASE_REF=$(sed -n 's/^ARGO_CD_VERSION=//p' argoproj/argocd/upstream.env)
             test -n "$ARGOCD_BASE_REF"
             kustomize build "github.com/argoproj/argo-cd/manifests/cluster-rbac?ref=$ARGOCD_BASE_REF" \
               | tee "$evidence_dir/prepared-argocd-cluster-rbac.yaml" \
