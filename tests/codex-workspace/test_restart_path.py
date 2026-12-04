@@ -190,5 +190,33 @@ class GracefulStopTest(unittest.TestCase):
                         pass
 
 
+    def test_r5_task_board_draft_import_in_progress_completes(self):
+        # R5a: an import already running when SIGTERM arrives finishes (vault data
+        # is not cut mid-write); no new import starts; the wrapper then exits 0.
+        c = container('obsidian-task-board-draft')
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp) / 'Scripts'
+            scripts.mkdir()
+            marker = Path(tmp) / 'imported'
+            (scripts / 'task-board-draft-import.sh').write_text(
+                f'sleep 2\necho done >> {marker}\n')
+            (scripts / 'task-board-draft-watch.sh').write_text(
+                f'while true; do bash {scripts}/task-board-draft-import.sh || true; sleep 0.1; done\n')
+            env = dict(os.environ, OBSIDIAN_VAULT_PATH=tmp, HOME=tmp)
+            proc = subprocess.Popen(c['command'], env=env, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+            time.sleep(0.7)
+            try:
+                assert_stops_cleanly(self, proc, timeout=6)
+                self.assertEqual(marker.read_text() if marker.exists() else '', 'done\n')
+                left = subprocess.run(['pgrep', '-g', str(proc.pid)], capture_output=True, text=True)
+                self.assertEqual(left.stdout.strip(), '')
+            finally:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
 if __name__ == '__main__':
     unittest.main()

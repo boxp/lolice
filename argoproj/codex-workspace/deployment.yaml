@@ -283,9 +283,19 @@ spec:
             - -ec
             - |
               # BOXP-1030: PID 1 の bash は SIGTERM を無視し、Pod 停止が grace 60 秒の SIGKILL まで延びていた。
-              # TERM を受けたら watch へ TERM を渡して終わりを待つ（bash は実行中の import の完了後に止まる）。
+              # TERM を受けたら watch を止めて新しい import を起こさせず、実行中の import（同じ process group に残る）
+              # の完了を最大 45 秒（grace 60 秒の内側）待ってから終わる。import を途中で切らない（BOXP-1030 R5a）。
               child=""
-              trap 'if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; fi; exit 0' TERM INT
+              on_term() {
+                if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; fi
+                n=0
+                # "[t]ask" は pgrep がこの bash 自身のコマンドライン（スクリプト本文）に一致しないため。
+                while [ "$n" -lt 450 ] && pgrep -g "$$" -f "[t]ask-board-draft-import" >/dev/null 2>&1; do
+                  sleep 0.1; n=$((n + 1))
+                done
+                exit 0
+              }
+              trap on_term TERM INT
               watch_script="${OBSIDIAN_VAULT_PATH}/Scripts/task-board-draft-watch.sh"
               while [ ! -f "${watch_script}" ]; do
                 echo "Waiting for ${watch_script}"

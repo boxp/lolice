@@ -28,4 +28,8 @@
 ## 確認
 
 - 試験: `tests/codex-workspace/test_restart_path.py`（仕様 R1〜R6、変更前に全件失敗を確認）。
+- 試験 R5a: draft watcher は TERM 時に実行中の import を完了させてから終わる（変更前に失敗を確認）。
 - 配備後: 同じ定義で全体と内訳を再測定し、中断 run の `interrupted` 記録・lock 引き継ぎ・二重 run なしを Loki とチケット Notes で確認。
+  - 再開時刻は `started N new ticket(s)` の集計ログではなく、新 Pod で最初に実際に開始した run（チケット Notes の `started from` 記録）の時刻を使う。
+  - 停止区間は削除要求時刻とコンテナの最終終了時刻で測る（`kube_pod_deletion_timestamp` は猶予期限なので停止完了として使わない）。
+  - マージ直後の初回配備で止まるのは対策前の旧 Pod なので、停止短縮（R5）の判定は対策済み Pod が止まる次の配備で行う。計測ごとに止まった側 Pod の template revision を記録する。
