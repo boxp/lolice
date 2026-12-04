@@ -98,6 +98,8 @@ assert secret_role['rules'] == [{'apiGroups': [''], 'resources': ['secrets'], 'r
 assert {'kind': 'ServiceAccount', 'name': 'kohako-api-server-key-reader', 'namespace': 'kohako-studio'} in get(hermes, 'RoleBinding', 'kohako-api-server-key-reader')['subjects']
 # BOXP-657: principal g2 is read-only, bound to the dedicated G2 ServiceAccount and to the glasses' Access AUD (not the home AUD).
 assert env['KOHAKO_KANBAN_BASE_URL'] == 'http://codex-task-board-kanban.codex-workspace.svc.cluster.local:8091'
+# BOXP-1017 段2: 家のノートのプレビューは盤と同じ 8091 の読み取り口（GET /notes）だけを読む。
+assert env['KOHAKO_NOTE_BASE_URL'] == 'http://codex-task-board-kanban.codex-workspace.svc.cluster.local:8091'
 assert env['KOHAKO_G2_MODE'] == 'read' and env['KOHAKO_G2_USERNAME'] == 'system:serviceaccount:even-g2-lab:kohako-g2-bff'
 assert env['KOHAKO_G2_ACCESS_AUD'] and env['KOHAKO_G2_ACCESS_AUD'] != env['KOHAKO_ACCESS_AUD']
 g2 = objects('even-g2-lab')
