@@ -202,3 +202,27 @@ data:
     ubatch-size = 2048
     threads = 14
     threads-batch = 14
+
+    # BOXP-1018: Qwen/Qwen4-35B-A3B (qwen4_moe, apache-2.0) via HF
+    # unsloth/Qwen4-35B-A3B-GGUF revision 85a51187, UD-Q4_K_XL in 2 shards:
+    # shard 1 = model 24.72 GB (sha256 c70ce391…b97cb8), shard 2 = n-gram
+    # engram table 11.52 GB (sha256 419b9385…8dc4b4). Weights seeded and
+    # verified under /models/boxp1018/. Needs llama.cpp >= b12969 (qwen4 support,
+    # ggml-org/llama.cpp#33626); the image this Deployment ran until BOXP-1018
+    # (757cad02 line) cannot load it, so this preset lands in the same commit
+    # as the llama-sycl b12973 digest pin (boxp/arch BOXP-1018 PR) to keep the
+    # rollout to one restart. Selectable only: gemma4-26b stays
+    # the default and --models-max 1 swaps the two when a request names this
+    # model. load-mode = mmap (as qwen38-flash-next) so the default
+    # --lazy-mode auto keeps the 11.5 GB engram table on disk instead of the
+    # inherited no-mmap env reading it into RAM. ctx 32768 keeps f16 KV at
+    # ~0.64 GiB (10 full-attention layers x 2 KV heads x 256); ubatch 512 as the
+    # other new MoE candidates. Callers pass the sampler.
+    [qwen4-35b-a3b]
+    model = /models/boxp1018/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+    ctx-size = 32768
+    load-mode = mmap
+    batch-size = 2048
+    ubatch-size = 512
+    threads = 14
+    threads-batch = 14
