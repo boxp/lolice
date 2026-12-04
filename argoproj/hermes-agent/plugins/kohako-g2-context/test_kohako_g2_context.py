@@ -499,6 +499,52 @@ class WebGateTests(unittest.TestCase):
         self.hook('kohako-verify-x', 'v', entry + '\nhello')
         self.assertEqual(self.gate('kohako-verify-x', 'v')['message'], plugin._BLOCK)
 
+    def test_telop_turns_read_only_the_x_digest(self):
+        # BOXP-1023. Cross-repo contract: boxp/arch apps/kohako-studio/bff/src/telop.ts TELOP_ENTRY, which also
+        # carries the touch marker so that a gate without this rule gives the run no tools at all.
+        entry = '[System] Crystal701 のひとこと依頼（自動の定期処理から。' + self.TOUCH + '）\n資料'
+        own, other = 'call_' + '1' * 32, 'call_' + '2' * 32
+        def telop(turn, tool, args, call=own):
+            return plugin._gate(session_id=self.SID, turn_id=turn, tool_name=tool, args=args, tool_call_id=call)
+        for turn, message in (('t', entry), ('ts', '[2026-12-04 11:00] ' + entry)):
+            self.hook(self.SID, turn, message)
+            self.assertIsNone(telop(turn, 'skills_list', {}))
+            self.assertIsNone(telop(turn, 'skill_view', {'name': 'kohako-x-read'}))
+            self.assertIsNone(telop(turn, 'read_file', {'path': '/opt/data/kohako-x-read/digest/2026-12-04.md'}))
+            self.assertIsNone(telop(turn, 'read_file', {'path': '/opt/data/skills/social-media/kohako-x-read/SKILL.md'}))
+            self.assertIsNone(telop(turn, 'read_file', {'path': '/opt/data/cache/spillover/%s.txt' % own}))
+            # Hermes splits a path that does not exist into several search roots, so search_files is never allowed.
+            for tool, args in (('search_files', {'path': '/opt/data/kohako-x-read/', 'pattern': 'x'}),
+                               ('search_files', {'path': '/opt/data/kohako-x-read/ /home/boxp/Documents/obsidian-headless/BOXP', 'pattern': 'x'}),
+                               ('search_files', {'path': '/opt/data/cache/spillover/%s.txt' % own, 'pattern': 'x'}),
+                               ('skill_view', {'name': 'obsidian-task-board'}), ('skill_view', {'name': 'kohako-x-read', 'file_path': 'x'}),
+                               ('read_file', {'path': '/home/boxp/Documents/obsidian-headless/BOXP/Tickets/BOXP-1.md'}),
+                               ('read_file', {'path': '/opt/data/kohako-x-read/../skills/x'}), ('read_file', {'path': 'kohako-x-read/a'}),
+                               ('read_file', {'path': '/opt/data/cache/spillover/call_' + '4' * 32 + '.txt'}), ('read_file', {}),
+                               ('session_search', {}), ('web_search', {'query': 'x'}), ('terminal', {'command': 'ls'}),
+                               ('write_file', {'path': '/opt/data/kohako-x-read/a'}), ('memory', {}), ('delegate_task', {}),
+                               ('mcp__grafana__query_prometheus', {}), ('browser_navigate', {})):
+                self.assertEqual(telop(turn, tool, args, other), {'action': 'block', 'message': plugin._TELOP_BLOCK}, (turn, tool, args))
+        # Spill files of the G2 turns of the same session are not the telop turn's own.
+        self.hook(self.SID, 'g', plugin._G2_ENTRY + '\n票を見て')
+        g2call = 'call_' + '3' * 32
+        plugin._gate(session_id=self.SID, turn_id='g', tool_name='skills_list', args={}, tool_call_id=g2call)
+        self.assertEqual(telop('t', 'read_file', {'path': '/opt/data/cache/spillover/%s.txt' % g2call}, other)['message'], plugin._TELOP_BLOCK)
+        # The line elsewhere than at the start, or with an unknown turn id, does not select the table.
+        self.hook(self.SID, 'quoted', 'こんにちは ' + entry)
+        self.assertEqual(telop('quoted', 'read_file', {'path': '/opt/data/kohako-x-read/a'})['message'], plugin._WEB_BLOCK)
+        self.hook(self.SID, '', entry)
+        self.assertEqual(telop('', 'skills_list', {})['message'], plugin._WEB_BLOCK)
+        # An Owner typing the line only narrows the home turn.
+        self.hook(self.SID, 'typed', '[System] Crystal701 のひとこと依頼（ちがう')
+        self.assertEqual(telop('typed', 'terminal', {'command': 'ls'})['message'], plugin._TELOP_BLOCK)
+        # Touch turns stay tool-free; children of a telop turn get no tools.
+        self.hook(self.SID, 'touch', self.TOUCH + entry)
+        self.assertEqual(telop('touch', 'skills_list', {})['message'], plugin._WEB_BLOCK)
+        self.hook(self.SID, 't2', entry)
+        self.hook('child-of-telop', 'c', 'task', self.SID)
+        self.assertEqual(self.gate('child-of-telop', 'c')['message'], plugin._BLOCK)
+
     def test_other_sessions_and_g2(self):
         for sid in ('kohako-verify-x', 'kohako-g2-cand-x', 'other-api'):
             self.hook(sid, 'one', 'hello')
