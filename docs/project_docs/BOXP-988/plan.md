@@ -15,3 +15,10 @@
 3. 判定: r = b / ((a+c)/2)。1.95 倍以上 fits_initial、1.41 倍以上 fits_daily、1.1 倍以上 partial、未満 no_effect。
 
 Lean / TLA+: 使わない（外部応答で決まる逐次 Job。新しい規則は判定とプロファイルの純粋関数だけでテストで直接確認）。
+
+## TD-01: 検証専用 volume `boxp891-c1-src` の削除（2026-12-04 追加）
+
+- 本人の追加指示（BOXP-997 への返信）。golyat 移行前に c1-src を使う検証を終え、結果保全・利用者なしを確かめ、この volume だけを消して不在を確かめ BOXP-269 へ報告する。
+- c1-src を使う残りの検証は無い（30 GiB 復元は 891 CD-06 で打ち切り・再実行なし。E1d は boxp926-a/b/c のみ）。sha256 30 行などは削除前に保全済み。
+- Job `c1-src-delete-1`（既存 SA capacity-test、新しい権限なし）: 利用 Pod なし・detached・b1 Completed を確かめて Longhorn API で volume を削除（v1.12.2 は PV/PVC も消す）→ volume・PVC 404 と b1 Completed を確認。
+- merge は E1d の Job 終了と中継の戻しの後（BOXP-1000 CD-02）。仕様: fit 文書 §8。

@@ -114,5 +114,8 @@
         (is (str/includes? y "backoffLimit: 0"))
         (is (str/includes? (slurp "argoproj/longhorn-gdrive-test/kustomization.yaml") "restore-abort-job.yaml"))))))
 
-(let [{:keys [fail error]} (run-tests)]
-  (System/exit (if (zero? (+ fail error)) 0 1)))
+;; BOXP-988 TD-01: 検証専用 volume boxp891-c1-src の削除 Job（模擬 Kubernetes・模擬 Longhorn）。
+;; 別プロセスで動かす（CI の workflow は変えない。e1-test.bb → e1d-test.bb と同じ形）。
+(let [{:keys [fail error]} (run-tests)
+      c1 (:exit (babashka.process/shell {:continue true} "bb tests/longhorn-gdrive-test/c1-src-delete-test.bb"))]
+  (System/exit (if (and (zero? (+ fail error)) (zero? c1)) 0 1)))

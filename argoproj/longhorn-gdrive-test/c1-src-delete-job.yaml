@@ -1,0 +1,61 @@
+# BOXP-988 TD-01 (Obsidian Projects/longhorn-gdrive-test/codex-workspace-drive-fit-BOXP-988.md §8):
+# one-shot delete of the test volume boxp891-c1-src only (its PV/PVC go with it
+# in Longhorn v1.12.2). b1 (Drive backup) stays. Merged only after the E1d Job
+# boxp988-e1d-1 ended and the relay is back to current (BOXP-1000 CD-02).
+# Reuses the ServiceAccount capacity-test (no new permission) and the label of its
+# NetworkPolicy. backoffLimit 0: never retried.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: c1-src-delete-1
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        app: boxp891-capacity-test
+    spec:
+      serviceAccountName: capacity-test
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: delete
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/c1-src-delete.clj"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+            - name: RUN_ID
+              value: c1
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: longhorn-gdrive-c1-src-delete-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
