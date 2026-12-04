@@ -5,14 +5,18 @@ metadata:
   namespace: bastion
 spec:
   # BOXP-1026: two Pods on different nodes so one node drain does not remove the
-  # Ansible entry. Rolling one Pod at a time needs no third free node.
+  # Ansible entry. Rollout is maxSurge 1 / maxUnavailable 0: an old Pod is deleted
+  # only after a new Pod is Ready, so a rollout overlapping a one-node drain still
+  # keeps one Pod (maxSurge 0 could delete one while the PDB lets the drain evict
+  # the other). The surge Pod needs a third node; if none fits it stays Pending and
+  # the two old Pods keep serving.
   # Spec: vault Projects/lolice-bastion-ha/spec.md
   replicas: 2
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: 0
-      maxUnavailable: 1
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app: bastion

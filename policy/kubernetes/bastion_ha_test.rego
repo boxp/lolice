@@ -30,7 +30,7 @@ deploy(name, app, replicas, strategy, affinity, containers, volumes) := {
 	},
 }
 
-one_by_one := {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1}}
+one_by_one := {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0}}
 
 good_bastion := deploy("bastion", "bastion", 2, one_by_one, anti_affinity({"app": "bastion"}), [sshd_with_keys], [host_keys_volume])
 
@@ -84,4 +84,10 @@ test_other_namespace_ignored if {
 		{"op": "replace", "path": "/metadata/namespace", "value": "other"},
 		{"op": "replace", "path": "/spec/replicas", "value": 1},
 	]))) == 0
+}
+
+# maxSurge 0 / maxUnavailable 1 は、Deployment の旧 Pod 削除と PDB 経由の退避が重なると 0 Pod になり得るので拒否
+test_delete_before_ready_rollout_denied if {
+	obj := json.patch(good_bastion, [{"op": "replace", "path": "/spec/strategy/rollingUpdate", "value": {"maxSurge": 0, "maxUnavailable": 1}}])
+	count(ha_denials(obj)) == 1
 }

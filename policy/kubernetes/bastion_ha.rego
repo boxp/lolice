@@ -1,7 +1,7 @@
 # 踏み台 (bastion) と専用 cloudflared を複数ノードに分ける policy (BOXP-1026)
 #
 # 1 ノードの退避で Ansible の入口が全部消えないよう、両 Deployment を 2 Pod 以上・
-# 必ず別ノード・1 Pod ずつ更新にし、sshd のホスト鍵を 2 Pod で同じ Secret から読む。
+# 必ず別ノード・新 Pod Ready 後に旧 Pod を消す更新にし、sshd のホスト鍵を 2 Pod で同じ Secret から読む。
 # 仕様: vault Projects/lolice-bastion-ha/spec.md
 package main
 
@@ -40,12 +40,12 @@ deny contains msg if {
 	bastion_ha_target
 	ru := object.get(input.spec, ["strategy", "rollingUpdate"], {})
 	not bastion_rollout_one_by_one(ru)
-	msg := sprintf("Deployment/%s: 更新は maxSurge 0 / maxUnavailable 1 にしてください (BOXP-1026)", [input.metadata.name])
+	msg := sprintf("Deployment/%s: 更新は maxSurge 1 / maxUnavailable 0 にしてください (新 Pod が Ready になるまで旧 Pod を消さない。退避と重なっても 1 Pod 残す) (BOXP-1026)", [input.metadata.name])
 }
 
 bastion_rollout_one_by_one(ru) if {
-	object.get(ru, "maxSurge", null) == 0
-	object.get(ru, "maxUnavailable", null) == 1
+	object.get(ru, "maxSurge", null) == 1
+	object.get(ru, "maxUnavailable", null) == 0
 }
 
 # sshd のホスト鍵は 2 Pod で同じ Secret から読む (Pod ごとの自動生成にしない)

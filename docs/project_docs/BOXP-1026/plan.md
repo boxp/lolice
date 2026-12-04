@@ -12,8 +12,11 @@ BOXP-920 で golyat-3 を drain した際、Ansible の経路（Cloudflare Acces
 2. 同じ Deployment の Pod を別ノードに置く必須の podAntiAffinity（`kubernetes.io/hostname`）。
    - node affinity で特定ノードに固定する案は採らない（固定先ノードの作業でまた巻き込まれる）。preferred（努力目標）は同居し得るので採らない。
    - ノード余力（2026-12-04 の CPU requests）: golyat-1 93%・golyat-2 55%・golyat-3 24%・golyat-4 99%。追加分は bastion 50m・cloudflared 60m（各 1 Pod 分）で golyat-1〜3 に入る。
-3. 更新は maxSurge 0 / maxUnavailable 1（3 台目の空きノードが無くても更新でき、更新中も 1 Pod は Ready）。
-4. PodDisruptionBudget minAvailable 1（drain は 1 Pod ずつ、もう 1 Pod が Ready でないと待つ）。
+3. 更新は maxSurge 1 / maxUnavailable 0（新 Pod が Ready になってから旧 Pod を消す）。
+   - maxSurge 0 / maxUnavailable 1 は不採用: 旧 Pod A・新 Pod B が Ready の瞬間に Deployment が A を消し、同時点の PDB（Ready 2）で drain が B を退避でき、Deployment の直接削除は PDB を消費しないため 0 Pod になり得る（codex review P0）。
+   - maxUnavailable 0 なら Deployment 側は Ready 3 のときだけ 1 つ消すので、1 ノードの drain と重なっても 1 Pod 以上残る。2 ノード同時 drain はしない運用（BOXP-920/269 は 1 台ずつ）。
+   - surge Pod は 3 台目のノードが要る（追加 50m/60m、golyat-1〜3 のどれかに入る）。入らなければ Pending で更新が止まるだけで、旧 2 Pod は残る。
+4. PodDisruptionBudget minAvailable 1（drain は 1 Pod ずつ、もう 1 Pod が Ready でないと待つ）。minAvailable 2 は通常時 drain が永久に止まるので採らない。
 5. sshd のホスト鍵を 2 Pod で共有する。ESO SSHKey generator（rsa 3072 / ecdsa 256 / ed25519）＋ ExternalSecret `refreshPolicy: CreatedOnce` で 1 度だけ生成した Secret を `/etc/ssh/keys` に読み取り専用で載せる。
    - 理由: 接続ごとにどちらの Pod に入るか決まらず、Pod ごとに鍵が違うと同じ job の 2 本目の接続で known_hosts が不一致になる（accept-new も変わった鍵は拒否）。
 6. conftest policy `policy/kubernetes/bastion_ha.rego` で 1〜3・5 の後戻りを CI で止める。

@@ -1,5 +1,6 @@
 # BOXP-1026: a drain evicts at most one Pod of each Deployment and waits while the
-# other one is not Ready, so a node drain never removes the whole Ansible entry.
+# other one is not Ready. Rollouts use maxUnavailable 0 (see deployment.yaml) because
+# Deployment deletes bypass this PDB; together one drain never removes the whole entry.
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

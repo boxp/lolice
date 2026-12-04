@@ -15,13 +15,14 @@ metadata:
   namespace: bastion
 spec:
   # BOXP-1026: two connectors on different nodes (same tunnel and token); one node
-  # drain leaves the other connector serving. Spec: vault Projects/lolice-bastion-ha/spec.md
+  # drain leaves the other connector serving. Rollout maxSurge 1 / maxUnavailable 0
+  # (same reason as Deployment/bastion). Spec: vault Projects/lolice-bastion-ha/spec.md
   replicas: 2
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: 0
-      maxUnavailable: 1
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app: cloudflared
