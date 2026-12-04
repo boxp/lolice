@@ -420,6 +420,11 @@ data:
         print("kohako-kanban %s" % (fmt % args), flush=True)
 
     if __name__ == "__main__":
+      # BOXP-1030: PID 1 ignores SIGTERM unless a handler is set, which held Pod shutdown
+      # until the 60s grace period ended in SIGKILL.
+      import signal
+      import sys
+      signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
       # Served on its own port so even-g2-lab can be allowed to reach the projection only.
       kohako_port = int(os.environ.get("KOHAKO_BOARD_PORT", "8090"))
       kohako_server = ThreadingHTTPServer(("0.0.0.0", kohako_port), KohakoBoardHandler)

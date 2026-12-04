@@ -15,7 +15,7 @@ spec:
       annotations:
         # Bump when dashboard-configmap.yaml changes: the dashboard sidecar only
         # loads /app at process start. See README "Dashboard ConfigMap".
-        codex-workspace.boxp.tk/dashboard-config-revision: "BOXP-982-kohako-kanban-read"
+        codex-workspace.boxp.tk/dashboard-config-revision: "BOXP-1030-sigterm"
       labels:
         app: codex-workspace
     spec:
@@ -141,7 +141,7 @@ spec:
       containers:
         - name: workspace
           image: ghcr.io/boxp/arch/codex-workspace:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           ports:
             - name: ssh
               containerPort: 2222
@@ -246,7 +246,7 @@ spec:
               readOnly: true
         - name: obsidian-sync
           image: ghcr.io/boxp/arch/codex-workspace:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           command:
             - /bin/bash
             - -ec
@@ -277,17 +277,23 @@ spec:
               mountPath: /home/boxp
         - name: obsidian-task-board-draft
           image: ghcr.io/boxp/arch/codex-workspace:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           command:
             - /bin/bash
             - -ec
             - |
+              # BOXP-1030: PID 1 の bash は SIGTERM を無視し、Pod 停止が grace 60 秒の SIGKILL まで延びていた。
+              # TERM を受けたら watch へ TERM を渡して終わりを待つ（bash は実行中の import の完了後に止まる）。
+              child=""
+              trap 'if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; fi; exit 0' TERM INT
               watch_script="${OBSIDIAN_VAULT_PATH}/Scripts/task-board-draft-watch.sh"
               while [ ! -f "${watch_script}" ]; do
                 echo "Waiting for ${watch_script}"
-                sleep 5
+                sleep 5 & wait $! || :
               done
-              exec /bin/bash "${watch_script}"
+              /bin/bash "${watch_script}" &
+              child=$!
+              wait "$child"
           env:
             - name: HOME
               value: /home/boxp
@@ -318,7 +324,7 @@ spec:
         # ooedo の Obsidian Git 自動 commit/push/起動時pull の停止を確認するまで MODE を push にしない（BOXP-877 CD-03）。
         - name: obsidian-git-mirror
           image: ghcr.io/boxp/arch/codex-workspace:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           command:
             - /bin/bash
             - -ec
@@ -399,7 +405,7 @@ spec:
               mountPath: /var/lib/docker
         - name: codex-cron-scheduler
           image: ghcr.io/boxp/arch/codex-workspace:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           command:
             - /opt/codex-workspace/cron/scheduler.bb
           env:
@@ -454,7 +460,7 @@ spec:
         # Spec: vault Projects/kohako-home/crystal701-clock-spec.md §7.7
         - name: kohako-telop-relay
           image: ghcr.io/boxp/arch/codex-workspace:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           command:
             - bb
             - /opt/codex-workspace/kohako-telop/relay.bb
@@ -493,7 +499,7 @@ spec:
               readOnly: true
         - name: task-board-runner
           image: ghcr.io/boxp/arch/codex-workspace:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           # tini keeps PID 1 out of the runner (BOXP-252): orphaned agent children
           # are reaped and SIGTERM reaches the runner, whose shutdown hook signals
           # the agent process groups with a bounded grace (default 20s) before
@@ -664,7 +670,7 @@ spec:
         # purpose: the logins stay on the subscription path.
         - name: auth-gateway
           image: ghcr.io/boxp/arch/codex-workspace:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           command:
             - /usr/bin/tini
             - --
@@ -789,7 +795,7 @@ spec:
         # BOXP-428: isolate exporter inputs and reload the optional ingest key on every tick.
         - name: task-board-langfuse-exporter
           image: ghcr.io/boxp/arch/codex-workspace:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           command:
             - /bin/bash
             - -c
@@ -869,7 +875,7 @@ spec:
           # /opt/codex-workspace/novel-board/novel_board_runner.bb loop for this
           # role and idles if the image does not contain the runner yet.
           image: ghcr.io/boxp/arch/codex-workspace:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           lifecycle:
             preStop:
               exec:
@@ -928,7 +934,7 @@ spec:
         # Only this container holds the HMAC secret; the runner never sees it.
         - name: task-board-event-dispatcher
           image: ghcr.io/boxp/arch/codex-workspace:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           env:
             - name: CODEX_WORKSPACE_ROLE
               value: task-board-event-dispatcher
@@ -1075,7 +1081,7 @@ spec:
         # 止めるにはこのコンテナを消す（Hermes 側の入口と催促のアラートは別に動く）。
         - name: incident-watch
           image: ghcr.io/boxp/arch/codex-workspace:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           command:
             - bb
             - /app/incident_watch.bb
