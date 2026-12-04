@@ -35,7 +35,7 @@ GPU 利用の有無・品質・速度・メモリを BOXP-1005 と比較する�
   `757cad02…` → `59b71652…`（llama.cpp release `b12973`、qwen4 対応 `74e7f446` を含む）へ。
   merge 後の main build で `latest` / `sha-<short>` が push される。
 - この PR（lolice）: 1 コミットで以下 2 点を入れ、Argo の 1 回の sync / 1 回の Pod 再起動で反映する。
-  - `.argocd-source-local-llm.yaml` の llama-sycl digest を arch main build の digest へ pin
+  - `.argocd-source-local-llm.yaml` の llama-sycl digest を arch main build の digest へ pin: `sha256:343837b8…`（arch main `b79b6060` / tag `sha-b79b606`、run 47296446069）
     （local-llm は image-updater の対象外で、BOXP-253 と同じ手動 pin 方式）。
   - `qwen4-35b-a3b` preset を追加（選択時のみ読み込み、既定は不変）。
   - CD-01（「qwen4 対応 image が本番に入るまで preset を merge しない」）との関係: preset は digest pin と同じコミットでしか入らず、旧 image の Pod に preset だけが載る状態は生じないため、CD-01 の趣旨（旧バイナリに読めない preset を出さない）を満たす。CD-02 の「再起動 1 回」を守るため分割しない。
