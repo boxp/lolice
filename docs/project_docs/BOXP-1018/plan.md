@@ -23,31 +23,40 @@ GPU 利用の有無・品質・速度・メモリを BOXP-1005 と比較する�
   動くことになる。これは router の通常の入れ替えを超える停止・切替なので、本チケットの範囲では
   実施せず Owner 判断とする。
 
-## この PR の変更（draft、image 判断まで merge しない）
+## Owner 判断（2026-12-04、CD-02）
 
-- `qwen4-35b-a3b` preset を追加（選択時のみ読み込み、既定は不変）。
-  - 重み: `/models/boxp1018/qwen4-35b-a3b/`（unsloth UD-Q4_K_XL rev `85a51187`、sha256 照合済みのものだけを使う）
-  - `load-mode = mmap`（engram 11.5GB を lazy でディスクから読む）、`ctx-size = 32768`、`ubatch-size = 512`
-- 現行 image のまま merge すると、qwen4 を名指した要求で gemma が unload された後に読み込みが失敗するため、
-  qwen4 対応 image が本番に入るまで merge しない。
+選択 2 を承認: 本番 llama-server の image を Qwen4 対応版へ**恒久更新**する。受付を止めて処理中の依頼が
+終わってから予定の再起動 1 回で反映し、復帰を確認する。既定は gemma4-26b のまま。異常時は既知の正常版
+（`latest@sha256:f74b5341…`、b11669 系）へ切り戻して復帰確認。評価専用 boxp/arch#16110 は merge しない。
 
-## 準備（本番に影響しない）
+## 変更
 
-1. 重みを golyat-4 の model store `/var/lib/local-llm/models/boxp1018/` へ取得・sha256 照合。
-2. boxp/arch に評価専用 PR（merge しない）で llama.cpp b12973 の llama-sycl image を build
-   （`pr-<番号>` tag のみ push、`latest` 不変）。
+- boxp/arch（通常 PR）: `docker/llama-sycl` と build workflow の `LLAMA_REF` を
+  `757cad02…` → `59b71652…`（llama.cpp release `b12973`、qwen4 対応 `74e7f446` を含む）へ。
+  merge 後の main build で `latest` / `sha-<short>` が push される。
+- この PR（lolice）: 1 コミットで以下 2 点を入れ、Argo の 1 回の sync / 1 回の Pod 再起動で反映する。
+  - `.argocd-source-local-llm.yaml` の llama-sycl digest を arch main build の digest へ pin
+    （local-llm は image-updater の対象外で、BOXP-253 と同じ手動 pin 方式）。
+  - `qwen4-35b-a3b` preset を追加（選択時のみ読み込み、既定は不変）。
+    - 重み: `/models/boxp1018/qwen4-35b-a3b/`（unsloth UD-Q4_K_XL rev `85a51187`、sha256 照合済みのものだけを使う）
+    - `load-mode = mmap`（engram 11.5GB を lazy でディスクから読む）、`ctx-size = 32768`、`ubatch-size = 512`
 
-## Owner 判断後の手順（選択肢 A: 本番 image 更新を承認された場合）
+## 反映手順
 
-1. llama-sycl の llama.cpp ref を b12973 以降へ上げる（arch の通常 PR → image-updater で反映）。
-2. 反映後、gemma4-26b の短い応答・既存クライアント経路（Service / LAN）を確認。
-3. 本 PR を merge → ConfigMap 反映（reloader による再起動を含む）。
-4. `model=qwen4-35b-a3b` で BOXP-1005 と同じ 6 課題 × 3 回（temp 0 / seed 1 / max_tokens 700 / reasoning off）
-   を実行し、`score.bb` で採点。GPU 利用は llama-server ログ（offload 層数・SYCL0 buffer）と
-   GPU メトリクス、メモリは node MemAvailable（12GiB 未満 2 回で中止し gemma を明示ロード）で記録。
-5. `model=gemma4-26b` を明示ロードして既定に戻し、gemma の応答と Service 経路を確認。
+1. 重みの取得完了と sha256 照合、arch PR の CI（SYCL build 成功）と review 通過を確認し、arch PR を merge。
+   main build の digest を取得し、この PR に pin して CI / review を通す。
+2. 既存 admission gate（`rtapi.sh gate closed:<token>`）で受付を閉じ、Envoy の active/pending が 0 に
+   なるまで待つ（処理中の依頼の完了を待つ。強制停止しない）。drain できなければ実施しない。
+3. この PR を merge → Argo sync → Recreate で Pod 再起動 1 回。新 Pod の image digest を readback。
+4. gate closed のまま、Pod 内 loopback で `gemma4-26b` の短文推論（新バイナリでの既定動作確認）。
+5. `model=qwen4-35b-a3b` を明示選択し、BOXP-1005 と同じ 6 課題 × 3 回（temp 0 / seed 1 / max_tokens 700 /
+   reasoning off）を実行して `score.bb` で採点。GPU 利用はロードログ（offload 層数・SYCL0 buffer）、
+   メモリは node MemAvailable を 3 秒ごとに記録（12GiB 未満 2 回か GPU HANG 増で qwen4 を unload）。
+6. `model=gemma4-26b` を明示ロードして短文推論 → gate open → Service / LAN 経路の health と推論を確認。
+7. 4 で gemma が失敗する等の回帰時: 旧 digest へ戻す PR を merge（再起動 1 回）し、gemma 推論と open を確認。
 
 ## 検証
 
 - `kubectl kustomize argoproj/local-llm` が通ること。
-- 仕様駆動（Lean / TLA+）は対象外: 設定（preset 1 件）の追加のみで、状態遷移ルールの変更がないため。
+- 仕様駆動（Lean / TLA+）は対象外: image digest pin と preset 1 件の設定変更のみで、状態遷移ルールの変更がないため。
+  受付停止→drain→再起動→復帰の順序は既存の admission gate 手順（BOXP-349/746 で実施済み）をそのまま使う。

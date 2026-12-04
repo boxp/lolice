@@ -209,8 +209,9 @@ data:
     # engram table 11.52 GB (sha256 419b9385…8dc4b4). Weights seeded and
     # verified under /models/boxp1018/. Needs llama.cpp >= b12969 (qwen4 support,
     # ggml-org/llama.cpp#33626); the image this Deployment ran until BOXP-1018
-    # (757cad02 line) cannot load it, so this preset is only useful together
-    # with a qwen4-capable llama-sycl image. Selectable only: gemma4-26b stays
+    # (757cad02 line) cannot load it, so this preset lands in the same commit
+    # as the llama-sycl b12973 digest pin (boxp/arch BOXP-1018 PR) to keep the
+    # rollout to one restart. Selectable only: gemma4-26b stays
     # the default and --models-max 1 swaps the two when a request names this
     # model. load-mode = mmap (as qwen38-flash-next) so the default
     # --lazy-mode auto keeps the 11.5 GB engram table on disk instead of the
