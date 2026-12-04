@@ -37,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: web
-          image: ghcr.io/boxp/arch/kohako-studio:latest
+          image: ghcr.io/boxp/arch/kohako-studio-web:latest
           imagePullPolicy: Always
           command: [nginx, -g, "daemon off;"]
           ports:

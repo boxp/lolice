@@ -6,16 +6,29 @@ metadata:
 spec:
   applicationRefs:
     - namePattern: "kohako-studio"
+      # BOXP-1036: web と BFF は別イメージ。BFF の sha- タグは arch の bff/ が変わった commit にしか付かないので、
+      # web だけの変更では BFF の行は書き換わらず BFF の Pod も入れ替わらない。
       images:
-        - alias: "kohako-studio"
-          imageName: "ghcr.io/boxp/arch/kohako-studio:latest"
+        - alias: "kohako-studio-web"
+          imageName: "ghcr.io/boxp/arch/kohako-studio-web:latest"
           commonUpdateSettings:
             updateStrategy: "newest-build"
+            allowTags: "regexp:^sha-[0-9a-f]+$"
             platforms:
               - "linux/amd64"
           manifestTargets:
             kustomize:
-              name: "ghcr.io/boxp/arch/kohako-studio"
+              name: "ghcr.io/boxp/arch/kohako-studio-web"
+        - alias: "kohako-studio-bff"
+          imageName: "ghcr.io/boxp/arch/kohako-studio-bff:latest"
+          commonUpdateSettings:
+            updateStrategy: "newest-build"
+            allowTags: "regexp:^sha-[0-9a-f]+$"
+            platforms:
+              - "linux/amd64"
+          manifestTargets:
+            kustomize:
+              name: "ghcr.io/boxp/arch/kohako-studio-bff"
   writeBackConfig:
     method: "git:secret:argocd/repo-lolice-github-app"
     gitConfig:

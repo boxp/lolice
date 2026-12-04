@@ -35,7 +35,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: bff
-          image: ghcr.io/boxp/arch/kohako-studio:latest
+          image: ghcr.io/boxp/arch/kohako-studio-bff:latest
           imagePullPolicy: Always
           ports:
             - {name: bff, containerPort: 8787}
