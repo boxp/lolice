@@ -1,18 +1,24 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
+# BOXP-920 CD-10（gpu-trial-spec.md §6）: 段階3 の隔離 Unity（golyat-3・内蔵 GPU・本人限定の一時入口）。
+# 段階2b の確認 Job vgl-probe-20261204-1 は結果（vgl-ok）を §5.4 に記録したので外した。試験後はこの名前空間ごと撤去する。
 resources:
   - namespace.yaml
   - networkpolicy.yaml
-  - job-vgl-probe.yaml
+  - external-secret-cloudflared.yaml
+  - deployment-cloudflared.yaml
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
 
-# 検証用イメージ（本番 vrchat-unity sha-30de7ed を digest 固定で FROM し VirtualGL 3.1.5 を足しただけ、arch #16134）。Unity は起動しない。
+# 検証用イメージ（本番 vrchat-unity sha-30de7ed を digest 固定で FROM し VirtualGL 3.1.5 と Hub の vglrun ラッパを足しただけ）。
 images:
   - name: ghcr.io/boxp/arch/vrchat-unity-gpu-trial
-    newTag: sha-651d692  # arch 651d692（#16134 merge）、digest sha256:3d3e48450074f909992fd68a2a7fe1462205a3e914a003e51a185a754c0bbb1e
+    newTag: sha-PENDING  # arch #16147 merge 後の build に差し替える
 
 configMapGenerator:
-  - name: vgl-probe
+  - name: trial-init
     namespace: vrchat-unity-gpu-trial
     files:
-      - vgl_probe.py
+      - trial-init.sh

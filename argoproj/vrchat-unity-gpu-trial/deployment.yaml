@@ -1,0 +1,125 @@
+# BOXP-920 CD-10（gpu-trial-spec.md §6.3）: golyat-3 の内蔵 GPU で描く隔離 Unity（段階3 の検証用、本番 vrchat-unity とは別物）。
+# - golyat-3 限定・gpu.intel.com/i915 を 1 つ要求（golyat-3 限定のプラグイン intel-gpu-plugin-golyat-3-trial が出す）。
+#   共有の gpu-worker ラベル・toleration は使わない。特権なし・root なし・SA トークンなし。
+# - イメージは検証用 vrchat-unity-gpu-trial（本番 sha-30de7ed を digest 固定で FROM し、VirtualGL と、Hub を vglrun 経由で
+#   起動するラッパを足しただけ）。Hub から開く Editor が VirtualGL を引き継ぎ、GLX を実 GPU で描く。
+# - 試験プロジェクトは公開サンプル（VRChat 公式 VPM の SDK）だけ。購入素材・現用プロジェクトは置かない（init が作る）。
+# - 本人が Hub にサインインし Personal ライセンスを 1 つ一時使用する。VRChat へのログイン・Build・アップロードはしない。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unity-editor
+  namespace: vrchat-unity-gpu-trial
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: unity-editor
+  template:
+    metadata:
+      labels:
+        app: unity-editor
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostname: vrchat-unity-gpu-trial
+      nodeSelector:
+        kubernetes.io/hostname: golyat-3
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        # render ノードの持ち主グループ（段階1・2b と同じ 44・109・110）
+        supplementalGroups: [44, 109, 110]
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # machine-id・Editor のリンク・試験プロジェクト（1 回だけ）。結果は終了メッセージに 1 行ずつ（trial-init.sh）。
+        - name: trial-init
+          image: ghcr.io/boxp/arch/vrchat-unity-gpu-trial
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "/app/trial-init.sh"]
+          terminationMessagePolicy: File
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - name: home
+              mountPath: /home/unity
+            - name: project
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+            - name: app
+              mountPath: /app
+              readOnly: true
+      containers:
+        - name: unity
+          image: ghcr.io/boxp/arch/vrchat-unity-gpu-trial
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HOME
+              value: /home/unity
+            - name: VRCHAT_UNITY_WORK
+              value: /work
+          ports:
+            - name: novnc
+              containerPort: 6080
+            - name: novnc-view
+              containerPort: 6081
+          readinessProbe:
+            tcpSocket: {port: novnc}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: novnc}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 4
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # golyat-3（4 コア・32GB）。小さい試験プロジェクトだけを開く。
+          resources:
+            requests: {cpu: "1", memory: 4Gi, gpu.intel.com/i915: "1"}
+            limits: {cpu: "3", memory: 12Gi, gpu.intel.com/i915: "1"}
+          volumeMounts:
+            - name: home
+              mountPath: /home/unity
+            - name: home
+              mountPath: /etc/machine-id
+              subPath: .vrchat-unity/machine-id
+              readOnly: true
+            - name: project
+              mountPath: /work
+            - name: dshm
+              mountPath: /dev/shm
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: home
+          persistentVolumeClaim:
+            claimName: gpu-trial-home
+        - name: project
+          persistentVolumeClaim:
+            claimName: gpu-trial-project
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 10Gi
+        - name: app
+          configMap:
+            name: trial-init
