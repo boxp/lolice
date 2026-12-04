@@ -511,10 +511,13 @@ class WebGateTests(unittest.TestCase):
             self.assertIsNone(telop(turn, 'skills_list', {}))
             self.assertIsNone(telop(turn, 'skill_view', {'name': 'kohako-x-read'}))
             self.assertIsNone(telop(turn, 'read_file', {'path': '/opt/data/kohako-x-read/digest/2026-12-04.md'}))
-            self.assertIsNone(telop(turn, 'search_files', {'path': '/opt/data/kohako-x-read/', 'pattern': 'x'}))
             self.assertIsNone(telop(turn, 'read_file', {'path': '/opt/data/skills/social-media/kohako-x-read/SKILL.md'}))
             self.assertIsNone(telop(turn, 'read_file', {'path': '/opt/data/cache/spillover/%s.txt' % own}))
-            for tool, args in (('skill_view', {'name': 'obsidian-task-board'}), ('skill_view', {'name': 'kohako-x-read', 'file_path': 'x'}),
+            # Hermes splits a path that does not exist into several search roots, so search_files is never allowed.
+            for tool, args in (('search_files', {'path': '/opt/data/kohako-x-read/', 'pattern': 'x'}),
+                               ('search_files', {'path': '/opt/data/kohako-x-read/ /home/boxp/Documents/obsidian-headless/BOXP', 'pattern': 'x'}),
+                               ('search_files', {'path': '/opt/data/cache/spillover/%s.txt' % own, 'pattern': 'x'}),
+                               ('skill_view', {'name': 'obsidian-task-board'}), ('skill_view', {'name': 'kohako-x-read', 'file_path': 'x'}),
                                ('read_file', {'path': '/home/boxp/Documents/obsidian-headless/BOXP/Tickets/BOXP-1.md'}),
                                ('read_file', {'path': '/opt/data/kohako-x-read/../skills/x'}), ('read_file', {'path': 'kohako-x-read/a'}),
                                ('read_file', {'path': '/opt/data/cache/spillover/call_' + '4' * 32 + '.txt'}), ('read_file', {}),

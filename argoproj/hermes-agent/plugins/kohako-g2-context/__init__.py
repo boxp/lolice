@@ -13,8 +13,8 @@
 - BOXP-599: visit sessions (`kohako-visit-*`) may use only the read-only Grafana MCP tools (`mcp__grafana__*`), blocked before
   execution; anything else, gate errors and their delegation children get no tools.
 - BOXP-1023: a kohako-web turn whose text starts with the Crystal701 telop entry line (sent by the home BFF's
-  automatic telop run, not by the Owner) may only list skills, view the kohako-x-read skill and read/search the
-  public X digest (/opt/data/kohako-x-read/) and that skill's files (plus its own spill files); every other tool
+  automatic telop run, not by the Owner) may only list skills, view the kohako-x-read skill and read (read_file;
+  search_files is refused because Hermes splits paths) the public X digest (/opt/data/kohako-x-read/) and that skill's files (plus its own spill files); every other tool
   is blocked before execution. Its delegation children get no tools.
 - BOXP-366 removed the BOXP-348/362 notification decision claim. Existing records under
   /opt/data/kohako-decisions remain untouched as audit history and are not read or written.
@@ -663,7 +663,9 @@ def _telop_decide(tool_name, args, sid, tool_call_id):
         return None
     if tool_name == 'skill_view' and given == {'name'} and args.get('name') in _TELOP_SKILLS:
         return None
-    if tool_name in _PATH_TOOLS and _telop_readable(args.get('path'), sid):
+    # read_file only: Hermes splits a search_files path that does not exist into several search roots,
+    # so a check of the path as one string cannot keep a search inside the digest.
+    if tool_name == 'read_file' and _telop_readable(args.get('path'), sid):
         return None
     return {'action': 'block', 'message': _TELOP_BLOCK}
 
