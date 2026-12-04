@@ -38,6 +38,7 @@ GPU 利用の有無・品質・速度・メモリを BOXP-1005 と比較する�
   - `.argocd-source-local-llm.yaml` の llama-sycl digest を arch main build の digest へ pin
     （local-llm は image-updater の対象外で、BOXP-253 と同じ手動 pin 方式）。
   - `qwen4-35b-a3b` preset を追加（選択時のみ読み込み、既定は不変）。
+  - CD-01（「qwen4 対応 image が本番に入るまで preset を merge しない」）との関係: preset は digest pin と同じコミットでしか入らず、旧 image の Pod に preset だけが載る状態は生じないため、CD-01 の趣旨（旧バイナリに読めない preset を出さない）を満たす。CD-02 の「再起動 1 回」を守るため分割しない。
     - 重み: `/models/boxp1018/qwen4-35b-a3b/`（unsloth UD-Q4_K_XL rev `85a51187`、sha256 照合済みのものだけを使う）
     - `load-mode = mmap`（engram 11.5GB を lazy でディスクから読む）、`ctx-size = 32768`、`ubatch-size = 512`
 
@@ -48,12 +49,12 @@ GPU 利用の有無・品質・速度・メモリを BOXP-1005 と比較する�
 2. 既存 admission gate（`rtapi.sh gate closed:<token>`）で受付を閉じ、Envoy の active/pending が 0 に
    なるまで待つ（処理中の依頼の完了を待つ。強制停止しない）。drain できなければ実施しない。
 3. この PR を merge → Argo sync → Recreate で Pod 再起動 1 回。新 Pod の image digest を readback。
-4. gate closed のまま、Pod 内 loopback で `gemma4-26b` の短文推論（新バイナリでの既定動作確認）。
+4. gate closed のまま、Pod 内 loopback で `gemma4-26b` の短文推論（新バイナリでの既定動作確認）と、約 8k token の長文入力 1 回（上流 llama.cpp#33185 の Flash Attention 長文異常終了が本番機で出ないことの確認）。
 5. `model=qwen4-35b-a3b` を明示選択し、BOXP-1005 と同じ 6 課題 × 3 回（temp 0 / seed 1 / max_tokens 700 /
    reasoning off）を実行して `score.bb` で採点。GPU 利用はロードログ（offload 層数・SYCL0 buffer）、
    メモリは node MemAvailable を 3 秒ごとに記録（12GiB 未満 2 回か GPU HANG 増で qwen4 を unload）。
 6. `model=gemma4-26b` を明示ロードして短文推論 → gate open → Service / LAN 経路の health と推論を確認。
-7. 4 で gemma が失敗する等の回帰時: 旧 digest へ戻す PR を merge（再起動 1 回）し、gemma 推論と open を確認。
+7. 4 で gemma が失敗する等の回帰時: 旧 digest へ戻し、同じコミットで `qwen4-35b-a3b` preset も外す PR を merge（再起動 1 回、旧バイナリで読めない preset を選択肢に残さない）し、gemma 推論と open を確認。
 
 ## 検証
 
