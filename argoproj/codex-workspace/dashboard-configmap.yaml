@@ -386,10 +386,13 @@ data:
       """
 
       def do_GET(self):
-        path = urlparse(self.path).path
+        url = urlparse(self.path)
+        path = url.path
         try:
           if path == "/healthz":
             self.send_json({"ok": True})
+          elif path == "/notes":
+            self.send_note(url.query)
           elif path == "/board":
             self.send_json({"text": kohako_board.kanban_board_text(KOHAKO_VAULT_ROOT)})
           else:
@@ -401,6 +404,20 @@ data:
               self.send_json({"id": match.group(1), "text": text})
         except Exception:
           self.send_json({"error": "read failed"}, 500)
+
+      def send_note(self, query):
+        """BOXP-1017 stage 2: GET /notes?path=<vault-relative .md>; 404 without a reason, 413 above 2 MiB."""
+        values = parse_qs(query, keep_blank_values=True).get("path", [])
+        rel = values[0] if len(values) == 1 else None
+        try:
+          text = kohako_board.kanban_note_text(KOHAKO_VAULT_ROOT, rel) if rel is not None else None
+        except kohako_board.NoteTooLarge:
+          self.send_json({"error": "too large"}, 413)
+          return
+        if text is None:
+          self.send_json({"error": "not found"}, 404)
+        else:
+          self.send_json({"path": rel, "text": text})
 
       def do_POST(self):
         self.send_error(405)
@@ -417,7 +434,11 @@ data:
       send_json = Handler.send_json
 
       def log_message(self, fmt, *args):
-        print("kohako-kanban %s" % (fmt % args), flush=True)
+        # BOXP-1017: note paths carry titles, so the query string never reaches the log.
+        line = fmt % args
+        if "?" in line:
+          line = re.sub(r"\?[^ \"]*", "?…", line)
+        print("kohako-kanban %s" % line, flush=True)
 
     if __name__ == "__main__":
       # Served on its own port so even-g2-lab can be allowed to reach the projection only.
@@ -515,6 +536,47 @@ data:
       if path.parent != tickets or not path.is_file():
         return None
       return read_whole(path)
+
+
+    # BOXP-1017 stage 2: one vault Markdown note for the kohako-home preview (owner only, via the BFF).
+    NOTE_PATH_MAX = 1500
+    NOTE_BAD_CHAR = re.compile(r"[\\\x00-\x1f\x7f]")
+
+
+    class NoteTooLarge(Exception):
+      pass
+
+
+    def note_path_ok(rel):
+      """Spec rules 1-2: vault-relative, no empty or dot-leading part, no backslash/control, ends with .md."""
+      if not isinstance(rel, str) or not 0 < len(rel) <= NOTE_PATH_MAX or rel.startswith("/") or NOTE_BAD_CHAR.search(rel):
+        return False
+      parts = rel.split("/")
+      if any(part == "" or part.startswith(".") for part in parts):
+        return False
+      return parts[-1].lower().endswith(".md")
+
+
+    def kanban_note_text(vault_root, rel):
+      """Full note Markdown, or None when the path breaks the rules, leaves the vault or is not a regular file.
+
+      Raises NoteTooLarge above KANBAN_MAX_BYTES (never truncates).
+      """
+      if not note_path_ok(rel):
+        return None
+      root = Path(vault_root).resolve()
+      target = (root / rel).resolve()
+      try:
+        real_rel = target.relative_to(root).as_posix()
+      except ValueError:
+        return None
+      if not note_path_ok(real_rel) or not target.is_file():
+        return None
+      with target.open("rb") as f:
+        data = f.read(KANBAN_MAX_BYTES + 1)
+      if len(data) > KANBAN_MAX_BYTES:
+        raise NoteTooLarge()
+      return data.decode("utf-8", errors="replace")
 
 
     def mask(text):
