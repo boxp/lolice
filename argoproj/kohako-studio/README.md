@@ -9,4 +9,4 @@ web は 2 replicas、BFF は PVC と単一 writer のため 1 replica に分離�
 
 ## BFF の配置（BOXP-1041）
 
-BFF は golyat-3 を **優先**（preferred nodeAffinity）するだけで、固定はしない。入れ替えのたびに別ノードへ移ると Longhorn の付け替えで停止が約 2 倍になるため（11-27〜12-04 の 86 回: 同じノード平均 17 秒、別ノード平均 35 秒）。golyat-3 が故障・cordon/drain・余力不足の時は他の amd64 ノードへ自動で載り、次の入れ替えで golyat-3 に戻る。descheduler は PVC 付き Pod を退避しない。優先先を変える時はボリュームの replica があるノード（`kubectl -n longhorn-system get replicas.longhorn.io -l longhornvolume=<pv>`）から選ぶ。ロールバックはこの変更を revert する。
+BFF は golyat-3 を **優先**（preferred nodeAffinity）するだけで、固定はしない。入れ替えのたびに別ノードへ移ると Longhorn の付け替えで停止が約 2 倍になるため（11-27〜12-04 の 86 回: 同じノード平均 17 秒、別ノード平均 35 秒）。golyat-3 が故障・drain（退避）・余力不足の時は他の amd64 ノードへ自動で載る（cordon は新しい配置を止めるだけで、稼働中の BFF は動かさない）。次の入れ替えでは golyat-3 が優先されるが、preferred は他のスケジューラの採点と合算されるため、実際の配置先は配備後に確認する。descheduler は PVC 付き Pod を退避しない。優先先を変える時はボリュームの replica があるノード（`kubectl -n longhorn-system get replicas.longhorn.io -l longhornvolume=<pv>`）から選ぶ。ロールバックはこの変更を revert する。
