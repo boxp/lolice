@@ -1,0 +1,100 @@
+# BOXP-920 TD-05・TD-06（CD-07、本人選択 C）: 本人が Hub から開いた Unity Editor の Editor.log を 1 回だけ読み、
+# 描画が止まる場所の手がかり（例外とその呼び出し元、GUI・窓・SDK・描画まわりの行、更新・再読込の所要時間）を要約する。
+# - 既存の限定経路では読めない: Editor.log は home PVC 上のファイルで、コンテナの標準出力には流れない。
+#   ops の口は Pod 起動時にしか動かず、runner の SA に pods/exec は無い（新たに付けない）。
+# - 見えるのは Editor.log の 1 ファイルだけ（home PVC を subPath で readOnly マウント。ライセンス・Cookie・EditorPrefs は見えない）。
+#   home は RWO なので unity-editor と同じノードに置く。Editor・Pod は止めない・触らない。
+# - 結果は終了メッセージ（4KiB 以内）だけ。標準出力には出さない（Loki に入れない）。資格情報を含み得る語の行は件数だけにして捨てる。
+# - 通信なし（editor-log-read-deny-all）、SA トークンなし、root なし。backoffLimit 0・TTL なし（Argo CD に作り直させない）。
+#   読み終えたら次の PR で外す。再実行は新しい名前で新しい PR。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: editor-log-read-20261204-2
+  namespace: vrchat-unity
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app: editor-log-read
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        lolice.io/gpu-worker: "true"
+      tolerations:
+        - key: lolice.io/gpu-worker
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: unity-editor
+              topologyKey: kubernetes.io/hostname
+      # fsGroup は付けない（home の所有者を書き換えないため）。Editor.log の持ち主 1000 で読む。
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: read
+          image: ghcr.io/boxp/arch/vrchat-unity
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "/app/summarize.sh", "/in/Editor.log", "/dev/termination-log"]
+          terminationMessagePolicy: File
+          env:
+            - name: TMPDIR
+              value: /tmp
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: home
+              mountPath: /in/Editor.log
+              subPath: .config/unity3d/Editor.log
+              readOnly: true
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: home
+          persistentVolumeClaim:
+            claimName: vrchat-unity-home
+            readOnly: true
+        - name: script
+          configMap:
+            name: vrchat-unity-editor-log-read
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+# 上の Job は通信しない。入りも出も全部止める。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: editor-log-read-deny-all
+  namespace: vrchat-unity
+spec:
+  selector: app == 'editor-log-read'
+  types:
+    - Ingress
+    - Egress
