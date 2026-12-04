@@ -110,5 +110,112 @@ class KohakoKanbanReadTest(unittest.TestCase):
         self.assertEqual((self.vault / 'Boards' / 'Task Board.md').read_text(), BOARD)
 
 
+class KohakoNoteReadTest(KohakoKanbanReadTest):
+    """BOXP-1017 stage 2: GET /notes?path= (spec section "通常ノートを 1 件読む")."""
+
+    def setUp(self):
+        super().setUp()
+        root = self.vault.parent
+        (self.vault / 'Projects' / 'a').mkdir(parents=True)
+        (self.vault / 'Projects' / 'b').mkdir(parents=True)
+        (self.vault / 'Projects' / '.hidden').mkdir(parents=True)
+        (self.vault / '.obsidian').mkdir()
+        (self.vault / 'Infrastructure' / 'x').mkdir(parents=True)
+        (self.vault / 'Projects' / 'a' / 'design.md').write_text('# 設計\n')
+        (self.vault / 'Projects' / 'a' / 'UPPER.MD').write_text('upper')
+        (self.vault / 'Projects' / 'b' / 'real.md').write_text('real body')
+        (self.vault / 'Projects' / '.hidden' / 'a.md').write_text('hidden')
+        (self.vault / '.obsidian' / 'workspace.md').write_text('hidden')
+        (self.vault / '.obsidian' / 'app.json').write_text('{"hidden": 1}')
+        (self.vault / 'Infrastructure' / 'x' / 'a.env').write_text('TOKEN=hidden')
+        (self.vault / 'Projects' / 'a' / 'board.canvas').write_text('hidden')
+        (self.vault / 'Projects' / 'a' / 'dir.md').mkdir()
+        (root / 'outside.md').write_text('outside')
+        (self.vault / 'Projects' / 'a' / 'link.md').symlink_to(root / 'outside.md')
+        (self.vault / 'Projects' / 'a' / 'inner.md').symlink_to(self.vault / 'Projects' / 'b' / 'real.md')
+        (self.vault / 'Projects' / 'a' / 'cfg.md').symlink_to(self.vault / '.obsidian' / 'app.json')
+
+    def note(self, query, method='GET'):
+        status, body = self.request('/notes' + query, method)
+        return status, body
+
+    def test_note_returns_path_and_full_text(self):
+        status, body = self.note('?path=Projects/a/design.md')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {'path': 'Projects/a/design.md', 'text': '# 設計\n'})
+
+    def test_uppercase_extension_and_url_encoding(self):
+        self.assertEqual(json.loads(self.note('?path=Projects/a/UPPER.MD')[1])['text'], 'upper')
+        status, body = self.note('?path=Projects%2Fa%2Fdesign.md')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['path'], 'Projects/a/design.md')
+
+    def test_symlink_inside_vault_returns_target_text(self):
+        status, body = self.note('?path=Projects/a/inner.md')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {'path': 'Projects/a/inner.md', 'text': 'real body'})
+
+    def test_rejected_paths_are_404_without_body(self):
+        long_path = 'a' * 1498 + '.md'
+        for query in ('?path=Projects/a/none.md', '?path=../secret.md', '?path=Projects/../../secret.md',
+                      '?path=../outside.md', '?path=/etc/passwd.md', '?path=a%5Cb.md', '?path=a//b.md',
+                      '?path=.obsidian/workspace.md', '?path=Projects/.hidden/a.md', '?path=Projects/./a/design.md',
+                      '?path=Infrastructure/x/a.env', '?path=Projects/a/board.canvas', '?path=Projects/a',
+                      '?path=Projects/a/link.md', '?path=Projects/a/cfg.md', '?path=Projects/a/dir.md',
+                      '', '?path=', '?path=Projects/a/design.md&path=Projects/b/real.md',
+                      '?path=Projects/a/design.md%00.md', '?path=Projects/a/de%0Asign.md',
+                      '?path=' + long_path, '?other=Projects/a/design.md'):
+            status, body = self.note(query)
+            self.assertEqual(status, 404, query)
+            self.assertNotIn(b'hidden', body, query)
+            self.assertNotIn(b'outside', body, query)
+            self.assertNotIn(b'real body', body, query)
+
+    def test_length_limit_is_1500(self):
+        def make(total):
+            # segments of at most 100 characters so each name fits the filesystem
+            body = total - len('.md')
+            parts = []
+            while body > 0:
+                size = min(100, body)
+                if body - size == 1:
+                    size -= 1
+                parts.append('d' * size)
+                body -= size + 1
+            path = '/'.join(parts) + '.md'
+            self.assertEqual(len(path), total)
+            (self.vault / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.vault / path).write_text('long ok')
+            return path
+        self.assertEqual(self.note('?path=' + make(1500))[0], 200)
+        self.assertEqual(self.note('?path=' + make(1501))[0], 404)
+
+    def test_too_large_note_is_413_not_truncated(self):
+        (self.vault / 'Projects' / 'a' / 'big.md').write_bytes(b'a' * (2 * 1024 * 1024 + 1))
+        status, body = self.note('?path=Projects/a/big.md')
+        self.assertEqual(status, 413)
+        self.assertNotIn(b'aaaa', body)
+        (self.vault / 'Projects' / 'a' / 'edge.md').write_bytes(b'a' * (2 * 1024 * 1024))
+        status, body = self.note('?path=Projects/a/edge.md')
+        self.assertEqual(status, 200)
+        self.assertEqual(len(json.loads(body)['text']), 2 * 1024 * 1024)
+
+    def test_notes_is_read_only(self):
+        for method in ('POST', 'PUT', 'DELETE', 'PATCH'):
+            self.assertEqual(self.note('?path=Projects/a/design.md', method)[0], 405, method)
+        self.assertEqual((self.vault / 'Projects' / 'a' / 'design.md').read_text(), '# 設計\n')
+
+    def test_note_path_and_text_are_not_logged(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.note('?path=Projects/a/design.md')
+            self.note('?path=Projects/a/none.md')
+        self.assertNotIn('design', out.getvalue())
+        self.assertNotIn('Projects', out.getvalue())
+        self.assertNotIn('設計', out.getvalue())
+
+
 if __name__ == '__main__':
     unittest.main()
