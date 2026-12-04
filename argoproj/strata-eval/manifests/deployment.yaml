@@ -38,7 +38,7 @@ spec:
       containers:
         - name: strata
           # live の llama-server と同じ image（oneAPI / Level Zero runtime と python3 を使う）。
-          image: ghcr.io/boxp/arch/llama-sycl@sha256:30d75e0a297d7c1ce216c9bf0998eb37bf98314db475f60bcb01bb07c05331e2
+          image: ghcr.io/boxp/arch/llama-sycl@sha256:343837b87137fb54bb82bb0e49f2a3cd1b2c16091813b5db8b1f20e5190e4358
           imagePullPolicy: IfNotPresent
           workingDir: /s/src-4b9e05a2
           command:
