@@ -1,4 +1,6 @@
 # BOXP-715: speech.cpp CPU release (~6MB), Drama-3-Japanese Q4_K (22.36GB) and the designed voice file.
+# BOXP-1029: the trial voice Deployment was removed, but this model data is kept on purpose (not deleted). Keep this
+# PVC in kustomization.yaml so Argo CD (prune: true) does not delete it; removing it needs a separate Owner decision.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
