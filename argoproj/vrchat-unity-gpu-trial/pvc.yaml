@@ -1,0 +1,35 @@
+# BOXP-920 CD-10（gpu-trial-spec.md §6.3）: 隔離 Unity 用。本番の PVC とは別物で、何も共有しない。
+# 試験後の撤去 PR で消す（本番と違い Prune=false を付けない）。どちらもバックアップしない。
+# gpu-trial-home（/home/unity）: Hub のサインイン状態・Personal ライセンス・machine-id。認証状態なのでクラスタ外へ出さない。
+# gpu-trial-project（/work）: 公開サンプル（VRChat 公式 VPM の SDK）だけの試験プロジェクトと Library。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gpu-trial-home
+  namespace: vrchat-unity-gpu-trial
+  labels:
+    vrchat-unity.lolice.io/content: credentials
+  annotations:
+    vrchat-unity.lolice.io/offsite-backup: "never"
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gpu-trial-project
+  namespace: vrchat-unity-gpu-trial
+  labels:
+    vrchat-unity.lolice.io/content: project
+  annotations:
+    vrchat-unity.lolice.io/offsite-backup: "never"
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 20Gi

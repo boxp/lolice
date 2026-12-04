@@ -1,4 +1,4 @@
-# この名前空間の Pod は通信しない（GPU の確認だけ）。入りも出も全部止める。
+# 既定は入りも出も全部止める（段階1・2b の確認 Job は通信しない）。段階3 で要る通信だけを下の policy で足す。
 apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
 metadata:
@@ -9,3 +9,121 @@ spec:
   types:
     - Ingress
     - Egress
+---
+# BOXP-920 CD-10（gpu-trial-spec.md §6.3）: 段階3 の隔離 Unity。上の deny-all に、必要な通信だけを足す（本番 vrchat-unity と同じ絞り方）。
+# - ingress: 6080（操作可）は同じ名前空間の cloudflared（Access を通った本人）だけ、6081（閲覧専用）は runner（codex-workspace）だけ。
+# - egress: DNS と、クラスタ外の 443 だけ（Unity のライセンス・パッケージ、Hub のサインイン、VRChat 公式 VPM の zip）。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: unity-editor
+  namespace: vrchat-unity-gpu-trial
+spec:
+  selector: app == 'unity-editor'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'vrchat-unity-gpu-trial'
+        selector: app == 'cloudflared'
+      destination:
+        ports:
+          - 6080
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'codex-workspace'
+        selector: app == 'codex-workspace'
+      destination:
+        ports:
+          - 6081
+  egress:
+    - action: Allow
+      protocol: UDP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        notNets:
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+          - 192.168.0.0/16
+          - 192.178.0.0/16
+        ports:
+          - 443
+---
+# cloudflared: DNS、Cloudflare への接続（クラスタ外の 443・7844、TCP/UDP）、同じ名前空間の unity-editor の 6080 だけ。入りは無し。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: cloudflared
+  namespace: vrchat-unity-gpu-trial
+spec:
+  selector: app == 'cloudflared'
+  types:
+    - Ingress
+    - Egress
+  egress:
+    - action: Allow
+      protocol: UDP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        notNets:
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+          - 192.168.0.0/16
+          - 192.178.0.0/16
+        ports:
+          - 443
+          - 7844
+    - action: Allow
+      protocol: UDP
+      source: {}
+      destination:
+        notNets:
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+          - 192.168.0.0/16
+          - 192.178.0.0/16
+        ports:
+          - 7844
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: app == 'unity-editor'
+        ports:
+          - 6080
