@@ -1,13 +1,13 @@
-# BOXP-920 TD-09 段階1（CD-08・CD-09）: golyat-3 の内蔵 GPU が特権なしのコンテナから OpenGL（EGL）と Vulkan で使え、
-# Xvfb の画面へ Vulkan で出せるかを 1 回だけ確かめる。仕様: Obsidian Projects/vrchat-avatar-on-lolice/gpu-trial-spec.md
-# - golyat-3 限定・gpu.intel.com/i915 を 1 つ要求（intel-gpu-plugin-golyat-3-trial が登録）。特権なし・root なし・SA トークンなし・通信なし。
-# - 結果は終了メッセージだけ（4KiB 以内、標準出力には出さない）。backoffLimit 0・TTL なし。
-# - 期限は画像取得（約9.3GB、初回10分超）を含むため 1800 秒。-1 は取得中に 300 秒を超えて失敗した。読み終えたら次の PR で外す。
-# - render ノードの持ち主グループは golyat-3 で未確認なので 44（video）・109・110 を足す。開けなければ gid を結果に出す。
+# BOXP-920 TD-09 段階2b（CD-08・CD-09）: VirtualGL を通した GLX が golyat-3 の内蔵 GPU で描くか（llvmpipe でないか）を 1 回だけ確かめる。
+# 仕様: Obsidian Projects/vrchat-avatar-on-lolice/gpu-trial-spec.md §5.2。段階1（gpu-probe-20261204-2、result: gpu-ok）の Job はこの PR で外した。
+# - 置き方は段階1 と同じ: golyat-3 限定・gpu.intel.com/i915 を 1 つ要求・特権なし・root なし・SA トークンなし・通信なし。
+# - 結果は終了メッセージだけ（4KiB 以内、標準出力には出さない）。backoffLimit 0・TTL なし。読み終えたら次の PR で外す。
+# - イメージは検証用 vrchat-unity-gpu-trial（本番 sha-30de7ed を digest 固定で FROM し VirtualGL 3.1.5 を足しただけ）。初回取得を含め 1800 秒。
+# - render ノードの持ち主グループは段階1 で開けた設定（44・109・110）のまま。
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: gpu-probe-20261204-2
+  name: vgl-probe-20261204-1
   namespace: vrchat-unity-gpu-trial
 spec:
   backoffLimit: 0
@@ -15,7 +15,7 @@ spec:
   template:
     metadata:
       labels:
-        app: gpu-probe
+        app: vgl-probe
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -31,9 +31,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: probe
-          image: ghcr.io/boxp/arch/vrchat-unity
+          image: ghcr.io/boxp/arch/vrchat-unity-gpu-trial
           imagePullPolicy: IfNotPresent
-          command: ["/usr/bin/python3", "-I", "/app/probe.py", "/dev/termination-log"]
+          command: ["/usr/bin/python3", "-I", "/app/vgl_probe.py", "/dev/termination-log"]
           terminationMessagePolicy: File
           env:
             - name: HOME
@@ -62,7 +62,7 @@ spec:
       volumes:
         - name: app
           configMap:
-            name: gpu-probe
+            name: vgl-probe
         - name: tmp
           emptyDir:
             sizeLimit: 256Mi
