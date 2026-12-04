@@ -25,6 +25,12 @@ resources:
   - networkpolicy-test.yaml
 
 configMapGenerator:
+  # BOXP-988 TD-01 §8.1: c1-src-release.clj loads c1-src-delete.clj and capacity-test.clj.
+  - name: longhorn-gdrive-c1-src-release-script
+    files:
+      - scripts/c1-src-release.clj
+      - scripts/c1-src-delete.clj
+      - scripts/capacity-test.clj
   # BOXP-988 TD-01: c1-src-delete.clj loads capacity-test.clj from the same directory.
   - name: longhorn-gdrive-c1-src-delete-script
     files:
