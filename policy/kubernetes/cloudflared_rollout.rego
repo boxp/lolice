@@ -45,3 +45,31 @@ deny contains msg if {
 	not mu in {0, "0%"}
 	msg := sprintf("%s/%s: 1 台の cloudflared Deployment の maxUnavailable は 0 か \"0%%\" だけです (現在 %v)。旧 Pod が先に止まります (BOXP-1014)", [input.kind, input.metadata.name, mu])
 }
+
+# 決まり 7: tunnel token は 1 本しか有効にならないので、apply 後に新しい値を短い間で Secret へ写す。
+# remoteRef.key / extract.key が -tunnel-token で終わる ExternalSecret は refreshInterval を 1 分以下の正の時間にする。
+# 省略 (ESO 既定 1h)・"0" (更新しない)・読めない値は不可 (fail-closed)。
+tunnel_token_refresh_max_ns := 60000000000
+
+reads_tunnel_token if {
+	some d in object.get(input.spec, "data", [])
+	endswith(d.remoteRef.key, "-tunnel-token")
+}
+
+reads_tunnel_token if {
+	some d in object.get(input.spec, "dataFrom", [])
+	endswith(d.extract.key, "-tunnel-token")
+}
+
+tunnel_refresh_ok if {
+	ns := time.parse_duration_ns(input.spec.refreshInterval)
+	ns > 0
+	ns <= tunnel_token_refresh_max_ns
+}
+
+deny contains msg if {
+	input.kind == "ExternalSecret"
+	reads_tunnel_token
+	not tunnel_refresh_ok
+	msg := sprintf("ExternalSecret/%s: tunnel token を読む ExternalSecret の refreshInterval は 1 分以下の正の時間にしてください (現在 %v)。長いと token 交換後に旧 token のまま再接続できず入口が止まります (BOXP-1014)", [input.metadata.name, object.get(input.spec, "refreshInterval", "<省略>")])
+}
