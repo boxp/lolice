@@ -102,6 +102,15 @@ lock の手動削除は、Deployment が 1 replica、旧 owner UID の Pod が�
 | golyat-4 の CPU・メモリ request の空きが足りない | ほかの amd64 ノード |
 | 退避先で動作中に golyat-4 が復帰 | そのまま（次の Pod 作り直しで選び直す） |
 
+### 再起動の短縮（BOXP-1030）
+
+仕様は vault `Projects/codex-workspace-restart/spec.md`。測り方は「旧 runner の `prepared shutdown` ログ → 新 runner の最初の `started N new ticket(s)` ログ」で、Pod の Ready だけでは復帰完了としません。
+
+- **イメージの事前取得**: `image-prepull-daemonset.yaml`（sync-wave `-1`）が amd64 全ノードへ新イメージを取得し終えてから、Argo CD は wave 0 の Deployment を更新します。旧 Pod は取得の間も作業を続けます。Deployment の tag 付きイメージを足す・変えるときは prepull 側も同じ文字列にします（`tests/codex-workspace/test_restart_path.py` が検査）。
+- **停止**: 全コンテナが SIGTERM で数秒以内に終わること。PID 1 の python / bash は既定で SIGTERM を無視するので、新しい sidecar にも終了処理（`signal.signal` / `trap ... TERM`）か `tini` を付けます。
+- **pull policy**: codex-workspace イメージは sha 固定 tag で配備されるため `IfNotPresent`。
+- **既知の限界**: amd64 ノードのどれかが NotReady のまま、または新イメージが取得できないと、sync は wave -1 で待ち続けます（旧 Pod は動いたまま、新版の反映だけが遅れる）。`kubectl -n codex-workspace get ds codex-workspace-image-prepull` と Argo CD の sync 状態で確認し、ノード復旧か Argo CD で該当 sync を terminate して原因を直します。golyat-4 に空きがなく別ノードへ移る場合の Longhorn detach 待ち（約30秒）は残ります。
+
 ### Remaining single points of failure
 
 - 単一 `codex-workspace` Pod、RWO home PVC、配置 node

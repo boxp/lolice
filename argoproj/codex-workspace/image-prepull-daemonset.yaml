@@ -1,0 +1,82 @@
+# BOXP-1030: codex-workspace の新しいイメージを、旧 Pod を止める前に amd64 の全ノードへ取得しておく。
+# Argo CD は sync-wave -1 のこの DaemonSet が全ノードで Ready になってから wave 0 の Deployment を更新する。
+# これで 3.9GB の本体イメージの取得（約3分）や、同じノードの他 Pod の大きな pull 待ち（kubelet は直列 pull、
+# 2026-12-04 は 10 分）が、作業の止まる時間に入らなくなる。仕様は vault Projects/codex-workspace-restart/spec.md。
+#
+# - image は deployment.yaml と同じ文字列で書く（tests/codex-workspace/test_restart_path.py が一致を検査）。
+#   codex-workspace は kustomize images（image updater の .argocd-source）が両方を同じ sha tag に書き換える。
+# - ノードが NotReady のままだとこの DaemonSet が Healthy にならず、sync が wave -1 で待つ。その間も旧 Pod は動き続ける
+#   （新版の反映が遅れるだけ）。README「再起動の短縮（BOXP-1030）」参照。
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: codex-workspace-image-prepull
+  namespace: codex-workspace
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  selector:
+    matchLabels:
+      app: codex-workspace-image-prepull
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # 全ノード同時に取得する（1台ずつだとノード数倍かかる）。
+      maxUnavailable: "100%"
+  template:
+    metadata:
+      labels:
+        app: codex-workspace-image-prepull
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 1
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+      initContainers:
+        - name: curl
+          image: docker.io/curlimages/curl:8.23.0
+          imagePullPolicy: IfNotPresent
+          command: ["true"]
+          securityContext: &nothing
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources: &tiny
+            requests:
+              cpu: 1m
+              memory: 8Mi
+            limits:
+              cpu: 50m
+              memory: 32Mi
+        - name: docker-cli
+          image: docker.io/docker:29.10.1-cli
+          imagePullPolicy: IfNotPresent
+          command: ["true"]
+          securityContext: *nothing
+          resources: *tiny
+        - name: docker-dind
+          image: docker.io/docker:29.10.1-dind
+          imagePullPolicy: IfNotPresent
+          command: ["true"]
+          securityContext: *nothing
+          resources: *tiny
+        - name: python
+          image: docker.io/python:3.15-alpine
+          imagePullPolicy: IfNotPresent
+          command: ["true"]
+          securityContext: *nothing
+          resources: *tiny
+      containers:
+        # 本体イメージは常駐させて kubelet の image GC から外す。
+        - name: workspace-image
+          image: ghcr.io/boxp/arch/codex-workspace:latest
+          imagePullPolicy: IfNotPresent
+          command: ["sleep", "infinity"]
+          securityContext: *nothing
+          resources: *tiny

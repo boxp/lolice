@@ -728,4 +728,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    # BOXP-1030: PID 1 ignores SIGTERM unless a handler is set, which held Pod shutdown
+    # until the 60s grace period ended in SIGKILL.
+    import signal
+    import sys
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
