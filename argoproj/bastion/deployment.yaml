@@ -85,54 +85,6 @@ spec:
             initialDelaySeconds: 60
             periodSeconds: 20
             failureThreshold: 3
-        # Cloudflared
-        - name: cloudflared
-          image: docker.io/cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
-          args:
-            - tunnel
-            - --metrics
-            - 0.0.0.0:2000
-            - run
-            - --protocol
-            - http2
-            - --token
-            - $(TUNNEL_TOKEN)
-          ports:
-            - name: metrics
-              containerPort: 2000
-          securityContext:
-            runAsUser: 65532
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-            readOnlyRootFilesystem: true
-          resources:
-            limits:
-              cpu: "100m"
-              memory: "128Mi"
-            requests:
-              cpu: "50m"
-              memory: "64Mi"
-          env:
-            - name: TUNNEL_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: tunnel-credentials
-                  key: tunnel-token
-          readinessProbe:
-            httpGet:
-              path: /ready
-              port: 2000
-            initialDelaySeconds: 30
-            periodSeconds: 10
-            failureThreshold: 3
-          livenessProbe:
-            httpGet:
-              path: /ready
-              port: 2000
-            initialDelaySeconds: 60
-            periodSeconds: 20
-            failureThreshold: 3
       volumes:
         - name: ssh-keys
           emptyDir: {}

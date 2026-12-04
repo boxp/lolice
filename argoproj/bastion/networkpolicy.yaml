@@ -9,15 +9,7 @@ spec:
     - Ingress
     - Egress
   ingress:
-    # Only allow traffic from within the same pod (sidecar communication)
-    - action: Allow
-      protocol: TCP
-      source:
-        selector: app == 'bastion'
-      destination:
-        ports:
-          - 2222
-    # BOXP-980: the separate cloudflared Pod (bastion-cloudflared) via Service bastion
+    # BOXP-980: only the separate cloudflared Pod (bastion-cloudflared) via Service bastion
     - action: Allow
       protocol: TCP
       source:
@@ -49,10 +41,9 @@ spec:
           - 192.168.10.0/24
         ports:
           - 22
-    # Allow HTTPS egress (for GitHub keys fetch and Cloudflare tunnel)
+    # Allow HTTPS egress (GitHub keys fetch). Tunnel egress moved to bastion-cloudflared (BOXP-980)
     - action: Allow
       protocol: TCP
       destination:
         ports:
           - 443
-          - 7844
