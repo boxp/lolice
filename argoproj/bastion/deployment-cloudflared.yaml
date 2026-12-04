@@ -23,6 +23,9 @@ spec:
       labels:
         app: cloudflared
     spec:
+      # cloudflared drains for its default --grace-period (30s) on SIGTERM; keep the
+      # forwarder alive longer (preStop) so open SSH streams are not cut first.
+      terminationGracePeriodSeconds: 60
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -84,6 +87,10 @@ spec:
           args:
             - TCP-LISTEN:2222,bind=127.0.0.1,fork,reuseaddr
             - TCP:bastion.bastion.svc.cluster.local:2222
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sleep", "40"]
           securityContext:
             runAsUser: 65532
             runAsGroup: 65532

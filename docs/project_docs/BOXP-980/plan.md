@@ -29,3 +29,15 @@ Helm 生成物・initContainers に cloudflared はない。2026-12-03 17:49〜1
 - 配備後: 新 Pod Ready、cloudflared の connector 登録、新経路での SSH 接続、bastion Pod UID 不変（段階1）
 
 Lean / TLA+: 使わない。1 つのマニフェストに対する単純な判定で、順序・並行の規則がなく、直接のテストで足りるため。
+
+## 段階1 配備結果（2026-12-03）
+
+- #1658 を merge（19987fad）。18:21 UTC に `bastion-cloudflared` が Ready、同じトンネル設定（`bastion.b0xp.io` → `ssh://localhost:2222`）で HA 接続 4 本を登録。
+- bastion Pod は UID `44329a4d-90c5-4791-bcf3-29fa87998ffd`・再起動 0 のまま（段階1で作り直されていない）。
+
+## 段階2（この PR）
+
+- bastion の cloudflared sidecar を削除（bastion Pod の作り直しはこの 1 回）。bastion の NetworkPolicy から同一 Pod 用の許可と 7844 を外す（443 は GitHub 鍵取得で残す）。
+- policy の bastion 例外を削除し、テストを「同居は不可」へ反転（変更前の policy で 1 件失敗を確認）。
+- 転送役の停止順: `terminationGracePeriodSeconds: 60` と転送役の preStop `sleep 40` で、cloudflared の猶予（既定 30s）中に転送役が先に止まらないようにする（レビュー所見）。
+- merge 条件: 新 connector 経由の SSH 成功を sshd ログの接続元で確かめる（旧 sidecar 経由は `::1`、新経路は `bastion-cloudflared` Pod の IP）。merge 直前に使用中の SSH/ansible 実行がないこと（直近の `Accepted` と `Disconnected` の対応）を確かめる。
