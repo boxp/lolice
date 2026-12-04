@@ -44,6 +44,13 @@ spec:
           envFrom:
             - secretRef:
                 name: langfuse-cloudflared
+          # BOXP-1014: /ready は接続登録後だけ 200。入れ替え時に新 Pod の登録まで旧 Pod を止めない。
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 2000
+            periodSeconds: 2
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /ready

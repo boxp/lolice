@@ -43,17 +43,20 @@ test_cronjob_checked if {
 }
 
 test_cloudflared_with_tag_and_digest_allowed if {
-	count(deny) == 0 with input as deployment("docker.io/cloudflare/cloudflared:2026.10.3@sha256:faa8e0a1475f137c910be6025f43c8e4092fdd35461b31e19fd1390657a1ff39")
+	count(non_rollout_denials(deployment("docker.io/cloudflare/cloudflared:2026.10.3@sha256:faa8e0a1475f137c910be6025f43c8e4092fdd35461b31e19fd1390657a1ff39"))) == 0
 }
 
 test_cloudflared_tag_only_denied if {
-	count(deny) == 1 with input as deployment("docker.io/cloudflare/cloudflared:2026.10.3")
+	count(non_rollout_denials(deployment("docker.io/cloudflare/cloudflared:2026.10.3"))) == 1
 }
 
 test_cloudflared_short_name_tag_only_denied if {
-	count(deny) == 1 with input as deployment("cloudflare/cloudflared:2026.10.3")
+	count(non_rollout_denials(deployment("cloudflare/cloudflared:2026.10.3"))) == 1
 }
 
 test_non_workload_kind_ignored if {
 	count(deny) == 0 with input as {"kind": "ConfigMap", "metadata": {"name": "cm"}, "data": {"image": "x"}}
 }
+
+# cloudflared の image だけを見るため、入れ替えの policy (BOXP-1014, cloudflared_rollout.rego) の判定は除く。
+non_rollout_denials(obj) := {m | some m in deny with input as obj; not contains(m, "BOXP-1014")}
