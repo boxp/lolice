@@ -1,0 +1,11 @@
+# この名前空間の Pod は通信しない（GPU の確認だけ）。入りも出も全部止める。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  namespace: vrchat-unity-gpu-trial
+spec:
+  selector: all()
+  types:
+    - Ingress
+    - Egress

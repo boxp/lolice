@@ -6,6 +6,7 @@ resources:
   - namespace.yaml
   - node-feature-rules.yaml
   - daemonset.yaml
+  - daemonset-golyat-3-trial.yaml
   - exporter-daemonset.yaml
   - exporter-service.yaml
   - exporter-servicemonitor.yaml

@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - networkpolicy.yaml
+  - job-gpu-probe.yaml
+
+# 本番の vrchat-unity と同じイメージ（同じタグ）。Mesa の iris/ANV と Xvfb が入っている。Unity は起動しない。
+images:
+  - name: ghcr.io/boxp/arch/vrchat-unity
+    newTag: sha-30de7ed  # arch 30de7ed2、digest sha256:d712dd853ac73286cd6a64531b6d98d0442c96c189d19b670fd0cd2c24766ea1
+
+configMapGenerator:
+  - name: gpu-probe
+    namespace: vrchat-unity-gpu-trial
+    files:
+      - probe.py
