@@ -61,7 +61,7 @@ spec:
                 if echo "$a" | grep -Eq '^\{("[a-z]+":-?[0-9]+,?)+\}$'; then echo "DRIVE-ABOUT $a"; else echo "DRIVE-ABOUT error"; fi
               }
               (about; while sleep 300; do about; done) &
-              rclone serve s3 gd:boxp891-longhorn-test --addr :8080 --vfs-cache-mode off --dir-cache-time 24h --log-level DEBUG 2>&1 | awk -f /filter/relay-log-filter.awk
+              rclone serve s3 gd:boxp891-longhorn-test --addr :8080 --vfs-cache-mode off --dir-cache-time 30s --log-level DEBUG 2>&1 | awk -f /filter/relay-log-filter.awk
           env:
             - name: HOME
               value: /tmp
