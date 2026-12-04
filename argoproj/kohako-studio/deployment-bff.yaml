@@ -17,15 +17,21 @@ spec:
     spec:
       serviceAccountName: kohako-studio
       terminationGracePeriodSeconds: 30
-      # web が先に image を pull したノードを優先し、停止時間を短縮する。
+      # BOXP-1041: 入れ替えのたびに別ノードへ移ると Longhorn(RWO) の付け替えで停止が約 2 倍になる
+      # (11-27〜12-04 の 86 回: 同じノード平均 17 秒 / 別ノード平均 35 秒、別ノードが 65 回)。
+      # 普段は golyat-3 に戻すよう「優先」だけを付ける。固定(required/nodeSelector)はしない (CD-01):
+      # golyat-3 が故障・cordon/drain・余力不足で載せられない時は、他の amd64 ノードへ自動で載る。
+      # descheduler は PVC 付き Pod を退避せず(ignorePvcPods)、preferred の違反も見ないので、退避先から
+      # 勝手に戻されることはない(戻るのは次の入れ替えの時)。golyat-3 はボリュームの replica を持つノード。
+      # 以前の「web と同じノードを優先」は web と BFF が同じイメージだった頃の名残(BOXP-1036 で分離)で、
+      # web が 2 ノードに分かれるため毎回どちらかへ移る原因になっていたので外した。
       affinity:
-        podAffinity:
+        nodeAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
             - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels: {app: kohako-studio, component: web}
-                topologyKey: kubernetes.io/hostname
+              preference:
+                matchExpressions:
+                  - {key: kubernetes.io/hostname, operator: In, values: [golyat-3]}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
