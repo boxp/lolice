@@ -140,4 +140,9 @@ store = get(studio, 'SecretStore', 'codex-task-board-home-apply')['spec']['provi
 assert store['remoteNamespace'] == 'codex-workspace' and store['auth'] == {'serviceAccount': {'name': 'kohako-home-apply-reader'}}
 copy = get(studio, 'ExternalSecret', 'kohako-kanban-apply-token')['spec']
 assert copy['target']['name'] == 'kohako-kanban-apply-token' and copy['data'] == [{'secretKey': 'password', 'remoteRef': {'key': 'codex-task-board-home-apply', 'property': 'password'}}]
+# BOXP-1029: the Drama-3 trial voice is removed from the BFF, but its model data PVC is kept (not pruned).
+assert not any('drama3' in x['metadata']['name'] and x.get('kind') != 'PersistentVolumeClaim' for x in studio)
+assert get(studio, 'PersistentVolumeClaim', 'kohako-studio-drama3-data')['spec']['resources']['requests']['storage'] == '30Gi'
+bff_env = [e['name'] for c in get(studio, 'Deployment', 'kohako-studio-bff')['spec']['template']['spec']['containers'] for e in c.get('env', [])]
+assert 'KOHAKO_TTS_DRAMA3_URL' not in bff_env and 'KOHAKO_TTS_URL' in bff_env
 print('kohako-studio render checks passed')
