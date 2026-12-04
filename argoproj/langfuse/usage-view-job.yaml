@@ -38,7 +38,7 @@ spec:
         runAsGroup: 101
       containers:
         - name: create-view
-          image: docker.io/clickhouse/clickhouse-server:26.11.9.22
+          image: docker.io/clickhouse/clickhouse-server:26.11.10.7
           command:
             - /bin/sh
             - -ec
