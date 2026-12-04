@@ -12,6 +12,10 @@
   and web_search skip the approval screen in G2 sessions; anything else stays on the existing route.
 - BOXP-599: visit sessions (`kohako-visit-*`) may use only the read-only Grafana MCP tools (`mcp__grafana__*`), blocked before
   execution; anything else, gate errors and their delegation children get no tools.
+- BOXP-1023: a kohako-web turn whose text starts with the Crystal701 telop entry line (sent by the home BFF's
+  automatic telop run, not by the Owner) may only list skills, view the kohako-x-read skill and read/search the
+  public X digest (/opt/data/kohako-x-read/) and that skill's files (plus its own spill files); every other tool
+  is blocked before execution. Its delegation children get no tools.
 - BOXP-366 removed the BOXP-348/362 notification decision claim. Existing records under
   /opt/data/kohako-decisions remain untouched as audit history and are not read or written.
 """
@@ -48,6 +52,13 @@ _PATTERNS = [
 # BOXP-657: the home BFF puts this line in front of what it sends to Hermes for a request that came from
 # the glasses (shared conversation `kohako-web-*`). Keep identical to arch apps/kohako-studio/bff G2_ENTRY.
 _G2_ENTRY = '［眼鏡 Even G2 からの発言］'
+# BOXP-1023: the home BFF starts the automatic Crystal701 telop run with this line (keep identical to arch
+# apps/kohako-studio/bff/src/telop.ts TELOP_ENTRY). Hermes may put a time stamp in front of the text.
+_TELOP_ENTRY = '[System] Crystal701 のひとこと依頼（'
+_TELOP_START = re.compile(r'(?:\[[0-9: T/-]{8,25}\] )?' + re.escape(_TELOP_ENTRY))
+_TELOP_ROOTS = ('/opt/data/kohako-x-read/', '/opt/data/skills/social-media/kohako-x-read/')
+_TELOP_SKILLS = {'kohako-x-read', 'social-media/kohako-x-read'}
+_TELOP_BLOCK = 'Crystal701 のひとこと: この依頼で使える道具は kohako-x-read の公開 X の控えを読むことだけです。道具を使わずに決まった形で答えてください。'
 _HOME_SESSION = re.compile(r'kohako-web-[0-9a-z]{6,12}')
 
 
@@ -280,6 +291,12 @@ def _remember_web_turn(sid, platform, turn_id, message, parent):
             # or a refusal. No G2 answer allows what the home turn would not, so typing the line grants nothing.
             if owner and _G2_ENTRY in message:
                 owner = 'g2'
+            # BOXP-1023: the telop run carries the touch marker so that a gate without this rule gives it no
+            # tools; the entry line at the start selects the telop table instead (reads of the X digest only).
+            # Touch turns start with the touch prefix, so they cannot take this branch; an Owner typing the
+            # line only narrows the turn.
+            if known and isinstance(message, str) and _TELOP_START.match(message):
+                owner = 'telop'
             if known:
                 _web_turns[(sid, turn_id)] = owner
                 _web_turns.move_to_end((sid, turn_id))
@@ -626,6 +643,31 @@ def _gate(*, tool_name=None, args=None, session_id=None, tool_call_id=None, **kw
         return None if known is not None and known != 'api_server' else {'action': 'block', 'message': _BLOCK}
 
 
+def _telop_readable(path, sid):
+    if not isinstance(path, str) or not path.startswith('/'):
+        return False
+    spill = _SPILLOVER.fullmatch(path)
+    if spill:
+        with _lock:
+            return spill.group(1) in _calls.get(sid, ())
+    real = os.path.realpath(path)
+    return any(real == root.rstrip('/') or real.startswith(root) for root in _TELOP_ROOTS)
+
+
+def _telop_decide(tool_name, args, sid, tool_call_id):
+    # Spill files are kept apart from the G2 turns of the same session: a telop turn reads only its own.
+    sid = sid + '#telop'
+    _remember_call(sid, tool_call_id)
+    given = set(k for k, v in args.items() if v is not None)
+    if tool_name == 'skills_list':
+        return None
+    if tool_name == 'skill_view' and given == {'name'} and args.get('name') in _TELOP_SKILLS:
+        return None
+    if tool_name in _PATH_TOOLS and _telop_readable(args.get('path'), sid):
+        return None
+    return {'action': 'block', 'message': _TELOP_BLOCK}
+
+
 def _decide(tool_name, args, sid, tool_call_id, turn_id=None):
     if sid.startswith('kohako-visit-'):
         return None if isinstance(tool_name, str) and tool_name.startswith('mcp__grafana__') else {'action': 'block', 'message': _VISIT_BLOCK}
@@ -636,6 +678,8 @@ def _decide(tool_name, args, sid, tool_call_id, turn_id=None):
             allowed = _web_turns.get((sid, turn_id)) if isinstance(turn_id, str) and turn_id else False
         if allowed is True:
             return None
+        if allowed == 'telop':
+            return _telop_decide(tool_name, args, sid, tool_call_id)
         if allowed != 'g2':
             return {'action': 'block', 'message': _WEB_BLOCK}
         # A G2 turn of the shared session: the `kohako-g2-*` table below.
