@@ -22,3 +22,7 @@ Lean / TLA+: 使わない（外部応答で決まる逐次 Job。新しい規則
 - c1-src を使う残りの検証は無い（30 GiB 復元は 891 CD-06 で打ち切り・再実行なし。E1d は boxp926-a/b/c のみ）。sha256 30 行などは削除前に保全済み。
 - Job `c1-src-delete-1`（既存 SA capacity-test、新しい権限なし）: 利用 Pod なし・detached・b1 Completed を確かめて Longhorn API で volume を削除（v1.12.2 は PV/PVC も消す）→ volume・PVC 404 と b1 Completed を確認。
 - merge は E1d の Job 終了と中継の戻しの後（BOXP-1000 CD-02）。仕様: fit 文書 §8。
+
+## 追い: c1-src-delete-2（§8.1）
+
+c1-src-delete-1 で volume は消えたが、PVC/PV が pvc-protection で Terminating のまま（終了済み Pod `boxp891-c1-write-1` が参照）。既存 SA `capacity-test` の pods delete で終了済みの write-1 だけを消し、PVC の不在と b1 Completed を読み戻す Job `c1-src-delete-2` を足す。Lean・TLA+ は使わない（1 回限りの逐次 Job、規則は純粋関数のテストで確認）。

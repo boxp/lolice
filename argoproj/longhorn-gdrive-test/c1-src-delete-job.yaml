@@ -59,3 +59,63 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
+---
+# BOXP-988 TD-01 §8.1: c1-src-delete-1 deleted the volume, but PVC boxp891-c1-src stays
+# Terminating because pvc-protection counts the finished Pod boxp891-c1-write-1. Job 2 deletes
+# that finished Pod only (existing pods delete of SA capacity-test, no new permission) and reads
+# back that the PVC is gone and b1 is still Completed.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: c1-src-delete-2
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        app: boxp891-capacity-test
+    spec:
+      serviceAccountName: capacity-test
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: release
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/c1-src-release.clj"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+            - name: RUN_ID
+              value: c1r
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: longhorn-gdrive-c1-src-release-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

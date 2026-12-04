@@ -117,5 +117,6 @@
 ;; BOXP-988 TD-01: 検証専用 volume boxp891-c1-src の削除 Job（模擬 Kubernetes・模擬 Longhorn）。
 ;; 別プロセスで動かす（CI の workflow は変えない。e1-test.bb → e1d-test.bb と同じ形）。
 (let [{:keys [fail error]} (run-tests)
-      c1 (:exit (babashka.process/shell {:continue true} "bb tests/longhorn-gdrive-test/c1-src-delete-test.bb"))]
-  (System/exit (if (and (zero? (+ fail error)) (zero? c1)) 0 1)))
+      c1 (:exit (babashka.process/shell {:continue true} "bb tests/longhorn-gdrive-test/c1-src-delete-test.bb"))
+      c1r (:exit (babashka.process/shell {:continue true} "bb tests/longhorn-gdrive-test/c1-src-release-test.bb"))]
+  (System/exit (if (and (zero? (+ fail error)) (zero? c1) (zero? c1r)) 0 1)))
