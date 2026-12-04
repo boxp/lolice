@@ -25,4 +25,12 @@ for k in plain-glx-renderer: vgl-glx-renderer: vgl-glx-version: result:; do grep
 grep -q '^vgl-glx-renderer: error:' "$out" 2>/dev/null && ok "失敗行は error:" || ng "失敗行: $(grep vgl-glx-renderer "$out" 2>/dev/null)"
 grep -q '^result: vgl-none$' "$out" 2>/dev/null && ok "例外時は vgl-none" || ng "例外時の result: $(grep result "$out" 2>/dev/null)"
 [ "$(wc -c < "$out" 2>/dev/null || echo 99999)" -le 4096 ] && ok "4KiB 以内" || ng "4KiB 超"
+# EGL デバイス指定（仕様 §5.2 の訂正）: render ノードではなく同じ GPU の primary ノードを渡す
+dev() { python3 -I -c 'import sys; sys.path.insert(0,sys.argv[1]); import vgl_probe; print(vgl_probe.egl_device(sys.argv[2], sys.argv[3]))' "$H" "$1" "$2"; }
+S="$T/sys"; D="$T/dev"; mkdir -p "$S/renderD128/device/drm/card0" "$S/renderD128/device/drm/renderD128" "$D"; : > "$D/card0"
+[ "$(dev "$S" "$D")" = "$D/card0" ] && ok "card0 があればそれを指定" || ng "card0 指定 (got $(dev "$S" "$D"))"
+rm "$D/card0"; [ "$(dev "$S" "$D")" = "egl" ] && ok "コンテナに card が無ければ egl" || ng "card なし (got $(dev "$S" "$D"))"
+[ "$(dev "$T/nosys" "$D")" = "egl" ] && ok "sysfs が読めなければ egl" || ng "sysfs なし"
+[ "$(dev "$S" "$D")" != "/dev/dri/renderD128" ] && ok "render ノードは渡さない" || ng "render ノードを渡した"
+grep -q '^vgl-device: ' "$out" 2>/dev/null && ok "行 vgl-device: あり" || ng "行 vgl-device: なし"
 exit $fail
