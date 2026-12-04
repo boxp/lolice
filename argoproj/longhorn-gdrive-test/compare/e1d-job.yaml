@@ -1,0 +1,66 @@
+# BOXP-988 E1d: 2 MiB で中継の一覧キャッシュだけを ABA 比較する Job（current -> dircache -> current）。
+# 仕様: Obsidian Projects/longhorn-gdrive-test/codex-workspace-drive-fit-BOXP-988.md §5（基盤は E1 の e1-job.yaml と同じ）。
+# 中継の入替は relay.yaml の PR（試行 a の後に dircache、試行 b の後に current へ戻す）。Job は引数を見て待つだけ。
+# backoffLimit 0・TTL なし。再実行は新しい名前・新しい RUN_NOT_AFTER の新しい PR だけ。
+# sync-wave 3: E1 の Job boxp983-e1-1（wave 2、同じ boxp926-{a,b,c}）の後。
+# 時間上限は Pod 側（作成〜5 時間）。計測は Pod 作成から 4 時間で打ち切り、残りは片付け。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: boxp988-e1d-1
+  namespace: boxp926-compare
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: boxp926-compare  # NetworkPolicy boxp926-compare-job（Kubernetes API への通信）の対象
+    spec:
+      serviceAccountName: block-compare
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      activeDeadlineSeconds: 18000
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: compare
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/e1d.clj"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+            - name: RUN_NOT_AFTER
+              value: "2026-12-06T19:45:00Z"
+            - name: DATA_IMAGE
+              value: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: boxp988-e1d-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

@@ -19,6 +19,8 @@ resources:
   - compare-job.yaml
   # BOXP-983 E1（本人承認 BOXP-891 reply_id=6bd2679c）: 16 MiB で中継の引数を ABA 比較。
   - e1-job.yaml
+  # BOXP-988 E1d: 2 MiB で中継の一覧キャッシュだけを ABA 比較（codex-workspace-drive-fit-BOXP-988.md §5）。
+  - e1d-job.yaml
 
 configMapGenerator:
   - name: boxp926-isolation-check
@@ -34,6 +36,12 @@ configMapGenerator:
     files:
       - scripts/compare.clj
       - scripts/e1.clj
+  - name: boxp988-e1d-script
+    namespace: boxp926-compare
+    files:
+      - scripts/compare.clj
+      - scripts/e1.clj
+      - scripts/e1d.clj
 
 patches:
   - target:
