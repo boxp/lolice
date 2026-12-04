@@ -15,7 +15,7 @@ resources:
 # 検証用イメージ（本番 vrchat-unity sha-30de7ed を digest 固定で FROM し VirtualGL 3.1.5 と Hub の vglrun ラッパを足しただけ）。
 images:
   - name: ghcr.io/boxp/arch/vrchat-unity-gpu-trial
-    newTag: sha-PENDING  # arch #16147 merge 後の build に差し替える
+    newTag: sha-792de0e  # arch #16147 merge 792de0e の build（run 47333937124）
 
 configMapGenerator:
   - name: trial-init
