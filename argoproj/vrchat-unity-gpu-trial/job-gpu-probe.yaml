@@ -1,16 +1,17 @@
 # BOXP-920 TD-09 段階1（CD-08・CD-09）: golyat-3 の内蔵 GPU が特権なしのコンテナから OpenGL（EGL）と Vulkan で使え、
 # Xvfb の画面へ Vulkan で出せるかを 1 回だけ確かめる。仕様: Obsidian Projects/vrchat-avatar-on-lolice/gpu-trial-spec.md
 # - golyat-3 限定・gpu.intel.com/i915 を 1 つ要求（intel-gpu-plugin-golyat-3-trial が登録）。特権なし・root なし・SA トークンなし・通信なし。
-# - 結果は終了メッセージだけ（4KiB 以内、標準出力には出さない）。backoffLimit 0・TTL なし。読み終えたら次の PR で外す。
+# - 結果は終了メッセージだけ（4KiB 以内、標準出力には出さない）。backoffLimit 0・TTL なし。
+# - 期限は画像取得（約9.3GB、初回10分超）を含むため 1800 秒。-1 は取得中に 300 秒を超えて失敗した。読み終えたら次の PR で外す。
 # - render ノードの持ち主グループは golyat-3 で未確認なので 44（video）・109・110 を足す。開けなければ gid を結果に出す。
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: gpu-probe-20261204-1
+  name: gpu-probe-20261204-2
   namespace: vrchat-unity-gpu-trial
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 300
+  activeDeadlineSeconds: 1800
   template:
     metadata:
       labels:
