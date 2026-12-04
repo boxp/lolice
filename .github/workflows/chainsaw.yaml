@@ -211,6 +211,10 @@ jobs:
       - name: longhorn-gdrive-test restore abort tests
         run: bb tests/longhorn-gdrive-test/restore-abort-test.bb
 
+      # BOXP-988 TD-01: 検証専用 volume boxp891-c1-src の削除 Job（模擬 Kubernetes・模擬 Longhorn、実クラスタは呼ばない）。
+      - name: longhorn-gdrive-test c1-src delete tests
+        run: bb tests/longhorn-gdrive-test/c1-src-delete-test.bb
+
       # BOXP-891 §9: 容量試験 Job の純粋部分と中継ログのフィルタ（実 Longhorn・実 Drive は呼ばない）。
       - name: longhorn-gdrive-test capacity test tests
         run: bb tests/longhorn-gdrive-test/capacity-test-test.bb
