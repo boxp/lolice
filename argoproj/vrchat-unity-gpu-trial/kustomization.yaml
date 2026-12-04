@@ -4,15 +4,15 @@ kind: Kustomization
 resources:
   - namespace.yaml
   - networkpolicy.yaml
-  - job-gpu-probe.yaml
+  - job-vgl-probe.yaml
 
-# 本番の vrchat-unity と同じイメージ（同じタグ）。Mesa の iris/ANV と Xvfb が入っている。Unity は起動しない。
+# 検証用イメージ（本番 vrchat-unity sha-30de7ed を digest 固定で FROM し VirtualGL 3.1.5 を足しただけ、arch #16134）。Unity は起動しない。
 images:
-  - name: ghcr.io/boxp/arch/vrchat-unity
-    newTag: sha-30de7ed  # arch 30de7ed2、digest sha256:d712dd853ac73286cd6a64531b6d98d0442c96c189d19b670fd0cd2c24766ea1
+  - name: ghcr.io/boxp/arch/vrchat-unity-gpu-trial
+    newTag: sha-651d692  # arch 651d692（#16134 merge）、digest sha256:3d3e48450074f909992fd68a2a7fe1462205a3e914a003e51a185a754c0bbb1e
 
 configMapGenerator:
-  - name: gpu-probe
+  - name: vgl-probe
     namespace: vrchat-unity-gpu-trial
     files:
-      - probe.py
+      - vgl_probe.py
