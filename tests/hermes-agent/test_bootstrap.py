@@ -363,6 +363,134 @@ class BootstrapTest(unittest.TestCase):
         self.assertTrue((self.root / 'data/plugins/kohako-hikae/core.py').exists())
         self.assert_hikae_kept(keep)
 
+    # BOXP-981: spec vault Projects/BOXP-981/hermes-boot-index-spec.md. The DDL below is the upstream
+    # Hermes v0.23.5 session_admissions table; the three statements are the ones its boot recovery runs.
+    ADMISSIONS_DDL = """CREATE TABLE sessions (id TEXT PRIMARY KEY);
+CREATE TABLE session_admissions (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, admission_id TEXT NOT NULL UNIQUE, request_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL, target_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,
+    lineage_json TEXT NOT NULL, payload_json TEXT NOT NULL, payload_digest TEXT NOT NULL,
+    intent TEXT NOT NULL CHECK (intent IN ('queue','steer','redirect')),
+    status TEXT NOT NULL CHECK (status IN ('queued','started','unknown','terminal')),
+    outcome TEXT, owner_epoch INTEGER, generation INTEGER,
+    UNIQUE (principal_id, target_session_id, request_id),
+    CHECK (status != 'started' OR (owner_epoch IS NOT NULL AND generation IS NOT NULL)));
+CREATE INDEX session_admissions_pending ON session_admissions(target_session_id, status, seq);"""
+    BOOT_QUERIES = [
+        ("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome='steering' AND owner_epoch!=?", (7,)),
+        ("UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch!=?", (7,)),
+        ("SELECT * FROM session_admissions WHERE status='unknown' ORDER BY seq", ()),
+    ]
+    BOOT_INDEX = 'boxp_session_admissions_boot_recovery'
+
+    def boot_index(self):
+        return self.run_block('PYBOOTINDEX', "python3 - <<'PYBOOTINDEX'\n")
+
+    def make_state_db(self, ddl):
+        import sqlite3
+        db = self.root / 'data/state.db'
+        conn = sqlite3.connect(db)
+        conn.executescript(ddl)
+        if 'admission_id' in ddl:
+            conn.execute("INSERT INTO sessions VALUES ('s1')")
+            for i, (status, outcome) in enumerate([('terminal', 'completed')] * 20 + [('unknown', None), ('queued', None)]):
+                conn.execute("INSERT INTO session_admissions(admission_id, request_id, principal_id, target_session_id,"
+                             " lineage_json, payload_json, payload_digest, intent, status, outcome, owner_epoch, generation)"
+                             " VALUES (?, ?, 'p', 's1', '[]', ?, 'd', 'queue', ?, ?, ?, 1)",
+                             (f'a{i}', f'r{i}', 'x' * 30000, status, outcome, i % 3))
+        conn.commit()
+        self.assertEqual(conn.execute('PRAGMA journal_mode=WAL').fetchone()[0], 'wal')
+        conn.close()
+        return db
+
+    def plans_and_rows(self, db):
+        import sqlite3
+        conn = sqlite3.connect(db)
+        try:
+            plans = [[r[3] for r in conn.execute('EXPLAIN QUERY PLAN ' + sql, args)] for sql, args in self.BOOT_QUERIES]
+            rows = conn.execute('SELECT * FROM session_admissions ORDER BY seq').fetchall()
+            indexes = sorted(r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"))
+        finally:
+            conn.close()
+        return plans, rows, indexes
+
+    def test_boot_index_created_once(self):
+        """BOXP-981 rules 1, 2: the boot recovery queries move from a full scan to the added index; rows unchanged."""
+        db = self.make_state_db(self.ADMISSIONS_DDL)
+        before, rows, _ = self.plans_and_rows(db)
+        self.assertTrue(all(any(p.startswith('SCAN session_admissions') for p in plan) for plan in before), before)
+        out = self.boot_index()
+        self.assertIn(f'[bootstrap] created state.db index {self.BOOT_INDEX}', out)
+        after, rows_after, indexes = self.plans_and_rows(db)
+        for plan in after:
+            self.assertTrue(any(f'USING INDEX {self.BOOT_INDEX}' in p for p in plan), plan)
+            self.assertFalse(any(p.startswith('SCAN session_admissions') for p in plan), plan)
+        self.assertEqual(rows_after, rows)
+        self.assertEqual(indexes, sorted([self.BOOT_INDEX, 'session_admissions_pending']))
+        # Rule 1: a second boot finds it and changes nothing.
+        self.assertIn(f'[bootstrap] state.db index {self.BOOT_INDEX} already present', self.boot_index())
+        self.assertEqual(self.plans_and_rows(db), (after, rows, indexes))
+
+    def test_boot_index_skips_without_store(self):
+        """BOXP-981 rule 4: a fresh volume has no state.db; nothing is created and the boot goes on."""
+        out = self.boot_index()
+        self.assertIn('[bootstrap] state.db absent; skip', out)
+        self.assertEqual(sorted(p.name for p in (self.root / 'data').iterdir()), [])
+
+    def test_boot_index_warns_on_unknown_shape(self):
+        """BOXP-981 rule 4: an upstream table without the table or a column is left alone with a warning."""
+        db = self.make_state_db('CREATE TABLE sessions (id TEXT PRIMARY KEY);'
+                                ' CREATE TABLE session_admissions (seq INTEGER PRIMARY KEY, status TEXT);')
+        out = self.boot_index()
+        self.assertIn('[bootstrap] WARNING state.db index not added: session_admissions lacks', out)
+        self.assertNotIn(self.BOOT_INDEX, ''.join(r[0] or '' for r in __import__('sqlite3').connect(db).execute('SELECT sql FROM sqlite_master')))
+        db.unlink()
+        for extra in ('-wal', '-shm'):
+            (self.root / f'data/state.db{extra}').unlink(missing_ok=True)
+        self.make_state_db('CREATE TABLE sessions (id TEXT PRIMARY KEY);')
+        self.assertIn('[bootstrap] WARNING state.db index not added: session_admissions lacks', self.boot_index())
+
+    def test_boot_index_warns_on_unreadable_store(self):
+        """BOXP-981 rule 4: a file that is not a database only warns (exit 0, file untouched)."""
+        db = self.root / 'data/state.db'
+        db.write_bytes(b'not a sqlite database' * 10)
+        out = self.boot_index()
+        self.assertIn('[bootstrap] WARNING state.db index not added:', out)
+        self.assertEqual(db.read_bytes(), b'not a sqlite database' * 10)
+
+    def test_boot_index_needs_no_extra_capability(self):
+        """BOXP-981 rule 3: the block runs with the init container's capabilities only.
+
+        bootstrap-config is uid 0 with drop ALL + CHOWN/DAC_OVERRIDE/FOWNER, so os.setgroups/setgid/setuid
+        fail (EPERM) and the index would never be built. The block instead opens state.db as root and hands
+        any -wal/-shm it leaves to the owner of state.db with os.chown (CAP_CHOWN)."""
+        deployment = yaml.safe_load((ROOT / 'argoproj/hermes-agent/deployment.yaml').read_text())
+        init = deployment['spec']['template']['spec']['initContainers'][0]
+        caps = set(init['securityContext']['capabilities'].get('add', []))
+        start = self.script.index("python3 - <<'PYBOOTINDEX'\n")
+        block = self.script[start:self.script.index('\nPYBOOTINDEX\n', start)]
+        for call, cap in (('os.setuid(', 'SETUID'), ('os.setgid(', 'SETGID'), ('os.setgroups(', 'SETGID')):
+            if call in block:
+                self.assertIn(cap, caps, f'{call} needs CAP_{cap}')
+        self.assertIn('CHOWN', caps)
+        self.assertLess(block.index('sqlite3.connect('), block.index('os.chown('))
+
+    def test_boot_index_sidecars_follow_db_owner(self):
+        """BOXP-981 rule 3: -wal/-shm left next to state.db get state.db's uid/gid (recorded chown calls)."""
+        db = self.make_state_db(self.ADMISSIONS_DDL)
+        (self.root / 'data/state.db-wal').write_bytes(b'')
+        prefix = "python3 - <<'PYBOOTINDEX'\n"
+        start = self.script.index(prefix) + len(prefix)
+        code = self.script[start:self.script.index('\nPYBOOTINDEX\n', start)].replace('/opt/data/', str(self.root / 'data') + '/')
+        code = ('import os, json\ncalls = []\nos.chown = lambda p, u, g: calls.append([os.path.basename(p), u, g])\n'
+                + code + '\nprint("CHOWN" + json.dumps(calls))\n')
+        out = subprocess.run(['python3', '-c', code], text=True, capture_output=True, check=True).stdout
+        self.assertIn(f'[bootstrap] created state.db index {self.BOOT_INDEX}', out)
+        calls = json.loads(out.split('CHOWN', 1)[1])
+        st = db.stat()
+        self.assertIn(['state.db-wal', st.st_uid, st.st_gid], calls)
+        self.assertNotIn('state.db', [c[0] for c in calls])
+
     def test_hikae_manifest_wiring(self):
         """The switch value, the three mounted files and the generated ConfigMap agree."""
         deployment = yaml.safe_load((ROOT / 'argoproj/hermes-agent/deployment.yaml').read_text())

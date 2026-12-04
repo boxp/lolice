@@ -430,6 +430,47 @@ spec:
               except Exception as exc:
                   print(f"[bootstrap] WARNING default model migration failed validation; not rewriting config.yaml: {exc}")
               PYMODEL
+              # BOXP-981: Hermes' boot recovery filters session_admissions by status/outcome/owner_epoch,
+              # columns stored after the large payload_json, so every boot walked each row's overflow
+              # pages (220MB, ~56k random Longhorn reads, 56-78 s before the API listens). Add an index on
+              # those columns once so they stop being full scans (matched rows are still read and the recovery
+              # SELECT still sorts by seq; IF NOT EXISTS; rows untouched). Spec: vault Projects/BOXP-981/hermes-boot-index-spec.
+              # Roll back: drop this block and run DROP INDEX IF EXISTS boxp_session_admissions_boot_recovery.
+              python3 - <<'PYBOOTINDEX'
+              import os, sqlite3, time
+              NAME = "boxp_session_admissions_boot_recovery"
+              path = "/opt/data/state.db"
+              try:
+                  if not os.path.exists(path):
+                      print("[bootstrap] state.db absent; skip boot index")
+                  else:
+                      conn = sqlite3.connect(path, timeout=10)
+                      try:
+                          cols = {r[1] for r in conn.execute("PRAGMA table_info(session_admissions)")}
+                          missing = sorted({"status", "outcome", "owner_epoch"} - cols)
+                          if missing:
+                              print(f"[bootstrap] WARNING state.db index not added: session_admissions lacks {missing}")
+                          elif conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (NAME,)).fetchone():
+                              print(f"[bootstrap] state.db index {NAME} already present")
+                          else:
+                              started = time.monotonic()
+                              with conn:
+                                  conn.execute(f"CREATE INDEX IF NOT EXISTS {NAME} ON session_admissions(status, outcome, owner_epoch)")
+                              print(f"[bootstrap] created state.db index {NAME} in {time.monotonic() - started:.1f}s")
+                      finally:
+                          try:
+                              # This container is uid 0 without CAP_SETUID/SETGID (setuid would fail), so
+                              # hand any -wal/-shm opened here to state.db's owner (CAP_CHOWN) before close;
+                              # Hermes (uid 1000) must be able to write them.
+                              st = os.stat(path)
+                              for side in (path + "-wal", path + "-shm"):
+                                  if os.path.exists(side):
+                                      os.chown(side, st.st_uid, st.st_gid)
+                          finally:
+                              conn.close()
+              except Exception as exc:
+                  print(f"[bootstrap] WARNING state.db index not added: {exc}")
+              PYBOOTINDEX
               # BOXP-332: install the managed user plugin on every bootstrap.
               plugin_dir=/opt/data/plugins/kohako-g2-context
               mkdir -p "$plugin_dir"
