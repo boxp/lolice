@@ -163,5 +163,7 @@
       (is (= "block-compare" (get-in job [:spec :template :spec :serviceAccountName])))
       (is (= "boxp926-compare" (get-in job [:spec :template :metadata :labels :app])) "NetworkPolicy boxp926-compare-job の対象"))))
 
-(let [{:keys [fail error]} (run-tests)]
-  (System/exit (if (zero? (+ fail error)) 0 1)))
+;; BOXP-988 E1d（e1d.clj は e1.clj の var を差し替えるので別プロセスで動かす。CI の workflow は変えない）。
+(let [{:keys [fail error]} (run-tests)
+      e1d (:exit (babashka.process/shell {:continue true} "bb tests/longhorn-gdrive-test/e1d-test.bb"))]
+  (System/exit (if (and (zero? (+ fail error)) (zero? e1d)) 0 1)))
