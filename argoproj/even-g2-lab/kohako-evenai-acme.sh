@@ -13,6 +13,11 @@
 #   - アカウント: lego の終了後、全ファイルが書き終わっている（空でない・JSON は最上位の { が閉じてその後に何も無い・
 #     鍵は END 行が完全）ときだけ世代にする。途中まで書かれた JSON（内側の } で切れたものを含む）は世代にしない。
 #     発行が失敗しても登録済みアカウントは残し、再起動のたびに新規登録しない。
+# - 処理の選び方（fail-closed）: renew は「完全なアカウント世代」と「完全な証明書世代」の両方が揃うときだけ。
+#   どちらかが欠ける・壊れている状態（アカウント確定だけ失敗した、ディスク上で壊れた等）は全て run（必要なら
+#   新規登録して発行し直す）にする。登録の無い renew は lego が必ず失敗するので、その分岐に入らないようにする。
+# - 証明書の組は、それを更新できるアカウントが PVC に確定してからだけ確定する（アカウント確定が失敗したら、
+#   lego が証明書を取れていても今回は失敗扱いにして証明書を確定しない）。
 # - adapter に渡すのは証明書と鍵を 1 つにした tls.pem（emptyDir）。1 回の rename で差し替えるので、
 #   どこで止まっても tls.pem は常に一致する組。ACME アカウント鍵と DNS 用 token は adapter から見えない。
 #
@@ -103,41 +108,54 @@ account_complete() {
   [ "$n" -gt 0 ]
 }
 
+# 今のアカウント世代が完全なら、そのディレクトリ。無い・壊れていれば失敗。
+account_dir() {
+  a=$(gen_dir "$ACCT") || return 1
+  account_complete "$a" || return 1
+  echo "$a"
+}
+
 prepare_work() {
   rm -rf "$WORK"
   mkdir -p "$WORK/certificates" "$LIVE" "$ACCT" || return 1
-  if a=$(gen_dir "$ACCT"); then
+  if a=$(account_dir); then
     cp -R "$a" "$WORK/accounts" || return 1
   else
     mkdir "$WORK/accounts" || return 1
   fi
 }
 
-# 作業場所のアカウントが書き終わっていて今の世代と違えば、新しい世代にする。
+# 作業場所のアカウントを PVC に確定する。成功（今の世代と同じで確定不要を含む）なら 0。
+# 書き終わっていない・確定に失敗したら 1（呼び出し側はこのとき証明書を確定しない）。
 save_account() {
-  [ -d "$WORK/accounts" ] && account_complete "$WORK/accounts" || return 0
-  if a=$(gen_dir "$ACCT") && diff -r "$a" "$WORK/accounts" >/dev/null 2>&1; then
+  [ -d "$WORK/accounts" ] && account_complete "$WORK/accounts" || { echo "acme: account incomplete" >&2; return 1; }
+  if a=$(account_dir) && diff -r "$a" "$WORK/accounts" >/dev/null 2>&1; then
     return 0
   fi
-  commit_gen "$ACCT" "$WORK/accounts" || echo "acme: account save failed" >&2
+  commit_gen "$ACCT" "$WORK/accounts" || { echo "acme: account save failed" >&2; return 1; }
 }
 
 # 発行または更新。成功（更新不要を含む）なら 0。
 obtain() {
   prepare_work || return 1
-  if cur=$(current_dir); then
+  if account_dir >/dev/null && cur=$(current_dir); then
     # renew が読むのは証明書だけ。更新したときは証明書・鍵・メタデータを作業場所に書いてから exit 0 する。
     cp "$cur/$D.crt" "$WORK/certificates/" || return 1
     lego_cmd renew --days 30 "$@"
     rc=$?
-    save_account
     [ "$rc" -eq 0 ] || return 1
+    save_account || return 1
     cmp -s "$cur/$D.crt" "$WORK/certificates/$D.crt" && return 0
   else
+    # アカウントか証明書が無い・壊れている。登録が要れば lego が登録してから発行する。
     lego_cmd run
     rc=$?
-    save_account
-    [ "$rc" -eq 0 ] || return 1
+    # 発行が失敗しても、登録まで済んだアカウントは残す（次回に新規登録を繰り返さない）。
+    if [ "$rc" -ne 0 ]; then
+      [ -d "$WORK/accounts" ] && account_complete "$WORK/accounts" && save_account
+      return 1
+    fi
+    save_account || return 1
   fi
   [ -s "$WORK/certificates/$D.crt" ] && [ -s "$WORK/certificates/$D.key" ] || return 1
   mkdir "$WORK/pair" || return 1

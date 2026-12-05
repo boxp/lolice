@@ -18,8 +18,9 @@ metadata:
   name: kohako-evenai
   namespace: even-g2-lab
   annotations:
-    # 本人が token を差し替えたら Pod を入れ替える（adapter は起動時に 1 回だけ読む）。
-    secret.reloader.stakater.com/reload: "kohako-evenai-connection-token"
+    # 接続 token か Hermes の API キー（KOHAKO_HERMES_KEY、env で起動時に 1 回だけ読む）が変わったら Pod を入れ替える。
+    # Hermes キーを入れ替える手順（hermes-agent/external-secret-api-server-key.yaml）でもこの Pod は自動で追従する。
+    secret.reloader.stakater.com/reload: "kohako-evenai-connection-token,kohako-hermes-api-key"
 spec:
   replicas: 1
   # 証明書の PVC は ReadWriteOnce なので、新旧 Pod を同時に動かさない。
