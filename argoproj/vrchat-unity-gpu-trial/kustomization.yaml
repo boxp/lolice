@@ -1,24 +1,10 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-# BOXP-920 CD-10（gpu-trial-spec.md §6）: 段階3 の隔離 Unity（golyat-3・内蔵 GPU・本人限定の一時入口）。
-# 段階2b の確認 Job vgl-probe-20261204-1 は結果（vgl-ok）を §5.4 に記録したので外した。試験後はこの名前空間ごと撤去する。
+# BOXP-920（gpu-trial-spec.md §6・§7.6）: 隔離試験は終了し、GPU 描画は本番 vrchat-unity へ移した（CD-11）。
+# 試験の Unity・cloudflared・入口用 Secret・Service・NetworkPolicy・init は撤去済み。
+# PVC 2 つだけ残す: gpu-trial-home に本人が試験で有効化した Personal ライセンスがあり得るため、
+# 本人がライセンスの扱い（返却・id.unity.com での解除・不要）を決めてから、名前空間ごと外す。
 resources:
   - namespace.yaml
-  - networkpolicy.yaml
-  - external-secret-cloudflared.yaml
-  - deployment-cloudflared.yaml
   - pvc.yaml
-  - deployment.yaml
-  - service.yaml
-
-# 検証用イメージ（本番 vrchat-unity sha-30de7ed を digest 固定で FROM し VirtualGL 3.1.5 と Hub の vglrun ラッパを足しただけ）。
-images:
-  - name: ghcr.io/boxp/arch/vrchat-unity-gpu-trial
-    newTag: sha-792de0e  # arch #16147 merge 792de0e の build（run 47333937124）
-
-configMapGenerator:
-  - name: trial-init
-    namespace: vrchat-unity-gpu-trial
-    files:
-      - trial-init.sh
