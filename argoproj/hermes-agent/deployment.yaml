@@ -27,6 +27,10 @@ spec:
         # so a new SSM value only reaches the process after a Pod restart. Bump this
         # (after the ExternalSecret has refreshed) to roll the Pod via Argo CD.
         boxp.io/nature-remo-token-revision: "2026-11-25-owner-token"
+        # BOXP-1014: TUNNEL_TOKEN (cloudflared) is envFrom Secret hermes-agent-cloudflared-secret
+        # and this Deployment has no reloader annotation, so bump this after the ExternalSecret
+        # has the rotated tunnel token to restart the Pod with it.
+        boxp.io/tunnel-token-revision: "2026-12-05-BOXP-1014"
     spec:
       automountServiceAccountToken: false
       # BOXP-857: 配備（Recreate）で止めるとき、実行中の定期ジョブを最後まで待つ。
