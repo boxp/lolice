@@ -115,9 +115,16 @@ allowed = [(r['destination'].get('namespaceSelector'), r['destination'].get('sel
 assert not any(r.get('action') != 'Allow' for r in evenai_np['egress'])  # no Deny rule can shadow the two paths
 assert ("kubernetes.io/metadata.name == 'kohako-studio'", "app == 'kohako-studio' && component == 'bff'", [8787]) in allowed
 assert ("kubernetes.io/metadata.name == 'hermes-agent'", "app == 'hermes-agent'", [8642]) in allowed
-# stage 1 does not touch the adapter Deployment (still the direct Hermes env; switched in stage 2).
-evenai_env = {e['name'] for e in get(g2, 'Deployment', 'kohako-evenai')['spec']['template']['spec']['containers'][0]['env']}
-assert 'KOHAKO_HERMES_URL' in evenai_env and not any(n.startswith('KOHAKO_EVENAI_HOME_') for n in evenai_env)
+# stage 2: the adapter uses only the home BFF (principal evenai, projected SA token); it holds no Hermes key.
+evenai_pod = get(g2, 'Deployment', 'kohako-evenai')['spec']['template']['spec']
+evenai_env = {e['name']: e for e in evenai_pod['containers'][0]['env']}
+assert evenai_env['KOHAKO_EVENAI_HOME_URL']['value'] == 'http://kohako-studio-bff.kohako-studio.svc.cluster.local:8787'
+assert evenai_env['KOHAKO_EVENAI_HOME_TOKEN_FILE']['value'] == '/var/run/secrets/kohako-home/token'
+assert not any(n.startswith('KOHAKO_HERMES_') for n in evenai_env)
+assert evenai_pod['serviceAccountName'] == 'kohako-evenai' and evenai_pod['automountServiceAccountToken'] is False
+home_vol = next(v for v in evenai_pod['volumes'] if v['name'] == 'kohako-home-token')
+assert home_vol['projected']['sources'] == [{'serviceAccountToken': {'audience': 'kohako-bff-evenai', 'expirationSeconds': 600, 'path': 'token'}}]
+assert 'kohako-hermes-api-key' not in str(evenai_pod)
 assert get(g2, 'ServiceAccount', 'kohako-g2-bff').get('automountServiceAccountToken') is False
 # BOXP-1040 TD-02: the adapter's dedicated SA exists, mounts no default token and has no RBAC.
 assert get(g2, 'ServiceAccount', 'kohako-evenai').get('automountServiceAccountToken') is False
