@@ -85,8 +85,8 @@ def permits(policy, side, namespace, selector, port):
     return False
 assert permits(get(workspace, 'NetworkPolicy', 'codex-workspace-network-policy')['spec'], 'egress', 'kohako-studio', 'kohako-studio', 8080)
 assert permits(get(hermes, 'NetworkPolicy', 'hermes-agent-api-ingress')['spec'], 'ingress', 'kohako-studio', 'kohako-studio', 8642)
-# BOXP-1040 TD-02: the Even AI adapter goes through the home BFF only; it no longer reaches the Hermes API.
-assert not permits(get(hermes, 'NetworkPolicy', 'hermes-agent-api-ingress')['spec'], 'ingress', 'even-g2-lab', 'kohako-evenai', 8642)
+# BOXP-1040 TD-02 stage 1: the home BFF path is only added; the running adapter keeps its Hermes path until stage 3.
+assert permits(get(hermes, 'NetworkPolicy', 'hermes-agent-api-ingress')['spec'], 'ingress', 'even-g2-lab', 'kohako-evenai', 8642)
 # BOXP-504: kohako-home status strip reads only the read-only Task Board projection (8090) and AI metrics (9464).
 for port in (8090, 9464):
     assert permits(policy, 'egress', 'codex-workspace', 'codex-workspace', port)
@@ -108,6 +108,13 @@ assert env['KOHAKO_G2_ACCESS_AUD'] and env['KOHAKO_G2_ACCESS_AUD'] != env['KOHAK
 # BOXP-1040 TD-02: principal evenai is only the dedicated adapter ServiceAccount (never default).
 assert env['KOHAKO_EVENAI_USERNAME'] == 'system:serviceaccount:even-g2-lab:kohako-evenai'
 g2 = objects('even-g2-lab')
+# BOXP-1040 TD-02 stage 1: the adapter may reach both the home BFF (new) and Hermes (running path), so neither app sync order can cut it off.
+evenai_egress = [(r['destination'].get('namespaceSelector'), r['destination'].get('selector'), r['destination'].get('ports')) for r in get(g2, 'NetworkPolicy', 'kohako-evenai-network-policy')['spec']['egress'] if r.get('protocol') == 'TCP']
+assert ("kubernetes.io/metadata.name == 'kohako-studio'", "app == 'kohako-studio' && component == 'bff'", [8787]) in evenai_egress
+assert ("kubernetes.io/metadata.name == 'hermes-agent'", "app == 'hermes-agent'", [8642]) in evenai_egress
+# stage 1 does not touch the adapter Deployment (still the direct Hermes env; switched in stage 2).
+evenai_env = {e['name'] for e in get(g2, 'Deployment', 'kohako-evenai')['spec']['template']['spec']['containers'][0]['env']}
+assert 'KOHAKO_HERMES_URL' in evenai_env and not any(n.startswith('KOHAKO_EVENAI_HOME_') for n in evenai_env)
 assert get(g2, 'ServiceAccount', 'kohako-g2-bff').get('automountServiceAccountToken') is False
 assert not any(s.get('name') == 'kohako-g2-bff' and s.get('namespace') == 'even-g2-lab' for x in g2 + studio if x.get('kind') in ('RoleBinding', 'ClusterRoleBinding') for s in x.get('subjects', []))  # no RBAC
 g2_spec = get(g2, 'Deployment', 'even-g2-main')['spec']['template']['spec']

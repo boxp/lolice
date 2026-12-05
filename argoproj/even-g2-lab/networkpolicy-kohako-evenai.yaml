@@ -1,5 +1,11 @@
 # BOXP-1040: the Even AI adapter accepts only the even-g2-lab tunnel (WARP private
-# route) and may only reach DNS and the home BFF (kohako-studio, principal evenai; TD-02).
+# route) and may only reach DNS, the Hermes API server (current direct path) and the
+# home BFF (kohako-studio, principal evenai; TD-02).
+# Rollout (BOXP-1040, avoids closing the running path before the new one works):
+#   stage 1 (this change) only ADDS the home BFF egress; the Hermes egress stays so the running
+#   adapter keeps working whichever Argo CD app syncs first.
+#   stage 2 (separate PR) switches the adapter env to the home BFF after this is synced.
+#   stage 3 (separate PR) removes the Hermes egress/ingress only after a conversation via the home BFF is confirmed.
 apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
 metadata:
@@ -45,3 +51,12 @@ spec:
         namespaceSelector: kubernetes.io/metadata.name == 'kohako-studio'
         ports:
           - 8787
+    # Current direct path (adapter mode=legacy, session kohako-evenai-*). Removed in stage 3 only.
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: app == 'hermes-agent'
+        namespaceSelector: kubernetes.io/metadata.name == 'hermes-agent'
+        ports:
+          - 8642

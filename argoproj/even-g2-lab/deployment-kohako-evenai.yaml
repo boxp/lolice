@@ -1,9 +1,8 @@
 # BOXP-1040: Even AI（Even G2 標準アプリ）の Custom Agent からコハコと話す本人限定の入口。
 # 仕様: boxp/even-g2-lab apps/kohako-bff/src/evenAi.ts（vault Projects/kohako-even-g2/custom-agent-spec.md）。
 # - 受けるのは GET /v1/models と POST /v1/chat/completions だけ。接続 token（Bearer）が違えば 401 で Hermes へ送らない。
-# - TD-02（A'、Conditions CD-10）: Hermes を直接呼ばず、家の BFF（kohako-studio-bff:8787）へ principal evenai として送る。
-#   家の BFF が Even 専用 session kohako-web-evenai-* で家と同じ道具の規則を使う。承認・停止は家の画面だけで、
-#   adapter は承認も停止もしない（家の BFF も evenai には承認・停止の route を開けない）。Hermes の API キーは持たない。
+# - Hermes へは専用 session kohako-evenai-main で中継する。Telegram・家（kohako-web-*）・G2（kohako-g2-*）とは共有しない。
+#   Hermes の kohako-g2-context gate がこの session の道具を止めるので会話だけ（道具・承認なし）。
 # - 到達経路: 本人スマホの WARP（コハコ側の Cloudflare One 組織）→ even-g2-lab tunnel の CIDR route →
 #   service-kohako-evenai.yaml の固定 ClusterIP。インターネットへは公開しない。
 # - 案A（Conditions CD-07）: 端末から adapter までの通し TLS はしない。WARP・tunnel の暗号は Cloudflare で終端し、
@@ -15,8 +14,8 @@ metadata:
   name: kohako-evenai
   namespace: even-g2-lab
   annotations:
-    # 接続 token（起動時に 1 回だけ読む）が変わったら Pod を入れ替える。家の BFF 用の token は kubelet が入れ替え、毎回読む。
-    secret.reloader.stakater.com/reload: "kohako-evenai-connection-token"
+    # 接続 token か Hermes の API キー（KOHAKO_HERMES_KEY、env で起動時に 1 回だけ読む）が変わったら Pod を入れ替える。
+    secret.reloader.stakater.com/reload: "kohako-evenai-connection-token,kohako-hermes-api-key"
 spec:
   replicas: 1
   selector:
@@ -27,8 +26,6 @@ spec:
       labels:
         app: kohako-evenai
     spec:
-      # 専用 ServiceAccount（RBAC なし）。既定の token は載せず、下の projected token（audience kohako-bff-evenai）だけ。
-      serviceAccountName: kohako-evenai
       automountServiceAccountToken: false
       # token は defaultMode 0440・root 所有で投影されるため、uid 101 が読めるよう
       # Pod の group を 101 にそろえる（#1721 の切り戻しで落ちていた設定の復元）。
@@ -50,12 +47,17 @@ spec:
             - name: http
               containerPort: 8790
           env:
-            - name: KOHAKO_EVENAI_HOME_URL
-              value: http://kohako-studio-bff.kohako-studio.svc.cluster.local:8787
-            - name: KOHAKO_EVENAI_HOME_TOKEN_FILE
-              value: /var/run/secrets/kohako-home/token
+            - name: KOHAKO_HERMES_URL
+              value: http://hermes-agent-api.hermes-agent.svc.cluster.local:8642
+            - name: KOHAKO_HERMES_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: kohako-hermes-api-key
+                  key: key
             - name: KOHAKO_EVENAI_TOKEN_FILE
               value: /var/run/secrets/kohako-evenai/token
+            - name: KOHAKO_EVENAI_SESSION_ID
+              value: kohako-evenai-main
             - name: KOHAKO_EVENAI_HOST
               value: 0.0.0.0
             - name: KOHAKO_EVENAI_PORT
@@ -89,9 +91,6 @@ spec:
             - name: connection-token
               mountPath: /var/run/secrets/kohako-evenai
               readOnly: true
-            - name: kohako-home-token
-              mountPath: /var/run/secrets/kohako-home
-              readOnly: true
       volumes:
         - name: connection-token
           secret:
@@ -100,13 +99,3 @@ spec:
             items:
               - key: token
                 path: token
-        # audience kohako-bff-evenai 専用・10 分で切れ、kubelet が自動で更新する。Kubernetes API には使えない。
-        - name: kohako-home-token
-          projected:
-            # even-g2-main の kohako-home-token と同じ 0444（Pod の唯一の container だけが読む）。
-            defaultMode: 0444
-            sources:
-              - serviceAccountToken:
-                  audience: kohako-bff-evenai
-                  expirationSeconds: 600
-                  path: token

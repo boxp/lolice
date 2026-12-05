@@ -130,6 +130,9 @@ spec:
             # BOXP-1040 TD-02（A'、Conditions CD-10）: Even AI の adapter（principal evenai）。外すと無効。
             # 通すのは even-g2-lab の専用 ServiceAccount kohako-evenai の token（audience kohako-bff-evenai）だけ。
             # 依頼開始の本人確認は WARP の Owner identity と接続 token で adapter までに済む。承認・停止は家の画面だけ。
+            # 反映時は Recreate で BFF が 1 回入れ替わる（image 更新のたびと同じ。BOXP-1041 実測 平均 17〜35 秒）。
+            # SIGTERM で会話・依頼を書き出し、起動時に restore で実行中・承認待ちの run を同じ run ID で追い直すので
+            # 承認・停止は消えず、入れ替え中の数十秒だけ受け付けない（run ID 取得前の送信だけは bff_restarted で失敗表示）。merge は家で実行中・承認待ちの依頼が無い時に行う（PR 本文の手順）。
             - name: KOHAKO_EVENAI_USERNAME
               value: system:serviceaccount:even-g2-lab:kohako-evenai
           securityContext:
