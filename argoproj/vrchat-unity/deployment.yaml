@@ -174,8 +174,6 @@ spec:
           ports:
             - name: novnc
               containerPort: 6080
-            - name: novnc-view
-              containerPort: 6081
           readinessProbe:
             tcpSocket: {port: novnc}
             periodSeconds: 10

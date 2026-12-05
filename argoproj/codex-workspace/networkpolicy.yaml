@@ -120,14 +120,6 @@ spec:
         selector: app == 'code-server'
         namespaceSelector: kubernetes.io/metadata.name == 'lean-reading'
         ports: [8080]
-    # BOXP-865: view-only noVNC of the vrchat-unity Editor (screen checks only, no input).
-    # Paired with the ingress rule in argoproj/vrchat-unity/networkpolicy.yaml.
-    - action: Allow
-      protocol: TCP
-      destination:
-        selector: app == 'unity-editor'
-        namespaceSelector: kubernetes.io/metadata.name == 'vrchat-unity'
-        ports: [6081]
     - action: Allow
       protocol: UDP
       destination:

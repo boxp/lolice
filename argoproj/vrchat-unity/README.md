@@ -12,7 +12,6 @@ VRChat アバター用の Unity 2022.3.22f1 Editor を lolice の中で画面付
 | `pvc.yaml` `vrchat-unity-project`（100Gi, `/work`） | プロジェクト・Library・ビルド成果物。将来 Longhorn 標準 Backup（既存 BackupTarget default）の対象候補。**いまは backup の recurring job を付けていない** |
 | `pvc.yaml` `vrchat-unity-home`（20Gi, `/home/unity`） | Unity Hub のサインイン・Unity ライセンス、VRChat SDK のログイン Cookie、EditorPrefs、固定 machine-id。**バックアップ対象にしない** |
 | `service.yaml` `novnc`（6080） | 操作できる noVNC。`vrchat-unity.b0xp.io`（本人限定 Access + cloudflared の JWT 検証）からだけ届く |
-| `service.yaml` `novnc-view`（6081） | 閲覧専用 noVNC（入力不可）。runner（codex-workspace）の画面確認用 |
 | `networkpolicy.yaml` | ingress は上の 2 経路だけ。egress は DNS とクラスタ外の 443 だけ |
 | `ops/` | 決まった操作の口。`owner-build-id` を変えると本体コンテナの ops が公式 Unity CLI で Owner のプロジェクトを 1 回ビルドする（`cli-build-id` は旧 init 経路、いまは `none`） |
 
