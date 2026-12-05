@@ -2363,3 +2363,59 @@ class NameOnlyCommandTest(unittest.TestCase):
         self.assertIn("nextturnmarker", second)
         self.assertNotIn('"withheld_', second)
         self.assertIsNone(plugin._tainted(self.SESSION))
+
+
+class ImagePinScanTest(unittest.TestCase):
+    """BOXP-981 (Projects/BOXP-981/observer-image-pin-spec.md): Hermes re-attaches retained photos (1.7-2.3 MB) to every
+    request as data:image/...;base64 URIs. Scanning that base64 for pins took about 3 s per MB and pinned nothing; after a
+    restart (pins live in memory only) the first pre_api_request ran past Hermes' 30 s hook limit and the first reply
+    waited the full 30 s. A data URI never leaves the process (_redact removes it), so _pin_body reads it as the
+    placeholder it is sent as. Synthetic bytes only."""
+
+    SESSION = "kohako-web-boxp981-image"
+    LIMIT_SECONDS = 2.0  # before: about 9 s for 3,000,000 base64 characters on a workstation
+
+    def setUp(self):
+        ObserverTest.setUp(self)
+        import base64
+        self.data_uri = "data:image/png;base64," + base64.b64encode(os.urandom(2_250_000)).decode()
+        self.assertGreaterEqual(len(self.data_uri), 3_000_000)
+
+    def photo_message(self, uri):
+        return {"role": "user", "content": [{"type": "text", "text": "password: hunter2horse この写真を見て"},
+                                             {"type": "image_url", "image_url": {"url": uri}}]}
+
+    def timed_pin(self, session, body):
+        started = time.monotonic()
+        result = plugin._pin_body(session, None, body)
+        return result, time.monotonic() - started
+
+    def test_a_photo_in_a_message_is_not_scanned(self):
+        result, elapsed = self.timed_pin(self.SESSION, self.photo_message(self.data_uri))
+        self.assertLess(elapsed, self.LIMIT_SECONDS)
+        self.assertIn("hunter2horse", plugin._pins.get(self.SESSION, set()))
+        self.assertFalse(result)
+
+    def test_a_photo_in_a_plain_string_body_is_not_scanned(self):
+        _, elapsed = self.timed_pin(self.SESSION, "SYS prompt\n" + self.data_uri + "\nend")
+        self.assertLess(elapsed, self.LIMIT_SECONDS)
+
+    def test_pins_equal_those_of_the_body_as_it_is_sent(self):
+        small = "data:image/jpeg;base64,QUtJQUlPU0ZPRE5ON0VYQU1QTEU" + "A" * 200 + "=="
+        for name, uri in (("photo", small), ("secret-named", small)):
+            with self.subTest(name=name):
+                ObserverTest.setUp(self)
+                body = self.photo_message(uri) if name == "photo" else {"password": uri, "note": "token: abcd1234wxyz"}
+                sent = json.loads(json.dumps(body).replace(uri, "[REDACTED:data_uri]"))
+                got = plugin._pin_body(self.SESSION + "-a", None, body)
+                expected = plugin._pin_body(self.SESSION + "-b", None, sent)
+                self.assertEqual(got, expected)
+                self.assertEqual(plugin._pins.get(self.SESSION + "-a", set()), plugin._pins.get(self.SESSION + "-b", set()))
+
+    def test_bodies_without_a_data_uri_pin_as_before(self):
+        self.assertFalse(plugin._pin_body(self.SESSION, None, "password: hunterhorseloft"))
+        self.assertIn("hunterhorseloft", plugin._pins[self.SESSION])
+
+    def test_an_unscanned_photo_in_tool_output_still_withholds(self):
+        plugin._note_request(self.SESSION, None, [{"role": "tool", "tool_call_id": "c1", "content": self.data_uri}])
+        self.assertEqual(plugin._tainted(self.SESSION), "unscanned_output")

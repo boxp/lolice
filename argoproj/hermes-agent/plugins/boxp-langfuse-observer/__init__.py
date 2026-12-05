@@ -958,9 +958,20 @@ def _leaves(body):
             stack.extend(reversed(items))
 
 
+_DATA_URI = next(pattern for kind, pattern in _PATTERNS if kind == "data_uri")
+
+
+def _without_data_uris(text):
+    """The text with every data URI as _redact sends it ([REDACTED:data_uri]). A data URI never leaves the process and a
+    base64 restatement is outside the guarantee (THREAT_MODEL.md), so its characters hold no value to pin; scanning the
+    megabytes of a photo Hermes re-attaches to every request held pre_api_request past Hermes' 30 s hook limit after a
+    restart, and the first reply waited for it (BOXP-981)."""
+    return _DATA_URI.sub("[REDACTED:data_uri]", text) if "base64," in text else text
+
+
 def _pin_body(session, parent, body):
     _link_parent(session, parent)
-    text = _text(body)
+    text = _without_data_uris(_text(body))
     if not text:
         return False
     key = (str(session or ""), hashlib.sha256(text.encode("utf-8", "replace")).hexdigest())
@@ -977,12 +988,12 @@ def _pin_body(session, parent, body):
     # like a short named value.
     # A symbol-only value is taken from the strings as written only: in the serialized text of a structured body the
     # JSON punctuation after a credential reads as one more token (Bearer x"} gives "}").
-    exposed = {v for index, leaf in enumerate(_leaves(body)) for v in _exposure_values(leaf) if v.strip()
+    exposed = {v for index, leaf in enumerate(_leaves(body)) for v in _exposure_values(_without_data_uris(leaf)) if v.strip()
                and (re.search(r"[^\W_]", v) or isinstance(body, str) or index > 0)}
     # A credential too long to pin (over 65,536 characters) cannot be masked when restated; the turn-scoped hold ends
     # with the turn, so the lineage is withheld instead (fail-closed; lolice#1179 review).
     oversized = any(len(v) > 65536 for v in exposed)
-    unpinnable_credential = any(v.strip() for leaf in _leaves(body) for v in _exposure_unpinnable(leaf))
+    unpinnable_credential = any(v.strip() for leaf in _leaves(body) for v in _exposure_unpinnable(_without_data_uris(leaf)))
     values = values | {v if len(v) >= 4 else _Word(v) for v in exposed if len(v) <= 65536}
     if values:
         overflow = False
