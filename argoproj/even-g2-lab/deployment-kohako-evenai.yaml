@@ -8,8 +8,9 @@
 #   インターネットへは公開しない。
 # - 通し TLS（Conditions CD-05）: adapter 自身が Let's Encrypt の証明書（kohako-evenai.b0xp.io）で HTTPS を
 #   終端する。WARP・tunnel は暗号文を運ぶだけで、Cloudflare は token・会話を復号できない。
-#   証明書は lego が DNS-01（本人が作った b0xp.io の DNS 編集だけの Cloudflare API token）で PVC に発行・更新する。
-#   初回発行に失敗すれば initContainer で止まり adapter は起動しない（平文では待ち受けない）。
+#   証明書は lego が DNS-01（本人が作った b0xp.io の DNS 編集だけの Cloudflare API token）で PVC に発行・更新し、
+#   完成した証明書と鍵の組だけを emptyDir（tls）へ写す。adapter は PVC（ACME アカウント鍵）を mount しない。
+#   使える組が無ければ initContainer で止まり adapter は起動しない（平文では待ち受けない）。
 # even-g2-main とは別 Deployment: token・証明書が未配置・起動失敗でも既存の Kohako G2 / even-g2-main は影響を受けない。
 apiVersion: apps/v1
 kind: Deployment
@@ -41,19 +42,11 @@ spec:
         runAsGroup: 101
         fsGroup: 101
       initContainers:
-        # 証明書が無ければ発行、あれば期限 30 日前から更新（失敗しても有効な証明書があれば続ける）。
+        # 証明書が無ければ発行、あれば期限 30 日前から更新し、証明書と鍵の組だけを tls（emptyDir）へ渡す。
+        # 使える組が無ければ失敗して adapter を起動させない。手順と不変条件は kohako-evenai-acme.sh。
         - name: acme-issue
           image: docker.io/goacme/lego:v4.35.2@sha256:ae124a405844759b201b31efbd7a0ba302dbd16e86f2fb177c4b6db8bdc782c8
-          command:
-            - /bin/sh
-            - -ec
-            - |
-              set -- --accept-tos --path /var/lib/acme --key-type ec256 --dns cloudflare --dns.propagation-wait 90s --domains "$ACME_DOMAIN"
-              if [ -s "/var/lib/acme/certificates/$ACME_DOMAIN.crt" ] && [ -s "/var/lib/acme/certificates/$ACME_DOMAIN.key" ]; then
-                /lego "$@" renew --days 30 --no-random-sleep || echo "acme renew failed; keep the current certificate"
-              else
-                /lego "$@" run
-              fi
+          command: ["/bin/sh", "/opt/kohako-evenai-acme/kohako-evenai-acme.sh", "init"]
           env: &acme-env
             - name: ACME_DOMAIN
               value: kohako-evenai.b0xp.io
@@ -77,6 +70,11 @@ spec:
               mountPath: /var/lib/acme
             - name: acme-cloudflare-token
               mountPath: /var/run/secrets/kohako-evenai-acme
+              readOnly: true
+            - name: tls
+              mountPath: /var/run/kohako-evenai-tls
+            - name: acme-script
+              mountPath: /opt/kohako-evenai-acme
               readOnly: true
             - name: tmp
               mountPath: /tmp
@@ -108,9 +106,9 @@ spec:
               value: "8790"
             # 必須（無ければ adapter は起動しない）。1 時間ごとに読み直して更新後の証明書へ差し替える。
             - name: KOHAKO_EVENAI_TLS_CERT_FILE
-              value: /var/lib/acme/certificates/kohako-evenai.b0xp.io.crt
+              value: /var/run/kohako-evenai-tls/tls.crt
             - name: KOHAKO_EVENAI_TLS_KEY_FILE
-              value: /var/lib/acme/certificates/kohako-evenai.b0xp.io.key
+              value: /var/run/kohako-evenai-tls/tls.key
           # 認証なしで 200 を返す経路は作らないので、生存確認は TCP の listen だけ。
           readinessProbe:
             tcpSocket:
@@ -134,21 +132,14 @@ spec:
             - name: connection-token
               mountPath: /var/run/secrets/kohako-evenai
               readOnly: true
-            - name: acme-data
-              mountPath: /var/lib/acme
+            # 証明書と鍵の組だけ。ACME アカウント鍵（PVC）と DNS 用 token はこのコンテナに mount しない。
+            - name: tls
+              mountPath: /var/run/kohako-evenai-tls
               readOnly: true
         # 12 時間ごとに期限 30 日前からの更新を試す。adapter は 1 時間以内に新しい証明書を読む。
         - name: acme-renew
           image: docker.io/goacme/lego:v4.35.2@sha256:ae124a405844759b201b31efbd7a0ba302dbd16e86f2fb177c4b6db8bdc782c8
-          command:
-            - /bin/sh
-            - -c
-            - |
-              set -- --accept-tos --path /var/lib/acme --key-type ec256 --dns cloudflare --dns.propagation-wait 90s --domains "$ACME_DOMAIN"
-              while :; do
-                sleep 43200
-                /lego "$@" renew --days 30 || echo "acme renew failed; retry in 12h"
-              done
+          command: ["/bin/sh", "/opt/kohako-evenai-acme/kohako-evenai-acme.sh", "loop"]
           env: *acme-env
           securityContext: *restricted
           resources: *acme-resources
@@ -171,6 +162,15 @@ spec:
         - name: acme-data
           persistentVolumeClaim:
             claimName: kohako-evenai-acme
+        # adapter に渡す証明書と鍵（acme-issue / acme-renew が書く）。
+        - name: tls
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: acme-script
+          configMap:
+            name: kohako-evenai-acme-script
+            defaultMode: 0444
         - name: tmp
           emptyDir:
             sizeLimit: 16Mi

@@ -21,3 +21,10 @@ resources:
   - deployment-kohako-evenai.yaml
   - service-kohako-evenai.yaml
   - networkpolicy-kohako-evenai.yaml
+
+configMapGenerator:
+  # BOXP-1040 (CD-05): kohako-evenai の証明書発行・更新の手順（内容が変わると Pod が入れ替わる）。
+  - name: kohako-evenai-acme-script
+    namespace: even-g2-lab
+    files:
+      - kohako-evenai-acme.sh
