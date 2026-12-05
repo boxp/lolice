@@ -46,7 +46,7 @@ spec:
         # 証明書が無ければ発行、あれば期限 30 日前から更新し、証明書と鍵の組だけを tls（emptyDir）へ渡す。
         # 使える組が無ければ失敗して adapter を起動させない。手順と不変条件は kohako-evenai-acme.sh。
         - name: acme-issue
-          image: docker.io/goacme/lego:v4.35.2@sha256:ae124a405844759b201b31efbd7a0ba302dbd16e86f2fb177c4b6db8bdc782c8
+          image: docker.io/goacme/lego:v5.9.0@sha256:25e4405a2a400f7d6a2b2802659b72972555805eb9b91a634def160cf69a47ef
           command: ["/bin/sh", "/opt/kohako-evenai-acme/kohako-evenai-acme.sh", "init"]
           env: &acme-env
             - name: ACME_DOMAIN
@@ -141,7 +141,7 @@ spec:
               readOnly: true
         # 12 時間ごとに期限 30 日前からの更新を試す。adapter は 1 時間以内に新しい証明書を読む。
         - name: acme-renew
-          image: docker.io/goacme/lego:v4.35.2@sha256:ae124a405844759b201b31efbd7a0ba302dbd16e86f2fb177c4b6db8bdc782c8
+          image: docker.io/goacme/lego:v5.9.0@sha256:25e4405a2a400f7d6a2b2802659b72972555805eb9b91a634def160cf69a47ef
           command: ["/bin/sh", "/opt/kohako-evenai-acme/kohako-evenai-acme.sh", "loop"]
           env: *acme-env
           securityContext: *restricted
