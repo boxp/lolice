@@ -18,6 +18,11 @@ spec:
       app.kubernetes.io/name: ark-discord-bot
   template:
     metadata:
+      annotations:
+        # BOXP-1014: DISCORD_BOT_TOKEN etc. are envFrom Secret ark-discord-bot-secret and this
+        # Deployment has no reloader annotation, so a rotated SSM value only reaches the bot
+        # after a Pod restart. Bump this (after the ExternalSecret has refreshed) to roll the Pod.
+        boxp.io/credentials-revision: "2026-12-05-BOXP-1014-discord-token"
       labels:
         app.kubernetes.io/name: ark-discord-bot
     spec:
