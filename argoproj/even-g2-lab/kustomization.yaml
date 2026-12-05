@@ -14,3 +14,8 @@ resources:
   - networkpolicy.yaml
   - deployment-kohako-stt.yaml
   - networkpolicy-kohako-stt.yaml
+  # BOXP-1040: Even AI Custom Agent adapter (separate from even-g2-main).
+  - external-secret-kohako-evenai-token.yaml
+  - deployment-kohako-evenai.yaml
+  - service-kohako-evenai.yaml
+  - networkpolicy-kohako-evenai.yaml

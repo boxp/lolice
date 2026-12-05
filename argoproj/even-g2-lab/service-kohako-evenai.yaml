@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: kohako-evenai
+  namespace: even-g2-lab
+spec:
+  type: ClusterIP
+  # BOXP-1040: pinned because the Owner's phone reaches this Service through a
+  # Cloudflare tunnel CIDR route and the WARP split tunnel Include /32 for this
+  # exact IP (boxp/arch terraform/cloudflare/b0xp.io/even-g2-lab/tunnel.tf and
+  # terraform/cloudflare/b0xp.io/k8s/split_tunnel.tf). Keep in sync.
+  # Even App accepts plain HTTP only for an IP URL: http://10.104.181.160/
+  clusterIP: 10.104.181.160
+  selector:
+    app: kohako-evenai
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: http

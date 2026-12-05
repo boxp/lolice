@@ -1,0 +1,92 @@
+# BOXP-1040: Even AI（Even G2 標準アプリ）の Custom Agent からコハコと話す本人限定の入口。
+# 仕様: boxp/even-g2-lab apps/kohako-bff/src/evenAi.ts（vault Projects/kohako-even-g2/custom-agent-spec.md）。
+# - 受けるのは GET /v1/models と POST /v1/chat/completions だけ。接続 token（Bearer）が違えば 401 で Hermes へ送らない。
+# - Hermes へは専用 session kohako-evenai-main で中継する。Telegram・家（kohako-web-*）・G2（kohako-g2-*）とは共有しない。
+#   Hermes の kohako-g2-context gate がこの session の道具を止めるので会話だけ（道具・承認なし）。
+# - 到達経路: 本人スマホの WARP（コハコ側の Cloudflare One 組織）→ even-g2-lab tunnel の CIDR route →
+#   service-kohako-evenai.yaml の固定 ClusterIP。インターネットへは公開しない。
+# even-g2-main とは別 Deployment: token が未配置・起動失敗でも既存の Kohako G2 / even-g2-main は影響を受けない。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kohako-evenai
+  namespace: even-g2-lab
+  annotations:
+    # 本人が token を差し替えたら Pod を入れ替える（adapter は起動時に 1 回だけ読む）。
+    secret.reloader.stakater.com/reload: "kohako-evenai-connection-token"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kohako-evenai
+  template:
+    metadata:
+      labels:
+        app: kohako-evenai
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: regcred
+      containers:
+        - name: adapter
+          # even-g2-main と同じ image（argocd-image-updater が同じ tag へ書き換える）。
+          image: 839695154978.dkr.ecr.ap-northeast-1.amazonaws.com/even-g2-client-main:bootstrap
+          command:
+            - node
+            - /opt/kohako-bff/evenAiServer.js
+          ports:
+            - name: http
+              containerPort: 8790
+          env:
+            - name: KOHAKO_HERMES_URL
+              value: http://hermes-agent-api.hermes-agent.svc.cluster.local:8642
+            - name: KOHAKO_HERMES_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: kohako-hermes-api-key
+                  key: key
+            - name: KOHAKO_EVENAI_TOKEN_FILE
+              value: /var/run/secrets/kohako-evenai/token
+            - name: KOHAKO_EVENAI_SESSION_ID
+              value: kohako-evenai-main
+            - name: KOHAKO_EVENAI_HOST
+              value: 0.0.0.0
+            - name: KOHAKO_EVENAI_PORT
+              value: "8790"
+          # 認証なしで 200 を返す経路は作らないので、生存確認は TCP の listen だけ。
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 48Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: connection-token
+              mountPath: /var/run/secrets/kohako-evenai
+              readOnly: true
+      volumes:
+        - name: connection-token
+          secret:
+            secretName: kohako-evenai-connection-token
+            defaultMode: 0440
+            items:
+              - key: token
+                path: token

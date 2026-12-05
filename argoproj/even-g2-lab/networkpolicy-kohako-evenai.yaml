@@ -1,0 +1,47 @@
+# BOXP-1040: the Even AI adapter accepts only the even-g2-lab tunnel (WARP private
+# route) and may only reach DNS and the Hermes API server.
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: kohako-evenai-network-policy
+  namespace: even-g2-lab
+spec:
+  selector: app == 'kohako-evenai'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'even-g2-lab'
+        selector: app == 'cloudflared'
+      destination:
+        ports:
+          - 8790
+  egress:
+    - action: Allow
+      protocol: UDP
+      # Calico defaults an empty source; keep it explicit so Argo CD SSA stays in sync.
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: app == 'hermes-agent'
+        namespaceSelector: kubernetes.io/metadata.name == 'hermes-agent'
+        ports:
+          - 8642
