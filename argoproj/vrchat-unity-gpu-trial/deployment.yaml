@@ -11,7 +11,9 @@ metadata:
   name: unity-editor
   namespace: vrchat-unity-gpu-trial
 spec:
-  replicas: 1
+  # BOXP-920 CD-11: 本番 vrchat-unity の unity-editor が golyat-3 の i915（1 つ）を使うので止める。
+  # PVC（試験の Hub サインイン・ライセンス）は本人が返却を判断するまで残す（gpu-trial-spec.md §7.3）。
+  replicas: 0
   strategy:
     type: Recreate
   revisionHistoryLimit: 3

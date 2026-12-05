@@ -1,7 +1,7 @@
 # BOXP-865: Unity Editor の画面（noVNC）は Hub のサインイン状態や、将来は購入素材入りの
 # プロジェクトと VRChat のログインセッションを扱うので、届く経路と出ていく先を絞る。
 # - ingress: 6080（操作可）は同じ namespace の cloudflared（Access を通った本人）だけ。
-#            6081（閲覧専用）は runner の画面確認用に codex-workspace だけ。
+#            BOXP-920: 閲覧専用 6081 は廃止（本人のログイン・照合画面が共有 runner に見えるため）。
 # - egress: DNS と、クラスタ外の HTTPS（Unity のライセンス・パッケージ、VRChat API、SDK の取得）だけ。
 #   クラスタ内の Service や家の LAN には出られない。FQDN では絞れない（Calico OSS）ので 443 まで。
 apiVersion: projectcalico.org/v3
@@ -23,14 +23,6 @@ spec:
       destination:
         ports:
           - 6080
-    - action: Allow
-      protocol: TCP
-      source:
-        namespaceSelector: kubernetes.io/metadata.name == 'codex-workspace'
-        selector: app == 'codex-workspace'
-      destination:
-        ports:
-          - 6081
   egress:
     - action: Allow
       protocol: UDP

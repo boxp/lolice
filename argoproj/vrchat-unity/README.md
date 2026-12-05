@@ -8,17 +8,16 @@ VRChat アバター用の Unity 2022.3.22f1 Editor を lolice の中で画面付
 
 | もの | 中身 |
 |---|---|
-| `deployment.yaml` `unity-editor` | `ghcr.io/boxp/arch/vrchat-unity`（boxp/arch `docker/vrchat-unity`）。Unity 本体・Hub・画面まわりだけで、プロジェクトや認証情報は入っていない。golyat-4 固定、**既定 replicas 0** |
+| `deployment.yaml` `unity-editor` | `ghcr.io/boxp/arch/vrchat-unity`（boxp/arch `docker/vrchat-unity`）。Unity 本体・Hub・画面まわりだけで、プロジェクトや認証情報は入っていない。golyat-3 固定・`gpu.intel.com/i915` 1 つ（BOXP-920 CD-11: Hub を VirtualGL 経由で起動し Editor を内蔵 GPU で描く。仕様 vault `Projects/vrchat-avatar-on-lolice/gpu-trial-spec.md` §7）、**既定 replicas 0** |
 | `pvc.yaml` `vrchat-unity-project`（100Gi, `/work`） | プロジェクト・Library・ビルド成果物。将来 Longhorn 標準 Backup（既存 BackupTarget default）の対象候補。**いまは backup の recurring job を付けていない** |
 | `pvc.yaml` `vrchat-unity-home`（20Gi, `/home/unity`） | Unity Hub のサインイン・Unity ライセンス、VRChat SDK のログイン Cookie、EditorPrefs、固定 machine-id。**バックアップ対象にしない** |
 | `service.yaml` `novnc`（6080） | 操作できる noVNC。`vrchat-unity.b0xp.io`（本人限定 Access + cloudflared の JWT 検証）からだけ届く |
-| `service.yaml` `novnc-view`（6081） | 閲覧専用 noVNC（入力不可）。runner（codex-workspace）の画面確認用 |
 | `networkpolicy.yaml` | ingress は上の 2 経路だけ。egress は DNS とクラスタ外の 443 だけ |
 | `ops/` | 決まった操作の口。`owner-build-id` を変えると本体コンテナの ops が公式 Unity CLI で Owner のプロジェクトを 1 回ビルドする（`cli-build-id` は旧 init 経路、いまは `none`） |
 
 ## 起動と停止
 
-golyat-4 の requests に常時ぶんの空きが無いので、使うときだけ起動する。Argo CD の selfHeal が
+golyat-3 の CPU（4 コア）と i915（1 つ）を占めるので、使うときだけ起動する。Argo CD の selfHeal が
 git の値に戻すため、`kubectl scale` ではなく **`deployment.yaml` の `replicas` を PR で 1 / 0 に切り替える**。
 
 起動後、`https://vrchat-unity.b0xp.io/vnc.html?autoconnect=1&resize=remote` を開く。
