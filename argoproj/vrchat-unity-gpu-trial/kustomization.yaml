@@ -3,8 +3,11 @@ kind: Kustomization
 
 # BOXP-920（gpu-trial-spec.md §6・§7.6）: 隔離試験は終了し、GPU 描画は本番 vrchat-unity へ移した（CD-11）。
 # 試験の Unity・cloudflared・入口用 Secret・Service・NetworkPolicy・init は撤去済み。
-# PVC 2 つだけ残す: gpu-trial-home に本人が試験で有効化した Personal ライセンスがあり得るため、
-# 本人がライセンスの扱い（返却・id.unity.com での解除・不要）を決めてから、名前空間ごと外す。
+# BOXP-1055 段1: 本人の承認により試験 PVC 2 つ（gpu-trial-home・gpu-trial-project）を外す。
+# この Application は prune:true なので、同期で PVC 2 つだけが prune される（本番 vrchat-unity の PVC は別名前空間・別 Application で対象外）。
+# データの扱い: PV は reclaimPolicy Delete・バックアップなしなので、同期後は Longhorn ボリュームごと戻せない。これは本人が承認した撤去そのもの。
+#   gpu-trial-home は試験 Hub の認証状態・ライセンスファイル・machine-id（消すべき認証情報）、gpu-trial-project は公開サンプル（VRChat 公式 VPM の SDK）だけの試験プロジェクトで、
+#   どちらも本番・他で必要な固有データを持たない。バックアップなしでの消去（復元不能）は本人が受容済み。ライセンス・アカウント操作は対象外。
+# 段2 で Application vrchat-unity-gpu-trial 自体を外す（finalizer なしなので名前空間は管理外で残る）。
 resources:
   - namespace.yaml
-  - pvc.yaml
