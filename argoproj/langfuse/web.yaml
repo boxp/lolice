@@ -19,6 +19,10 @@ spec:
       app: langfuse-web
   template:
     metadata:
+      annotations:
+        # BOXP-1014 段階2: langfuse-oidc Secret (env) を新アプリの値で読み直すための再起動。
+        # ExternalSecret は sync-wave -1 なので、Secret 更新後にこの Pod が入れ替わる。
+        lolice.io/langfuse-oidc-rotation: "BOXP-1014-stage2"
       labels:
         app: langfuse-web
     spec:
