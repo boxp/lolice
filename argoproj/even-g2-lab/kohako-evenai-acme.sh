@@ -5,21 +5,25 @@
 #   init: 初回は発行、以降は期限 30 日前から更新。使える組が無ければ失敗（adapter を起動させない）。
 #   loop: 12 時間ごとに更新を試す（失敗しても今の組を使い続ける）。
 #
-# 守ること:
-# - 証明書と鍵の組は「世代」ディレクトリに完成させてから、1 回の rename で current を切り替える。
-#   lego の書き込み途中（証明書だけ新しく鍵が古い）で止まっても、current は前の完全な組を指したまま。
-#   lego は使い捨ての作業場所（/tmp）に書き、exit 0（証明書・鍵・メタデータを書き終えた）のときだけ世代にする。
-# - adapter に渡すのは証明書と鍵だけ（emptyDir）。ACME アカウント鍵と DNS 用 token は adapter から見えない。
+# 守ること（どこで止まっても、次の起動で使える状態だけが残る）:
+# - lego は使い捨ての作業場所（/tmp、毎回消してから作る）にだけ書く。PVC へ直接書かせない。
+# - ACME アカウントと、証明書と鍵の組は、それぞれ「世代」ディレクトリに完成させてから
+#   1 回の rename でポインタ（current）を切り替える。書き込み途中で止まっても current は前の完全な世代を指す。
+#   - 証明書の組: lego が exit 0（証明書・鍵・メタデータを書き終えた）のときだけ世代にする。
+#   - アカウント: lego の終了後、全ファイルが書き終わっている（空でない・JSON は } で終わる・鍵は END 行がある）
+#     ときだけ世代にする。発行が失敗しても登録済みアカウントは残し、再起動のたびに新規登録しない。
+# - adapter に渡すのは証明書と鍵を 1 つにした tls.pem（emptyDir）。1 回の rename で差し替えるので、
+#   どこで止まっても tls.pem は常に一致する組。ACME アカウント鍵と DNS 用 token は adapter から見えない。
 #
 # 状態（PVC /var/lib/acme）:
-#   accounts/          lego の ACME アカウント（adapter には mount しない）
-#   live/current       今の世代名（1 行）。rename で原子的に差し替える
-#   live/<世代>/       <domain>.crt / <domain>.key（と issuer・json）
+#   acct/current     今のアカウント世代名（1 行）。acct/<世代>/ は lego の accounts/ の中身
+#   live/current     今の証明書世代名（1 行）。live/<世代>/ は <domain>.crt / <domain>.key（と issuer・json）
 set -u
 umask 077
 
 STATE=/var/lib/acme
 LIVE="$STATE/live"
+ACCT="$STATE/acct"
 WORK=/tmp/lego-work
 OUT=/var/run/kohako-evenai-tls
 D="$ACME_DOMAIN"
@@ -29,40 +33,70 @@ lego_cmd() {
     --dns.propagation-wait 90s --domains "$D" "$@"
 }
 
-# 今の世代のディレクトリ。完全な組が無ければ失敗。
+# $1（live か acct）の今の世代のディレクトリ。無ければ失敗。
+gen_dir() {
+  g=$(cat "$1/current" 2>/dev/null) || return 1
+  [ -n "$g" ] && [ -d "$1/$g" ] || return 1
+  echo "$1/$g"
+}
+
+# 今の証明書世代のディレクトリ。完全な組が無ければ失敗。
 current_dir() {
-  g=$(cat "$LIVE/current" 2>/dev/null) || return 1
-  [ -n "$g" ] && [ -s "$LIVE/$g/$D.crt" ] && [ -s "$LIVE/$g/$D.key" ] || return 1
-  echo "$LIVE/$g"
+  c=$(gen_dir "$LIVE") || return 1
+  [ -s "$c/$D.crt" ] && [ -s "$c/$D.key" ] || return 1
+  echo "$c"
+}
+
+# $1（live か acct）に $2 の中身を新しい世代として置き、current を rename で切り替えて古い世代を消す。
+commit_gen() {
+  base=$1 src=$2
+  g="$(date +%s)-$$"
+  mkdir -p "$base" || return 1
+  rm -rf "$base/.new-$g"
+  cp -R "$src" "$base/.new-$g" || return 1
+  sync
+  mv "$base/.new-$g" "$base/$g" || return 1
+  echo "$g" > "$base/.current.new" || return 1
+  sync
+  mv -f "$base/.current.new" "$base/current" || return 1
+  sync
+  for old in "$base"/* "$base"/.new-*; do
+    [ -d "$old" ] || continue
+    [ "$old" = "$base/$g" ] || rm -rf "$old"
+  done
+}
+
+# lego が書いたアカウントが書き終わっているか（途中で殺されたものは世代にしない）。
+account_complete() {
+  n=0
+  for f in $(find "$1" -type f); do
+    n=$((n + 1))
+    [ -s "$f" ] || return 1
+    case "$f" in
+      *.json) [ "$(tr -d ' \t\r\n' < "$f" | tail -c 1)" = "}" ] || return 1 ;;
+      *.key) grep -q -- '-----END ' "$f" || return 1 ;;
+    esac
+  done
+  [ "$n" -gt 0 ]
 }
 
 prepare_work() {
   rm -rf "$WORK"
-  mkdir -p "$WORK/certificates" "$STATE/accounts" "$LIVE" || return 1
-  ln -s "$STATE/accounts" "$WORK/accounts"
+  mkdir -p "$WORK/certificates" "$LIVE" "$ACCT" || return 1
+  if a=$(gen_dir "$ACCT"); then
+    cp -R "$a" "$WORK/accounts" || return 1
+  else
+    mkdir "$WORK/accounts" || return 1
+  fi
 }
 
-# $1 の完成した組を新しい世代にして current を切り替え、古い世代を消す。
-commit() {
-  src=$1
-  [ -s "$src/$D.crt" ] && [ -s "$src/$D.key" ] || return 1
-  g="$(date +%s)-$$"
-  rm -rf "$LIVE/.new-$g"
-  mkdir "$LIVE/.new-$g" || return 1
-  cp "$src/$D.crt" "$src/$D.key" "$LIVE/.new-$g/" || return 1
-  for f in "$D.issuer.crt" "$D.json"; do
-    [ -f "$src/$f" ] && cp "$src/$f" "$LIVE/.new-$g/"
-  done
-  sync
-  mv "$LIVE/.new-$g" "$LIVE/$g" || return 1
-  echo "$g" > "$LIVE/.current.new" || return 1
-  sync
-  mv -f "$LIVE/.current.new" "$LIVE/current" || return 1
-  sync
-  for old in "$LIVE"/* "$LIVE"/.new-*; do
-    [ -d "$old" ] || continue
-    [ "$old" = "$LIVE/$g" ] || rm -rf "$old"
-  done
+# 作業場所のアカウントが書き終わっていて今の世代と違えば、新しい世代にする。
+save_account() {
+  [ -d "$WORK/accounts" ] && account_complete "$WORK/accounts" || return 0
+  if a=$(gen_dir "$ACCT") && diff -r "$a" "$WORK/accounts" >/dev/null 2>&1; then
+    return 0
+  fi
+  commit_gen "$ACCT" "$WORK/accounts" || echo "acme: account save failed" >&2
 }
 
 # 発行または更新。成功（更新不要を含む）なら 0。
@@ -71,20 +105,30 @@ obtain() {
   if cur=$(current_dir); then
     # renew が読むのは証明書だけ。更新したときは証明書・鍵・メタデータを作業場所に書いてから exit 0 する。
     cp "$cur/$D.crt" "$WORK/certificates/" || return 1
-    lego_cmd renew --days 30 "$@" || return 1
+    lego_cmd renew --days 30 "$@"
+    rc=$?
+    save_account
+    [ "$rc" -eq 0 ] || return 1
     cmp -s "$cur/$D.crt" "$WORK/certificates/$D.crt" && return 0
   else
-    lego_cmd run || return 1
+    lego_cmd run
+    rc=$?
+    save_account
+    [ "$rc" -eq 0 ] || return 1
   fi
-  commit "$WORK/certificates"
+  [ -s "$WORK/certificates/$D.crt" ] && [ -s "$WORK/certificates/$D.key" ] || return 1
+  mkdir "$WORK/pair" || return 1
+  for f in "$D.crt" "$D.key" "$D.issuer.crt" "$D.json"; do
+    [ -f "$WORK/certificates/$f" ] && { cp "$WORK/certificates/$f" "$WORK/pair/" || return 1; }
+  done
+  commit_gen "$LIVE" "$WORK/pair"
 }
 
-# adapter 用の emptyDir へ今の組を写す（各ファイルは rename で差し替え）。
-# 2 つの rename の間に adapter が読み直すと組が合わないことがあるが、adapter は合わない組を適用せず前の組を使い続け、次の読み直しで揃う。
+# adapter 用の emptyDir へ今の組を 1 ファイル（証明書チェーン＋鍵）にして写し、1 回の rename で差し替える。
 publish() {
   cur=$(current_dir) || return 1
-  cp "$cur/$D.crt" "$OUT/.tls.crt.new" && cp "$cur/$D.key" "$OUT/.tls.key.new" || return 1
-  mv -f "$OUT/.tls.crt.new" "$OUT/tls.crt" && mv -f "$OUT/.tls.key.new" "$OUT/tls.key"
+  cat "$cur/$D.crt" "$cur/$D.key" > "$OUT/.tls.pem.new" || return 1
+  mv -f "$OUT/.tls.pem.new" "$OUT/tls.pem"
 }
 
 case "${1:-}" in

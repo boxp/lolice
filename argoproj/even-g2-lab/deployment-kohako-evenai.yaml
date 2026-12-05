@@ -105,10 +105,12 @@ spec:
             - name: KOHAKO_EVENAI_PORT
               value: "8790"
             # 必須（無ければ adapter は起動しない）。1 時間ごとに読み直して更新後の証明書へ差し替える。
+            # 証明書チェーンと鍵を 1 つにした tls.pem。acme が 1 回の rename で差し替えるので、
+            # adapter が再起動しても常に一致する組を読む（Node は PEM 中の証明書・鍵をそれぞれ拾う）。
             - name: KOHAKO_EVENAI_TLS_CERT_FILE
-              value: /var/run/kohako-evenai-tls/tls.crt
+              value: /var/run/kohako-evenai-tls/tls.pem
             - name: KOHAKO_EVENAI_TLS_KEY_FILE
-              value: /var/run/kohako-evenai-tls/tls.key
+              value: /var/run/kohako-evenai-tls/tls.pem
           # 認証なしで 200 を返す経路は作らないので、生存確認は TCP の listen だけ。
           readinessProbe:
             tcpSocket:
