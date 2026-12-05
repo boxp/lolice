@@ -32,3 +32,16 @@ PVC が Terminating のまま（pvc-protection 等）など止まった場合は
 ## 仕様駆動について
 
 GitOps の設定（マニフェストの削除）だけで、状態遷移のルールを新たに持たないため Lean・TLA+・新規テストは不要。prune guard（CI 必須チェック）が照合するのは親 `argocd-apps` の描画だけで、子 Application の PVC 2 件は判定に含まれない。段1の削除範囲は PR の Argo CD 差分（子 Application の差分に PVC 2 件だけが出る）と実環境の追跡情報（Application の管理資源が Namespace と PVC 2 件だけ）で確かめ、反映後に実環境で確認する。
+
+## 段1の結果（2026-12-05）
+
+- #1735 を main `88b5ca8` でマージ。子 Application `vrchat-unity-gpu-trial` が `88b5ca8` で Synced/Healthy・同期 Succeeded
+- 試験 PVC `gpu-trial-home`・`gpu-trial-project`、対応する PV と Longhorn ボリュームの不在を確認（名前空間 `vrchat-unity-gpu-trial` は Pod・PVC なしで残存）
+- 本番 PVC `vrchat-unity-home`・`vrchat-unity-project` は Bound、本番 Unity（`unity-editor`・`vrchat-unity-cloudflared`）は Running、Application `vrchat-unity` は Synced/Healthy
+- 子 Application の finalizer は引き続きなし（段2で外しても管理資源は連鎖削除されない）
+
+## 段2（この PR）
+
+- `argoproj/vrchat-unity-gpu-trial/`（application.yaml・namespace.yaml・kustomization.yaml・README.md）と親 `argoproj/kustomization.yaml` の 1 行を削除
+- 親 `argocd-apps` の prune 対象は Application `argocd/vrchat-unity-gpu-trial` の 1 件だけ（finalizer なし＝prune guard の形 2、コミットに `argocd-prune-allow` を記載）
+- 名前空間 `vrchat-unity-gpu-trial` は票の対象外なので消さず、管理外の空の名前空間として残る
