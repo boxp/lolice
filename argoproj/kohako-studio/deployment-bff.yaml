@@ -127,6 +127,11 @@ spec:
               value: system:serviceaccount:even-g2-lab:kohako-g2-bff
             - name: KOHAKO_G2_ACCESS_AUD
               value: c98ec040b98358a12ac478984c00ded11e85e9336f2acb768c5f772351fbcbcb
+            # BOXP-1040 TD-02（A'、Conditions CD-10）: Even AI の adapter（principal evenai）。外すと無効。
+            # 通すのは even-g2-lab の専用 ServiceAccount kohako-evenai の token（audience kohako-bff-evenai）だけ。
+            # 依頼開始の本人確認は WARP の Owner identity と接続 token で adapter までに済む。承認・停止は家の画面だけ。
+            - name: KOHAKO_EVENAI_USERNAME
+              value: system:serviceaccount:even-g2-lab:kohako-evenai
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
