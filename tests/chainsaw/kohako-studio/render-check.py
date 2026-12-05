@@ -28,7 +28,8 @@ assert any(r['destination'].get('selector') == "app == 'kohako-studio' && compon
 policy = get(studio, 'NetworkPolicy', 'kohako-studio-bff')['spec']
 assert policy['selector'] == "app == 'kohako-studio' && component == 'bff'" and set(policy['types']) == {'Ingress', 'Egress'}
 # BOXP-657: besides web, only the G2 entrance Pod (even-g2-main) reaches 8787; the BFF then checks its SA token and the Owner's Access proof.
-assert policy['ingress'] == [{'action': 'Allow', 'protocol': 'TCP', 'source': {'selector': "app == 'kohako-studio' && component == 'web'"}, 'destination': {'ports': [8787]}}, {'action': 'Allow', 'protocol': 'TCP', 'source': {'namespaceSelector': "kubernetes.io/metadata.name == 'even-g2-lab'", 'selector': "app == 'even-g2-main'"}, 'destination': {'ports': [8787]}}]
+# BOXP-1040 TD-02: and the Even AI adapter (kohako-evenai); the BFF checks its SA token (principal evenai: send and read its own requests only).
+assert policy['ingress'] == [{'action': 'Allow', 'protocol': 'TCP', 'source': {'selector': "app == 'kohako-studio' && component == 'web'"}, 'destination': {'ports': [8787]}}, {'action': 'Allow', 'protocol': 'TCP', 'source': {'namespaceSelector': "kubernetes.io/metadata.name == 'even-g2-lab'", 'selector': "app == 'even-g2-main'"}, 'destination': {'ports': [8787]}}, {'action': 'Allow', 'protocol': 'TCP', 'source': {'namespaceSelector': "kubernetes.io/metadata.name == 'even-g2-lab'", 'selector': "app == 'kohako-evenai'"}, 'destination': {'ports': [8787]}}]
 assert any(r['destination'].get('selector') == "app == 'hermes-agent'" and r['destination']['ports'] == [8642] for r in policy['egress'])
 assert not any(x.get('kind') == 'Deployment' and x['metadata']['name'] == 'kohako-studio' for x in studio)
 bff_deploy = get(studio, 'Deployment', 'kohako-studio-bff')
@@ -84,6 +85,8 @@ def permits(policy, side, namespace, selector, port):
     return False
 assert permits(get(workspace, 'NetworkPolicy', 'codex-workspace-network-policy')['spec'], 'egress', 'kohako-studio', 'kohako-studio', 8080)
 assert permits(get(hermes, 'NetworkPolicy', 'hermes-agent-api-ingress')['spec'], 'ingress', 'kohako-studio', 'kohako-studio', 8642)
+# BOXP-1040 TD-02: the Even AI adapter goes through the home BFF only; it no longer reaches the Hermes API.
+assert not permits(get(hermes, 'NetworkPolicy', 'hermes-agent-api-ingress')['spec'], 'ingress', 'even-g2-lab', 'kohako-evenai', 8642)
 # BOXP-504: kohako-home status strip reads only the read-only Task Board projection (8090) and AI metrics (9464).
 for port in (8090, 9464):
     assert permits(policy, 'egress', 'codex-workspace', 'codex-workspace', port)
@@ -102,6 +105,8 @@ assert env['KOHAKO_KANBAN_BASE_URL'] == 'http://codex-task-board-kanban.codex-wo
 assert env['KOHAKO_NOTE_BASE_URL'] == 'http://codex-task-board-kanban.codex-workspace.svc.cluster.local:8091'
 assert env['KOHAKO_G2_MODE'] == 'read' and env['KOHAKO_G2_USERNAME'] == 'system:serviceaccount:even-g2-lab:kohako-g2-bff'
 assert env['KOHAKO_G2_ACCESS_AUD'] and env['KOHAKO_G2_ACCESS_AUD'] != env['KOHAKO_ACCESS_AUD']
+# BOXP-1040 TD-02: principal evenai is only the dedicated adapter ServiceAccount (never default).
+assert env['KOHAKO_EVENAI_USERNAME'] == 'system:serviceaccount:even-g2-lab:kohako-evenai'
 g2 = objects('even-g2-lab')
 assert get(g2, 'ServiceAccount', 'kohako-g2-bff').get('automountServiceAccountToken') is False
 assert not any(s.get('name') == 'kohako-g2-bff' and s.get('namespace') == 'even-g2-lab' for x in g2 + studio if x.get('kind') in ('RoleBinding', 'ClusterRoleBinding') for s in x.get('subjects', []))  # no RBAC

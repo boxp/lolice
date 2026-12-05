@@ -165,15 +165,6 @@ spec:
       destination:
         ports:
           - 8642
-    # BOXP-1040: Even AI Custom Agent adapter (session kohako-evenai-*, no tools via the kohako-g2-context gate).
-    - action: Allow
-      protocol: TCP
-      source:
-        namespaceSelector: kubernetes.io/metadata.name == 'even-g2-lab'
-        selector: app == 'kohako-evenai'
-      destination:
-        ports:
-          - 8642
     - action: Allow
       protocol: TCP
       source:
