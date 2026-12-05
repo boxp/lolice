@@ -2,6 +2,8 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 resources:
+  # BOXP-920 TD-10（CD-07）: GPU 化後に Editor がプロジェクトを開ききる前に終わる原因を Editor.log と Editor-prev.log で 1 回だけ確かめる Job（読み終えたら外す）。
+  - editor-log-read/job.yaml
   - namespace.yaml
   - external-secret-cloudflared.yaml
   - deployment-cloudflared.yaml
@@ -67,3 +69,8 @@ configMapGenerator:
       - upload-prep.sh=ops/upload-prep.sh
       - upload-prep-id=ops/upload-prep-id
       - BoxpUploadPrep.cs=ops/BoxpUploadPrep.cs
+  # BOXP-920 TD-05（CD-07）: editor-log-read/job.yaml だけが使う。vrchat-unity-ops とは別にして、Editor の Pod を作り直さない。
+  - name: vrchat-unity-editor-log-read
+    namespace: vrchat-unity
+    files:
+      - summarize.sh=editor-log-read/summarize.sh
