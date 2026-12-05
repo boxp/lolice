@@ -27,6 +27,13 @@ spec:
         app: kohako-evenai
     spec:
       automountServiceAccountToken: false
+      # token は defaultMode 0440・root 所有で投影されるため、uid 101 が読めるよう
+      # Pod の group を 101 にそろえる（#1721 の切り戻しで落ちていた設定の復元）。
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
       imagePullSecrets:
         - name: regcred
       containers:
