@@ -10,8 +10,9 @@
 # - ACME アカウントと、証明書と鍵の組は、それぞれ「世代」ディレクトリに完成させてから
 #   1 回の rename でポインタ（current）を切り替える。書き込み途中で止まっても current は前の完全な世代を指す。
 #   - 証明書の組: lego が exit 0（証明書・鍵・メタデータを書き終えた）のときだけ世代にする。
-#   - アカウント: lego の終了後、全ファイルが書き終わっている（空でない・JSON は } で終わる・鍵は END 行がある）
-#     ときだけ世代にする。発行が失敗しても登録済みアカウントは残し、再起動のたびに新規登録しない。
+#   - アカウント: lego の終了後、全ファイルが書き終わっている（空でない・JSON は最上位の { が閉じてその後に何も無い・
+#     鍵は END 行が完全）ときだけ世代にする。途中まで書かれた JSON（内側の } で切れたものを含む）は世代にしない。
+#     発行が失敗しても登録済みアカウントは残し、再起動のたびに新規登録しない。
 # - adapter に渡すのは証明書と鍵を 1 つにした tls.pem（emptyDir）。1 回の rename で差し替えるので、
 #   どこで止まっても tls.pem は常に一致する組。ACME アカウント鍵と DNS 用 token は adapter から見えない。
 #
@@ -66,6 +67,28 @@ commit_gen() {
   done
 }
 
+# JSON ファイル $1 が書き終わった 1 つのオブジェクトか。文字列（エスケープ含む）の外の括弧を数え、
+# 最上位の { がちょうどファイル末尾（空白を除く）で閉じるときだけ成功。書き込みが途中で切れたもの
+# （どこで切れても、内側の } で終わっていても）は深さが 0 に戻らないので失敗する。
+json_complete() {
+  awk '
+    BEGIN { d = 0; s = 0; e = 0; seen = 0; done = 0; bad = 0 }
+    {
+      n = length($0)
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1)
+        if (done) { if (c !~ /[ \t\r]/) bad = 1; continue }
+        if (!seen) { if (c == "{") { seen = 1; d = 1 } else if (c !~ /[ \t\r]/) bad = 1; continue }
+        if (s) { if (e) e = 0; else if (c == "\\") e = 1; else if (c == "\"") s = 0; continue }
+        if (c == "\"") s = 1
+        else if (c == "{" || c == "[") d++
+        else if (c == "}" || c == "]") { d--; if (d == 0) done = 1 }
+      }
+    }
+    END { exit !(seen && done && !bad) }
+  ' "$1"
+}
+
 # lego が書いたアカウントが書き終わっているか（途中で殺されたものは世代にしない）。
 account_complete() {
   n=0
@@ -73,8 +96,8 @@ account_complete() {
     n=$((n + 1))
     [ -s "$f" ] || return 1
     case "$f" in
-      *.json) [ "$(tr -d ' \t\r\n' < "$f" | tail -c 1)" = "}" ] || return 1 ;;
-      *.key) grep -q -- '-----END ' "$f" || return 1 ;;
+      *.json) json_complete "$f" || return 1 ;;
+      *.key) grep -Eq -- '^-----END [A-Z0-9 ]+-----' "$f" || return 1 ;;
     esac
   done
   [ "$n" -gt 0 ]
