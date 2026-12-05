@@ -8,6 +8,11 @@
 # - /work = プロジェクト用 PVC、/home/unity = 認証状態（Unity ライセンス、VRChat の Cookie）用 PVC。
 # - /etc/machine-id は HOME の PVC 上の値で固定する（Unity のライセンスが Pod の作り直しで外れないように）。
 # - ServiceAccount token・Secret は mount しない。外への通信は NetworkPolicy で DNS と 443 だけ。
+# - BOXP-920 CD-11: Editor の描画を実 GPU で行うため golyat-3 に置き、golyat-3 限定のプラグイン
+#   （intel-gpu-device-plugin の daemonset-golyat-3-trial）が出す gpu.intel.com/i915 を 1 つ使う。
+#   イメージの Hub は VirtualGL 経由で起動し、Hub から開く Editor が GPU で描く（arch docker/vrchat-unity）。
+#   golyat-4 の GPU は Stable Diffusion が使っているので使わない。PVC は Longhorn なので node を変えてもデータは同じ。
+#   仕様: Obsidian vault Projects/vrchat-avatar-on-lolice/gpu-trial-spec.md §7。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -27,7 +32,8 @@ spec:
         # BOXP-920: 値を変えると Recreate で Pod が 1 回作り直される（Editor が閉じ Hub に戻る）。
         # 20261203-1: 描画を止めた Editor が窓だけ消えて残ったため。20261204-vulkan: SDK パネルが白い件で、
         # 本人が Hub で -force-vulkan（イメージ既存の Mesa lavapipe）を付けて開き直す試行のため（本人承認）。
-        lolice.io/recreate: "BOXP-920-20261204-vulkan"
+        # 20261205-gpu: 本番を golyat-3 の GPU 描画へ移す（CD-11）。nodeSelector 等の変更でも作り直されるが記録として変える。
+        lolice.io/recreate: "BOXP-920-20261205-gpu"
       labels:
         app: unity-editor
     spec:
@@ -37,12 +43,7 @@ spec:
       hostname: vrchat-unity
       nodeSelector:
         kubernetes.io/arch: amd64
-        lolice.io/gpu-worker: "true"
-      tolerations:
-        - key: lolice.io/gpu-worker
-          operator: Equal
-          value: "true"
-          effect: NoSchedule
+        kubernetes.io/hostname: golyat-3
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -139,9 +140,10 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+          # golyat-3 は 4 コア（CD-11）。本体と同じ値。
           resources:
-            requests: {cpu: "2", memory: 8Gi}
-            limits: {cpu: "8", memory: 16Gi}
+            requests: {cpu: "1", memory: 8Gi}
+            limits: {cpu: "4", memory: 16Gi}
           volumeMounts:
             - name: home
               mountPath: /home/unity
@@ -184,11 +186,12 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
-          # 段階 1・1.5（空プロジェクト）向け。golyat-4 の requests の空き（CPU 約 2.9 / メモリ約 27GiB）に
-          # 収まる値にしている。段階 2 の初回 import で実測して見直す。
+          # BOXP-920 CD-11: golyat-3（4 コア・32GB）に置く。GPU 描画で CPU は llvmpipe より軽くなる見込み。
+          # 実プロジェクトを開いた Editor は golyat-4 で約 5.8GiB だったのでメモリは据え置く。
+          # i915 は golyat-3 に 1 つだけ（隔離試験の unity-editor は同じ変更で replicas 0）。
           resources:
-            requests: {cpu: "2", memory: 8Gi}
-            limits: {cpu: "8", memory: 16Gi}
+            requests: {cpu: "1", memory: 8Gi, gpu.intel.com/i915: "1"}
+            limits: {cpu: "4", memory: 16Gi, gpu.intel.com/i915: "1"}
           volumeMounts:
             - name: home
               mountPath: /home/unity
