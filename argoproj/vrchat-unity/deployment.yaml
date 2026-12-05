@@ -50,6 +50,8 @@ spec:
         runAsGroup: 1000
         fsGroup: 1000
         fsGroupChangePolicy: OnRootMismatch
+        # BOXP-920 CD-11: golyat-3 の render ノード（/dev/dri）の持ち主グループ（隔離試験の段階1・2b と同じ 44・109・110）。
+        supplementalGroups: [44, 109, 110]
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 60
