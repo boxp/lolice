@@ -1,0 +1,13 @@
+# BOXP-1040 (CD-05): lego の ACME アカウントと kohako-evenai.b0xp.io の証明書・秘密鍵を残す。
+# Pod の入れ替えごとに再発行しない（Let's Encrypt の同一証明書の発行回数制限を避ける）。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kohako-evenai-acme
+  namespace: even-g2-lab
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 1Gi

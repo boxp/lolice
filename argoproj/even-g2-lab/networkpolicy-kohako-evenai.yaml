@@ -1,0 +1,61 @@
+# BOXP-1040: the Even AI adapter accepts only the even-g2-lab tunnel (WARP private
+# route) and may only reach DNS, the Hermes API server and public HTTPS (ACME / Cloudflare API).
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: kohako-evenai-network-policy
+  namespace: even-g2-lab
+spec:
+  selector: app == 'kohako-evenai'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'even-g2-lab'
+        selector: app == 'cloudflared'
+      destination:
+        ports:
+          - 8790
+  egress:
+    - action: Allow
+      protocol: UDP
+      # Calico defaults an empty source; keep it explicit so Argo CD SSA stays in sync.
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: app == 'hermes-agent'
+        namespaceSelector: kubernetes.io/metadata.name == 'hermes-agent'
+        ports:
+          - 8642
+    # CD-05: lego (DNS-01) talks to Let's Encrypt and the Cloudflare API over HTTPS only.
+    # Calico cannot scope this per container, so the adapter shares it; the adapter itself
+    # only calls Hermes.
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        notNets:
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+          - 192.168.0.0/16
+          - 192.178.0.0/16
+        ports:
+          - 443
