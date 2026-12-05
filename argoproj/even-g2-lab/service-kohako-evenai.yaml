@@ -9,7 +9,9 @@ spec:
   # Cloudflare tunnel CIDR route and the WARP split tunnel Include /32 for this
   # exact IP (boxp/arch terraform/cloudflare/b0xp.io/even-g2-lab/tunnel.tf and
   # terraform/cloudflare/b0xp.io/k8s/split_tunnel.tf). Keep in sync.
-  # Even App accepts plain HTTP only for an IP URL: http://10.104.181.160:8790/
+  # Even App accepts plain HTTP only for an IP URL: http://10.104.181.160:8790/v1/chat/completions
+  # Owner accepted that Cloudflare (WARP/tunnel) terminates encryption on this
+  # Owner-only private route (BOXP-1040 Conditions CD-04); no end-to-end TLS.
   # The port must not be 80/443: Cloudflare Gateway inspects HTTP on TCP 80
   # (and HTTPS on 443) and would read the connection token and the
   # conversation. boxp/arch kohako_evenai.tf allows only this port.
