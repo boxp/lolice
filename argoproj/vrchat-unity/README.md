@@ -196,7 +196,9 @@ Unity は同じプロジェクトを 2 つ目の Editor で開かないので、
 `argoproj/kustomization.yaml` から `vrchat-unity/application.yaml` を外す。PVC は Prune=false なので
 残る。消すときは中身を確かめたうえで手で消す。
 
-## Editor.log の 1 回読み（BOXP-920 TD-05・TD-06・TD-08、一時・撤去済み）
+## Editor.log の 1 回読み（BOXP-920 TD-05・TD-06・TD-08・TD-10、一時）
 
 Job `editor-log-read-20261203-1`・`editor-log-read-20261204-1`・`editor-log-read-20261204-2`（Editor.log 1 ファイルだけを readOnly で要約し終了メッセージに出す）をそれぞれ 1 回だけ動かし、
 結果を票 BOXP-920 に記録したうえで Job・NetworkPolicy・ConfigMap を git から外した（Argo の prune で消える）。再び読む場合は新しい名前で新しい PR を出す。
+TD-10（2026-12-05）: GPU 化後に Editor がプロジェクトを開ききる前に終わる件で `editor-log-read-20261205-1` を 1 回だけ動かす。
+要約に `crash:`（シグナル・スタック・VirtualGL・終了の件数）・`crash-excerpt:`（最初のクラッシュ印から 14 行）・`renderer:` を足した。読み終えたら外す。
