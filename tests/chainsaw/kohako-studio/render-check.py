@@ -105,17 +105,23 @@ assert env['KOHAKO_KANBAN_BASE_URL'] == 'http://codex-task-board-kanban.codex-wo
 assert env['KOHAKO_NOTE_BASE_URL'] == 'http://codex-task-board-kanban.codex-workspace.svc.cluster.local:8091'
 assert env['KOHAKO_G2_MODE'] == 'read' and env['KOHAKO_G2_USERNAME'] == 'system:serviceaccount:even-g2-lab:kohako-g2-bff'
 assert env['KOHAKO_G2_ACCESS_AUD'] and env['KOHAKO_G2_ACCESS_AUD'] != env['KOHAKO_ACCESS_AUD']
-# BOXP-1040 TD-02: principal evenai is only the dedicated adapter ServiceAccount (never default).
-assert env['KOHAKO_EVENAI_USERNAME'] == 'system:serviceaccount:even-g2-lab:kohako-evenai'
+# BOXP-1040 TD-02: principal evenai uses the BFF's built-in default (the dedicated adapter SA, arch#16267);
+# the BFF Deployment is not changed here, so this PR does not restart the single-replica Recreate BFF.
+assert 'KOHAKO_EVENAI_USERNAME' not in env
 g2 = objects('even-g2-lab')
 # BOXP-1040 TD-02 stage 1: the adapter may reach both the home BFF (new) and Hermes (running path), so neither app sync order can cut it off.
-evenai_egress = [(r['destination'].get('namespaceSelector'), r['destination'].get('selector'), r['destination'].get('ports')) for r in get(g2, 'NetworkPolicy', 'kohako-evenai-network-policy')['spec']['egress'] if r.get('protocol') == 'TCP']
-assert ("kubernetes.io/metadata.name == 'kohako-studio'", "app == 'kohako-studio' && component == 'bff'", [8787]) in evenai_egress
-assert ("kubernetes.io/metadata.name == 'hermes-agent'", "app == 'hermes-agent'", [8642]) in evenai_egress
+evenai_np = get(g2, 'NetworkPolicy', 'kohako-evenai-network-policy')['spec']
+allowed = [(r['destination'].get('namespaceSelector'), r['destination'].get('selector'), r['destination'].get('ports')) for r in evenai_np['egress'] if r.get('action') == 'Allow' and r.get('protocol') == 'TCP']
+assert not any(r.get('action') != 'Allow' for r in evenai_np['egress'])  # no Deny rule can shadow the two paths
+assert ("kubernetes.io/metadata.name == 'kohako-studio'", "app == 'kohako-studio' && component == 'bff'", [8787]) in allowed
+assert ("kubernetes.io/metadata.name == 'hermes-agent'", "app == 'hermes-agent'", [8642]) in allowed
 # stage 1 does not touch the adapter Deployment (still the direct Hermes env; switched in stage 2).
 evenai_env = {e['name'] for e in get(g2, 'Deployment', 'kohako-evenai')['spec']['template']['spec']['containers'][0]['env']}
 assert 'KOHAKO_HERMES_URL' in evenai_env and not any(n.startswith('KOHAKO_EVENAI_HOME_') for n in evenai_env)
 assert get(g2, 'ServiceAccount', 'kohako-g2-bff').get('automountServiceAccountToken') is False
+# BOXP-1040 TD-02: the adapter's dedicated SA exists, mounts no default token and has no RBAC.
+assert get(g2, 'ServiceAccount', 'kohako-evenai').get('automountServiceAccountToken') is False
+assert not any(s.get('name') == 'kohako-evenai' and s.get('namespace') == 'even-g2-lab' for x in g2 + studio if x.get('kind') in ('RoleBinding', 'ClusterRoleBinding') for s in x.get('subjects', []))
 assert not any(s.get('name') == 'kohako-g2-bff' and s.get('namespace') == 'even-g2-lab' for x in g2 + studio if x.get('kind') in ('RoleBinding', 'ClusterRoleBinding') for s in x.get('subjects', []))  # no RBAC
 g2_spec = get(g2, 'Deployment', 'even-g2-main')['spec']['template']['spec']
 assert g2_spec['serviceAccountName'] == 'kohako-g2-bff' and g2_spec.get('automountServiceAccountToken') is False
