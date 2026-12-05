@@ -114,6 +114,28 @@ data:
         expression          = "^\\s*$"
       }
 
+      // BEGIN BOXP-1014 ark-password-redaction
+      // ARK サーバー（entrypoint の "Admin Password: <値>"、ARK 本体の
+      // "Commandline: ...?ServerAdminPassword=<値>"）と Bot のログから、キー名に
+      // password を含む値を Loki へ送る前に伏せる。キー名は列挙しない。
+      // 仕様: Obsidian Projects/ark-log-redaction/spec.md
+      stage.match {
+        selector = "{namespace=~\"ark-survival-ascended|ark-discord-bot\"}"
+
+        // 「キー: 値」はコロンの後の最初の空白でない文字から行末まで
+        stage.replace {
+          expression = "(?i)password[^:=\\n]{0,40}:[ \\t]*([^ \\t].*)"
+          replace    = "<redacted>"
+        }
+
+        // 「キー=値」は空白・? ・&・引用符の手前まで（1行に複数あれば全て）
+        stage.replace {
+          expression = "(?i)password[a-z0-9_]{0,40}[ \\t]*=[ \\t]*([^\\s?&\"']+)"
+          replace    = "<redacted>"
+        }
+      }
+      // END BOXP-1014 ark-password-redaction
+
       // BEGIN BOXP-721 dns-redaction
       // agent 専用 DNS resolver の query log。DNS 名にも秘密が混ざりうる前提で、
       // "." と空白を含まない 24 文字以上の連続を長さだけ残して伏字にする。
