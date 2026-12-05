@@ -104,6 +104,11 @@ spec:
             # 外す（空）と家のプレビューは出ず、ノートのリンクは段2以前の GitHubで見る に戻る。
             - name: KOHAKO_NOTE_BASE_URL
               value: http://codex-task-board-kanban.codex-workspace.svc.cluster.local:8091
+            # BOXP-1051 (BOXP-1046): ノートのプレビューから「コハコに相談」。いつもの会話とは別の Hermes session
+            # （kohako-note-…）で、送信した時だけ本文を資料として渡す。道具は使わず、やりとりは BFF のメモリにだけ置く。
+            # 本人分は上の KOHAKO_NOTE_BASE_URL も要る。外す（"1" 以外）と相談の入口は出ない。
+            - name: KOHAKO_NOTE_CHAT
+              value: "1"
             # 段2a: 家の盤の並べ替え・メモ。URL と token の両方がある時だけ開く（外すと閲覧のみ）。
             # token は runner の適用口と同じ値（codex-workspace で生成、ESO で写す）。
             - name: KOHAKO_KANBAN_APPLY_URL
