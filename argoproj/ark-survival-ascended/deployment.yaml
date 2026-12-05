@@ -14,6 +14,11 @@ spec:
       app: ark-server
   template:
     metadata:
+      annotations:
+        # BOXP-1014: SERVER_ADMIN_PASSWORD comes from Secret ark-server-generated-config via env and
+        # this Deployment has no reloader annotation, so a rotated SSM value only reaches the server
+        # after a Pod restart. Bump this (after the ExternalSecret has refreshed) to roll the Pod.
+        boxp.io/credentials-revision: "2026-12-05-BOXP-1014-rcon-admin-password"
       labels:
         app: ark-server
     spec:
