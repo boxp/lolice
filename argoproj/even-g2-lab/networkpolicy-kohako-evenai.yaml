@@ -2,9 +2,9 @@
 # route) and may only reach DNS, the Hermes API server (current direct path) and the
 # home BFF (kohako-studio, principal evenai; TD-02).
 # Rollout (BOXP-1040, avoids closing the running path before the new one works):
-#   stage 1 (this change) only ADDS the home BFF egress; the Hermes egress stays so the running
+#   stage 1 (lolice#1736) only ADDS the home BFF egress; the Hermes egress stays so the running
 #   adapter keeps working whichever Argo CD app syncs first.
-#   stage 2 (separate PR) switches the adapter env to the home BFF after this is synced.
+#   stage 2 (this change) switches the adapter env to the home BFF; the Hermes egress is kept for rollback.
 #   stage 3 (separate PR) removes the Hermes egress/ingress only after a conversation via the home BFF is confirmed.
 apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
@@ -51,7 +51,7 @@ spec:
         namespaceSelector: kubernetes.io/metadata.name == 'kohako-studio'
         ports:
           - 8787
-    # Current direct path (adapter mode=legacy, session kohako-evenai-*). Removed in stage 3 only.
+    # Previous direct path (adapter mode=legacy), kept for rollback by reverting stage 2. Removed in stage 3 only.
     - action: Allow
       protocol: TCP
       source: {}
