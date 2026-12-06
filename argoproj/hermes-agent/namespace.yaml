@@ -1,4 +1,11 @@
+# BOXP-1089: Pod Security Standards baseline を強制する（特権・host 名前空間・hostPath・許可外 capability の
+# Pod と一時コンテナを、誰が作っても作れない）。現行 Pod 定義は baseline に合う（init の追加 capability は
+# CHOWN/DAC_OVERRIDE/FOWNER のみ）。仕様: vault Projects/codex-workspace-least-privilege/spec.md。
 apiVersion: v1
 kind: Namespace
 metadata:
   name: hermes-agent
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: baseline
+    pod-security.kubernetes.io/warn: baseline

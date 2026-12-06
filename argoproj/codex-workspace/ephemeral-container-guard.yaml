@@ -1,0 +1,82 @@
+# BOXP-1089: runner の ServiceAccount が足す一時コンテナを Pod Security Standards の baseline 相当に限る。
+# 仕様: vault Projects/codex-workspace-least-privilege/spec.md（設計: design-BOXP-1087 の案 A3）。
+# ns codex-workspace は特権の workspace/docker コンテナがあるため PSA privileged のままで、
+# prepull DaemonSet（amd64 全ノード）も同じ ns にいる。ここで止めないと、runner は
+# `kubectl debug --profile=sysadmin` で全ワーカーのノード root に届く。
+# 本人（管理者）・Argo CD などの要求は matchConditions で評価しない。RBAC（rbac.yaml・
+# hermes-agent/rbac.yaml）は変えないので、kubectl debug の既定・restricted・baseline は従来どおり使える。
+#
+# 例（runner SA として）:
+#   --profile=sysadmin（privileged）/ general（SYS_PTRACE）/ netadmin（NET_ADMIN）-> 拒否
+#   --profile=restricted / baseline / legacy（既定）                            -> 許可
+#   既に Pod にある一時コンテナ（本人が足した sysadmin など）は検査しない（作成後に変えられないため）。
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: codex-workspace-ephemeral-guard
+spec:
+  # 評価できない時は拒否（対象は runner SA の一時コンテナ追加だけなので、止まっても通常運用に響かない）。
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: ["codex-workspace", "hermes-agent"]
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/ephemeralcontainers"]
+  matchConditions:
+    - name: runner-service-account-only
+      expression: request.userInfo.username == 'system:serviceaccount:codex-workspace:codex-workspace'
+  variables:
+    - name: oldNames
+      expression: >-
+        has(oldObject.spec.ephemeralContainers) ?
+          oldObject.spec.ephemeralContainers.map(c, c.name) : []
+    - name: added
+      expression: >-
+        has(object.spec.ephemeralContainers) ?
+          object.spec.ephemeralContainers.filter(c, !(c.name in variables.oldNames)) : []
+    # PSS baseline「Capabilities」の許可リスト。
+    - name: allowedCaps
+      expression: >-
+        ['AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'MKNOD',
+         'NET_BIND_SERVICE', 'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT']
+    - name: allowedSELinuxTypes
+      expression: "['', 'container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t']"
+  validations:
+    - expression: >-
+        variables.added.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) ||
+          c.securityContext.privileged == false)
+      message: "codex-workspace-ephemeral-guard: privileged ephemeral containers are not allowed for the codex-workspace runner"
+    - expression: >-
+        variables.added.all(c, !has(c.securityContext) || !has(c.securityContext.capabilities) ||
+          !has(c.securityContext.capabilities.add) ||
+          c.securityContext.capabilities.add.all(x, x in variables.allowedCaps))
+      message: "codex-workspace-ephemeral-guard: ephemeral containers may add only PSS baseline capabilities"
+    - expression: >-
+        variables.added.all(c, !has(c.securityContext) || !has(c.securityContext.procMount) ||
+          c.securityContext.procMount == 'Default')
+      message: "codex-workspace-ephemeral-guard: ephemeral containers must use the Default procMount"
+    - expression: >-
+        variables.added.all(c, !has(c.securityContext) || (
+          (!has(c.securityContext.seccompProfile) || c.securityContext.seccompProfile.type != 'Unconfined') &&
+          (!has(c.securityContext.appArmorProfile) || c.securityContext.appArmorProfile.type != 'Unconfined')))
+      message: "codex-workspace-ephemeral-guard: ephemeral containers must not set seccomp or AppArmor to Unconfined"
+    - expression: >-
+        variables.added.all(c, !has(c.securityContext) || !has(c.securityContext.seLinuxOptions) || (
+          !has(c.securityContext.seLinuxOptions.user) && !has(c.securityContext.seLinuxOptions.role) &&
+          (!has(c.securityContext.seLinuxOptions.type) ||
+            c.securityContext.seLinuxOptions.type in variables.allowedSELinuxTypes)))
+      message: "codex-workspace-ephemeral-guard: ephemeral containers must not set SELinux user/role or a non-baseline type"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: codex-workspace-ephemeral-guard
+spec:
+  policyName: codex-workspace-ephemeral-guard
+  validationActions: [Deny]
