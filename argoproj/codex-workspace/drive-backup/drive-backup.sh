@@ -1,40 +1,34 @@
 #!/bin/sh
-# BOXP-1078: codex-workspace 本番ホームを restic + rclone で本人の Google Drive（drive.file）へ
-# バックアップする（本番 S3 日次と並行の追加経路）。仕様: Obsidian Projects/codex-drive-backup/spec.md §3。
+# BOXP-1078 案H（CD-06）: codex-workspace 本番ホームを restic で暗号化し、ns codex-drive-backup の
+# 追記専用中継（rest:）越しに本人の Google Drive へバックアップする読む側（S3 日次と並行の追加経路）。
+# 仕様: Obsidian Projects/codex-drive-backup/spec.md §3-4・§3-6。
+# この Pod が持つのは PVC 専用鍵（RESTIC_PASSWORD）と中継の利用者パスワード（RESTIC_REST_PASSWORD）だけ。
+# Drive 認証・本人保管の鍵は持たず、rclone も使わない。init もしない（準備 Job が本人鍵で行う）。
 #
-# MODE=backup : 時間帯確認 -> 容量確認（空き 4 TB 以上・本経路 1.8 TB 以下）-> init（無ければ）-> backup
+# MODE=backup : 時間帯確認 -> PVC 専用鍵で開けるまで待つ -> backup（23:00 UTC 打ち切り）
 # MODE=verify : 時間帯確認 -> restic check（2%）-> 照合サブツリーを emptyDir へ restore --verify -> 本番と sha256 照合
 #
-# ログは 1 行 JSON（op / code と件数・バイト数）だけ。鍵・トークン・client シークレット・ファイル名は出さない。
+# ログは 1 行 JSON（op / code と件数・バイト数）だけ。鍵・パスワード・ファイル名は出さない。
 set -u
 
 MODE=${MODE:-backup}
 DATA=${DATA:-/data}
-REMOTE=${REMOTE:-gd}
-FOLDER=${FOLDER:-boxp1078-codex-restic}
-RCLONE=${RCLONE:-rclone}
-MIN_FREE=${MIN_FREE:-4000000000000}
-MAX_REPO=${MAX_REPO:-1800000000000}
-BWLIMIT=${BWLIMIT:-6M}
-CHUNK=${CHUNK:-32M}
 WINDOW_START_H=${WINDOW_START_H:-5}
 WINDOW_END_H=${WINDOW_END_H:-21}
 DEADLINE_H=${DEADLINE_H:-23}
+WAIT_TRIES=${WAIT_TRIES:-30}
+WAIT_SECS=${WAIT_SECS:-60}
 SUBTREE=${SUBTREE:-Documents/obsidian-headless/BOXP/Projects}
 RESTORE_DIR=${RESTORE_DIR:-/restore}
 WORK=${TMPDIR:-/tmp}
 HOST_TAG=codex-workspace
-
-export RESTIC_REPOSITORY="rclone:$REMOTE:$FOLDER"
-RESTIC_OPTS="-r $RESTIC_REPOSITORY -o rclone.program=$RCLONE"
-RCLONE_ARGS="serve restic --stdio --bwlimit $BWLIMIT --drive-chunk-size $CHUNK"
 
 log() { # op code [extra-json-fields]
   printf '{"ts":"%s","mode":"%s","op":"%s","code":"%s"%s}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MODE" "$1" "$2" "${3:+,$3}"
 }
 
-restic_() { restic $RESTIC_OPTS -o "rclone.args=$RCLONE_ARGS" "$@"; }
+restic_() { restic "$@"; }
 
 # 低優先度で動かす（ionice が無い・効かない環境では省く）
 LOWPRIO="nice -n 19"
@@ -42,7 +36,7 @@ if command -v ionice >/dev/null 2>&1 && ionice -c3 true >/dev/null 2>&1; then
   LOWPRIO="$LOWPRIO ionice -c3"
 fi
 
-# ---------------------------------------------------------------- 時間帯（§3-2）
+# ---------------------------------------------------------------- 時間帯（§3-4）
 now=${NOW_EPOCH:-$(date -u +%s)}
 hour=$(( (now % 86400) / 3600 ))
 if [ "$hour" -lt "$WINDOW_START_H" ] || [ "$hour" -ge "$WINDOW_END_H" ]; then
@@ -51,8 +45,11 @@ if [ "$hour" -lt "$WINDOW_START_H" ] || [ "$hour" -ge "$WINDOW_END_H" ]; then
 fi
 remain=$(( now - now % 86400 + DEADLINE_H * 3600 - now ))
 log start started "\"hour\":$hour,\"remain_s\":$remain"
+if [ -z "${RESTIC_REPOSITORY:-}" ]; then
+  log repo repo_unavailable '"reason":"no_repository"'; exit 23
+fi
 
-# ---------------------------------------------------------------- verify（§3-5）
+# ---------------------------------------------------------------- verify（§3-6）
 if [ "$MODE" = verify ]; then
   if ! restic_ check --read-data-subset=2% >/dev/null 2>&1; then
     log check verify_failed; exit 40
@@ -88,50 +85,21 @@ if [ "$MODE" = verify ]; then
   exit 0
 fi
 
-# ---------------------------------------------------------------- 容量（§3-2）
-if ! about=$("$RCLONE" about "$REMOTE:" --json 2>/dev/null) \
-   || ! printf '%s' "$about" | jq -e '.free | numbers' >/dev/null 2>&1; then
-  log preflight preflight_failed '"step":"about"'; exit 22
-fi
-free=$(printf '%s' "$about" | jq -r '.free')
-if ! printf '%s' "$about" | jq -e --argjson m "$MIN_FREE" '.free >= $m' >/dev/null; then
-  log preflight drive_free_low "\"free\":$free"; exit 20
-fi
-if ! dirs=$("$RCLONE" lsjson "$REMOTE:" --dirs-only 2>/dev/null); then
-  log preflight preflight_failed '"step":"lsjson"'; exit 22
-fi
-if printf '%s' "$dirs" | jq -e --arg f "$FOLDER" 'any(.[]; .Name == $f)' >/dev/null 2>&1; then
-  exists=1
-  if ! size=$("$RCLONE" size "$REMOTE:$FOLDER" --json 2>/dev/null) \
-     || ! printf '%s' "$size" | jq -e '.bytes | numbers' >/dev/null 2>&1; then
-    log preflight preflight_failed '"step":"size"'; exit 22
-  fi
-  bytes=$(printf '%s' "$size" | jq -r '.bytes')
-else
-  exists=0; bytes=0
-fi
-if ! printf '%s' "$bytes" | jq -e --argjson m "$MAX_REPO" '. <= $m' >/dev/null; then
-  log preflight repo_over_cap "\"repo_bytes\":$bytes"; exit 21
-fi
-log preflight ok "\"free\":$free,\"repo_bytes\":$bytes,\"repo_exists\":$exists"
-
-# ---------------------------------------------------------------- リポジトリ
-if [ "$exists" = 1 ]; then
-  if ! restic_ cat config >/dev/null 2>&1; then
-    log repo repo_unreadable; exit 23
-  fi
-else
-  if ! restic_ init >/dev/null 2>&1; then
-    log repo init_failed; exit 24
-  fi
-  log repo initialized
-fi
+# ---------------------------------------------------------------- リポジトリ待ち（§3-4）
+# 準備 Job（本人鍵で init・PVC 専用鍵を追加）が済むまで待つ。自分では init しない。
+i=1
+while :; do
+  if restic_ cat config >/dev/null 2>&1; then log repo ready "\"tries\":$i"; break; fi
+  if [ "$i" -ge "$WAIT_TRIES" ]; then log repo repo_unavailable "\"tries\":$i"; exit 23; fi
+  i=$((i + 1))
+  sleep "$WAIT_SECS"
+done
 
 # ---------------------------------------------------------------- backup
 out="$WORK/backup.jsonl"
 t0=$(date -u +%s)
 # shellcheck disable=SC2086
-timeout "$remain" $LOWPRIO restic $RESTIC_OPTS -o "rclone.args=$RCLONE_ARGS" backup --json \
+timeout "$remain" $LOWPRIO restic backup --json \
   --host "$HOST_TAG" --tag boxp1078 --one-file-system --exclude-caches \
   --exclude "$DATA/.cache" "$DATA" > "$out" 2>/dev/null
 rc=$?

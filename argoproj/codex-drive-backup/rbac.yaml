@@ -13,7 +13,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["drive-backup-client", "drive-backup-token", "drive-backup-restic"]
+    resourceNames: ["codex-workspace-repo-key", "relay-user-codex-workspace"]
     verbs: ["get", "update", "delete"]
   # create cannot be limited by resourceName; the page only ever creates the
   # three Secrets above, in this namespace only.
@@ -34,8 +34,8 @@ roleRef:
   kind: Role
   name: consent-secrets
 ---
-# BOXP-1078 spec §3-1: ns codex-workspace のバックアップ用 ExternalSecret（SecretStore codex-drive-backup）が
-# 3 Secret を読むだけ。書込・一覧・他 Secret は不可。
+# BOXP-1078 案H spec §3-1: ns codex-workspace の読む側 ExternalSecret（SecretStore codex-drive-backup）が
+# PVC 専用鍵と中継の利用者パスワードの 2 つを読むだけ。Drive 認証・本人保管の鍵・書込・一覧は不可（CD-06）。
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -43,7 +43,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["drive-backup-client", "drive-backup-token", "drive-backup-restic"]
+    resourceNames: ["codex-workspace-repo-key", "relay-user-codex-workspace"]
     verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

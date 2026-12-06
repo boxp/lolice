@@ -3,7 +3,9 @@
 # Stage 1 (§2): 本人限定の一時同意ページ。本人が既存 desktop client を再入力して
 # drive.file だけに同意し、復元鍵を作って本人保管を確認する。保存先はこの namespace の
 # Git 非管理 Secret（drive-backup-client / drive-backup-token / drive-backup-restic）。
-# バックアップ Job（§3）は次の PR。試験側（longhorn-gdrive-test）には依存しない。
+# Stage 2 (§3, 案H・CD-06): 追記専用・利用者別の中継（Drive 認証はここだけ）と、本人保管の鍵で
+# リポジトリを用意し PVC 専用鍵を追加する準備 Job。読む側 Job は argoproj/codex-workspace/drive-backup/。
+# 試験側（longhorn-gdrive-test）には依存しない。
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: codex-drive-backup
@@ -14,8 +16,14 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
+  - generated-keys.yaml
+  - relay.yaml
+  - job-repo-setup-1.yaml
 
 configMapGenerator:
   - name: codex-drive-backup-consent-script
     files:
       - scripts/consent.clj
+  - name: codex-drive-backup-relay-script
+    files:
+      - scripts/drive-relay.sh

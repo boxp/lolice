@@ -1,8 +1,9 @@
 #!/usr/bin/env bb
 ;; BOXP-1078: 本番 Drive バックアップ Job（argoproj/codex-workspace/drive-backup/drive-backup.sh）と
 ;; そのマニフェストのテスト。期待値は Obsidian Projects/codex-drive-backup/spec.md §3（3-1 置き場所・権限、
-;; 3-2 順序と止まる条件・例、3-5 隔離復元照合・例）から書いている。
-;; restic / rclone は呼び出しを記録するスタブで、実 Drive・実 restic の挙動ではない。時刻は NOW_EPOCH で与える
+;; 3-4 読む側の順序と止まる条件・例、3-6 隔離復元照合・例）から書いている。
+;; 案H（CD-06）: 読む側は PVC 専用鍵で中継（rest:）にだけ書き、Drive・rclone・init には触れない。
+;; restic は呼び出しを記録するスタブで、実 Drive・実 restic の挙動ではない。時刻は NOW_EPOCH で与える
 ;; （打ち切りだけは実時間の timeout で確かめる）。並行実行は対象外。
 (require '[clojure.string :as str] '[babashka.process :as p] '[babashka.fs :as fs] '[clj-yaml.core :as yaml])
 
@@ -20,7 +21,10 @@
 echo \"restic $*\" >> \"$STUB_LOG\"
 for a in \"$@\"; do
   case \"$a\" in
-    cat) exit ${STUB_CAT_RC:-0} ;;
+    cat)
+      n=$(cat \"$STUB_LOG.cat\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"$STUB_LOG.cat\"
+      [ \"$n\" -le \"${STUB_CAT_FAIL_N:-0}\" ] && exit 10
+      exit ${STUB_CAT_RC:-0} ;;
     init) exit ${STUB_INIT_RC:-0} ;;
     check) exit ${STUB_CHECK_RC:-0} ;;
     forget) exit 0 ;;
@@ -83,79 +87,65 @@ esac
   (let [all (str (:out r) (:err r))]
     (not-any? #(str/includes? all %) ["PW-SECRET-123" "TOKEN-SECRET-456" "CLIENT-SECRET-789" "very-private-name"])))
 
-;; ---------------------------------------------------------------- §3-2 時間帯
+(def repo "rest:http://relay.codex-drive-backup.svc.cluster.local:8080/codex-workspace/")
+(defn run-b [e env] (run e (merge {"RESTIC_REPOSITORY" repo "RESTIC_REST_USERNAME" "codex-workspace"
+                                   "RESTIC_REST_PASSWORD" "RELAY-SECRET-999" "WAIT_TRIES" "3" "WAIT_SECS" "0"} env)))
+(defn no-secret-b? [r] (and (no-secret? r) (not (str/includes? (str (:out r) (:err r)) "RELAY-SECRET-999"))))
+
+;; ---------------------------------------------------------------- §3-4 時間帯
 (let [e (setup) r (run e {"NOW_EPOCH" (str (at 22 0))})]
   (check "22:00 UTC 起動 -> exit 10 outside_window" (= 10 (:exit r)) r)
-  (check "22:00 UTC 起動 -> rclone も restic も呼ばない" (empty? (:calls r)) (:calls r))
+  (check "22:00 UTC 起動 -> restic を呼ばない（中継未接触）" (empty? (:calls r)) (:calls r))
   (check "22:00 UTC 起動 -> outside_window をログ" (logged? r "outside_window")))
 (let [e (setup) r (run e {"NOW_EPOCH" (str (at 4 59))})]
   (check "04:59 UTC 起動 -> exit 10（S3 日次の時間帯）" (= 10 (:exit r)) r))
 (let [e (setup) r (run e {"NOW_EPOCH" (str (at 21 0))})]
   (check "21:00 UTC 起動 -> exit 10（開始は 20:59 まで）" (= 10 (:exit r)) r))
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 5 0))})]
+(let [e (setup) r (run-b e {"NOW_EPOCH" (str (at 5 0))})]
   (check "05:00 UTC 起動 -> 進む（exit 0）" (= 0 (:exit r)) r))
 
-;; ---------------------------------------------------------------- §3-2 容量
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 7 0))
-                          "STUB_ABOUT" "{\"total\":5000000000000,\"used\":1100000000000,\"free\":3900000000000}"})]
-  (check "Drive 空き 3.9 TB -> exit 20 drive_free_low" (and (= 20 (:exit r)) (logged? r "drive_free_low")) r)
-  (check "Drive 空き 3.9 TB -> restic を呼ばない（書込なし）" (empty? (calls-of r "restic")) (:calls r)))
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 7 0))
-                          "STUB_ABOUT" "{\"total\":5000000000000,\"used\":1000000000000,\"free\":4000000000000}"})]
-  (check "Drive 空き ちょうど 4 TB -> 進む" (= 0 (:exit r)) r))
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 7 0)) "STUB_ABOUT_RC" "1"})]
-  (check "about 失敗 -> exit 22 preflight_failed・restic なし"
-         (and (= 22 (:exit r)) (logged? r "preflight_failed") (empty? (calls-of r "restic"))) r))
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 7 0)) "STUB_ABOUT" "{\"total\":5000000000000}"})]
-  (check "about に free が無い -> exit 22" (= 22 (:exit r)) r))
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 7 0)) "STUB_FOLDER" "1" "STUB_SIZE" "1900000000000"})]
-  (check "本経路フォルダ 1.9 TB -> exit 21 repo_over_cap・restic なし"
-         (and (= 21 (:exit r)) (logged? r "repo_over_cap") (empty? (calls-of r "restic"))) r))
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 7 0)) "STUB_FOLDER" "1" "STUB_SIZE_RC" "1"})]
-  (check "size 失敗 -> exit 22・restic なし" (and (= 22 (:exit r)) (empty? (calls-of r "restic"))) r))
-
-;; ---------------------------------------------------------------- §3-2 init / backup
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 7 0))})
+;; ---------------------------------------------------------------- §3-4 リポジトリ待ち・backup（案H: rclone・init なし）
+(let [e (setup) r (run-b e {"NOW_EPOCH" (str (at 7 0))})
       rs (vec (calls-of r "restic"))
-      init-i (first (keep-indexed #(when (re-find #"\sinit(\s|$)" %2) %1) rs))
+      cat-i (first (keep-indexed #(when (re-find #"\scat config" %2) %1) rs))
       backup-i (first (keep-indexed #(when (re-find #"\sbackup(\s|$)" %2) %1) rs))
       backup (when backup-i (rs backup-i))]
-  (check "初回（フォルダ無し）-> exit 0" (= 0 (:exit r)) r)
-  (check "初回 -> size を呼ばない（0 扱い）" (empty? (filter #(str/starts-with? % "rclone size") (:calls r))) (:calls r))
-  (check "初回 -> init のあと backup" (and init-i backup-i (< init-i backup-i)) rs)
+  (check "読む側: exit 0" (= 0 (:exit r)) r)
+  (check "読む側: rclone を一切呼ばない（Drive 認証を持たない）" (empty? (calls-of r "rclone")) (:calls r))
+  (check "読む側: init を呼ばない（本人鍵で読めないリポジトリを作らない）" (not (restic-sub? r "init")) rs)
+  (check "読む側: cat config で開けることを確かめてから backup" (and cat-i backup-i (< cat-i backup-i)) rs)
+  (check "読む側: rclone バックエンドを使わない（-o rclone.* なし）" (not-any? #(str/includes? % "rclone") rs) rs)
   (check "backup: 対象 DATA・--one-file-system・--exclude-caches・--host codex-workspace"
          (and backup (str/includes? backup "--one-file-system") (str/includes? backup "--exclude-caches")
               (str/includes? backup "--host codex-workspace") (str/ends-with? (str/trim backup) "/data")) backup)
   (check "backup: .cache を除外" (and backup (re-find #"--exclude \S*/data/\.cache" backup)) backup)
-  (check "restic: リポジトリ rclone:gd:boxp1078-codex-restic・bwlimit 6M・chunk 32M"
-         (every? #(and (str/includes? % "rclone:gd:boxp1078-codex-restic")
-                       (str/includes? % "--bwlimit 6M") (str/includes? % "--drive-chunk-size 32M")) rs) rs)
-  (check "初回 Job（backup）では forget/prune を呼ばない" (not (restic-sub? r "forget")) rs)
+  (check "読む側: forget/prune を呼ばない" (not (restic-sub? r "forget")) rs)
   (check "summary の件数だけ記録" (and (logged? r "done") (str/includes? (:out r) "\"data_added\":1234")) (:out r))
-  (check "ログに鍵・トークン・client シークレット・ファイル名が出ない" (no-secret? r) (str (:out r) (:err r))))
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 7 0)) "STUB_FOLDER" "1"})]
-  (check "既存リポジトリ -> init しない・backup する"
-         (and (= 0 (:exit r)) (not (restic-sub? r "init")) (restic-sub? r "backup")) (:calls r)))
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 7 0)) "STUB_FOLDER" "1" "STUB_CAT_RC" "1"})]
-  (check "フォルダはあるが config が読めない -> exit 23 repo_unreadable・init/backup なし"
-         (and (= 23 (:exit r)) (logged? r "repo_unreadable")
-              (not (restic-sub? r "init")) (not (restic-sub? r "backup"))) r))
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 7 0)) "STUB_INIT_RC" "1"})]
-  (check "init 失敗 -> exit 24 init_failed・backup なし"
-         (and (= 24 (:exit r)) (logged? r "init_failed") (not (restic-sub? r "backup"))) r))
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 7 0)) "STUB_BACKUP_RC" "3"})]
+  (check "ログに鍵・中継パスワード・ファイル名が出ない" (no-secret-b? r) (str (:out r) (:err r))))
+(let [e (setup) r (run-b e {"NOW_EPOCH" (str (at 7 0)) "STUB_CAT_FAIL_N" "2"})]
+  (check "準備前（2 回開けない）-> 待って 3 回目で backup・exit 0"
+         (and (= 0 (:exit r)) (= 3 (count (filter #(re-find #"\scat config" %) (calls-of r "restic"))))
+              (restic-sub? r "backup")) (:calls r)))
+(let [e (setup) r (run-b e {"NOW_EPOCH" (str (at 7 0)) "STUB_CAT_RC" "10"})]
+  (check "待っても開けない -> exit 23 repo_unavailable・init/backup なし"
+         (and (= 23 (:exit r)) (logged? r "repo_unavailable")
+              (not (restic-sub? r "init")) (not (restic-sub? r "backup"))
+              (= 3 (count (filter #(re-find #"\scat config" %) (calls-of r "restic"))))) r))
+(let [e (setup) r (run-b e {"NOW_EPOCH" (str (at 7 0)) "RESTIC_REPOSITORY" ""})]
+  (check "リポジトリ未設定 -> exit 23・restic なし" (and (= 23 (:exit r)) (empty? (:calls r))) r))
+(let [e (setup) r (run-b e {"NOW_EPOCH" (str (at 7 0)) "STUB_BACKUP_RC" "3"})]
   (check "restic exit 3 -> exit 0 partial・読めない件数 1" (and (= 0 (:exit r)) (logged? r "partial")
                                                          (str/includes? (:out r) "\"errors\":1")) r)
-  (check "partial でもファイル名を出さない" (no-secret? r)))
-(let [e (setup) r (run e {"NOW_EPOCH" (str (at 7 0)) "STUB_BACKUP_RC" "1"})]
-  (check "restic exit 1 -> exit 31 backup_failed" (and (= 31 (:exit r)) (logged? r "backup_failed")) r))
+  (check "partial でもファイル名を出さない" (no-secret-b? r)))
+(let [e (setup) r (run-b e {"NOW_EPOCH" (str (at 7 0)) "STUB_BACKUP_RC" "1"})]
+  (check "restic exit 1（中継の追い出し等）-> exit 31 backup_failed" (and (= 31 (:exit r)) (logged? r "backup_failed")) r))
 ;; 打ち切り: 20:59:58 開始・打ち切り 21:00（DEADLINE_H=21 で短縮）・backup が 10 秒かかる -> exit 30
 (let [e (setup) t0 (System/currentTimeMillis)
-      r (run e {"NOW_EPOCH" (str (+ (at 20 59) 58)) "DEADLINE_H" "21" "STUB_BACKUP_SLEEP" "10"})]
+      r (run-b e {"NOW_EPOCH" (str (+ (at 20 59) 58)) "DEADLINE_H" "21" "STUB_BACKUP_SLEEP" "10"})]
   (check "打ち切り時刻到達 -> exit 30 deadline" (and (= 30 (:exit r)) (logged? r "deadline")) r)
   (check "打ち切りは時刻どおり（10 秒待たない）" (< (- (System/currentTimeMillis) t0) 8000)))
 
-;; ---------------------------------------------------------------- §3-5 照合
+;; ---------------------------------------------------------------- §3-6 照合
 (defn verify-setup [mutate]
   (let [e (setup)
         live (fs/path (:dir e) "data" "Documents/obsidian-headless/BOXP/Projects")
@@ -171,7 +161,7 @@ esac
     (assoc e :snap-root (str snap-root)
            :rewrite-snap? true)))
 (defn verify [e env]
-  (run e (merge {"MODE" "verify" "NOW_EPOCH" (str (at 7 0)) "DATA" (str (:dir e) "/data")
+  (run-b e (merge {"MODE" "verify" "NOW_EPOCH" (str (at 7 0)) "DATA" (str (:dir e) "/data")
                  "STUB_SNAPSHOT" (:snap-root e)} env)))
 
 (let [e (verify-setup (fn [_])) r (verify e {})]
@@ -212,12 +202,13 @@ esac
 (let [e (verify-setup (fn [_])) r (verify e {"NOW_EPOCH" (str (at 23 0))})]
   (check "照合も時間帯外は exit 10・Drive 未接触" (and (= 10 (:exit r)) (empty? (:calls r))) r))
 
-;; ---------------------------------------------------------------- §3-1 マニフェスト
+;; ---------------------------------------------------------------- §3-1 マニフェスト（読む側）
 (defn docs [f] (vec (remove nil? (yaml/parse-string (slurp f) :load-all true))))
 (def job-docs (docs "argoproj/codex-workspace/drive-backup/job-run-1.yaml"))
 (def job (first (filter #(= "Job" (:kind %)) job-docs)))
 (def pod (get-in job [:spec :template :spec]))
 (def main (first (filter #(= "backup" (:name %)) (:containers pod))))
+(def env-of (into {} (map (juxt :name identity) (:env main))))
 (check "Job: SA トークンを持たない" (false? (:automountServiceAccountToken pod)))
 (check "Job: 本番 PVC は readOnly"
        (some #(and (= "codex-workspace-home" (get-in % [:persistentVolumeClaim :claimName]))
@@ -232,21 +223,35 @@ esac
        (and (= 1000 (get-in pod [:securityContext :runAsUser]))
             (true? (get-in main [:securityContext :readOnlyRootFilesystem]))
             (false? (get-in main [:securityContext :allowPrivilegeEscalation]))))
-(check "Job: restic / rclone は digest 固定"
-       (every? #(str/includes? (:image %) "@sha256:") (concat (:containers pod) (:initContainers pod))))
+(check "Job: 画像は digest 固定" (every? #(str/includes? (:image %) "@sha256:") (concat (:containers pod) (:initContainers pod))))
+(check "Job: rclone を持ち込まない（initContainer なし・RCLONE_ 環境変数なし）"
+       (and (empty? (:initContainers pod)) (not-any? #(str/starts-with? (:name %) "RCLONE") (:env main))))
 (check "Job: 再試行しない（backoffLimit 0）" (= 0 (get-in job [:spec :backoffLimit])))
-(check "Job: MODE=backup・Secret は codex-drive-backup-env から"
-       (and (some #(and (= "MODE" (:name %)) (= "backup" (:value %))) (:env main))
-            (some #(= "codex-drive-backup-env" (get-in % [:secretRef :name])) (:envFrom main))))
+(check "Job: MODE=backup・リポジトリは中継の /codex-workspace/・利用者 codex-workspace"
+       (and (= "backup" (get-in env-of ["MODE" :value])) (= repo (get-in env-of ["RESTIC_REPOSITORY" :value]))
+            (= "codex-workspace" (get-in env-of ["RESTIC_REST_USERNAME" :value]))))
+(check "Job: Secret は codex-drive-backup-env だけ" (= ["codex-drive-backup-env"] (mapv #(get-in % [:secretRef :name]) (:envFrom main))))
 (def np (first (filter #(= "NetworkPolicy" (:kind %)) job-docs)))
-(check "通信: Kubernetes API（10.96.0.1 / 6443）へ出さない・受信なし"
-       (let [s (pr-str np)] (and (not (str/includes? s "10.96.0.1")) (not (str/includes? s "6443"))
+(check "通信: 受信なし・公開網/Kubernetes API へ出さない（0.0.0.0/0・10.96.0.1・6443 なし）"
+       (let [s (pr-str np)] (and (not-any? #(str/includes? s %) ["0.0.0.0/0" "10.96.0.1" "6443"])
                                  (empty? (get-in np [:spec :ingress])))))
+(check "通信: 中継（ns codex-drive-backup・app=codex-drive-backup-relay）の 8080 へ出られる"
+       (some #(and (= ["8080"] (map str (get-in % [:destination :ports])))
+                   (str/includes? (str (get-in % [:destination :namespaceSelector])) "codex-drive-backup")
+                   (str/includes? (str (get-in % [:destination :selector])) "codex-drive-backup-relay"))
+             (get-in np [:spec :egress])))
+(def es-docs (docs "argoproj/codex-workspace/drive-backup/secrets.yaml"))
+(def es (first (filter #(= "ExternalSecret" (:kind %)) es-docs)))
+(check "写す Secret: PVC 専用鍵と中継の利用者パスワードの 2 つだけ（Drive 認証・本人保管鍵は写さない）"
+       (= #{["RESTIC_PASSWORD" "codex-workspace-repo-key"] ["RESTIC_REST_PASSWORD" "relay-user-codex-workspace"]}
+          (set (map (juxt :secretKey #(get-in % [:remoteRef :key])) (get-in es [:spec :data]))))
+       (get-in es [:spec :data]))
+(check "写す Secret: Drive 認証・本人保管鍵（drive-backup-client/token/restic）を参照しない" (not (re-find #"drive-backup-(client|token|restic)" (pr-str es-docs))))
 (def rbac (docs "argoproj/codex-drive-backup/rbac.yaml"))
 (def reader-role (first (filter #(and (= "Role" (:kind %)) (= "codex-drive-backup-reader" (get-in % [:metadata :name]))) rbac)))
-(check "読取 Role: 3 Secret の get だけ"
+(check "読取 Role: PVC 専用鍵と利用者パスワードの get だけ"
        (= [{:apiGroups [""] :resources ["secrets"]
-            :resourceNames ["drive-backup-client" "drive-backup-token" "drive-backup-restic"] :verbs ["get"]}]
+            :resourceNames ["codex-workspace-repo-key" "relay-user-codex-workspace"] :verbs ["get"]}]
           (:rules reader-role)) (:rules reader-role))
 (def reader-binding (first (filter #(and (= "RoleBinding" (:kind %)) (= "codex-drive-backup-reader" (get-in % [:metadata :name]))) rbac)))
 (check "読取 RoleBinding: ns codex-workspace の SA codex-drive-backup-reader だけ"

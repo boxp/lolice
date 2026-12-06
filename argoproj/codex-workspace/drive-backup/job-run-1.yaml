@@ -1,7 +1,7 @@
-# BOXP-1078 spec §3 段階 1: 本番 Drive への初回バックアップ（1 回限り）。
-# 事前確認（UTC 05:00〜20:59 開始・Drive 空き 4 TB 以上・本経路フォルダ 1.8 TB 以下）を通ったときだけ
-# gd:boxp1078-codex-restic に restic init / backup し、23:00 UTC で打ち切る（次回は送信済みデータを再利用）。
-# 本番 PVC は readOnly。S3 日次・PVC・b1・試験資源には触れない。
+# BOXP-1078 案H spec §3-4（CD-06）: 本番 Drive への初回バックアップ（1 回限り）の読む側。
+# 本番 PVC を readOnly で読み、PVC 専用鍵で暗号化して ns codex-drive-backup の追記専用中継へ送るだけ。
+# Drive 認証・本人保管の鍵・rclone は持たず、init もしない（準備 Job が本人鍵で行うのを最大 30 分待つ）。
+# UTC 05:00〜20:59 開始・23:00 打ち切り（次回は送信済みデータを再利用）。S3 日次・PVC・b1・試験資源には触れない。
 # backoffLimit 0: やり直しは名前を変えた Job を別 PR で。隔離復元照合（MODE=verify）と日次 CronJob は別 PR。
 apiVersion: batch/v1
 kind: Job
@@ -27,38 +27,12 @@ spec:
               labelSelector:
                 matchLabels:
                   app: codex-workspace
-      # R-0 と同じ: Pod CIDR (192.178.0.0/16) が Google の公開 IP と重なるため固定する。
-      hostAliases:
-        - ip: 172.217.221.95
-          hostnames: [oauth2.googleapis.com]
-        - ip: 172.217.112.4
-          hostnames: [oauth2.googleapis.com]
-        - ip: 172.217.119.4
-          hostnames: [oauth2.googleapis.com]
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
-      initContainers:
-        - name: rclone
-          image: docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
-          command: ["cp", "/usr/local/bin/rclone", "/tools/rclone"]
-          resources:
-            requests:
-              cpu: 10m
-              memory: 32Mi
-            limits:
-              memory: 128Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
-          volumeMounts:
-            - name: tools
-              mountPath: /tools
       containers:
         - name: backup
           image: docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
@@ -72,18 +46,12 @@ spec:
               value: /tmp
             - name: DATA
               value: /data
-            - name: RCLONE
-              value: /tools/rclone
             - name: RESTIC_CACHE_DIR
               value: /cache
-            - name: RCLONE_CONFIG
-              value: /tmp/rclone.conf
-            - name: RCLONE_CONFIG_GD_TYPE
-              value: drive
-            - name: RCLONE_CONFIG_GD_SCOPE
-              value: drive.file
-            - name: RCLONE_CONFIG_GD_USE_TRASH
-              value: "false"
+            - name: RESTIC_REPOSITORY
+              value: rest:http://relay.codex-drive-backup.svc.cluster.local:8080/codex-workspace/
+            - name: RESTIC_REST_USERNAME
+              value: codex-workspace
           envFrom:
             - secretRef:
                 name: codex-drive-backup-env
@@ -104,9 +72,6 @@ spec:
             - name: script
               mountPath: /app
               readOnly: true
-            - name: tools
-              mountPath: /tools
-              readOnly: true
             - name: home
               mountPath: /data
               readOnly: true
@@ -118,9 +83,6 @@ spec:
         - name: script
           configMap:
             name: codex-drive-backup-script
-        - name: tools
-          emptyDir:
-            sizeLimit: 256Mi
         - name: home
           persistentVolumeClaim:
             claimName: codex-workspace-home
@@ -132,7 +94,7 @@ spec:
           emptyDir:
             sizeLimit: 512Mi
 ---
-# 受信なし。送信は kube-dns と公開 HTTPS（Google）だけ。Kubernetes API へは出さない。
+# 受信なし。送信は kube-dns と ns codex-drive-backup の中継（8080）だけ。公開網・Kubernetes API へは出さない。
 apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
 metadata:
@@ -159,6 +121,6 @@ spec:
     - action: Allow
       protocol: TCP
       destination:
-        nets: [0.0.0.0/0]
-        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16]
-        ports: [443]
+        selector: app == 'codex-drive-backup-relay'
+        namespaceSelector: kubernetes.io/metadata.name == 'codex-drive-backup'
+        ports: [8080]
