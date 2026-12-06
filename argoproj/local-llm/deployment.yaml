@@ -48,8 +48,10 @@ spec:
             - "1"
             - -ngl
             - "99"
+            # BOXP-1092 TEMPORARY (Owner-approved CD-02): two slots for the B2
+            # 1-slot vs 2-slot comparison only. Revert to "1" right after the test.
             - --parallel
-            - "1"
+            - "2"
             - -fa
             - auto
             - --jinja
