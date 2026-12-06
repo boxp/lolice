@@ -1,7 +1,0 @@
-# BOXP-1094 段階 2 の後片付け 1 段目（仕様: vault Projects/codex-workspace-least-privilege/spec.md 決まり 21）。
-# 代替経路の実測（決まり 11〜20、#1773・#1774）は結果を仕様に記録済みなので中身を外す。
-# 0 件を出し、Argo CD の prune で ns codex-altbuild-probe ごと消す。
-# 2 段目で Application を親 argocd-apps から外す（argocd-prune-allow: Application/argocd/codex-altbuild-probe）。
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources: []

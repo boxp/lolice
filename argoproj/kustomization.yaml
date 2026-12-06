@@ -14,7 +14,6 @@ resources:
 - calico/application.yaml
 - agent-egress-audit/application.yaml
 - codex-workspace/application.yaml
-- codex-altbuild-probe/application.yaml
 - drive-broker/application.yaml
 - codex-drive-backup/application.yaml
 - longhorn-gdrive-test/application.yaml
