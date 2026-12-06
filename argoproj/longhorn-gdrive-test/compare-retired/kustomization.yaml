@@ -1,0 +1,8 @@
+# BOXP-1066: longhorn-gdrive-test-compare の段階撤去（argocd-prune-guard 仕様 9.1 の「中身を先に空にする」段）。
+# Application の参照先をこの空の kustomization に替え、子の自動 prune（allowEmpty）で
+# 名前空間 boxp926-compare と boxp926-* の専用資源を消す。管理資源 0 件を確認した後の PR で
+# Application（finalizer なし）を親から外し、このディレクトリも消す。
+# compare/ と isolated-compare/ は CI（chainsaw.yaml）が使うので残す。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: []

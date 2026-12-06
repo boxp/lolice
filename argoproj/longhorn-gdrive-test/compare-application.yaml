@@ -1,6 +1,10 @@
 # BOXP-926 TD-07（本人承認 CD-05）: 2 MiB / 16 MiB 比較 Job の隔離方式。
 # Obsidian Projects/longhorn-gdrive-test/block-compare-isolation-BOXP-926.md §10。
-# 名前空間 boxp926-compare と、SA boxp926-compare/block-compare だけに効く RBAC・VAP を置く。
+# 名前空間 boxp926-compare と、SA boxp926-compare/block-compare だけに効く RBAC・VAP を置いていた。
+#
+# BOXP-1066: 比較は終了。段階撤去の 1 段目として参照先を空の compare-retired に替え、
+# 子の自動 prune で管理資源を全部消す（allowEmpty: true がないと Argo CD は全削除の自動同期を拒む）。
+# finalizer は付けない（親から外す時に連鎖させず、argocd-prune-guard の形 2 で外すため）。
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -14,10 +18,11 @@ spec:
   source:
     repoURL: https://github.com/boxp/lolice
     targetRevision: main
-    path: argoproj/longhorn-gdrive-test/compare
+    path: argoproj/longhorn-gdrive-test/compare-retired
   syncPolicy:
     automated:
       prune: true
       selfHeal: true
+      allowEmpty: true
     syncOptions:
       - ServerSideApply=true
