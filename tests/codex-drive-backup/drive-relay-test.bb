@@ -51,7 +51,18 @@ case \"$1\" in
     else
       echo \"${STUB_ABOUT:-{\\\"total\\\":5000000000000,\\\"used\\\":480000000000,\\\"free\\\":4520000000000\\}}\"
     fi ;;
-  lsjson) if [ -n \"${STUB_FOLDER:-}\" ]; then echo '[{\"Name\":\"boxp1078-codex-restic\",\"IsDir\":true}]'; else echo '[{\"Name\":\"other\",\"IsDir\":true}]'; fi ;;
+  lsjson)
+    case \"$2\" in
+      *boxp1078-codex-restic/codex-workspace*)
+        n=$(cat \"$STUB_LOG.repo\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"$STUB_LOG.repo\"
+        [ \"${STUB_REPO_LSJSON_RC:-0}\" = 0 ] || exit \"$STUB_REPO_LSJSON_RC\"
+        if [ \"$n\" -ge \"${STUB_REPO_READY_FROM:-1}\" ]; then
+          echo '[{\"Name\":\"config\",\"IsDir\":false}]'
+        else
+          echo '[]'
+        fi ;;
+      *) if [ -n \"${STUB_FOLDER:-}\" ]; then echo '[{\"Name\":\"boxp1078-codex-restic\",\"IsDir\":true}]'; else echo '[{\"Name\":\"other\",\"IsDir\":true}]'; fi ;;
+    esac ;;
   size) [ \"${STUB_SIZE_RC:-0}\" = 0 ] || exit \"$STUB_SIZE_RC\"; echo \"{\\\"count\\\":10,\\\"bytes\\\":${STUB_SIZE:-1000}}\" ;;
   serve)
     echo \"serve-env user=$RCLONE_USER pass_set=${RCLONE_PASS:+1}\" >> \"$STUB_LOG\"
@@ -185,6 +196,33 @@ esac
   (check "中継: 利用者は環境変数で渡す（引数にパスワードを出さない）"
          (some #(= "serve-env user=codex-workspace pass_set=1" %) (:calls r)) (:calls r))
   (check "中継: ログ・引数に秘密が出ない" (no-secret? r)))
+;; 準備待ち（lolice#1757 review P0）: codex-workspace/config が Drive に無い間は受付しない
+(defn serve-calls [r] (filter #(str/starts-with? % "rclone serve") (:calls r)))
+(defn repo-lsjson? [c] (and (str/starts-with? c "rclone lsjson") (str/includes? c "boxp1078-codex-restic/codex-workspace")))
+(let [e (setup) r (relay-run e {"STUB_REPO_READY_FROM" "3" "READY_POLL_SECS" "1" "STUB_SERVE_EXIT" "1"})
+      cs (vec (:calls r))
+      serve-i (first (keep-indexed #(when (str/starts-with? %2 "rclone serve") %1) cs))
+      repo-is (keep-indexed #(when (repo-lsjson? %2) %1) cs)]
+  (check "中継: config が 3 回目の確認で出来る -> その後で serve（それまで受付しない）"
+         (and serve-i (= 3 (count repo-is)) (every? #(< % serve-i) repo-is)) cs)
+  (check "中継: not_ready は 1 回だけ・ready をログ"
+         (and (= 1 (count (re-seq #"\"code\":\"not_ready\"" (:out r)))) (logged? r "ready")) (:out r)))
+(defn relay-run-for [e env secs]
+  (let [r (p/shell {:out :string :err :string :continue true
+                    :extra-env (merge {"PATH" (str (:bin e) ":" (System/getenv "PATH")) "STUB_LOG" (:log e)
+                                       "TMPDIR" (str (:dir e) "/tmp") "RCLONE" (str (:bin e) "/rclone")
+                                       "RCLONE_USER" "codex-workspace" "RCLONE_PASS" "RELAY-SECRET-999"
+                                       "MODE" "relay" "READY_POLL_SECS" "1"} env)}
+                   "timeout" (str secs) "sh" script)]
+    (assoc r :calls (if (fs/exists? (:log e)) (str/split-lines (slurp (:log e))) []))))
+(let [e (setup) r (relay-run-for e {"STUB_REPO_READY_FROM" "999"} 4)]
+  (check "中継: 準備 Job 前（config 無し）は serve を起動しない（受付しない）"
+         (and (empty? (serve-calls r)) (logged? r "not_ready") (>= (count (filter repo-lsjson? (:calls r))) 2)) r))
+(let [e (setup) r (relay-run-for e {"STUB_REPO_LSJSON_RC" "3"} 3)]
+  (check "中継: 置き場の一覧が失敗 -> 受付しないまま待つ" (and (empty? (serve-calls r)) (logged? r "not_ready")) r))
+(let [e (setup) r (relay-run-for e {"STUB_REPO_READY_FROM" "999" "STUB_ABOUT" "{\"total\":5000000000000,\"used\":1100000000000,\"free\":3900000000000}"} 3)]
+  (check "中継: 事前確認 NG なら準備待ちに入らない（exit 20）" (and (= 20 (:exit r)) (empty? (filter repo-lsjson? (:calls r)))) r))
+
 ;; 受付中の再確認: 2 回目の about で空き不足 -> serve を止めて exit 20
 (let [e (setup) t0 (System/currentTimeMillis)
       r (relay-run e {"RECHECK_SECS" "1" "STUB_ABOUT_LOW_FROM" "2"})
@@ -247,6 +285,14 @@ esac
        (= #{"codex-workspace-repo-key" "relay-user-codex-workspace"}
           (set (map #(get-in % [:spec :target :name])
                     (filter #(and (= "ExternalSecret" (:kind %)) (= "0" (str (get-in % [:spec :refreshInterval])))) gen)))))
+(def rbac (docs "argoproj/codex-drive-backup/rbac.yaml"))
+(def consent-role (first (filter #(and (= "Role" (:kind %)) (= "consent-secrets" (get-in % [:metadata :name]))) rbac)))
+(check "同意ページ（consent）: 既存 3 Secret の get/update/delete はそのまま（lolice#1757 review P0）"
+       (some #(and (= #{"drive-backup-client" "drive-backup-token" "drive-backup-restic"} (set (:resourceNames %)))
+                   (= #{"get" "update" "delete"} (set (:verbs %)))) (:rules consent-role)) (:rules consent-role))
+(check "同意ページ（consent）: PVC 専用鍵・中継パスワードへの権限を持たない"
+       (not-any? #(some #{"codex-workspace-repo-key" "relay-user-codex-workspace"} (:resourceNames %)) (:rules consent-role))
+       (:rules consent-role))
 (def kz (yaml/parse-string (slurp "argoproj/codex-drive-backup/kustomization.yaml")))
 (check "kustomization: 中継・準備 Job・生成を含む"
        (every? (set (:resources kz)) ["relay.yaml" "job-repo-setup-1.yaml" "generated-keys.yaml"]) (:resources kz))

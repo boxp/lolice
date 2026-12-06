@@ -2,7 +2,8 @@
 # BOXP-1078 案H（CD-06）: 本番 Drive バックアップの Drive 側（ns codex-drive-backup）。
 # 仕様: Obsidian Projects/codex-drive-backup/spec.md §3-1〜§3-3。
 #
-# MODE=relay : 事前確認（空き 4 TB 以上・置き場 1.8 TB 以下）-> rclone serve restic（追記専用・利用者別）。
+# MODE=relay : 事前確認（空き 4 TB 以上・置き場 1.8 TB 以下）-> 準備待ち（$REPO_NAME/config が Drive に
+#              出来るまで受付しない）-> rclone serve restic（追記専用・利用者別）。
 #              RECHECK_SECS ごとに事前確認し、NG なら serve を止めて同じ exit で終わる（受付しない）。
 #              利用者は RCLONE_USER / RCLONE_PASS（環境変数。引数にパスワードを出さない）。
 # MODE=setup : 事前確認 -> 本人保管の鍵（RESTIC_PASSWORD）で開く／無ければ init
@@ -22,6 +23,7 @@ BWLIMIT=${BWLIMIT:-6M}
 CHUNK=${CHUNK:-32M}
 ADDR=${ADDR:-:8080}
 RECHECK_SECS=${RECHECK_SECS:-21600}
+READY_POLL_SECS=${READY_POLL_SECS:-60}
 WORK=${TMPDIR:-/tmp}
 
 log() { # op code [extra-json-fields]
@@ -66,6 +68,17 @@ if [ "$MODE" = relay ]; then
   fi
   preflight; rc=$?
   [ "$rc" -eq 0 ] || exit "$rc"
+  # 準備待ち（§3-2）: 追記専用でも新規リポジトリの作成は通るので、準備 Job が本人鍵で init した
+  # config（追記専用では上書きできない）が Drive に出来るまでポートを開けない。
+  noted=0
+  while :; do
+    if files=$("$RCLONE" lsjson "$REMOTE:$FOLDER/$REPO_NAME" --files-only 2>/dev/null) \
+       && printf '%s' "$files" | jq -e 'any(.[]; .Name == "config" and (.IsDir | not))' >/dev/null 2>&1; then
+      log repo ready; break
+    fi
+    [ "$noted" -eq 1 ] || { log repo not_ready; noted=1; }
+    sleep "$READY_POLL_SECS"
+  done
   "$RCLONE" serve restic "$REMOTE:$FOLDER" --addr "$ADDR" --append-only --private-repos \
     --bwlimit "$BWLIMIT" --drive-chunk-size "$CHUNK" --log-level NOTICE &
   serve=$!

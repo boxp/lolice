@@ -13,7 +13,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["codex-workspace-repo-key", "relay-user-codex-workspace"]
+    resourceNames: ["drive-backup-client", "drive-backup-token", "drive-backup-restic"]
     verbs: ["get", "update", "delete"]
   # create cannot be limited by resourceName; the page only ever creates the
   # three Secrets above, in this namespace only.
