@@ -10,6 +10,7 @@
 (System/setProperty "d2.no-main" "true")
 (load-file "argoproj/longhorn-gdrive-test/pack/d2.clj")
 (alias 'd 'd2)
+(alias 'd1 'd1)
 
 (def mib (* 1024 1024))
 
@@ -84,6 +85,49 @@
           out (json/generate-string (d/summary st))]
       (is (< (count (.getBytes out "UTF-8")) 4096))
       (is (= "partial" (get (json/parse-string out) "result"))))))
+
+;; §7.10.1-5/6 「書込 Pod は backup 完了まで残す」: a volume is attached only while a pod uses it;
+;; snapshotCreate on a detached volume is refused (Longhorn v1.12.2). Side effects are mocked.
+(defn- order-run [stage stop-fn]
+  (let [pods (atom {}) events (atom [])
+        attached? (fn [v] (some #(= v %) (vals @pods)))]
+    (with-redefs [d/create-volume! (fn [& _] nil)
+                  d1/wait-volume (fn [& _] nil)
+                  d1/expose-volume! (fn [& _] nil)
+                  d/run-pod! (fn [pod v & _] (swap! pods assoc pod v) (swap! events conj [:pod pod]) ["h"])
+                  d/delete-pod! (fn [pod] (swap! pods dissoc pod) (swap! events conj [:del pod]))
+                  d/snapshot! (fn [v snap _]
+                                (swap! events conj [:snap snap])
+                                (when-not (attached? v) (throw (ex-info "detached" {:step "snapshot_refused"}))))
+                  d/start-backup! (fn [v _ _] (when-not (attached? v) (throw (ex-info "detached" {:step "backup_refused"}))))
+                  d/wait-backups! (fn [_ jobs _]
+                                    (swap! events conj [:backup-done (mapv #(nth % 2) jobs)])
+                                    (into {} (for [[_ _ step] jobs] [step {:backup {:newlyUploadDataSize "1"} :secs 1}])))
+                  d/stats! (fn [_] {:packs 0 :live_blocks 0})
+                  d1/kill-adapter! stop-fn
+                  d/restore-start! stop-fn]
+      (try (stage (atom {})) (catch clojure.lang.ExceptionInfo e (swap! events conj [:stop (:step (ex-data e))]))))
+    @events))
+
+(def stop (fn [& _] (throw (ex-info "stop" {:step "stop"}))))
+
+(deftest writer-pod-holds-until-backup
+  (testing "§7.10.1-5: A writes, snapshots and backs up each generation before deleting its writer pod"
+    (with-redefs [d/names (delay (d/d2-names "d2"))]
+      (let [ev (order-run d/stage-a! stop)]
+        (is (= [:stop "stop"] (last ev)) (pr-str ev))
+        (is (= [[:pod "boxp1091-d2-wa1"] [:snap "boxp1091-d2-a-s1"] [:backup-done ["ba1"]] [:del "boxp1091-d2-wa1"]
+                [:pod "boxp1091-d2-wa2"] [:snap "boxp1091-d2-a-s2"] [:backup-done ["ba2"]] [:del "boxp1091-d2-wa2"]
+                [:pod "boxp1091-d2-wa3"] [:snap "boxp1091-d2-a-s3"] [:backup-done ["ba3"]] [:del "boxp1091-d2-wa3"]]
+               (butlast ev))))))
+  (testing "§7.10.1-6: B keeps both writer pods until both backups are done"
+    (with-redefs [d/names (delay (d/d2-names "d2"))]
+      (let [ev (order-run d/stage-b! stop)]
+        (is (= [:stop "stop"] (last ev)) (pr-str ev))
+        (is (= [[:pod "boxp1091-d2-wb1"] [:pod "boxp1091-d2-wb2"]
+                [:snap "boxp1091-d2-pb1-s1"] [:snap "boxp1091-d2-pb2-s1"]
+                [:backup-done ["bb1" "bb2"]] [:del "boxp1091-d2-wb1"] [:del "boxp1091-d2-wb2"]]
+               (butlast ev)))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

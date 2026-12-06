@@ -229,17 +229,19 @@
     (create-volume! a (* 12 gib) {})
     (d1/wait-volume a #(= "detached" (:state %)) "a_volume_create" 600)
     (d1/expose-volume! a)
+    ;; §7.10.1-8: the writer pod keeps the volume attached (hold) until its backup is done;
+    ;; once the CSI user is gone Longhorn detaches it and snapshotCreate is refused.
     (let [h1 (run-pod! wa1 a write-a1 false "a_write_1")
-          _ (delete-pod! wa1)
           b1 (timed-backup! st a (str a "-s1") "ba1")
+          _ (delete-pod! wa1)
           _ (row! (backup-row "ba1" b1 nil))
           h2 (run-pod! wa2 a write-a2 false "a_write_2")
-          _ (delete-pod! wa2)
           b2 (timed-backup! st a (str a "-s2") "ba2")
+          _ (delete-pod! wa2)
           _ (row! (backup-row "ba2" b2 (a2-changed)))
           h3 (run-pod! wa3 a write-a3 false "a_write_3")
-          _ (delete-pod! wa3)
           b3 (timed-backup! st a (str a "-s3") "ba3")
+          _ (delete-pod! wa3)
           _ (row! (backup-row "ba3" b3 (a3-changed)))]
       (Thread/sleep 20000)
       ;; A4 full-loss restart
@@ -281,13 +283,14 @@
     (doseq [[v] vols]
       (d1/wait-volume v #(= "detached" (:state %)) "b_volume_create" 600)
       (d1/expose-volume! v))
-    (let [hs (vec (for [[v w] vols]
-                    (let [h (run-pod! w v write-b false "b_write")] (delete-pod! w) h)))
+    ;; §7.10.1-8: both writer pods hold their volumes until both backups are done.
+    (let [hs (vec (for [[v w] vols] (run-pod! w v write-b false "b_write")))
           _ (doseq [[v] vols] (snapshot! v (str v "-s1") "b"))
           t0 (d1/now-ms)
           jobs (vec (for [[v _ _ _ step] vols]
                       (let [t (d1/now-ms)] (start-backup! v (str v "-s1") step) [v (str v "-s1") step t])))
           done (wait-backups! st jobs 10800)
+          _ (doseq [[_ w] vols] (delete-pod! w))
           wall (d1/secs-since t0)
           rows (vec (for [[_ _ _ _ step] vols] (backup-row step (get done step) nil)))
           total (reduce + 0 (keep :newly rows))]
