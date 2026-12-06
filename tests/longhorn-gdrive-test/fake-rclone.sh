@@ -4,13 +4,14 @@
 set -eu
 map() { case "$1" in gd:*) echo "$FAKE_ROOT/${1#gd:}" ;; *) echo "$1" ;; esac; }
 cmd=$1; shift
-logf=""; args=""; stat=0; dirs=0
+logf=""; args=""; stat=0; dirs=0; files=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --log-file) logf=$2; shift ;;
     --transfers|--drive-chunk-size|--retries|--low-level-retries) shift ;;
     --stat) stat=1 ;;
     --dirs-only) dirs=1 ;;
+    --files-only) files=1 ;;
     --*) : ;;
     -*) : ;;
     *) args="$args $1" ;;
@@ -25,12 +26,15 @@ case "$cmd" in
   mkdir) mkdir -p "$(map "$1")" ;;
   lsjson)
     d=$(map "$1"); [ -e "$d" ] || exit 3
-    # Same layout as rclone 1.76 --stat: pretty-printed, tab indent, space after colon.
-    if [ $stat = 1 ]; then printf '{\n\t"Path": "%s",\n\t"Name": "%s",\n\t"Size": -1,\n\t"IsDir": true,\n\t"ID": "id%s"\n}\n' "$(basename "$d")" "$(basename "$d")" "$(stat -c %i "$d")"; exit 0; fi
+    # rclone 1.76 --stat on a Drive directory: the directory is the command's fs root,
+    # so it comes back as a synthetic entry WITHOUT an ID (pretty-printed, tab indent).
+    if [ $stat = 1 ]; then printf '{\n\t"Path": "",\n\t"Name": "",\n\t"Size": -1,\n\t"IsDir": true\n}\n'; exit 0; fi
+    # Listing: one compact object per line, directories and files carry an ID.
     echo "["; first=1
-    for x in "$d"/*; do [ -f "$x" ] || continue
+    for x in "$d"/*; do [ -e "$x" ] || continue
+      if [ -d "$x" ]; then [ $files = 0 ] || continue; sz=-1; isdir=true; else [ $dirs = 0 ] || continue; sz=$(stat -c %s "$x"); isdir=false; fi
       [ $first = 1 ] || echo ","; first=0
-      printf '{"Path":"%s","Name":"%s","Size":%s,"IsDir":false,"ID":"f%s"}' "$(basename "$x")" "$(basename "$x")" "$(stat -c %s "$x")" "$(stat -c %i "$x")"
+      printf '{"Path":"%s","Name":"%s","Size":%s,"MimeType":"x","ModTime":"2026-12-06T00:00:00Z","IsDir":%s,"ID":"id%s"}' "$(basename "$x")" "$(basename "$x")" "$sz" "$isdir" "$(stat -c %i "$x")"
     done
     echo; echo "]" ;;
   copy)

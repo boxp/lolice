@@ -39,7 +39,9 @@ secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }'; }
 mibps() { awk -v s="$1" -v n="$2" 'BEGIN { if (s > 0) printf "%.2f", n / 1048576 / s; else print "null" }'; }
 count() { cat "$WORK"/*.log 2>/dev/null | grep -cE "$1"; }
 names() { i=1; while [ $i -le $NFILES ]; do echo "r0-$i.bin"; i=$((i + 1)); done; }
-folder_id() { "$RCLONE" lsjson --stat "$REMOTE/$FOLDER" 2>/dev/null | tr -d " \t\n" | sed -n 's/.*"ID":"\([^"]*\)".*/\1/p'; }
+# rclone 1.76 `lsjson --stat` on a Drive directory makes it the fs root and returns
+# a synthetic entry without an ID, so take the ID from the parent listing instead.
+folder_id() { "$RCLONE" lsjson "$REMOTE" --dirs-only 2>/dev/null | tr -d " \t\n" | tr '}' '\n' | grep -F "\"Name\":\"$FOLDER\"," | sed -n 's/.*"ID":"\([^"]*\)".*/\1/p' | head -n 1; }
 remote_files() { "$RCLONE" lsjson "$REMOTE/$FOLDER" --files-only 2>/dev/null | sed -n 's/.*"Name":"\([^"]*\)".*"Size":\([0-9-]*\).*/\1 \2/p' | sort; }
 rc() { timeout "$STEP_TIMEOUT" "$RCLONE" "$@"; }
 COPY_FLAGS="--transfers 4 --drive-chunk-size 64M --drive-use-trash=false --retries 1 --low-level-retries 10 -vv"
