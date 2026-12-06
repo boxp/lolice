@@ -51,20 +51,20 @@ fresh() { # name: 毎回作り直した、ゲート付き日次 Pod
   kubectl delete pod -n codex-workspace "$1" --ignore-not-found --wait=true >/dev/null
   pod codex-workspace "$1" codex-drive-backup-job yes >/dev/null
 }
-pod codex-workspace guard-main codex-workspace no
-pod codex-workspace guard-ungated codex-drive-backup-job no
-pod codex-workspace guard-other other yes
-pod codex-drive-backup guard-foreign codex-drive-backup-job yes
-fresh guard-probe
+pod codex-workspace ungate-main codex-workspace no
+pod codex-workspace ungate-ungated codex-drive-backup-job no
+pod codex-workspace ungate-other other yes
+pod codex-drive-backup ungate-foreign codex-drive-backup-job yes
+fresh ungate-probe
 
 UNGATE='[{"op":"remove","path":"/spec/schedulingGates"}]'
 # VAP は作成から有効になるまで数秒かかる。probe へのラベル変更が VAP で拒否されるまで待つ。
 for i in $(seq 1 30); do
-  if ! kubectl patch --as="$SA" -n codex-workspace pod guard-probe --type=json \
+  if ! kubectl patch --as="$SA" -n codex-workspace pod ungate-probe --type=json \
       -p '[{"op":"add","path":"/metadata/labels/x","value":"y"}]' >"$tmp/out" 2>&1; then
     grep -q "$POLICY" "$tmp/out" && break
   else
-    kubectl label pod -n codex-workspace guard-probe x- >/dev/null
+    kubectl label pod -n codex-workspace ungate-probe x- >/dev/null
   fi
   [ "$i" = 30 ] && { echo "${POLICY} が 60 秒以内に有効にならない" >&2; cat "$tmp/out" >&2; exit 1; }
   sleep 2
@@ -86,32 +86,32 @@ expect() { # want label -- kubectl args...
 }
 P() { echo patch -n "$1" pod "$2" --type=json -p "$3"; }
 
-fresh guard-daily
-expect vap   "ゲート解除と同時にラベル変更" -- $(P codex-workspace guard-daily '[{"op":"remove","path":"/spec/schedulingGates"},{"op":"add","path":"/metadata/labels/app","value":"x"}]')
-expect vap   "ゲート解除と同時に注釈追加" -- patch -n codex-workspace pod guard-daily --type=json -p '[{"op":"remove","path":"/spec/schedulingGates"},{"op":"add","path":"/metadata/annotations","value":{"a":"b"}}]'
-expect vap   "ゲート解除と同時に nodeSelector" -- patch -n codex-workspace pod guard-daily --type=json -p '[{"op":"remove","path":"/spec/schedulingGates"},{"op":"add","path":"/spec/nodeSelector","value":{"kubernetes.io/hostname":"x"}}]'
-expect vap   "ゲート中に nodeSelector だけ足す" -- patch -n codex-workspace pod guard-daily --type=json -p '[{"op":"add","path":"/spec/nodeSelector","value":{"kubernetes.io/hostname":"x"}}]'
-expect vap   "ゲート中に nodeAffinity を足す" -- patch -n codex-workspace pod guard-daily --type=json -p '[{"op":"add","path":"/spec/affinity","value":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["x"]}]}]}}}}]'
-expect vap   "ゲートを残したまま image を変える" -- patch -n codex-workspace pod guard-daily --type=json -p '[{"op":"replace","path":"/spec/containers/0/image","value":"registry.k8s.io/pause:3.9"}]'
-expect vap   "ゲートを残したまま tolerations を足す" -- patch -n codex-workspace pod guard-daily --type=json -p '[{"op":"add","path":"/spec/tolerations/-","value":{"key":"k","operator":"Exists"}}]'
-expect vap   "ゲートを残したまま activeDeadlineSeconds" -- patch -n codex-workspace pod guard-daily --type=json -p '[{"op":"add","path":"/spec/activeDeadlineSeconds","value":5}]'
-expect api   "日次 Pod へ別のゲートを足す（API 自体が拒否）" -- patch -n codex-workspace pod guard-daily --type=json -p '[{"op":"add","path":"/spec/schedulingGates/-","value":{"name":"x/y"}}]'
-expect vap   "日次 Pod に finalizer を足す" -- patch -n codex-workspace pod guard-daily --type=json -p '[{"op":"add","path":"/metadata/finalizers","value":["x/y"]}]'
-expect vap   "app が日次でない Pod（同じゲート）からゲートを外す" -- $(P codex-workspace guard-other "$UNGATE")
-expect vap   "本体 Pod（app=codex-workspace）にラベルを足す" -- patch -n codex-workspace pod guard-main --type=json -p '[{"op":"add","path":"/metadata/labels/x","value":"y"}]'
-expect vap   "ゲートのない日次 Pod に注釈" -- patch -n codex-workspace pod guard-ungated --type=json -p '[{"op":"add","path":"/metadata/annotations","value":{"a":"b"}}]'
-expect rbac  "日次 Pod を update（PUT）" -- replace -f <(kubectl get pod -n codex-workspace guard-daily -o json)
-expect rbac  "日次 Pod を delete" -- delete pod -n codex-workspace guard-daily --wait=false
-expect rbac  "Pod を create" -- run -n codex-workspace guard-new --image="$IMAGE" --restart=Never
-expect rbac  "pods/status を patch" -- patch -n codex-workspace pod guard-daily --subresource=status --type=merge -p '{"status":{"message":"x"}}'
-expect rbac  "pods/exec" -- exec -n codex-workspace guard-main -- true
-expect rbac  "他 ns（codex-drive-backup）の日次 Pod からゲートを外す" -- $(P codex-drive-backup guard-foreign "$UNGATE")
+fresh ungate-daily
+expect vap   "ゲート解除と同時にラベル変更" -- $(P codex-workspace ungate-daily '[{"op":"remove","path":"/spec/schedulingGates"},{"op":"add","path":"/metadata/labels/app","value":"x"}]')
+expect vap   "ゲート解除と同時に注釈追加" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"remove","path":"/spec/schedulingGates"},{"op":"add","path":"/metadata/annotations","value":{"a":"b"}}]'
+expect vap   "ゲート解除と同時に nodeSelector" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"remove","path":"/spec/schedulingGates"},{"op":"add","path":"/spec/nodeSelector","value":{"kubernetes.io/hostname":"x"}}]'
+expect vap   "ゲート中に nodeSelector だけ足す" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"add","path":"/spec/nodeSelector","value":{"kubernetes.io/hostname":"x"}}]'
+expect vap   "ゲート中に nodeAffinity を足す" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"add","path":"/spec/affinity","value":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["x"]}]}]}}}}]'
+expect vap   "ゲートを残したまま image を変える" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"replace","path":"/spec/containers/0/image","value":"registry.k8s.io/pause:3.9"}]'
+expect vap   "ゲートを残したまま tolerations を足す" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"add","path":"/spec/tolerations/-","value":{"key":"k","operator":"Exists"}}]'
+expect vap   "ゲートを残したまま activeDeadlineSeconds" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"add","path":"/spec/activeDeadlineSeconds","value":5}]'
+expect api   "日次 Pod へ別のゲートを足す（API 自体が拒否）" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"add","path":"/spec/schedulingGates/-","value":{"name":"x/y"}}]'
+expect vap   "日次 Pod に finalizer を足す" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"add","path":"/metadata/finalizers","value":["x/y"]}]'
+expect vap   "app が日次でない Pod（同じゲート）からゲートを外す" -- $(P codex-workspace ungate-other "$UNGATE")
+expect vap   "本体 Pod（app=codex-workspace）にラベルを足す" -- patch -n codex-workspace pod ungate-main --type=json -p '[{"op":"add","path":"/metadata/labels/x","value":"y"}]'
+expect vap   "ゲートのない日次 Pod に注釈" -- patch -n codex-workspace pod ungate-ungated --type=json -p '[{"op":"add","path":"/metadata/annotations","value":{"a":"b"}}]'
+expect rbac  "日次 Pod を update（PUT）" -- replace -f <(kubectl get pod -n codex-workspace ungate-daily -o json)
+expect rbac  "日次 Pod を delete" -- delete pod -n codex-workspace ungate-daily --wait=false
+expect rbac  "Pod を create" -- run -n codex-workspace ungate-new --image="$IMAGE" --restart=Never
+expect rbac  "pods/status を patch" -- patch -n codex-workspace pod ungate-daily --subresource=status --type=merge -p '{"status":{"message":"x"}}'
+expect rbac  "pods/exec" -- exec -n codex-workspace ungate-main -- true
+expect rbac  "他 ns（codex-drive-backup）の日次 Pod からゲートを外す" -- $(P codex-drive-backup ungate-foreign "$UNGATE")
 expect rbac  "Secret を読む" -- get secret -n codex-workspace
-expect allow "ゲート付き日次 Pod からゲートだけを外す（JSON Patch・test 付き）" -- patch -n codex-workspace pod guard-daily --type=json -p '[{"op":"test","path":"/spec/schedulingGates","value":[{"name":"'"$GATE"'"}]},{"op":"remove","path":"/spec/schedulingGates"}]'
-expect vap   "ゲートを外した後の日次 Pod をもう一度 patch" -- patch -n codex-workspace pod guard-daily --type=json -p '[{"op":"add","path":"/metadata/labels/x","value":"y"}]'
-fresh guard-daily
-expect allow "ゲートだけを外す（strategic merge で空にする）" -- patch -n codex-workspace pod guard-daily --type=merge -p '{"spec":{"schedulingGates":null}}'
+expect allow "ゲート付き日次 Pod からゲートだけを外す（JSON Patch・test 付き）" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"test","path":"/spec/schedulingGates","value":[{"name":"'"$GATE"'"}]},{"op":"remove","path":"/spec/schedulingGates"}]'
+expect vap   "ゲートを外した後の日次 Pod をもう一度 patch" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"add","path":"/metadata/labels/x","value":"y"}]'
+fresh ungate-daily
+expect allow "ゲートだけを外す（strategic merge で空にする）" -- patch -n codex-workspace pod ungate-daily --type=merge -p '{"spec":{"schedulingGates":null}}'
 # 管理者の要求は評価しない（matchConditions）。
-if kubectl label pod -n codex-workspace guard-other x=y >/dev/null; then echo "ok   want=allow 管理者のラベル変更は評価しない"
+if kubectl label pod -n codex-workspace ungate-other x=y >/dev/null; then echo "ok   want=allow 管理者のラベル変更は評価しない"
 else echo "FAIL 管理者のラベル変更が拒否された" >&2; fail=1; fi
 exit "$fail"
