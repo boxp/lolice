@@ -207,6 +207,10 @@
 (let [{:keys [q]} (start!) before @secret-writes r (finish! (redirect-url q "CODE-WIDE"))]
   (check "2-5/§6-4 drive を含むと 400 scope_not_drive_file・保存なし・revoke しない"
          (and (= 400 (:status r)) (str/includes? (:body r) "drive.file 以外") (= before @secret-writes) (empty? @revoked)) @revoked))
+(reset! token-scope "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.readonly")
+(let [{:keys [q]} (start!) before @secret-writes r (finish! (redirect-url q "CODE-GMAIL"))]
+  (check "2-5 例: drive.file＋gmail.readonly（Drive 以外の権限）でも 400 scope_not_drive_file・保存なし"
+         (and (= 400 (:status r)) (str/includes? (:body r) "drive.file 以外") (= before @secret-writes)) (:status r)))
 (reset! token-scope "https://www.googleapis.com/auth/drive.file")
 
 ;; 2-4 state 違い / 期限切れ / 拒否
@@ -310,6 +314,21 @@
           b (:body (get-page))]
       (check "§2-4 トークン保存済み かつ 鍵確認済みで「バックアップの準備: そろいました」"
              (and (= 200 (:status r)) (str/includes? b "バックアップの準備: そろいました") (= k2 (key-secret))) b))))
+
+;; §2-4 トークン Secret の中身が不正なら「そろいました」にしない
+(let [good (get @secrets "drive-backup-token")]
+  (doseq [[label bad] [["空" ""] ["不正 JSON" "{not json"] ["refresh_token なし" (json/generate-string {:access_token "AT-SECRET-Z"})]]]
+    (swap! secrets assoc "drive-backup-token" {"token" bad})
+    (let [b (:body (get-page))]
+      (check (str "§2-4 例: トークン Secret の token が" label "なら準備欄は「まだ」でトークンを挙げ、トークン欄は「中身が不正」")
+             (and (str/includes? b "バックアップの準備: まだ") (not (str/includes? b "そろいました")) (str/includes? b "トークン: 中身が不正")) b)))
+  (swap! secrets assoc "drive-backup-token" good)
+  (check "§2-4 正しいトークンに戻すと「そろいました」" (str/includes? (:body (get-page)) "バックアップの準備: そろいました")))
+
+;; 2-1 Access 確認は本文の解析より先
+(let [raw (fn [hdrs] (http/post (str app-url "/client") {:throw false :client no-redirect :headers (merge {"Content-Type" "application/x-www-form-urlencoded"} hdrs) :body "csrf=%zz&client_id=%"}))]
+  (check "2-1 例: ヘッダ無しの壊れた本文の POST は 403" (= 403 (:status (raw {}))))
+  (check "2-1 例: ヘッダ有りで解析できない本文の POST は 400" (= 400 (:status (raw access)))))
 
 (check "§6-4 serve の経路では Google の revoke を一度も呼ばない" (empty? @revoked) @revoked)
 
