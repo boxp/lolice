@@ -298,6 +298,16 @@
                   (= ["*"] (:operations (first rr))) (nil? (get-in vap [:spec :matchConstraints :namespaceSelector]))) rr)
       (check "VAP Binding: Deny" (and vb (= ["Deny"] (get-in vb [:spec :validationActions]))
                                       (= "codex-drive-backup-ungate-guard" (get-in vb [:spec :policyName]))) vb)
+      ;; lolice#1762 9f96416 の P0: Argo CD は同じ wave だと RoleBinding を VAP より先に適用する。
+      ;; patch を与える Role・RoleBinding は VAP と Binding より後の wave に置く（初回反映中に絞られない patch を持たない）。
+      (let [wave (fn [d] (some-> (get-in d [:metadata :annotations (keyword "argocd.argoproj.io/sync-wave")]) parse-long))]
+        (check "sync-wave: VAP と Binding は Role・RoleBinding より前（VAP -2・Role/RoleBinding 1）"
+               (and (= -2 (wave vap)) (= -2 (wave vb)) (= 1 (wave role)) (= 1 (wave rb)))
+               (map wave [vap vb role rb])))
+      (check "VAP: 他の利用者の managedFields を変える要求を拒否する式がある（lolice#1762 9f96416 の P0）"
+             (let [ex (str/join "\n" (map #(str (:expression %)) (get-in vap [:spec :validations])))]
+               (and (str/includes? ex "variables.oldMF") (str/includes? ex "exists_one")
+                    (str/includes? ex "'f:schedulingGates' in e.fieldsV1['f:spec']"))))
       (check "VAP の検査式にゲート名と日次ラベルがある"
              (let [ex (str/join "\n" (map #(str (:expression %)) (concat (get-in vap [:spec :validations]) (get-in vap [:spec :variables]))))]
                (and (str/includes? ex gate) (str/includes? ex "codex-drive-backup-job")))))

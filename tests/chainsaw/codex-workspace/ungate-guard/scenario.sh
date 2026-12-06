@@ -97,6 +97,11 @@ expect vap   "ゲートを残したまま tolerations を足す" -- patch -n cod
 expect vap   "ゲートを残したまま activeDeadlineSeconds" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"add","path":"/spec/activeDeadlineSeconds","value":5}]'
 expect api   "日次 Pod へ別のゲートを足す（API 自体が拒否）" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"add","path":"/spec/schedulingGates/-","value":{"name":"x/y"}}]'
 expect vap   "日次 Pod に finalizer を足す" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"add","path":"/metadata/finalizers","value":["x/y"]}]'
+# lolice#1762 9f96416 の P0: 要求本文の managedFields で他の利用者の所有記録を消す・変えることはできない。
+expect vap   "ゲート解除と同時に managedFields を空にする" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"remove","path":"/spec/schedulingGates"},{"op":"replace","path":"/metadata/managedFields","value":[{}]}]'
+expect vap   "ゲート解除と同時に他の記録の manager を変える" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"remove","path":"/spec/schedulingGates"},{"op":"replace","path":"/metadata/managedFields/0/manager","value":"x"}]'
+expect vap   "ゲート解除と同時に他の記録の所有項目を消す" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"remove","path":"/spec/schedulingGates"},{"op":"remove","path":"/metadata/managedFields/0/fieldsV1/f:spec/f:containers"}]'
+expect vap   "ゲート解除と同時に他の記録の time を変える" -- patch -n codex-workspace pod ungate-daily --type=json -p '[{"op":"remove","path":"/spec/schedulingGates"},{"op":"replace","path":"/metadata/managedFields/0/time","value":"2020-01-01T00:00:00Z"}]'
 expect vap   "app が日次でない Pod（同じゲート）からゲートを外す" -- $(P codex-workspace ungate-other "$UNGATE")
 expect vap   "本体 Pod（app=codex-workspace）にラベルを足す" -- patch -n codex-workspace pod ungate-main --type=json -p '[{"op":"add","path":"/metadata/labels/x","value":"y"}]'
 expect vap   "ゲートのない日次 Pod に注釈" -- patch -n codex-workspace pod ungate-ungated --type=json -p '[{"op":"add","path":"/metadata/annotations","value":{"a":"b"}}]'

@@ -6,6 +6,9 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: yield-watch-pods
+  annotations:
+    # VAP（wave -2）が有効になってから patch を与える（lolice#1762 9f96416 の P0。同じ wave だと Argo CD は RoleBinding を先に適用する）。
+    argocd.argoproj.io/sync-wave: "1"
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -18,6 +21,9 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: yield-watch-pods
+  annotations:
+    # VAP（wave -2）が有効になってから patch を与える（lolice#1762 9f96416 の P0。同じ wave だと Argo CD は RoleBinding を先に適用する）。
+    argocd.argoproj.io/sync-wave: "1"
 subjects:
   - kind: ServiceAccount
     name: yield-watch
@@ -44,6 +50,9 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: codex-drive-backup-ungate-guard
+  annotations:
+    # Role・RoleBinding（wave 1）より先に適用し、patch が絞られない時間を作らない。
+    argocd.argoproj.io/sync-wave: "-2"
 spec:
   # 評価できない時は拒否（対象は yield-watch だけなので、止まっても日次がゲートのまま期限で終わるだけ）。
   failurePolicy: Fail
@@ -66,6 +75,14 @@ spec:
     # サーバが要求ごとに付け直す項目。これ以外の metadata は変更前と同じでなければならない。
     - name: serverMeta
       expression: "['managedFields', 'resourceVersion', 'generation']"
+    # managedFields（lolice#1762 9f96416 の P0）: 要求本文で書き換えれば他の利用者の所有記録を消せるため、
+    # 「変更前の各記録が、同じ manager・operation・subresource・apiVersion・time・fieldsType のまま 1 件ずつ残り、
+    # fieldsV1 は変更前と同じか、f:spec の f:schedulingGates だけが消えたもの」以外を拒否する
+    # （ゲートを外すとサーバ自身がゲートの所有をその記録から外す。kind v1.37.0 で確認、yield-watch の記録は増えない）。
+    - name: oldMF
+      expression: "has(oldObject.metadata.managedFields) ? oldObject.metadata.managedFields : []"
+    - name: newMF
+      expression: "has(object.metadata.managedFields) ? object.metadata.managedFields : []"
   validations:
     - expression: variables.isUpdate
       messageExpression: >-
@@ -94,11 +111,32 @@ spec:
           object.metadata.all(k, k in variables.serverMeta || (k in oldObject.metadata && object.metadata[k] == oldObject.metadata[k])) &&
           oldObject.metadata.all(k, k in variables.serverMeta || k in object.metadata))
       message: "codex-drive-backup-ungate-guard: pod metadata (labels, annotations, owners, finalizers, ...) must not change"
+    - expression: >-
+        !variables.isUpdate || (
+          size(variables.newMF) == size(variables.oldMF) &&
+          variables.oldMF.all(e, variables.newMF.exists_one(n,
+            n.manager == e.manager && n.operation == e.operation &&
+            (has(n.subresource) ? n.subresource : '') == (has(e.subresource) ? e.subresource : '') &&
+            (has(n.apiVersion) ? n.apiVersion : '') == (has(e.apiVersion) ? e.apiVersion : '') &&
+            (has(n.time) ? n.time : '') == (has(e.time) ? e.time : '') &&
+            (has(n.fieldsType) ? n.fieldsType : '') == (has(e.fieldsType) ? e.fieldsType : '') &&
+            has(n.fieldsV1) == has(e.fieldsV1) &&
+            (!has(e.fieldsV1) || n.fieldsV1 == e.fieldsV1 || (
+              'f:spec' in e.fieldsV1 && 'f:spec' in n.fieldsV1 &&
+              'f:schedulingGates' in e.fieldsV1['f:spec'] && !('f:schedulingGates' in n.fieldsV1['f:spec']) &&
+              n.fieldsV1.all(k, k in e.fieldsV1 && (k == 'f:spec' || n.fieldsV1[k] == e.fieldsV1[k])) &&
+              e.fieldsV1.all(k, k in n.fieldsV1) &&
+              n.fieldsV1['f:spec'].all(k, k in e.fieldsV1['f:spec'] && n.fieldsV1['f:spec'][k] == e.fieldsV1['f:spec'][k]) &&
+              e.fieldsV1['f:spec'].all(k, k == 'f:schedulingGates' || k in n.fieldsV1['f:spec']))))))
+      message: "codex-drive-backup-ungate-guard: managedFields of other managers must not change (only the gate's ownership may drop)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: codex-drive-backup-ungate-guard
+  annotations:
+    # Role・RoleBinding（wave 1）より先に適用し、patch が絞られない時間を作らない。
+    argocd.argoproj.io/sync-wave: "-2"
 spec:
   policyName: codex-drive-backup-ungate-guard
   validationActions: [Deny]
