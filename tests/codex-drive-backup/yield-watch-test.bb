@@ -272,5 +272,7 @@
     (check "kustomization に yield-watch.yaml とスクリプトの ConfigMap が載っている"
            (and (str/includes? k "- yield-watch.yaml") (str/includes? k "scripts/yield-watch.clj")))))
 
+(check "§3-6b 第3版: heartbeat の既定間隔は 1 秒（Job の STALE 3 秒より十分短い）"
+       (str/includes? (slurp "argoproj/codex-drive-backup/scripts/yield-watch.clj") "(env \"HEARTBEAT_MS\" \"1000\")"))
 (println)
 (if (zero? @failures) (println "ALL OK") (do (println @failures "FAILURE(S)") (System/exit 1)))

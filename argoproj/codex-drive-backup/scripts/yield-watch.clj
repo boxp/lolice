@@ -32,7 +32,7 @@
    :watch-ns "codex-workspace"
    :allow #{["codex-workspace" "codex-workspace-home"]}
    :restic-file (env "RESTIC_FILE" "/restic-bin/restic")
-   :heartbeat-ms (parse-long (env "HEARTBEAT_MS" "5000"))
+   :heartbeat-ms (parse-long (env "HEARTBEAT_MS" "1000"))
    :poll-ms (parse-long (env "POLL_MS" "1000"))
    :list-timeout-ms (parse-long (env "LIST_TIMEOUT_MS" "2000"))
    :fresh-ms (parse-long (env "FRESH_MS" "3000"))

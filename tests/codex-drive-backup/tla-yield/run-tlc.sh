@@ -41,7 +41,7 @@ for v in "${variants[@]}"; do
     {
       echo "SPECIFICATION Spec"
       echo "CONSTANTS"
-      echo "  Retries = 2"
+      echo "  Retries = 1"
       echo "  MaxBreaks = 3"
       echo "  ResetOnOk = ${reset}"
       echo "  NoStale = ${nostale}"

@@ -1,6 +1,6 @@
 impl	StopsAfterTerminate	ok
 impl	NoBlindHold	ok
-reset-on-ok	StopsAfterTerminate	violated
+reset-on-ok	StopsAfterTerminate	ok
 reset-on-ok	NoBlindHold	ok
 no-stale	StopsAfterTerminate	violated
 no-stale	NoBlindHold	ok

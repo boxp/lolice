@@ -261,12 +261,21 @@ exit 0
 (let [e (setup-y) r (run-b e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "y:target_terminating"})]
   (check "B1: YIELD_URL が空（run-1・verify-1）なら見張らない -> exit 0・wget なし"
          (and (= 0 (:exit r)) (empty? (calls-of r "wget"))) r))
-(check "B1: 既定値 GRACE 6 秒・CONNECT 15 秒・STALE 15 秒・RETRIES 2・POLL 1 秒・対象 codex-workspace/codex-workspace-home"
+(check "B1: 既定値 GRACE 6 秒・CONNECT 5 秒・STALE 3 秒・RETRIES 1・POLL 1 秒（§3-6b 第3版）・対象 codex-workspace/codex-workspace-home"
        (every? #(str/includes? (slurp script) %)
-               ["YIELD_GRACE_SECS=${YIELD_GRACE_SECS:-6}" "YIELD_CONNECT_SECS=${YIELD_CONNECT_SECS:-15}"
-                "YIELD_STALE_SECS=${YIELD_STALE_SECS:-15}" "YIELD_RETRIES=${YIELD_RETRIES:-2}" "YIELD_POLL_SECS=${YIELD_POLL_SECS:-1}"
+               ["YIELD_GRACE_SECS=${YIELD_GRACE_SECS:-6}" "YIELD_CONNECT_SECS=${YIELD_CONNECT_SECS:-5}"
+                "YIELD_STALE_SECS=${YIELD_STALE_SECS:-3}" "YIELD_RETRIES=${YIELD_RETRIES:-1}" "YIELD_POLL_SECS=${YIELD_POLL_SECS:-1}"
                 "TARGET_NS=${TARGET_NS:-codex-workspace}" "TARGET_PVC=${TARGET_PVC:-codex-workspace-home}"]))
 (check "B1: DNS 見張り（PRESENCE_HOST・getent）は持たない" (not (str/includes? (slurp script) "PRESENCE_HOST")))
+;; §3-6b 第3版 例 8: 既定値のまま（STALE/RETRIES を上書きしない）、ok・heartbeat の後に見張りへの通信だけが止まる
+(let [e (setup-y) t0 (System/currentTimeMillis)
+      r (run-b e {"NOW_EPOCH" (str (at 6 0)) "YIELD_URL" yurl "MY_NODE" "golyat-4" "MY_POD" "codex-drive-backup-daily-x-abc"
+                  "STUB_YW" "ok hb s1 hb hang" "STUB_BACKUP_SLEEP" "60"})
+      dt (- (System/currentTimeMillis) t0)]
+  (check "例 8: 既定値で ok 後に見張りが黙る -> 張り直さず exit 32 backup yielded watcher_unreachable"
+         (and (= 32 (:exit r)) (yield-line? r "backup" "watcher_unreachable") (= 1 (count (calls-of r "wget")))) r)
+  (check "例 8: 既定値で黙ってから譲り終えるまで数秒（STALE 3 秒＋grace 内、全体 12 秒未満。第2版は約 31 秒）" (< dt 12000) dt)
+  (check "例 8: 止めた後に何も残さない" (not (procs-left? (:dir e)))))
 
 ;; ---------------------------------------------------------------- §3-6 照合
 (defn verify-setup [mutate]

@@ -24,9 +24,9 @@ WAIT_TRIES=${WAIT_TRIES:-30}
 WAIT_SECS=${WAIT_SECS:-60}
 YIELD_URL=${YIELD_URL:-}
 YIELD_GRACE_SECS=${YIELD_GRACE_SECS:-6}
-YIELD_CONNECT_SECS=${YIELD_CONNECT_SECS:-15}
-YIELD_STALE_SECS=${YIELD_STALE_SECS:-15}
-YIELD_RETRIES=${YIELD_RETRIES:-2}
+YIELD_CONNECT_SECS=${YIELD_CONNECT_SECS:-5}
+YIELD_STALE_SECS=${YIELD_STALE_SECS:-3}
+YIELD_RETRIES=${YIELD_RETRIES:-1}
 YIELD_POLL_SECS=${YIELD_POLL_SECS:-1}
 RESTIC_URL=${RESTIC_URL:-}
 RESTIC_SHA256=${RESTIC_SHA256:-}
@@ -141,7 +141,7 @@ yield_now() {
   stop_pid "$(cat "$curf" 2>/dev/null)"
 }
 # 見張り: ストリームを開き YIELD_POLL_SECS ごとに読む。yield 行で止める。切れた・YIELD_STALE_SECS 行が来ない
-# ときは張り直し、ok/heartbeat を 1 行も受けられない接続か行が止まった接続が YIELD_RETRIES 回続いたら
+# ときは張り直し、ok/heartbeat を 1 行も受けられない接続か行が止まった接続が YIELD_RETRIES 回（既定 1＝すぐ）続いたら
 # 見張り不能として止める（ok だけ返して黙る見張りに掴み続けさせない）。
 yw_loop() {
   url="$YIELD_URL?ns=$TARGET_NS&pvc=$TARGET_PVC&node=$MY_NODE&self=$MY_POD"
