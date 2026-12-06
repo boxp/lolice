@@ -25,6 +25,9 @@ resources:
   - networkpolicy-test.yaml
   # BOXP-1060 R-0: Drive の上り・下り帯域の隔離計測（spec.md §6）。
   - r0/job.yaml
+  # BOXP-1091 案D: pack-s3 adapter (spec.md §7.2). 1 段目は adapter と BackupTarget だけ。
+  # 試験 Job pack/job.yaml（§7.3）は adapter の起動と BackupTarget available を確かめてから 2 段目で足す。
+  - pack/deployment.yaml
 
 configMapGenerator:
   # BOXP-988 TD-01 §8.1: c1-src-release.clj loads c1-src-delete.clj and capacity-test.clj.
@@ -60,3 +63,9 @@ configMapGenerator:
   - name: longhorn-gdrive-r0-script
     files:
       - r0/r0-bandwidth.sh
+  - name: longhorn-gdrive-pack-s3-script
+    files:
+      - pack/pack-s3.clj
+  - name: longhorn-gdrive-pack-d1-script
+    files:
+      - pack/d1.clj

@@ -1,0 +1,37 @@
+# BOXP-1091 案D (Obsidian Projects/longhorn-gdrive-test/spec.md §7.1-2): test-only BackupTarget
+# for the pack-s3 adapter. Same S3 key as gdrive-test-891 (rclone-relay-key through the
+# existing SecretStore); only the endpoint and the bucket differ. Only boxp1091-* synthetic
+# volumes use it. default, gdrive-test-891 and b1 are not touched.
+apiVersion: longhorn.io/v1beta2
+kind: BackupTarget
+metadata:
+  name: gdrive-pack-1091
+spec:
+  backupTargetURL: s3://boxp1091@us-east-1/
+  credentialSecret: gdrive-pack-1091-backup-secret
+  pollInterval: 10m0s
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: gdrive-pack-1091-backup-secret
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: gdrive-test-891-relay-key
+    kind: SecretStore
+  target:
+    name: gdrive-pack-1091-backup-secret
+    creationPolicy: Owner
+    deletionPolicy: Delete
+    template:
+      engineVersion: v2
+      data:
+        AWS_ACCESS_KEY_ID: boxp1091
+        AWS_SECRET_ACCESS_KEY: "{{ .key }}"
+        AWS_ENDPOINTS: http://pack-s3.longhorn-gdrive-test.svc.cluster.local:8080
+  data:
+    - secretKey: key
+      remoteRef:
+        key: rclone-relay-key
+        property: password

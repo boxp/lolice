@@ -1,0 +1,195 @@
+# BOXP-1091 案D (Obsidian Projects/longhorn-gdrive-test/spec.md §7.1-§7.2): pack-s3 adapter.
+# Longhorn's test BackupTarget gdrive-pack-1091 (target/backup-target-pack.yaml) talks S3 to
+# it; it packs the 2 MiB blocks into 64 MiB Drive files under the existing test folder
+# (gd:boxp891-longhorn-test/boxp1091-pack). Same Drive credentials and S3 key as the
+# relay rclone-s3; no ServiceAccount token, no new Role.
+# replicas is not set (default 1): the test Job deletes the Pod to interrupt it (§7.3-4/7).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pack-s3
+spec:
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: boxp1091-pack-s3
+  template:
+    metadata:
+      labels:
+        app: boxp1091-pack-s3
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Same as the relay: the Pod CIDR overlaps Google public IPs.
+      hostAliases:
+        - ip: 172.217.221.95
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.112.4
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.119.4
+          hostnames: [oauth2.googleapis.com]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # The rclone binary (static) goes to the adapter container; rclone rcd runs there
+        # on 127.0.0.1 only.
+        - name: rclone-bin
+          image: docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+          command: ["cp", "/usr/local/bin/rclone", "/rbin/rclone"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: rbin
+              mountPath: /rbin
+      containers:
+        - name: adapter
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/pack-s3.clj"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: PACK_RCLONE_BIN
+              value: /rbin/rclone
+            - name: PACK_REMOTE
+              value: gd:boxp891-longhorn-test/boxp1091-pack
+            - name: PACK_WORK
+              value: /work
+            - name: PACK_RCLONE_LOG
+              value: /work/rclone.log
+            - name: RCLONE_CONFIG
+              value: /tmp/rclone.conf
+            - name: RCLONE_CONFIG_GD_TYPE
+              value: drive
+            - name: RCLONE_CONFIG_GD_SCOPE
+              value: drive.file
+            - name: RCLONE_CONFIG_GD_USE_TRASH
+              value: "false"
+            # One 64 MiB pack = one resumable PUT (R-0 condition).
+            - name: RCLONE_CONFIG_GD_CHUNK_SIZE
+              value: 64M
+            - name: RCLONE_CONFIG_GD_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: rclone-drive-client
+                  key: client_id
+            - name: RCLONE_CONFIG_GD_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: rclone-drive-client
+                  key: client_secret
+            - name: RCLONE_CONFIG_GD_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: rclone-drive-token
+                  key: token
+            - name: PACK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: rclone-relay-key
+                  key: password
+          ports:
+            - name: s3
+              containerPort: 8080
+          terminationMessagePolicy: FallbackToLogsOnError
+          # 8080 opens only after the index is rebuilt from Drive (§7.2-5).
+          readinessProbe:
+            tcpSocket:
+              port: s3
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 1536Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: app
+              mountPath: /app
+              readOnly: true
+            - name: rbin
+              mountPath: /rbin
+              readOnly: true
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: app
+          configMap:
+            name: longhorn-gdrive-pack-s3-script
+        - name: rbin
+          emptyDir:
+            sizeLimit: 128Mi
+        # open pack + up to 4 sealed (64 MiB each) + 6 cached packs + rclone log (<= 64 MiB).
+        - name: work
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pack-s3
+spec:
+  type: ClusterIP
+  selector:
+    app: boxp1091-pack-s3
+  ports:
+    - name: s3
+      port: 8080
+      targetPort: s3
+---
+# Same shape as boxp891-rclone-s3: receive only from longhorn-system on 8080; send only to
+# kube-dns and public HTTPS (Google).
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: boxp1091-pack-s3
+  namespace: longhorn-gdrive-test
+spec:
+  selector: app == 'boxp1091-pack-s3'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'longhorn-system'
+      destination:
+        ports: [8080]
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [0.0.0.0/0]
+        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16]
+        ports: [443]

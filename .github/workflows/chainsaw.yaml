@@ -222,6 +222,12 @@ jobs:
       - name: longhorn-gdrive-test R-0 bandwidth tests
         run: bb tests/longhorn-gdrive-test/r0-bandwidth-test.bb
 
+      # BOXP-1091 案D: pack-s3 adapter（1 操作ずつ・SigV4 は AWS 文書の例）と試験 Job の純関数。
+      - name: longhorn-gdrive-test pack-s3 adapter tests
+        run: |
+          bb tests/longhorn-gdrive-test/pack-s3-test.bb
+          bb tests/longhorn-gdrive-test/d1-test.bb
+
       # BOXP-877: vault を boxp/obsidian-vault へ反映する sidecar（一時の bare repo と一時 vault だけを使う）。
       - name: obsidian-git-mirror tests
         run: bash tests/obsidian-git-mirror/mirror-test.sh
