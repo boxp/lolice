@@ -174,11 +174,16 @@
     (catch Exception _ {:status 0 :body {}})))
 
 (defn drive-file-only?
-  "spec 2-5: drive.file granted, and no other Drive scope (drive, drive.readonly, ...)."
+  "spec 2-5 / CD-02: the granted scope set is exactly {drive.file} (no other
+  Drive scope and no non-Drive scope such as gmail)."
   [scope-str]
-  (let [scopes (set (remove str/blank? (str/split (str scope-str) #"\s+")))
-        drive-like (filter #(str/starts-with? % "https://www.googleapis.com/auth/drive") scopes)]
-    (and (contains? scopes drive-file-scope) (= [drive-file-scope] (vec drive-like)))))
+  (= #{drive-file-scope} (set (remove str/blank? (str/split (str scope-str) #"\s+")))))
+
+(defn token-valid?
+  "spec 2-4: the token Secret parses as rclone JSON with a non-blank refresh_token."
+  [t]
+  (let [j (try (json/parse-string (str (get-in t [:data "token"])) true) (catch Exception _ nil))]
+    (and (map? j) (string? (:refresh_token j)) (not (str/blank? (:refresh_token j))))))
 
 (defn account-email [access-token]
   (try
@@ -396,7 +401,7 @@
    "state_mismatch" "この URL は今の同意のものではありません。最初からやり直してください。"
    "state_expired" "同意の期限（10 分）が切れました。最初からやり直してください。"
    "exchange_failed" "Google との交換に失敗しました（client ID・シークレットの誤りも考えられます）。保存していません。"
-   "scope_not_drive_file" "drive.file 以外の Drive 権限が含まれていたため、保存していません。"
+   "scope_not_drive_file" "drive.file 以外の権限が含まれていたため、保存していません。"
    "secret_failed" "Kubernetes Secret への保存に失敗しました。保存していません。"
    "drive_check_failed" "この許可で Google Drive を使えることを確認できなかったため、保存していません。最初からやり直してください。"
    "key_not_generated" "復元鍵がまだ作られていません。先に 3. で作ってください。"
@@ -415,7 +420,7 @@
   "§2-4: ready only when the token is saved and the key is confirmed."
   [t s]
   (let [missing (cond-> []
-                  (not (:found? t)) (conj "トークン")
+                  (not (and (:found? t) (token-valid? t))) (conj "トークン")
                   (not= :confirmed (:state s)) (conj "復元鍵の確認"))]
     (if (empty? missing)
       "そろいました（本番 Drive への書込を始められる状態）"
@@ -449,13 +454,14 @@
                       :else "未登録")
                 "<li>トークン: "
                 (cond (:error t) "状態を確認できません"
+                      (and (:found? t) (not (token-valid? t))) "中身が不正（同意をやり直してください）"
                       (:found? t) (str "保存済み" (when (:saved-at t) (str "（" (h (:saved-at t)) "）")))
                       :else "未保存")
                 "<li>鍵: " (key-line s)
                 "<li>バックアップの準備: " (ready-line t s)
                 (when ls (str "<li>このページで最後に保存: " (h (:at ls)) (when (:account ls) (str "、" (h (:account ls))))))
                 "<li>保存先: namespace <code>" (h (:namespace config)) "</code> の Kubernetes Secret（<code>drive-backup-client</code>・<code>drive-backup-token</code>・<code>drive-backup-restic</code>）"
-                "<li>権限: Google Drive の <b>drive.file</b> だけ（この client で作ったファイルだけ見える）。"
+                "<li>権限: Google Drive の <b>drive.file</b> だけ（この client で作ったファイルと、本人がこのアプリで開いた・共有したファイルだけ扱える）。"
                 "<li>client シークレットとトークンはこの画面にもログにも出ません。復元鍵は作った直後の 1 回だけ表示します。</ul>"
                 "<h2>0. client を登録する</h2>"
                 "<p>既存の種類「デスクトップ アプリ」の client ID とシークレットを入れてください。入れ直すと前のトークンは消えます（復元鍵は残ります）。</p>"
@@ -485,10 +491,12 @@
 
 (defn handler* [req]
   (let [m (:request-method req) uri (:uri req)
-        form (when (= m :post) (parse-query (some-> (:body req) slurp)))]
+        no-access? (and (:require-access-header config) (str/blank? (get-in req [:headers "cf-access-jwt-assertion"])))
+        form (when (and (= m :post) (not no-access?))
+               (try (parse-query (some-> (:body req) slurp)) (catch Exception _ ::bad-form)))]
     (cond
-      (and (:require-access-header config) (str/blank? (get-in req [:headers "cf-access-jwt-assertion"])))
-      {:status 403 :body "forbidden"}
+      no-access? {:status 403 :body "forbidden"}
+      (= ::bad-form form) {:status 400 :body "bad_form"}
       (and (= m :get) (= uri "/")) (page)
       (not= m :post) {:status 404 :body "not found"}
       (not= csrf (get form "csrf")) {:status 403 :body "csrf"}
