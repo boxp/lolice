@@ -10,7 +10,6 @@
   },
   "argocd": {
     "managerFilePatterns": [
-      "/^argoproj/tailscale-operator/application\\.yaml$/",
       "/^argoproj/external-secrets-operator/application\\.yaml$/",
       "/^argoproj/prometheus-operator-crd/application\\.yaml$/"
     ]
@@ -51,17 +50,6 @@
     },
     {
       "customType": "regex",
-      "description": "BOXP-958: Argo CD 向け Tailscale proxy (lolice-argocd) の image tag。Docker Hub の unstable-* / latest / stable / vX.Y を除き vX.Y.Z の安定版だけを候補にする。自動 merge は一般ルール (非 major のみ) に従う",
-      "managerFilePatterns": [
-        "/^argoproj/tailscale-operator/helm/values\\.yaml$/"
-      ],
-      "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s+tag: (?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)\\n"
-      ],
-      "versioningTemplate": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
-    },
-    {
-      "customType": "regex",
       "managerFilePatterns": [
         "/\\.yaml$/"
       ],
@@ -81,16 +69,6 @@
         "argoproj/argocd/upstream.env"
       ],
       "automerge": false
-    },
-    {
-      "description": "BOXP-958: Tailscale proxy image は operator chart を追い越すと CI で止まるため、minor と patch を別 PR にして operator と同じ minor 内の patch 更新を先に自動 merge できるようにする",
-      "matchManagers": [
-        "custom.regex"
-      ],
-      "matchPackageNames": [
-        "tailscale/tailscale"
-      ],
-      "separateMinorPatch": true
     },
     {
       "description": "CRD (prometheus-operator-crd) と operator (prometheus-operator の kustomize remote) の kube-prometheus は同じ tag で一緒に上げる (BOXP-795)",
@@ -120,15 +98,6 @@
       ],
       "pinDigests": true,
       "groupName": "cloudflared image updates"
-    },
-    {
-      "matchManagers": [
-        "argocd"
-      ],
-      "matchPackageNames": [
-        "tailscale-operator"
-      ],
-      "automerge": false
     },
     {
       "description": "ESO chart updates require CRD migration and security boundary review (BOXP-223).",
