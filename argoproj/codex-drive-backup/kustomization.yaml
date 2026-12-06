@@ -1,0 +1,21 @@
+# BOXP-1078: codex-workspace の本番 Google Drive バックアップ（restic + rclone、S3 と並行）。
+# 仕様: Obsidian Projects/codex-drive-backup/spec.md。
+# Stage 1 (§2): 本人限定の一時同意ページ。本人が既存 desktop client を再入力して
+# drive.file だけに同意し、復元鍵を作って本人保管を確認する。保存先はこの namespace の
+# Git 非管理 Secret（drive-backup-client / drive-backup-token / drive-backup-restic）。
+# バックアップ Job（§3）は次の PR。試験側（longhorn-gdrive-test）には依存しない。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: codex-drive-backup
+
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+
+configMapGenerator:
+  - name: codex-drive-backup-consent-script
+    files:
+      - scripts/consent.clj

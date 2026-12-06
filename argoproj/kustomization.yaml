@@ -15,6 +15,7 @@ resources:
 - agent-egress-audit/application.yaml
 - codex-workspace/application.yaml
 - drive-broker/application.yaml
+- codex-drive-backup/application.yaml
 - longhorn-gdrive-test/application.yaml
 - longhorn-gdrive-test/target-application.yaml
 - descheduler/application.yaml
