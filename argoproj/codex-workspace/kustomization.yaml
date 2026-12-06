@@ -29,6 +29,8 @@ resources:
   # BOXP-1078: 本番 Drive バックアップ（restic + rclone、S3 と並行）。仕様 Obsidian Projects/codex-drive-backup/spec.md §3。
   - drive-backup/secrets.yaml
   - drive-backup/job-run-1.yaml
+  # 段階 2: 初回の隔離復元照合（spec §3-6）。
+  - drive-backup/job-verify-1.yaml
 
 configMapGenerator:
   # BOXP-1078: 本番 Drive バックアップ Job のスクリプト。

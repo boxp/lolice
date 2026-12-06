@@ -257,5 +257,42 @@ esac
 (check "読取 RoleBinding: ns codex-workspace の SA codex-drive-backup-reader だけ"
        (= [{:kind "ServiceAccount" :name "codex-drive-backup-reader" :namespace "codex-workspace"}] (:subjects reader-binding)))
 
+
+;; ---------------------------------------------------------------- §3-6 隔離復元照合 Job（段階 2）
+(def vfile "argoproj/codex-workspace/drive-backup/job-verify-1.yaml")
+(check "照合 Job: マニフェストがある" (fs/exists? vfile))
+(when (fs/exists? vfile)
+  (let [vjob (first (filter #(= "Job" (:kind %)) (docs vfile)))
+        vpod (get-in vjob [:spec :template :spec])
+        vmain (first (:containers vpod))
+        venv (into {} (map (juxt :name identity) (:env vmain)))
+        mounts (into {} (map (juxt :mountPath identity) (:volumeMounts vmain)))
+        vols (into {} (map (juxt :name identity) (:volumes vpod)))
+        restore-vol (get vols (:name (get mounts "/restore")))]
+    (check "照合 Job: MODE=verify・中継の /codex-workspace/・利用者 codex-workspace"
+           (and (= "verify" (get-in venv ["MODE" :value])) (= repo (get-in venv ["RESTIC_REPOSITORY" :value]))
+                (= "codex-workspace" (get-in venv ["RESTIC_REST_USERNAME" :value]))))
+    (check "照合 Job: 本番 PVC は readOnly（PVC・マウントとも）"
+           (and (some #(and (= "codex-workspace-home" (get-in % [:persistentVolumeClaim :claimName]))
+                            (true? (get-in % [:persistentVolumeClaim :readOnly]))) (:volumes vpod))
+                (true? (:readOnly (get mounts "/data")))))
+    (check "照合 Job: 復元先 /restore は emptyDir（容量上限つき）で本番 PVC ではない"
+           (and restore-vol (:emptyDir restore-vol) (get-in restore-vol [:emptyDir :sizeLimit])
+                (nil? (:persistentVolumeClaim restore-vol))))
+    (check "照合 Job: Secret は codex-drive-backup-env だけ・SA トークンなし・rclone なし"
+           (and (= ["codex-drive-backup-env"] (mapv #(get-in % [:secretRef :name]) (:envFrom vmain)))
+                (false? (:automountServiceAccountToken vpod)) (empty? (:initContainers vpod))))
+    (check "照合 Job: 中継だけへ通信する NetworkPolicy の対象（app=codex-drive-backup-job）"
+           (= "codex-drive-backup-job" (get-in vjob [:spec :template :metadata :labels :app])))
+    (check "照合 Job: 同じノード（podAffinity）・uid 1000・readOnlyRootFilesystem・digest 固定・backoffLimit 0・期限あり"
+           (and (= (get-in pod [:affinity]) (get-in vpod [:affinity]))
+                (= 1000 (get-in vpod [:securityContext :runAsUser]))
+                (true? (get-in vmain [:securityContext :readOnlyRootFilesystem]))
+                (str/includes? (:image vmain) "@sha256:")
+                (= 0 (get-in vjob [:spec :backoffLimit]))
+                (pos-int? (get-in vjob [:spec :activeDeadlineSeconds]))))
+    (check "照合 Job: kustomization に載っている"
+           (str/includes? (slurp "argoproj/codex-workspace/kustomization.yaml") "drive-backup/job-verify-1.yaml"))))
+
 (println)
 (if (zero? @failures) (println "ALL OK") (do (println @failures "FAILURE(S)") (System/exit 1)))

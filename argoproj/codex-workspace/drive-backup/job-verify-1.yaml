@@ -1,0 +1,100 @@
+# BOXP-1078 案H spec §3-6（段階 2）: 本番 Drive の初回バックアップ（run-1、2026-12-06T12:39:51Z done）の隔離復元照合（1 回限り）。
+# PVC 専用鍵で中継越しに読むだけ（追記専用でも読出は可）。restic check --read-data-subset=2% のあと、
+# 照合サブツリー（Documents/obsidian-headless/BOXP/Projects、約 1.1 GB）を Job の emptyDir（/restore）へ restore --verify し、
+# 本番側でサイズと mtime が同じファイルの sha256 を全件比べる。本番 PVC は readOnly で書かない。不一致・失敗は exit 40。
+# 通信は run-1 と同じ NetworkPolicy（app=codex-drive-backup-job: kube-dns と中継 8080 だけ）。backoffLimit 0。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: codex-drive-backup-verify-1
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 14400
+  template:
+    metadata:
+      labels:
+        app: codex-drive-backup-job
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      # RWO の本番ボリュームは codex-workspace Pod のノードにだけ attach される。
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: codex-workspace
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: verify
+          image: docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+          command: ["sh", "/app/drive-backup.sh"]
+          env:
+            - name: MODE
+              value: verify
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /tmp
+            - name: DATA
+              value: /data
+            - name: RESTIC_CACHE_DIR
+              value: /cache
+            - name: RESTIC_REPOSITORY
+              value: rest:http://relay.codex-drive-backup.svc.cluster.local:8080/codex-workspace/
+            - name: RESTIC_REST_USERNAME
+              value: codex-workspace
+          envFrom:
+            - secretRef:
+                name: codex-drive-backup-env
+          resources:
+            requests:
+              cpu: 200m
+              memory: 1Gi
+              ephemeral-storage: 3Gi
+            limits:
+              cpu: "2"
+              memory: 3Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: home
+              mountPath: /data
+              readOnly: true
+            - name: cache
+              mountPath: /cache
+            - name: tmp
+              mountPath: /tmp
+            - name: restore
+              mountPath: /restore
+      volumes:
+        - name: script
+          configMap:
+            name: codex-drive-backup-script
+        - name: home
+          persistentVolumeClaim:
+            claimName: codex-workspace-home
+            readOnly: true
+        - name: cache
+          emptyDir:
+            sizeLimit: 10Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: restore
+          emptyDir:
+            sizeLimit: 4Gi
