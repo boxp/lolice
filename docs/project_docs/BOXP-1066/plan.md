@@ -16,7 +16,7 @@
   longhorn-system / longhorn-gdrive-test 内の Role/RoleBinding（SA boxp926-compare/block-compare 専用）のみ。
   longhorn-system 名前空間そのもの・BackupTarget・BackupVolume・PVC・OAuth・本番 S3 には触れない。
 - 未完了チケット・open PR（#1742 を含む）から compare への参照なし。
-- Job のログは Loki から `/home/boxp/verification-artifacts/BOXP-1066/compare-before-removal/` に保全済み。
+- Job のログは Loki から取得し、作業端末上の検証証跡置き場（リポジトリ外）に保全済み。
 
 ## 手順（GitOps、段階撤去 2 段）
 
