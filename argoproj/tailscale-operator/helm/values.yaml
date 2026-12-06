@@ -31,10 +31,9 @@ operatorConfig:
 # Operator runs in userspace mode (no NET_ADMIN required)
 proxyConfig:
   defaultTags: "tag:k8s-operator"
-  # Proxy resource limits are set by this ProxyClass (../proxyclass.yaml);
-  # the chart has no values key for them.
-  # The default does not apply to Connector resources (none exist today);
-  # a Connector must set spec.proxyClass: default-proxy itself.
+  # BOXP-1081: ProxyClass default-proxy は段階撤去の 1 段目で先に消す。proxy は 1 つも無く、
+  # この値は operator の Deployment を作り直さないために変えない（OAuth client は失効済みで、
+  # 作り直した operator が起動して finalizer を解除できる保証がない）。次の段で operator ごと消す。
   defaultProxyClass: default-proxy
   image:
     # renovate: datasource=docker depName=tailscale/tailscale
