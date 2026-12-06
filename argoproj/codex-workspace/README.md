@@ -188,6 +188,13 @@ Dashboard サイドカーは別 port `8090`（Service `codex-task-board-kohako`�
 - `pods/ephemeralcontainers patch/update`: `kubectl debug` で許可 namespace 内の Pod に ephemeral debug container を追加する。
 - `pods/attach create`: `kubectl debug -it` で追加した ephemeral container に接続する。
 
+一時コンテナの中身の制限（BOXP-1089、`ephemeral-container-guard.yaml`）:
+
+- runner の SA が足す一時コンテナは Pod Security Standards の baseline 相当に限る（ValidatingAdmissionPolicy `codex-workspace-ephemeral-guard`）。`--profile=sysadmin`（privileged）、`general`（SYS_PTRACE）、`netadmin`（NET_ADMIN）や、許可リスト外の capability・seccomp/AppArmor の Unconfined・SELinux の user/role 指定は拒否される。`--profile=restricted`・`--profile=baseline`（・`legacy`）は使える。**runner は `--profile=baseline` を明示すること**: 本番イメージの kubectl 1.37 は `--profile` 省略時に `general`（SYS_PTRACE）を選ぶため、省略すると拒否される（hermes-agent では PSA baseline でも拒否）。strace など ptrace が要る調査は runner では行わず、本人が行う。
+- 理由: ns `codex-workspace` は特権の workspace/docker コンテナのため PSA privileged のままで、prepull DaemonSet（amd64 全ノード）も同じ ns にいる。制限が無いと runner は特権の一時コンテナで全ワーカーのノード root に届く。
+- 本人（管理者）や Argo CD の要求は対象外。ns `hermes-agent` は PSA `enforce=baseline` なので、そちらは誰でも特権の一時コンテナを足せない。
+- 仕様: vault `Projects/codex-workspace-least-privilege/spec.md`。CI: `tests/chainsaw/codex-workspace/ephemeral-guard/`。
+
 許可しない subresource/verb:
 
 - `pods create/update/delete`: `kubectl debug --copy-to` や任意 Pod 作成は許可しない。
@@ -220,19 +227,21 @@ kubectl auth can-i patch pods/ephemeralcontainers -n default --as="${SA}"
 
 期待値は `codex-workspace` と `hermes-agent` namespace の `pods/exec`、`pods/log`、`pods/ephemeralcontainers`、`pods/attach` が `yes`、Pod 作成、Secret 参照、その他 namespace の exec/debug/attach が `no` です。
 
+`can-i` は RBAC だけを見るので、一時コンテナの中身の制限（上記 VAP）は `kubectl debug --as="${SA}" --profile=sysadmin ...` が `codex-workspace-ephemeral-guard` で拒否されることで確かめます。
+
 実操作確認:
 
 ```sh
 POD=$(kubectl -n codex-workspace get pod -l app=codex-workspace -o jsonpath='{.items[0].metadata.name}')
 kubectl -n codex-workspace exec "${POD}" -c workspace -- id
-kubectl -n codex-workspace debug "${POD}" -it --image=docker.io/library/busybox:1.37 --target=workspace -- /bin/sh
+kubectl -n codex-workspace debug "${POD}" -it --image=docker.io/library/busybox:1.37 --target=workspace --profile=baseline -- /bin/sh
 HERMES_POD=$(kubectl -n hermes-agent get pod -l app=hermes-agent -o jsonpath='{.items[0].metadata.name}')
 kubectl -n hermes-agent exec "${HERMES_POD}" -c hermes-agent -- id
-kubectl -n hermes-agent debug "${HERMES_POD}" -it --image=docker.io/library/busybox:1.37 --target=hermes-agent -- /bin/sh
+kubectl -n hermes-agent debug "${HERMES_POD}" -it --image=docker.io/library/busybox:1.37 --target=hermes-agent --profile=baseline -- /bin/sh
 kubectl -n default exec deploy/some-target-outside-debug-scope -- id
 ```
 
-監査は kube-apiserver audit log で `user.username=system:serviceaccount:codex-workspace:codex-workspace` と `objectRef.subresource` (`exec`, `attach`, `log`, `ephemeralcontainers`) を確認します。Task Board 側の `/home/boxp/.codex-task-board/runs/{ticket}/{run}/events.jsonl`、`stderr.log`、`last-message.md` と突き合わせると、ticket/run 単位で誰がどの runner からどの Pod に操作したかを追えます。
+監査は kube-apiserver audit log で（BOXP-1087 の調査時点で apiserver に audit のフラグが無く、記録は取れていない見込み） `user.username=system:serviceaccount:codex-workspace:codex-workspace` と `objectRef.subresource` (`exec`, `attach`, `log`, `ephemeralcontainers`) を確認します。Task Board 側の `/home/boxp/.codex-task-board/runs/{ticket}/{run}/events.jsonl`、`stderr.log`、`last-message.md` と突き合わせると、ticket/run 単位で誰がどの runner からどの Pod に操作したかを追えます。ただし audit log が無い現状では API 側の記録が無く、共有 ServiceAccount の操作を run に帰属できないため、確認できるのは run 側（events.jsonl など）に記録された操作だけです。
 
 ### Dashboard ConfigMap
 

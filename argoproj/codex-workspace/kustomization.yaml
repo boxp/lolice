@@ -6,6 +6,8 @@ resources:
   - namespace.yaml
   - service-account.yaml
   - rbac.yaml
+  # BOXP-1089: runner SA の一時コンテナを baseline 相当に限る（cluster-scoped）。
+  - ephemeral-container-guard.yaml
   - storageclass.yaml
   - pvc.yaml
   - configmap.yaml

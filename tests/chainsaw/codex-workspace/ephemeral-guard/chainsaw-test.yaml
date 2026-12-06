@@ -1,0 +1,36 @@
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: codex-workspace-ephemeral-guard
+spec:
+  description: |
+    BOXP-1089: runner の ServiceAccount が ns codex-workspace / hermes-agent の Pod に足す一時コンテナは
+    baseline 相当に限る (ValidatingAdmissionPolicy codex-workspace-ephemeral-guard)。
+    期待値は vault Projects/codex-workspace-least-privilege/spec.md の「例」の表から取る。
+    本番 render の Namespace・ServiceAccount・RBAC・VAP だけを kind に入れ、
+    kubectl debug --as=<runner SA> で各 profile の許可・拒否と拒否した主体 (VAP / PSA / RBAC) を確かめる。
+  steps:
+  - name: require-isolated-kind
+    try:
+    - script:
+        timeout: 15s
+        content: '"${REPO_ROOT}/tests/workflows/require-isolated-kind.sh"'
+
+  - name: ephemeral-container-matrix
+    try:
+    - script:
+        timeout: 240s
+        content: '"${REPO_ROOT}/tests/chainsaw/codex-workspace/ephemeral-guard/scenario.sh"'
+    cleanup:
+    - command:
+        timeout: 30s
+        entrypoint: kubectl
+        args: [delete, pod, -n, codex-workspace, -l, boxp1089-ephemeral-guard=target, --ignore-not-found, --wait=false]
+    - command:
+        timeout: 30s
+        entrypoint: kubectl
+        args: [delete, pod, -n, hermes-agent, -l, boxp1089-ephemeral-guard=target, --ignore-not-found, --wait=false]
+    - command:
+        timeout: 30s
+        entrypoint: kubectl
+        args: [delete, pod, -n, default, -l, boxp1089-ephemeral-guard=target, --ignore-not-found, --wait=false]
