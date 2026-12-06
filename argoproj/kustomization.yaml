@@ -48,7 +48,6 @@ resources:
 - langfuse/application.yaml
 - reloader/application.yaml
 - kube-vip/application.yaml
-- tailscale-operator/application.yaml
 - palserver/application.yaml
 - palserver-2/application.yaml
 - actions-runner-controller/controller/application.yaml
