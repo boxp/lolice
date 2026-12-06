@@ -23,6 +23,8 @@ resources:
   - c1-src-delete-job.yaml
   - capacity-test-job.yaml
   - networkpolicy-test.yaml
+  # BOXP-1060 R-0: Drive の上り・下り帯域の隔離計測（spec.md §6）。
+  - r0/job.yaml
 
 configMapGenerator:
   # BOXP-988 TD-01 §8.1: c1-src-release.clj loads c1-src-delete.clj and capacity-test.clj.
@@ -55,3 +57,6 @@ configMapGenerator:
   - name: longhorn-gdrive-capacity-test-script
     files:
       - scripts/capacity-test.clj
+  - name: longhorn-gdrive-r0-script
+    files:
+      - r0/r0-bandwidth.sh

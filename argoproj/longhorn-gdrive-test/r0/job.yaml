@@ -1,0 +1,140 @@
+# BOXP-1060 R-0 (本人承認: BOXP-1059 完了通知への返信「進めましょう」):
+# Drive の上り・下り帯域を合成乱数 1 GiB（128 MiB x 8）だけで測る一回限りの Job。
+# 仕様: Obsidian Projects/longhorn-gdrive-test/spec.md §6。
+# 既存の専用 drive.file client の Secret を中継（relay.yaml）と同じ形で env から読む。
+# SA token なし・新しい Role/RoleBinding なし。触る Drive の物は
+# gd:boxp891-longhorn-test/boxp1060-r0-1（開始時に無いこと）だけで、最後に
+# 作成時の ID と中の名前を照合してから消す。b1（boxp891/）・中継・BackupTarget は触らない。
+# backoffLimit 0: やり直しは名前（FOLDER も）を変えた Job を別 PR で。
+# sync-wave は付けない（失敗済みの capacity-1 が後の wave を止めるため、BOXP-926 §2）。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: boxp1060-r0-1
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  template:
+    metadata:
+      labels:
+        app: boxp1060-r0
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      # Same as the relay: the Pod CIDR (192.178.0.0/16) overlaps Google public
+      # IPs, so pin oauth2.googleapis.com outside that range.
+      hostAliases:
+        - ip: 172.217.221.95
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.112.4
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.119.4
+          hostnames: [oauth2.googleapis.com]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: r0
+          image: docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+          command: ["sh", "/app/r0-bandwidth.sh"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+            - name: RCLONE_CONFIG
+              value: /tmp/rclone.conf
+            - name: REMOTE
+              value: gd:boxp891-longhorn-test
+            - name: FOLDER
+              value: boxp1060-r0-1
+            - name: WORK
+              value: /work
+            - name: FILE_BYTES
+              value: "134217728"
+            - name: RCLONE_CONFIG_GD_TYPE
+              value: drive
+            - name: RCLONE_CONFIG_GD_SCOPE
+              value: drive.file
+            - name: RCLONE_CONFIG_GD_USE_TRASH
+              value: "false"
+            - name: RCLONE_CONFIG_GD_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: rclone-drive-client
+                  key: client_id
+            - name: RCLONE_CONFIG_GD_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: rclone-drive-client
+                  key: client_secret
+            - name: RCLONE_CONFIG_GD_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: rclone-drive-token
+                  key: token
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+              ephemeral-storage: 1536Mi
+            limits:
+              memory: 1Gi
+              ephemeral-storage: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: script
+          configMap:
+            name: longhorn-gdrive-r0-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        # 1 GiB at most at a time (the upload copy is removed before the download).
+        - name: work
+          emptyDir:
+            sizeLimit: 1536Mi
+---
+# No ingress; send only to kube-dns and public HTTPS (Google). No Kubernetes API.
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: boxp1060-r0
+  namespace: longhorn-gdrive-test
+spec:
+  selector: app == 'boxp1060-r0'
+  types:
+    - Ingress
+    - Egress
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [0.0.0.0/0]
+        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16]
+        ports: [443]
