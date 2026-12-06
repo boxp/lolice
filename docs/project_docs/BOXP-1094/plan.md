@@ -61,3 +61,4 @@ Lean・TLA+: 不使用（render と RBAC・PSA の 1 要求ごとの判定で、
 - 2 段目（次）: Application を親から外す（コミットに `argocd-prune-allow: Application/argocd/codex-altbuild-probe`）。
 - 残る判断（本人）: 自律 run に入れ子 k3s を残すか。残すなら、B4 では Pod の段が動かないので、別の隔離（専用ノード・VM 等、ノード全体に及ぶ変更）を検討する必要がある。残さないなら B4（build・run）＋ B6 で特権 dind を外せる見込み。いずれも本番の特権 Docker 撤去で、この票の範囲外。
 - Lean・TLA+: 不使用（設定の削除のみで状態・順序の決まりを持たない）。テストは unittest（実装前 2 失敗→合格、変異 2 種で各失敗）。
+- レビュー P1 対応（run 20261206T173118Z）: 対象 0 件の自動同期は `automated.allowEmpty` が無いと Argo CD に拒否され ns が残るため、子 Application に `allowEmpty: true` を追加（仕様 決まり 21 に追記）。テストは実装前 1 失敗→合格（codex-workspace 全 37 件）。

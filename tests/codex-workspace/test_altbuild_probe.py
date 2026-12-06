@@ -46,6 +46,9 @@ class AltbuildProbeApplicationKept(unittest.TestCase):
         self.assertEqual(app['metadata']['name'], NS)
         self.assertEqual(app['spec']['source']['path'], 'argoproj/codex-altbuild-probe')
         self.assertTrue(app['spec']['syncPolicy']['automated']['prune'])
+        # 0 件の render を自動同期で prune させるには allowEmpty が要る
+        # （無いと Argo CD は全削除になる自動同期を拒否し、ns が残る）。
+        self.assertTrue(app['spec']['syncPolicy']['automated'].get('allowEmpty'))
         parent = kustomize_build(ROOT / 'argoproj')
         self.assertIn(('Application', 'argocd', NS),
                       {(d['kind'], d['metadata'].get('namespace'), d['metadata']['name'])
