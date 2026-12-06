@@ -1,6 +1,7 @@
 # BOXP-1078 案H spec §3-6b（段階 3）: 本番 Drive への日次バックアップ（初回 run-1 と同じ読む側 Pod）。
 # 06:00 UTC 開始（S3 日次 00:00 と Longhorn の負荷帯を避ける）・23:00 UTC 打ち切り・前の回が動いていれば作らない。
-# 本体が DNS で 3 回続けて見えなければ（別ノードで作り直し中など）PVC を譲って exit 32。
+# 本体の削除開始・競合 Pod・不在を ns codex-drive-backup の見張り役 yield-watch から受けたら、restic を止めて
+# （TERM→6 秒で KILL）PVC を譲り exit 32（方式 B1、CD-09）。この Pod は API に触れない（SA トークンなし）。
 # 新経路だけ止めるときは suspend: true にする PR（S3・PVC・中継・既存スナップショットは無関係）。
 apiVersion: batch/v1
 kind: CronJob
@@ -22,8 +23,13 @@ spec:
         metadata:
           labels:
             app: codex-drive-backup-job
+            # yield-watch の 8082 へ送れるのはこのラベルの Pod だけ（下の NetworkPolicy と yield-watch 側の受信）。
+            drive-backup.lolice.io/yield: watch
         spec:
           automountServiceAccountToken: false
+          # 同じノードで資源が足りないとき本体を押しのけない。drain・削除で TERM を受けたら 10 秒以内に終わる。
+          priorityClassName: drive-backup-low
+          terminationGracePeriodSeconds: 10
           restartPolicy: Never
           nodeSelector:
             kubernetes.io/arch: amd64
@@ -60,9 +66,17 @@ spec:
                   value: rest:http://relay.codex-drive-backup.svc.cluster.local:8080/codex-workspace/
                 - name: RESTIC_REST_USERNAME
                   value: codex-workspace
-                # 本体（Ready な codex-workspace）が DNS で見えなくなったら PVC を譲って止まる（spec §3-6b）。
-                - name: PRESENCE_HOST
-                  value: codex-workspace-presence.codex-workspace.svc.cluster.local
+                # 本体の削除開始などを受けたら PVC を譲って止まる（spec §3-6b 方式 B1）。
+                - name: YIELD_URL
+                  value: http://yield-watch.codex-drive-backup.svc.cluster.local:8082/watch
+                - name: MY_NODE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: spec.nodeName
+                - name: MY_POD
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.name
               envFrom:
                 - secretRef:
                     name: codex-drive-backup-env
@@ -105,17 +119,21 @@ spec:
               emptyDir:
                 sizeLimit: 512Mi
 ---
-# spec §3-6b: 日次 Job が本体の存否を DNS だけで知るための headless Service（通信はしない・API 権限不要）。
-# Ready な codex-workspace Pod の IP だけを返す。本体が別ノードで PVC 待ち（未 Ready）なら引けない。
-apiVersion: v1
-kind: Service
+# spec §3-6b: 見張りラベル付きの日次 Job から yield-watch の 8082 へだけ送信を足す（受信なし）。
+# kube-dns・中継 8080 は job-run-1.yaml の codex-drive-backup-job で許可済み（Calico は許可を足し合わせる）。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
 metadata:
-  name: codex-workspace-presence
+  name: codex-drive-backup-daily-yield
+  namespace: codex-workspace
 spec:
-  clusterIP: None
-  selector:
-    app: codex-workspace
-  ports:
-    - name: ssh
-      port: 2222
-      targetPort: ssh
+  selector: app == 'codex-drive-backup-job' && drive-backup.lolice.io/yield == 'watch'
+  types:
+    - Egress
+  egress:
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: app == 'codex-drive-backup-yield-watch'
+        namespaceSelector: kubernetes.io/metadata.name == 'codex-drive-backup'
+        ports: [8082]

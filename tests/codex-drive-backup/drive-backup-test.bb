@@ -31,6 +31,7 @@ for a in \"$@\"; do
     backup)
       echo '{\"message_type\":\"status\",\"percent_done\":0.5}'
       echo '{\"message_type\":\"error\",\"error\":{\"message\":\"permission denied\"},\"during\":\"archival\",\"item\":\"/data/very-private-name\"}'
+      [ -n \"${STUB_IGNORE_TERM:-}\" ] && trap '' TERM
       [ -n \"${STUB_BACKUP_SLEEP:-}\" ] && sleep \"$STUB_BACKUP_SLEEP\"
       echo '{\"message_type\":\"summary\",\"files_new\":3,\"files_changed\":1,\"files_unmodified\":2,\"data_added\":1234,\"total_files_processed\":6,\"total_bytes_processed\":5678,\"snapshot_id\":\"abcd\"}'
       exit ${STUB_BACKUP_RC:-0} ;;
@@ -145,63 +146,122 @@ esac
   (check "打ち切り時刻到達 -> exit 30 deadline" (and (= 30 (:exit r)) (logged? r "deadline")) r)
   (check "打ち切りは時刻どおり（10 秒待たない）" (< (- (System/currentTimeMillis) t0) 8000)))
 
-;; ---------------------------------------------------------------- §3-6b 本体に譲る（PRESENCE_HOST）
-;; getent スタブ: STUB_PRESENCE の空白区切り列を呼び出しごとに 1 つ読む（1=引ける・0=引けない、尽きたら最後の値）。
-(def stub-getent
+;; ---------------------------------------------------------------- §3-6b 本体に譲る（方式 B1、YIELD_URL）
+;; wget スタブ: 接続ごとに STUB_YW の「|」区切りの 1 区画を再生する（尽きたら最後の区画）。
+;; 区画内は空白区切りで ok / hb（heartbeat）/ y:<理由>（yield 行）/ s<N>（N 秒待つ）/ hang（長く待つ）。
+;; 区画を出し切ると接続を閉じる（wget 終了）。-O のファイルへ 1 行ずつ追記する（実物の BusyBox wget -O と同じく届いた分から書く）。
+(def stub-wget
   "#!/bin/sh
-echo \"getent $*\" >> \"$STUB_LOG\"
-n=$(cat \"$STUB_LOG.getent\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"$STUB_LOG.getent\"
-set -- ${STUB_PRESENCE:-1}
-v=1; i=0
-for x in \"$@\"; do i=$((i + 1)); v=$x; [ \"$i\" -ge \"$n\" ] && break; done
-[ \"$v\" = 1 ] && { echo '10.0.0.5 codex-workspace-presence'; exit 0; }
-exit 2
+out=''; url=''
+while [ $# -gt 0 ]; do case \"$1\" in -O) out=\"$2\"; shift 2 ;; -*) shift ;; *) url=\"$1\"; shift ;; esac; done
+echo \"wget $url\" >> \"$STUB_LOG\"
+n=$(cat \"$STUB_LOG.wget\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"$STUB_LOG.wget\"
+seg=$(printf '%s' \"${STUB_YW:-ok hang}\" | awk -v n=\"$n\" -F'|' '{ i = (n <= NF) ? n : NF; print $i }')
+: > \"$out\"
+for t in $seg; do
+  case \"$t\" in
+    ok) echo ok >> \"$out\" ;;
+    hb) echo heartbeat >> \"$out\" ;;
+    y:*) echo \"yield:${t#y:}\" >> \"$out\" ;;
+    s*) sleep \"${t#s}\" ;;
+    hang) sleep 1000 ;;
+  esac
+done
+exit 0
 ")
-(defn setup-p []
+(defn setup-y []
   (let [e (setup)]
-    (spit (str (fs/path (:bin e) "getent")) stub-getent)
-    (fs/set-posix-file-permissions (fs/path (:bin e) "getent") "rwxr-xr-x")
+    (spit (str (fs/path (:bin e) "wget")) stub-wget)
+    (fs/set-posix-file-permissions (fs/path (:bin e) "wget") "rwxr-xr-x")
     e))
-(def presence "codex-workspace-presence.codex-workspace.svc.cluster.local")
-(let [e (setup-p) r (run-b e {"NOW_EPOCH" (str (at 6 0)) "PRESENCE_HOST" presence "STUB_PRESENCE" "0"})]
-  (check "譲る: 開始時に本体が見えない -> exit 32 yielded（not_present）" (and (= 32 (:exit r)) (logged? r "yielded")
-                                                                       (str/includes? (:out r) "not_present")) r)
-  (check "譲る: 開始時に見えなければ restic を呼ばない" (empty? (calls-of r "restic")) (:calls r))
-  (check "譲る: getent hosts で PRESENCE_HOST を引く" (some #(= (str "getent hosts " presence) %) (calls-of r "getent")) (:calls r)))
-(let [e (setup-p) t0 (System/currentTimeMillis)
-      r (run-b e {"NOW_EPOCH" (str (at 6 0)) "PRESENCE_HOST" presence "PRESENCE_SECS" "1" "PRESENCE_MISSES" "3"
-                  "STUB_PRESENCE" "1 1 0 0 0" "STUB_BACKUP_SLEEP" "30"})]
-  (check "譲る: 送信中に 3 回続けて見えない -> restic を止め exit 32 backup yielded" (and (= 32 (:exit r)) (str/includes? (:out r) "\"op\":\"backup\",\"code\":\"yielded\"")) r)
-  (check "譲る: 送信の終わり（30 秒）を待たずに止める" (< (- (System/currentTimeMillis) t0) 15000))
-  (check "譲る: done を記録しない" (not (logged? r "done")) (:out r))
-  (check "譲る: ログに鍵・ファイル名が出ない" (no-secret-b? r) (str (:out r) (:err r))))
-(let [e (setup-p)
-      r (run-b e {"NOW_EPOCH" (str (at 6 0)) "PRESENCE_HOST" presence "PRESENCE_SECS" "1" "PRESENCE_MISSES" "3"
-                  "STUB_PRESENCE" "1 1 0 0 1 0 0 1" "STUB_BACKUP_SLEEP" "7"})]
-  (check "譲る: 不在が 3 回続かなければ止めない（間に 1 回見えれば数え直す）-> exit 0 done"
-         (and (= 0 (:exit r)) (logged? r "done") (not (logged? r "yielded"))) r))
-;; lolice#1762 再レビュー P0: リポジトリ待ちの間も見張る・送信直前にもう一度確かめる・既定間隔 10 秒
-(let [e (setup-p) t0 (System/currentTimeMillis)
-      r (run-b e {"NOW_EPOCH" (str (at 6 0)) "PRESENCE_HOST" presence "PRESENCE_SECS" "1" "PRESENCE_MISSES" "3"
-                  "STUB_CAT_RC" "10" "WAIT_TRIES" "100" "WAIT_SECS" "1" "STUB_PRESENCE" "1 0 0 0"})]
-  (check "譲る: リポジトリ待ちの間に 3 回続けて見えない -> exit 32 yield yielded（phase repo_wait）"
-         (and (= 32 (:exit r)) (str/includes? (:out r) "\"op\":\"yield\",\"code\":\"yielded\"")
-              (str/includes? (:out r) "repo_wait")) r)
-  (check "譲る: 待ちの途中で止める（100 回待ち切らない）" (< (- (System/currentTimeMillis) t0) 15000))
-  (check "譲る: 待ち中に譲れば backup を呼ばない・repo_unavailable を記録しない"
-         (and (not (restic-sub? r "backup")) (not (logged? r "repo_unavailable"))) r))
-(let [e (setup-p) t0 (System/currentTimeMillis)
-      r (run-b e {"NOW_EPOCH" (str (at 6 0)) "PRESENCE_HOST" presence "PRESENCE_SECS" "100"
-                  "STUB_PRESENCE" "1 0"})]
-  (check "譲る: リポジトリが開けた直後の確認で見えない -> backup を始めず exit 32"
-         (and (= 32 (:exit r)) (logged? r "yielded") (logged? r "ready") (not (restic-sub? r "backup"))) r)
-  (check "譲る: 見張りの待機（100 秒）が終了を遅らせない" (< (- (System/currentTimeMillis) t0) 10000)))
-(check "譲る: 見張りの既定間隔は 10 秒・3 回（約 30 秒で譲る）"
-       (and (str/includes? (slurp script) "PRESENCE_SECS=${PRESENCE_SECS:-10}")
-            (str/includes? (slurp script) "PRESENCE_MISSES=${PRESENCE_MISSES:-3}")))
-(let [e (setup-p) r (run-b e {"NOW_EPOCH" (str (at 6 0)) "STUB_PRESENCE" "0"})]
-  (check "譲る: PRESENCE_HOST が空（run-1・verify-1）なら確認しない -> exit 0・getent なし"
-         (and (= 0 (:exit r)) (empty? (calls-of r "getent"))) r))
+(def yurl "http://yield-watch.codex-drive-backup.svc.cluster.local:8082/watch")
+(defn run-y [e env]
+  (run-b e (merge {"YIELD_URL" yurl "MY_NODE" "golyat-4" "MY_POD" "codex-drive-backup-daily-x-abc"
+                   "YIELD_POLL_SECS" "1" "YIELD_GRACE_SECS" "2" "YIELD_CONNECT_SECS" "4"
+                   "YIELD_STALE_SECS" "4" "YIELD_RETRIES" "2"} env)))
+(defn yield-line? [r op reason] (and (str/includes? (:out r) (str "\"op\":\"" op "\",\"code\":\"yielded\""))
+                                     (str/includes? (:out r) (str "\"reason\":\"" reason "\""))))
+(defn procs-left? [d] ;; テスト用ディレクトリを参照するプロセス（restic スタブ・wget スタブ・sleep）が残っていないか
+  (Thread/sleep 300)
+  (let [o (:out (p/shell {:out :string :continue true} "ps" "-eo" "args"))]
+    (some #(str/includes? % d) (str/split-lines o))))
+
+(let [e (setup-y) r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "ok hb s1 hb s1 hb"})]
+  (check "B1: 見張りが ok を返し続ければ送信まで進み exit 0 done" (and (= 0 (:exit r)) (logged? r "done") (not (logged? r "yielded"))) r)
+  (check "B1: 見張りへの問い合わせは ns・pvc・自ノード・自 Pod を付ける"
+         (some #(= (str "wget " yurl "?ns=codex-workspace&pvc=codex-workspace-home&node=golyat-4&self=codex-drive-backup-daily-x-abc") %)
+               (calls-of r "wget")) (:calls r))
+  (check "B1: 終了後に wget・sleep を残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-y) r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "y:target_terminating"})]
+  (check "B1: 開始時に yield -> restic を呼ばず exit 32 yield yielded（reason target_terminating, phase start）"
+         (and (= 32 (:exit r)) (yield-line? r "yield" "target_terminating") (str/includes? (:out r) "\"phase\":\"start\"")
+              (empty? (calls-of r "restic"))) r))
+(let [e (setup-y) t0 (System/currentTimeMillis) r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "hang"})]
+  (check "B1: 開始時に ok が来ない（YIELD_CONNECT_SECS）-> restic を呼ばず exit 32 watcher_unreachable"
+         (and (= 32 (:exit r)) (yield-line? r "yield" "watcher_unreachable") (empty? (calls-of r "restic"))) r)
+  (check "B1: 開始時の待ちは YIELD_CONNECT_SECS で打ち切る" (< (- (System/currentTimeMillis) t0) 10000))
+  (check "B1: 見張り不能で止めても wget を残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-y) t0 (System/currentTimeMillis)
+      r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "ok s2 y:target_terminating" "STUB_BACKUP_SLEEP" "30"})]
+  (check "B1: 送信中に yield -> restic を止め exit 32 backup yielded（reason target_terminating）"
+         (and (= 32 (:exit r)) (yield-line? r "backup" "target_terminating") (not (logged? r "done"))) r)
+  (check "B1: 送信の終わり（30 秒）を待たずに止める（数秒）" (< (- (System/currentTimeMillis) t0) 10000))
+  (check "B1: 止めた後に restic・wget・sleep を残さない" (not (procs-left? (:dir e))))
+  (check "B1: ログに鍵・ファイル名が出ない" (no-secret-b? r) (str (:out r) (:err r))))
+(let [e (setup-y) t0 (System/currentTimeMillis)
+      r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "ok s2 y:contending_pod" "STUB_BACKUP_SLEEP" "30"
+                  "STUB_IGNORE_TERM" "1" "YIELD_GRACE_SECS" "2"})]
+  (check "B1: TERM で終わらない restic は YIELD_GRACE_SECS 後に KILL して exit 32"
+         (and (= 32 (:exit r)) (yield-line? r "backup" "contending_pod")) r)
+  (check "B1: KILL まで含めて数秒（2 秒＋確認間隔）" (< (- (System/currentTimeMillis) t0) 12000))
+  (check "B1: KILL 後に restic を残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-y) t0 (System/currentTimeMillis)
+      r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_CAT_RC" "10" "WAIT_TRIES" "100" "WAIT_SECS" "1"
+                  "STUB_YW" "ok s2 y:target_gone"})]
+  (check "B1: リポジトリ待ちの間に yield -> exit 32 yield yielded（phase repo_wait）・backup を呼ばない"
+         (and (= 32 (:exit r)) (yield-line? r "yield" "target_gone") (str/includes? (:out r) "repo_wait")
+              (not (restic-sub? r "backup")) (not (logged? r "repo_unavailable"))) r)
+  (check "B1: 待ちの途中で止める（100 回待ち切らない）" (< (- (System/currentTimeMillis) t0) 12000)))
+(let [e (setup-y) r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "ok s1|ok hb s1 hb s1 hb s1 hb" "STUB_BACKUP_SLEEP" "4"})]
+  (check "B1: ストリームが切れても張り直して ok なら続ける -> exit 0 done"
+         (and (= 0 (:exit r)) (logged? r "done") (>= (count (calls-of r "wget")) 2)) r))
+(let [e (setup-y) t0 (System/currentTimeMillis)
+      r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "ok s1|hang" "STUB_BACKUP_SLEEP" "60"})]
+  (check "B1: 張り直しても ok が来ない（YIELD_RETRIES 回）-> restic を止め exit 32 backup yielded watcher_unreachable"
+         (and (= 32 (:exit r)) (yield-line? r "backup" "watcher_unreachable")) r)
+  (check "B1: 見張り不能で止めるまで有限（STALE 4 秒×2＋α）" (< (- (System/currentTimeMillis) t0) 25000))
+  (check "B1: 見張り不能で止めた後に何も残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-y) t0 (System/currentTimeMillis)
+      r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "ok hang" "STUB_BACKUP_SLEEP" "60"})]
+  (check "B1: 接続は生きているが行が来ない（STALE）も見張り不能として数える -> exit 32"
+         (and (= 32 (:exit r)) (yield-line? r "backup" "watcher_unreachable")) r)
+  (check "B1: STALE 検出も有限時間" (< (- (System/currentTimeMillis) t0) 25000)))
+(let [e (setup-y)
+      pr (p/process {:out :string :err :string
+                     :extra-env {"PATH" (str (:bin e) ":" (System/getenv "PATH")) "STUB_LOG" (:log e)
+                                 "DATA" (str (:dir e) "/data") "TMPDIR" (str (:dir e) "/tmp")
+                                 "RESTIC_REPOSITORY" repo "RESTIC_REST_PASSWORD" "RELAY-SECRET-999" "WAIT_TRIES" "3" "WAIT_SECS" "0"
+                                 "NOW_EPOCH" (str (at 6 0)) "YIELD_URL" yurl "MY_NODE" "golyat-4" "MY_POD" "p"
+                                 "YIELD_POLL_SECS" "1" "YIELD_GRACE_SECS" "2" "YIELD_CONNECT_SECS" "4" "YIELD_STALE_SECS" "4"
+                                 "STUB_YW" "ok hb s1 hb s1 hb s1 hb s1 hb s1 hb s1 hb s1 hb s1 hb" "STUB_BACKUP_SLEEP" "60"}}
+                    "sh" script)
+      _ (Thread/sleep 3500)
+      t0 (System/currentTimeMillis)
+      _ (p/shell {:continue true} "kill" "-TERM" (str (.pid (:proc pr))))
+      r @pr]
+  (check "B1: Job 自身が TERM を受けた（drain・削除）-> restic を止め exit 32 backup yielded（job_terminated）"
+         (and (= 32 (:exit r)) (yield-line? r "backup" "job_terminated")) r)
+  (check "B1: 自分への TERM から数秒で終わる（Pod の grace 10 秒以内）" (< (- (System/currentTimeMillis) t0) 8000))
+  (check "B1: TERM で止めた後に何も残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-y) r (run-b e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "y:target_terminating"})]
+  (check "B1: YIELD_URL が空（run-1・verify-1）なら見張らない -> exit 0・wget なし"
+         (and (= 0 (:exit r)) (empty? (calls-of r "wget"))) r))
+(check "B1: 既定値 GRACE 6 秒・CONNECT 15 秒・STALE 15 秒・RETRIES 2・POLL 1 秒・対象 codex-workspace/codex-workspace-home"
+       (every? #(str/includes? (slurp script) %)
+               ["YIELD_GRACE_SECS=${YIELD_GRACE_SECS:-6}" "YIELD_CONNECT_SECS=${YIELD_CONNECT_SECS:-15}"
+                "YIELD_STALE_SECS=${YIELD_STALE_SECS:-15}" "YIELD_RETRIES=${YIELD_RETRIES:-2}" "YIELD_POLL_SECS=${YIELD_POLL_SECS:-1}"
+                "TARGET_NS=${TARGET_NS:-codex-workspace}" "TARGET_PVC=${TARGET_PVC:-codex-workspace-home}"]))
+(check "B1: DNS 見張り（PRESENCE_HOST・getent）は持たない" (not (str/includes? (slurp script) "PRESENCE_HOST")))
 
 ;; ---------------------------------------------------------------- §3-6 照合
 (defn verify-setup [mutate]
@@ -367,16 +427,6 @@ exit 2
            (and (= "Forbid" (:concurrencyPolicy cjs)) (= 3600 (:startingDeadlineSeconds cjs))))
     (check "日次: 動かす（suspend false）・履歴 成功 3・失敗 3"
            (and (false? (:suspend cjs)) (= 3 (:successfulJobsHistoryLimit cjs)) (= 3 (:failedJobsHistoryLimit cjs))))
-    (check "日次: Job は初回 run-1 と同じ（backoffLimit・期限・Pod テンプレート。差は PRESENCE_HOST の env とスクリプトの ConfigMap 名だけ）"
-           (and (= (get-in job [:spec :backoffLimit]) (:backoffLimit jt))
-                (= (get-in job [:spec :activeDeadlineSeconds]) (:activeDeadlineSeconds jt))
-                (= (get-in job [:spec :template])
-                   (-> (:template jt)
-                       (update-in [:spec :containers] vec)
-                       (update-in [:spec :containers 0 :env] (fn [env] (vec (remove #(= "PRESENCE_HOST" (:name %)) env))))
-                       (update-in [:spec :volumes] (fn [vs] (mapv #(if (= "script" (:name %))
-                                                                     (assoc-in % [:configMap :name] "codex-drive-backup-script") %) vs))))))
-           (:template jt))
     (check "日次: 現行スクリプト（ConfigMap codex-drive-backup-script-daily）を使う"
            (some #(= "codex-drive-backup-script-daily" (get-in % [:configMap :name])) (get-in jt [:template :spec :volumes])))
     (let [k (slurp "argoproj/codex-workspace/kustomization.yaml")
@@ -387,16 +437,45 @@ exit 2
              (and (fs/exists? frozen) (seq deployed) (= deployed (slurp frozen))
                   (str/includes? k "- name: codex-drive-backup-script\n    files:\n      - drive-backup/frozen-run1-verify1/drive-backup.sh")
                   (str/includes? k "- name: codex-drive-backup-script-daily\n    files:\n      - drive-backup/drive-backup.sh"))))
-    (check "日次: 本体に譲る（env PRESENCE_HOST=codex-workspace-presence の FQDN）"
-           (some #(and (= "PRESENCE_HOST" (:name %)) (= presence (:value %)))
-                 (:env (first (get-in jt [:template :spec :containers])))))
-    (let [svc (first (filter #(and (= "Service" (:kind %)) (= "codex-workspace-presence" (get-in % [:metadata :name])))
-                             (docs cfile)))]
-      (check "日次: headless Service codex-workspace-presence（clusterIP None・selector app=codex-workspace・Ready のみ）"
-             (and svc (= "None" (get-in svc [:spec :clusterIP]))
-                  (= {:app "codex-workspace"} (get-in svc [:spec :selector]))
-                  (not (get-in svc [:spec :publishNotReadyAddresses])))
-             svc))
+    (let [tspec (get-in jt [:template :spec])
+          c0 (first (:containers tspec))
+          envm (into {} (map (juxt :name identity) (:env c0)))
+          added #{"YIELD_URL" "MY_NODE" "MY_POD"}]
+      (check "日次: Job は初回 run-1 と同じ（backoffLimit・期限・Pod テンプレート。差は §3-6b の見張り用 env・優先度・grace・ラベルとスクリプトの ConfigMap 名だけ）"
+             (and (= (get-in job [:spec :backoffLimit]) (:backoffLimit jt))
+                  (= (get-in job [:spec :activeDeadlineSeconds]) (:activeDeadlineSeconds jt))
+                  (= (get-in job [:spec :template])
+                     (-> (:template jt)
+                         (update-in [:metadata :labels] dissoc :drive-backup.lolice.io/yield)
+                         (update :spec dissoc :priorityClassName :terminationGracePeriodSeconds)
+                         (update-in [:spec :containers] vec)
+                         (update-in [:spec :containers 0 :env] (fn [env] (vec (remove #(added (:name %)) env))))
+                         (update-in [:spec :volumes] (fn [vs] (mapv #(if (= "script" (:name %))
+                                                                       (assoc-in % [:configMap :name] "codex-drive-backup-script") %) vs))))))
+             (:template jt))
+      (check "日次: 見張り先 YIELD_URL は yield-watch の /watch（ns codex-drive-backup・8082）"
+             (= yurl (get-in envm ["YIELD_URL" :value])) (get envm "YIELD_URL"))
+      (check "日次: MY_NODE=spec.nodeName・MY_POD=metadata.name（Downward API）"
+             (and (= "spec.nodeName" (get-in envm ["MY_NODE" :valueFrom :fieldRef :fieldPath]))
+                  (= "metadata.name" (get-in envm ["MY_POD" :valueFrom :fieldRef :fieldPath]))))
+      (check "日次: priorityClassName drive-backup-low・terminationGracePeriodSeconds 10"
+             (and (= "drive-backup-low" (:priorityClassName tspec)) (= 10 (:terminationGracePeriodSeconds tspec))))
+      (check "日次: SA トークンなし（API に触れない）" (false? (:automountServiceAccountToken tspec)))
+      (check "日次: ラベル drive-backup.lolice.io/yield=watch（8082 への送信許可の対象）"
+             (= "watch" (get-in jt [:template :metadata :labels :drive-backup.lolice.io/yield]))))
+    (check "日次: DNS 見張り用の headless Service codex-workspace-presence は置かない"
+           (not-any? #(= "codex-workspace-presence" (get-in % [:metadata :name])) (docs cfile)))
+    (let [np (first (filter #(= "NetworkPolicy" (:kind %)) (docs cfile)))
+          eg (get-in np [:spec :egress])]
+      (check "日次: Calico で見張りラベルの Job から yield-watch の 8082 へだけ送信を足す（受信なし）"
+             (and np (= "codex-workspace" (get-in np [:metadata :namespace]))
+                  (= "app == 'codex-drive-backup-job' && drive-backup.lolice.io/yield == 'watch'" (get-in np [:spec :selector]))
+                  (= ["Egress"] (get-in np [:spec :types]))
+                  (= 1 (count eg))
+                  (= "app == 'codex-drive-backup-yield-watch'" (get-in (first eg) [:destination :selector]))
+                  (= "kubernetes.io/metadata.name == 'codex-drive-backup'" (get-in (first eg) [:destination :namespaceSelector]))
+                  (= [8082] (get-in (first eg) [:destination :ports])))
+             np))
     (check "日次: kustomization に載っている（run-1・verify-1 も残す）"
            (let [k (slurp "argoproj/codex-workspace/kustomization.yaml")]
              (every? #(str/includes? k %) ["drive-backup/cronjob-daily.yaml" "drive-backup/job-run-1.yaml" "drive-backup/job-verify-1.yaml"])))))

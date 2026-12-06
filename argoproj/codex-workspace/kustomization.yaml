@@ -33,6 +33,8 @@ resources:
   - drive-backup/job-verify-1.yaml
   # 段階 3: 日次（spec §3-6b）。
   - drive-backup/cronjob-daily.yaml
+  # 日次の見張り役 yield-watch（ns codex-drive-backup）がこの ns の pods を読むだけの Role（CD-09）。
+  - drive-backup/yield-watch-rbac.yaml
 
 configMapGenerator:
   # BOXP-1078: 本番 Drive バックアップ Job のスクリプト。

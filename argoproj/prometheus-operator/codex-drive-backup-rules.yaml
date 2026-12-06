@@ -1,0 +1,40 @@
+# BOXP-1078 方式 B1 のノード障害時の扱い（N1、CD-09）: 自動の強制切り離し・強制削除はしない。
+# 本番 Drive バックアップの読む側 Job Pod（ns codex-workspace、codex-drive-backup-*）が NotReady のノードに
+# 終わらないまま 2 分以上残っていたら知らせる。Job Pod は Longhorn の node-down-pod-deletion-policy の対象外で、
+# Terminating のまま本番 PVC（RWO）を掴み続け、本体が別ノードで起動できないことがあるため。
+# 対応（本人がノード停止を確かめてから）: kubectl taint nodes <node> node.kubernetes.io/out-of-service=nodeshutdown:NoExecute
+#   または読取専用の Job Pod だけ kubectl delete pod -n codex-workspace <pod> --grace-period=0 --force
+# 完了済み（Succeeded/Failed）の Pod は PVC を掴まないので数えない。
+# 仕様: Obsidian Projects/codex-drive-backup/spec.md §3-6b「ノード障害（N1）」
+# テスト: tests/codex-drive-backup-rules.test.yaml (tests/run-promtool-tests.sh)
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: codex-drive-backup-rules
+  namespace: monitoring
+  labels:
+    prometheus: k8s
+    role: alert-rules
+    release: prometheus
+spec:
+  groups:
+    - name: codex-drive-backup.rules
+      rules:
+        - alert: CodexDriveBackupJobOnUnreadyNode
+          expr: |
+            (
+              max by (namespace, pod, node) (kube_pod_info{namespace="codex-workspace", pod=~"codex-drive-backup-.*"})
+              * on (node) group_left ()
+              (max by (node) (kube_node_status_condition{condition="Ready", status="true"}) == 0)
+            )
+            and on (namespace, pod)
+            (max by (namespace, pod) (kube_pod_status_phase{namespace="codex-workspace", phase=~"Pending|Running|Unknown"}) == 1)
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: Drive backup Job Pod is stuck on a NotReady node and may hold the codex-workspace PVC
+            description: >-
+              {{ $labels.pod }} is still on NotReady node {{ $labels.node }}. Job Pods are not force-deleted by Longhorn,
+              so codex-workspace may fail to attach its RWO volume elsewhere. After confirming the node is down,
+              taint it out-of-service or force-delete only this read-only Job Pod (spec §3-6b N1).

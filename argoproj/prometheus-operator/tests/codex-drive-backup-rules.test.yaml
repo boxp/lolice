@@ -1,0 +1,63 @@
+# BOXP-1078 N1: codex-drive-backup-rules の単体テスト。期待値は spec §3-6b「ノード障害（N1）」から手で決めた。
+rule_files:
+  - __RULE_FILE__
+evaluation_interval: 1m
+tests:
+  # 例 1: 日次 Job Pod（Running）の golyat-4 が 5 分から NotReady。2 分続いた 7 分以降に発報。
+  - name: running job pod on not-ready node
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_info{namespace="codex-workspace",pod="codex-drive-backup-daily-1-abc",node="golyat-4",created_by_kind="Job"}'
+        values: '1+0x20'
+      - series: 'kube_pod_status_phase{namespace="codex-workspace",pod="codex-drive-backup-daily-1-abc",phase="Running"}'
+        values: '1+0x20'
+      - series: 'kube_node_status_condition{node="golyat-4",condition="Ready",status="true"}'
+        values: '1 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CodexDriveBackupJobOnUnreadyNode
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: CodexDriveBackupJobOnUnreadyNode
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: CodexDriveBackupJobOnUnreadyNode
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: codex-workspace
+              pod: codex-drive-backup-daily-1-abc
+              node: golyat-4
+            exp_annotations:
+              summary: Drive backup Job Pod is stuck on a NotReady node and may hold the codex-workspace PVC
+              description: >-
+                codex-drive-backup-daily-1-abc is still on NotReady node golyat-4. Job Pods are not force-deleted by Longhorn,
+                so codex-workspace may fail to attach its RWO volume elsewhere. After confirming the node is down,
+                taint it out-of-service or force-delete only this read-only Job Pod (spec §3-6b N1).
+  # 例 2: 完了済み（Succeeded）の run-1 が NotReady ノードにあっても PVC を掴まないので発報しない。
+  # 例 3: Ready なノードの Running の Job も発報しない。本体（codex-workspace-*）も対象外。
+  - name: completed pods, ready nodes and the main pod do not fire
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_info{namespace="codex-workspace",pod="codex-drive-backup-run-1-xyz",node="golyat-4",created_by_kind="Job"}'
+        values: '1+0x20'
+      - series: 'kube_pod_status_phase{namespace="codex-workspace",pod="codex-drive-backup-run-1-xyz",phase="Succeeded"}'
+        values: '1+0x20'
+      - series: 'kube_pod_status_phase{namespace="codex-workspace",pod="codex-drive-backup-run-1-xyz",phase="Running"}'
+        values: '0+0x20'
+      - series: 'kube_pod_info{namespace="codex-workspace",pod="codex-workspace-abc-123",node="golyat-4",created_by_kind="ReplicaSet"}'
+        values: '1+0x20'
+      - series: 'kube_pod_status_phase{namespace="codex-workspace",pod="codex-workspace-abc-123",phase="Running"}'
+        values: '1+0x20'
+      - series: 'kube_node_status_condition{node="golyat-4",condition="Ready",status="true"}'
+        values: '0+0x20'
+      - series: 'kube_pod_info{namespace="codex-workspace",pod="codex-drive-backup-daily-2-def",node="golyat-3",created_by_kind="Job"}'
+        values: '1+0x20'
+      - series: 'kube_pod_status_phase{namespace="codex-workspace",pod="codex-drive-backup-daily-2-def",phase="Running"}'
+        values: '1+0x20'
+      - series: 'kube_node_status_condition{node="golyat-3",condition="Ready",status="true"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: CodexDriveBackupJobOnUnreadyNode
+        exp_alerts: []

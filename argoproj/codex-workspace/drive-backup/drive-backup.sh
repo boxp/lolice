@@ -6,8 +6,8 @@
 # Drive 認証・本人保管の鍵は持たず、rclone も使わない。init もしない（準備 Job が本人鍵で行う）。
 #
 # MODE=backup : 時間帯確認 -> PVC 専用鍵で開けるまで待つ -> backup（23:00 UTC 打ち切り）
-#   PRESENCE_HOST があれば本体（Ready な codex-workspace）が DNS で見えるかを確かめ、
-#   見えなければ RWO の本番 PVC を本体に譲って exit 32（開始前・リポジトリ待ち・送信直前・送信中。§3-6b）
+#   YIELD_URL があれば yield-watch のストリームで本体の削除開始・競合・不在を受け、RWO の本番 PVC を
+#   本体に譲って exit 32（開始前・リポジトリ待ち・送信中。restic へ TERM→YIELD_GRACE_SECS で KILL。§3-6b）
 # MODE=verify : 時間帯確認 -> restic check（2%）-> 照合サブツリーを emptyDir へ restore --verify -> 本番と sha256 照合
 #
 # ログは 1 行 JSON（op / code と件数・バイト数）だけ。鍵・パスワード・ファイル名は出さない。
@@ -20,9 +20,16 @@ WINDOW_END_H=${WINDOW_END_H:-21}
 DEADLINE_H=${DEADLINE_H:-23}
 WAIT_TRIES=${WAIT_TRIES:-30}
 WAIT_SECS=${WAIT_SECS:-60}
-PRESENCE_HOST=${PRESENCE_HOST:-}
-PRESENCE_SECS=${PRESENCE_SECS:-10}
-PRESENCE_MISSES=${PRESENCE_MISSES:-3}
+YIELD_URL=${YIELD_URL:-}
+YIELD_GRACE_SECS=${YIELD_GRACE_SECS:-6}
+YIELD_CONNECT_SECS=${YIELD_CONNECT_SECS:-15}
+YIELD_STALE_SECS=${YIELD_STALE_SECS:-15}
+YIELD_RETRIES=${YIELD_RETRIES:-2}
+YIELD_POLL_SECS=${YIELD_POLL_SECS:-1}
+TARGET_NS=${TARGET_NS:-codex-workspace}
+TARGET_PVC=${TARGET_PVC:-codex-workspace-home}
+MY_NODE=${MY_NODE:-}
+MY_POD=${MY_POD:-}
 SUBTREE=${SUBTREE:-Documents/obsidian-headless/BOXP/Projects}
 RESTORE_DIR=${RESTORE_DIR:-/restore}
 WORK=${TMPDIR:-/tmp}
@@ -90,38 +97,108 @@ if [ "$MODE" = verify ]; then
   exit 0
 fi
 
-# ---------------------------------------------------------------- 本体に譲る（§3-6b）
-# RWO の本番 PVC を掴んだまま本体の作り直し（別ノード）を妨げないため、本体が DNS で見えなければ始めない。
-# 始めた後もリポジトリ待ち・送信中を見張り、送信直前にもう一度確かめる。
-present() { [ -z "$PRESENCE_HOST" ] || getent hosts "$PRESENCE_HOST" >/dev/null 2>&1; }
-yielded="$WORK/yielded"
-rm -f "$yielded"
-wpid=''
-# 見張り: 対象 pid が動いている間 PRESENCE_SECS ごとに引き、PRESENCE_MISSES 回続けて見えなければ
-# 対象を TERM で止めて $yielded を作る。出力は捨てる（止めた後の sleep が標準出力を握ったまま残らないように）。
-watch_start() {
-  wpid=''
-  [ -n "$PRESENCE_HOST" ] || return 0
-  ( miss=0
-    while kill -0 "$1" 2>/dev/null; do
-      sleep "$PRESENCE_SECS"
-      if present; then miss=0; else miss=$((miss + 1)); fi
-      if [ "$miss" -ge "$PRESENCE_MISSES" ]; then
-        : > "$yielded"; kill -TERM "$1" 2>/dev/null; break
+# ---------------------------------------------------------------- 本体に譲る（§3-6b、方式 B1）
+# RWO の本番 PVC を掴んだまま本体の作り直しを妨げないため、ns codex-drive-backup の yield-watch が
+# Kubernetes の Watch で見ている本体の削除開始・競合 Pod・不在を、1 行ずつのストリームで受ける。
+# この Pod 自身は API に触れない（SA トークンなし）。YIELD_URL が空（run-1・verify-1）なら見張らない。
+yielded="$WORK/yielded"   # 中身は譲る理由（a-z と _ だけ）
+ywok="$WORK/yw.ok"        # 最初の ok を受けた印
+curf="$WORK/current.pid"  # いま止める対象（待ちのループまたは restic）
+ywpid=''
+rm -f "$yielded" "$ywok" "$curf"
+
+# 生きているか（終わって回収待ちのゾンビは死んでいる扱い。kill -0 はゾンビにも成功するため）
+alive() { [ -r "/proc/$1/stat" ] && [ "$(cut -d\) -f2 "/proc/$1/stat" 2>/dev/null | cut -c2)" != Z ]; }
+# pid とその子孫を KILL（BusyBox timeout・nice・ionice は exec するので restic 本体に届く。GNU timeout でも残さない）
+signal_tree() { # SIG pid: 子孫を先に集めてから送る（親が先に消えると子が孤児になり辿れないため）
+  for c in $(pgrep -P "$2" 2>/dev/null); do signal_tree "$1" "$c"; done
+  kill "-$1" "$2" 2>/dev/null
+}
+kill_tree() { signal_tree KILL "$1"; }
+# 対象と子孫（待ちループの sleep など）に TERM を送り、YIELD_GRACE_SECS 待っても残れば KILL
+# （restic は TERM でロックを外して終わる）
+stop_pid() {
+  [ -n "$1" ] || return 0
+  alive "$1" || return 0
+  signal_tree TERM "$1"
+  i=0
+  while alive "$1" && [ "$i" -lt "$YIELD_GRACE_SECS" ]; do sleep 1; i=$((i + 1)); done
+  alive "$1" && kill_tree "$1"
+  return 0
+}
+# 譲ると決める（最初の理由だけ残す）→ その時の対象を止める
+yield_now() {
+  [ -f "$yielded" ] || printf '%s' "$1" > "$yielded"
+  stop_pid "$(cat "$curf" 2>/dev/null)"
+}
+# 見張り: ストリームを開き YIELD_POLL_SECS ごとに読む。yield 行で止める。切れた・YIELD_STALE_SECS 行が来ない
+# ときは張り直し、ok/heartbeat を 1 行も受けられない接続か行が止まった接続が YIELD_RETRIES 回続いたら
+# 見張り不能として止める（ok だけ返して黙る見張りに掴み続けさせない）。
+yw_loop() {
+  url="$YIELD_URL?ns=$TARGET_NS&pvc=$TARGET_PVC&node=$MY_NODE&self=$MY_POD"
+  s="$WORK/yw.stream"; fails=0
+  while :; do
+    : > "$s"
+    wget -q -O "$s" "$url" >/dev/null 2>&1 &
+    g=$!; got=0; stale=0; size=0; last=$(date +%s)
+    while :; do
+      if grep -q '^yield:' "$s" 2>/dev/null; then
+        r=$(grep -m 1 '^yield:' "$s" | cut -d: -f2 | tr -cd 'a-z_'); kill_tree "$g"; wait "$g" 2>/dev/null
+        yield_now "${r:-unknown}"; return 0
       fi
-    done ) >/dev/null 2>&1 &
-  wpid=$!
+      n=$(wc -c < "$s" 2>/dev/null || echo 0)
+      if [ "$n" -ne "$size" ]; then
+        size=$n; last=$(date +%s)
+        if grep -q -e '^ok$' -e '^heartbeat$' "$s" 2>/dev/null; then got=1; : > "$ywok"; fi
+        # 数え直すのは heartbeat まで届いた（見張りが動き続けている）ときだけ
+        if grep -q '^heartbeat$' "$s" 2>/dev/null; then fails=0; fi
+      fi
+      alive "$g" || break
+      if [ $(( $(date +%s) - last )) -ge "$YIELD_STALE_SECS" ]; then stale=1; kill_tree "$g"; break; fi
+      sleep "$YIELD_POLL_SECS"
+    done
+    wait "$g" 2>/dev/null
+    if grep -q '^yield:' "$s" 2>/dev/null; then
+      r=$(grep -m 1 '^yield:' "$s" | cut -d: -f2 | tr -cd 'a-z_'); yield_now "${r:-unknown}"; return 0
+    fi
+    # ok/heartbeat を 1 行も受けられなかった接続と、途中で行が止まった（STALE）接続を数える
+    if [ "$got" = 0 ] || [ "$stale" = 1 ]; then fails=$((fails + 1)); fi
+    if [ "$fails" -ge "$YIELD_RETRIES" ]; then yield_now watcher_unreachable; return 0; fi
+    sleep 1
+  done
 }
-watch_stop() {
-  if [ -n "$wpid" ]; then kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; fi
-  wpid=''
+yw_stop() {
+  if [ -n "$ywpid" ]; then kill_tree "$ywpid"; wait "$ywpid" 2>/dev/null; fi
+  ywpid=''
 }
-if ! present; then
-  log yield yielded '"reason":"not_present","phase":"start"'; exit 32
+yreason() { tr -cd 'a-z_' < "$yielded" 2>/dev/null; }
+# Job 自身への TERM（drain・削除）: 対象を止め（TERM→上限で KILL）、譲った扱いで exit 32
+on_term() {
+  [ -f "$yielded" ] || printf '%s' job_terminated > "$yielded"
+  stop_pid "$(cat "$curf" 2>/dev/null)"
+  yw_stop
+  log "${phase_op:-yield}" yielded "\"reason\":\"$(yreason)\",\"phase\":\"${phase:-start}\""
+  exit 32
+}
+phase=start; phase_op=yield
+if [ -n "$YIELD_URL" ]; then
+  trap on_term TERM INT
+  ( yw_loop ) >/dev/null 2>&1 &
+  ywpid=$!
+  # 最初の ok（または yield）を YIELD_CONNECT_SECS まで待つ。来なければ restic を呼ばずに止める。
+  i=0
+  while [ ! -f "$ywok" ] && [ ! -f "$yielded" ] && [ "$i" -lt "$YIELD_CONNECT_SECS" ]; do sleep 1; i=$((i + 1)); done
+  if [ -f "$yielded" ] || [ ! -f "$ywok" ]; then
+    [ -f "$yielded" ] || printf '%s' watcher_unreachable > "$yielded"
+    yw_stop
+    log yield yielded "\"reason\":\"$(yreason)\",\"phase\":\"start\""; exit 32
+  fi
+  log watch ok
 fi
 
 # ---------------------------------------------------------------- リポジトリ待ち（§3-4）
-# 準備 Job（本人鍵で init・PVC 専用鍵を追加）が済むまで待つ。自分では init しない。待つ間も本体を見張る。
+# 準備 Job（本人鍵で init・PVC 専用鍵を追加）が済むまで待つ。自分では init しない。待つ間も見張る。
+phase=repo_wait
 ( i=1
   while :; do
     if restic_ cat config >/dev/null 2>&1; then log repo ready "\"tries\":$i"; exit 0; fi
@@ -130,20 +207,19 @@ fi
     sleep "$WAIT_SECS" >/dev/null 2>&1
   done ) &
 rpid=$!
-watch_start "$rpid"
+echo "$rpid" > "$curf"
+[ -f "$yielded" ] && stop_pid "$rpid"
 wait "$rpid"
 rrc=$?
-watch_stop
+# trap で wait が途中で返った場合も、対象が終わるまで待つ
+while kill -0 "$rpid" 2>/dev/null; do wait "$rpid"; rrc=$?; done
 if [ -f "$yielded" ]; then
-  rm -f "$yielded"; log yield yielded '"reason":"not_present","phase":"repo_wait"'; exit 32
+  yw_stop; log yield yielded "\"reason\":\"$(yreason)\",\"phase\":\"repo_wait\""; exit 32
 fi
-[ "$rrc" -eq 0 ] || exit 23
-# 待ちの最後の見張りから間が空くため、送信を始める直前にもう一度確かめる。
-if ! present; then
-  log yield yielded '"reason":"not_present","phase":"before_backup"'; exit 32
-fi
+if [ "$rrc" -ne 0 ]; then yw_stop; exit 23; fi
 
 # ---------------------------------------------------------------- backup
+phase=backup; phase_op=backup
 out="$WORK/backup.jsonl"
 t0=$(date -u +%s)
 # shellcheck disable=SC2086
@@ -151,11 +227,13 @@ timeout "$remain" $LOWPRIO restic backup --json \
   --host "$HOST_TAG" --tag boxp1078 --one-file-system --exclude-caches \
   --exclude "$DATA/.cache" "$DATA" > "$out" 2>/dev/null &
 bpid=$!
-# 送信中も見張り、本体が PRESENCE_MISSES 回続けて見えなければ restic を止めて PVC を譲る。
-watch_start "$bpid"
+echo "$bpid" > "$curf"
+# 送信を始める前後に見張りが譲りを決めていたら、すぐ止める。
+[ -f "$yielded" ] && stop_pid "$bpid"
 wait "$bpid"
 rc=$?
-watch_stop
+while kill -0 "$bpid" 2>/dev/null; do wait "$bpid"; rc=$?; done
+yw_stop
 elapsed=$(( $(date -u +%s) - t0 ))
 errors=$(grep -c '"message_type":"error"' "$out" 2>/dev/null)
 summary=$(grep '"message_type":"summary"' "$out" 2>/dev/null | tail -n 1 \
@@ -165,7 +243,7 @@ fields="\"rc\":$rc,\"elapsed_s\":$elapsed,\"errors\":${errors:-0}${summary:+,$su
 rm -f "$out"
 
 if [ -f "$yielded" ]; then
-  rm -f "$yielded"; log backup yielded "$fields"; exit 32
+  log backup yielded "$fields,\"reason\":\"$(yreason)\""; exit 32
 fi
 case "$rc" in
   0) log backup done "$fields"; exit 0 ;;
