@@ -45,6 +45,28 @@ def containers(pod):
     return pod.get('initContainers', []) + pod.get('containers', [])
 
 
+RUNNER_USER = f'system:serviceaccount:{MAIN_NS}:codex-workspace'
+# Groups the runner SA token belongs to (any binding to these reaches the runner).
+RUNNER_GROUPS = {'system:serviceaccounts', f'system:serviceaccounts:{MAIN_NS}', 'system:authenticated'}
+
+
+def reaches_runner(subject):
+    kind, name = subject.get('kind'), subject.get('name')
+    if kind == 'ServiceAccount':
+        return name == 'codex-workspace' and subject.get('namespace') == MAIN_NS
+    if kind == 'User':
+        return name == RUNNER_USER
+    if kind == 'Group':
+        return name in RUNNER_GROUPS
+    return False
+
+
+def runner_bound_cluster_roles(docs):
+    return {crb['roleRef']['name'] for crb in docs
+            if crb['kind'] == 'ClusterRoleBinding'
+            and any(reaches_runner(s) for s in crb.get('subjects', []))}
+
+
 class PrepullIsolation(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -74,7 +96,7 @@ class PrepullIsolation(unittest.TestCase):
         for c in containers(pod):
             sc = c.get('securityContext', {})
             seccomp = sc.get('seccompProfile', psc.get('seccompProfile', {})).get('type')
-            self.assertIn(seccomp, ('RuntimeDefault', 'Localhost'), c['name'])
+            self.assertEqual(seccomp, 'RuntimeDefault', c['name'])
             self.assertTrue(sc.get('runAsNonRoot', psc.get('runAsNonRoot')), c['name'])
             self.assertNotEqual(sc.get('runAsUser', psc.get('runAsUser')), 0, c['name'])
             self.assertIs(sc.get('allowPrivilegeEscalation'), False, c['name'])
@@ -92,14 +114,27 @@ class PrepullIsolation(unittest.TestCase):
             self.assertEqual(crb['roleRef']['kind'], 'ClusterRole')
 
     def test_r8_cluster_roles_bound_to_runner_are_read_only(self):
-        bound = {crb['roleRef']['name'] for crb in self.docs
-                 if crb['kind'] == 'ClusterRoleBinding'
-                 and any(s.get('kind') == 'ServiceAccount' and s.get('name') == 'codex-workspace'
-                         and s.get('namespace') == MAIN_NS for s in crb.get('subjects', []))}
+        bound = runner_bound_cluster_roles(self.docs)
         for role in (d for d in self.docs if d['kind'] == 'ClusterRole' and d['metadata']['name'] in bound):
             for rule in role.get('rules', []):
                 self.assertTrue(set(rule.get('verbs', [])) <= {'get', 'list', 'watch'},
                                 (role['metadata']['name'], rule))
+
+    def test_r8_runner_detection_covers_user_and_group_subjects(self):
+        # spec rule 8 is about the runner's effective access: a binding through its
+        # User name or one of its groups reaches it just like a direct SA subject.
+        def crb(subject):
+            return {'kind': 'ClusterRoleBinding', 'metadata': {'name': 'x'},
+                    'roleRef': {'kind': 'ClusterRole', 'name': 'writer'}, 'subjects': [subject]}
+        for subject in ({'kind': 'Group', 'name': 'system:serviceaccounts'},
+                        {'kind': 'Group', 'name': f'system:serviceaccounts:{MAIN_NS}'},
+                        {'kind': 'Group', 'name': 'system:authenticated'},
+                        {'kind': 'User', 'name': RUNNER_USER},
+                        {'kind': 'ServiceAccount', 'name': 'codex-workspace', 'namespace': MAIN_NS}):
+            self.assertEqual(runner_bound_cluster_roles([crb(subject)]), {'writer'}, subject)
+        for subject in ({'kind': 'Group', 'name': 'system:serviceaccounts:other'},
+                        {'kind': 'ServiceAccount', 'name': 'codex-workspace', 'namespace': 'other'}):
+            self.assertEqual(runner_bound_cluster_roles([crb(subject)]), set(), subject)
 
     def test_r9_sync_waves(self):
         ds = self.find('DaemonSet', DS_NAME)[0]

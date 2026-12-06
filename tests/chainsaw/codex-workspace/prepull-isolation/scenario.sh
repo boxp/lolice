@@ -61,15 +61,17 @@ deny_pod "privileged Pod" '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"b
 deny_pod "seccomp 指定なしの Pod" '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"bad-seccomp","namespace":"'"$NS"'"},"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":1000},"containers":[{"name":"c","image":"'"$IMAGE"'","securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'
 
 # 3. runner SA の can-i（RBAC 判定のみ）。
-cani() { # want verb resource [subresource]
-  local got
-  got="$(kubectl auth can-i --as="$SA" -n "$NS" "$2" "$3" 2>/dev/null || true)"
-  if [ "$got" = "$1" ]; then ok "can-i $2 $3 = $got"; else ng "can-i $2 $3 want=$1 got=$got"; fi
+cani() { # want verb resource [subresource]（"pods/exec" と書くと名前 exec の pods と解釈されるので --subresource で渡す）
+  local want="$1" verb="$2" res="$3" sub="${4:-}" got
+  local args=(--as="$SA" -n "$NS" "$verb" "$res")
+  [ -n "$sub" ] && args+=(--subresource="$sub")
+  got="$(kubectl auth can-i "${args[@]}" 2>/dev/null || true)"
+  if [ "$got" = "$want" ]; then ok "can-i $verb $res${sub:+/$sub} = $got"; else ng "can-i $verb $res${sub:+/$sub} want=$want got=$got"; fi
 }
-cani no  create pods/exec
-cani no  create pods/attach
-cani no  patch  pods/ephemeralcontainers
-cani no  update pods/ephemeralcontainers
+cani no create pods exec
+cani no create pods attach
+cani no patch pods ephemeralcontainers
+cani no update pods ephemeralcontainers
 cani no  create pods
 cani no  delete pods
 cani no  patch  daemonsets.apps
@@ -96,12 +98,12 @@ spec:
 YAML
 if kubectl debug --as="$SA" -n "$NS" prepull-target --profile=restricted --image="$IMAGE" -c dbg >"$tmp/out" 2>&1; then
   ng "runner SA の kubectl debug が許可された"
-elif grep -qi 'forbidden' "$tmp/out"; then ok "runner SA の kubectl debug は RBAC で拒否"
+elif grep -qF "User \"$SA\" cannot patch resource \"pods/ephemeralcontainers\"" "$tmp/out"; then ok "runner SA の kubectl debug は RBAC で拒否"
 else ng "runner SA の kubectl debug が RBAC 以外で失敗"; sed 's/^/     /' "$tmp/out" >&2
 fi
 if kubectl exec --as="$SA" -n "$NS" prepull-target -- true >"$tmp/out" 2>&1; then
   ng "runner SA の kubectl exec が許可された"
-elif grep -qi 'forbidden' "$tmp/out"; then ok "runner SA の kubectl exec は RBAC で拒否"
+elif grep -qF "User \"$SA\" cannot create resource \"pods/exec\"" "$tmp/out"; then ok "runner SA の kubectl exec は RBAC で拒否"
 else ng "runner SA の kubectl exec が RBAC 以外で失敗"; sed 's/^/     /' "$tmp/out" >&2
 fi
 

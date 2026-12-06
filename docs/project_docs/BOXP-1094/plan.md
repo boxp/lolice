@@ -22,3 +22,8 @@
 4. 残る判断（本人）: 監査ログ（F1）、特権 dind を自律 run から外すか（B6）、hermes-agent への exec（E1）。
 
 Lean・TLA+: 不使用（render と RBAC・PSA の 1 要求ごとの判定で、状態・順序は Argo CD の sync-wave に任せる）。
+
+## 追補（2026-12-06, run 20261206T160422Z）
+
+- #1769 を merge（4747d8b2）。本番で新 ns の DS 4/4 Ready・旧 ns の DS prune・本体 Pod UID 不変・runner の exec/debug が RBAC で拒否を確認。
+- レビュー P2 4 件に追従: chainsaw の can-i を `--subresource` で照会し、exec/debug の拒否は runner SA の RBAC 拒否文言でのみ合格。単体テストは seccomp を RuntimeDefault のみ許可し、runner の User 名・所属 Group へのバインドも読み取り専用判定の対象にする。
