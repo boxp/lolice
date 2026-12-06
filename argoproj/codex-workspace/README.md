@@ -106,10 +106,10 @@ lock の手動削除は、Deployment が 1 replica、旧 owner UID の Pod が�
 
 仕様は vault `Projects/codex-workspace-restart/spec.md`。測り方は「旧 runner の `prepared shutdown` ログ → 新 runner の最初の `started N new ticket(s)` ログ」で、Pod の Ready だけでは復帰完了としません。
 
-- **イメージの事前取得**: `image-prepull-daemonset.yaml`（sync-wave `-1`）が amd64 全ノードへ新イメージを取得し終えてから、Argo CD は wave 0 の Deployment を更新します。旧 Pod は取得の間も作業を続けます。Deployment の tag 付きイメージを足す・変えるときは prepull 側も同じ文字列にします（`tests/codex-workspace/test_restart_path.py` が検査）。
+- **イメージの事前取得**: `image-prepull-daemonset.yaml`（ns `codex-workspace-prepull`、sync-wave `-1`）が amd64 全ノードへ新イメージを取得し終えてから、Argo CD は wave 0 の Deployment を更新します。旧 Pod は取得の間も作業を続けます。Deployment の tag 付きイメージを足す・変えるときは prepull 側も同じ文字列にします（`tests/codex-workspace/test_restart_path.py` が検査）。
 - **停止**: 全コンテナが SIGTERM で数秒以内に終わること。PID 1 の python / bash は既定で SIGTERM を無視するので、新しい sidecar にも終了処理（`signal.signal` / `trap ... TERM`）か `tini` を付けます。
 - **pull policy**: codex-workspace イメージは sha 固定 tag で配備されるため `IfNotPresent`。
-- **既知の限界**: amd64 ノードのどれかが NotReady のまま、または新イメージが取得できないと、sync は wave -1 で待ち続けます（旧 Pod は動いたまま、新版の反映だけが遅れる）。`kubectl -n codex-workspace get ds codex-workspace-image-prepull` と Argo CD の sync 状態で確認し、ノード復旧か Argo CD で該当 sync を terminate して原因を直します。golyat-4 に空きがなく別ノードへ移る場合の Longhorn detach 待ち（約30秒）は残ります。
+- **既知の限界**: amd64 ノードのどれかが NotReady のまま、または新イメージが取得できないと、sync は wave -1 で待ち続けます（旧 Pod は動いたまま、新版の反映だけが遅れる）。`kubectl -n codex-workspace-prepull get ds codex-workspace-image-prepull` と Argo CD の sync 状態で確認し、ノード復旧か Argo CD で該当 sync を terminate して原因を直します。golyat-4 に空きがなく別ノードへ移る場合の Longhorn detach 待ち（約30秒）は残ります。
 
 ### Remaining single points of failure
 
@@ -191,7 +191,8 @@ Dashboard サイドカーは別 port `8090`（Service `codex-task-board-kohako`�
 一時コンテナの中身の制限（BOXP-1089、`ephemeral-container-guard.yaml`）:
 
 - runner の SA が足す一時コンテナは Pod Security Standards の baseline 相当に限る（ValidatingAdmissionPolicy `codex-workspace-ephemeral-guard`）。`--profile=sysadmin`（privileged）、`general`（SYS_PTRACE）、`netadmin`（NET_ADMIN）や、許可リスト外の capability・seccomp/AppArmor の Unconfined・SELinux の user/role 指定は拒否される。`--profile=restricted`・`--profile=baseline`（・`legacy`）は使える。**runner は `--profile=baseline` を明示すること**: 本番イメージの kubectl 1.37 は `--profile` 省略時に `general`（SYS_PTRACE）を選ぶため、省略すると拒否される（hermes-agent では PSA baseline でも拒否）。strace など ptrace が要る調査は runner では行わず、本人が行う。
-- 理由: ns `codex-workspace` は特権の workspace/docker コンテナのため PSA privileged のままで、prepull DaemonSet（amd64 全ノード）も同じ ns にいる。制限が無いと runner は特権の一時コンテナで全ワーカーのノード root に届く。
+- 理由: ns `codex-workspace` は特権の workspace/docker コンテナのため PSA privileged のままで、BOXP-1094 以前は prepull DaemonSet（amd64 全ノード）も同じ ns にいた。制限が無いと runner は特権の一時コンテナで全ワーカーのノード root に届く。
+- prepull DaemonSet（amd64 全ノード）は BOXP-1094 で ns `codex-workspace-prepull`（PSA `restricted`、runner の Role/RoleBinding なし）へ移した（設計の案 A1）。runner は読取（get/list/watch）だけで、exec・一時コンテナ・Pod 作成はできない。kustomization の namespace は `namespace-transformer.yaml`（`unsetOnly: true`）で入れ、明示した namespace を上書きしない。CI: `tests/codex-workspace/test_prepull_isolation.py`、`tests/chainsaw/codex-workspace/prepull-isolation/`。
 - 本人（管理者）や Argo CD の要求は対象外。ns `hermes-agent` は PSA `enforce=baseline` なので、そちらは誰でも特権の一時コンテナを足せない。
 - 仕様: vault `Projects/codex-workspace-least-privilege/spec.md`。CI: `tests/chainsaw/codex-workspace/ephemeral-guard/`。
 

@@ -1,9 +1,15 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: codex-workspace
+# BOXP-1094: 既定の namespace は codex-workspace。ただし metadata.namespace を明示した資源
+# （prepull DaemonSet の codex-workspace-prepull）は上書きしない（unsetOnly）。
+# 同じ Application に残すのは sync-wave で Deployment より先に取得を終えるため（BOXP-1030）。
+transformers:
+  - namespace-transformer.yaml
 
 resources:
   - namespace.yaml
+  # BOXP-1094: prepull DaemonSet 専用の namespace（PSA restricted、runner の権限なし）。
+  - prepull-namespace.yaml
   - service-account.yaml
   - rbac.yaml
   # BOXP-1089: runner SA の一時コンテナを baseline 相当に限る（cluster-scoped）。

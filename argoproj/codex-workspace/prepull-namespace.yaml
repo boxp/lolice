@@ -1,0 +1,15 @@
+# BOXP-1094（設計の案 A1）: イメージ事前取得の DaemonSet だけを置く namespace。
+# runner の ServiceAccount にはここの Role/RoleBinding を作らない（exec・attach・一時コンテナ・Pod 作成ができない）。
+# amd64 全ノードに Pod を持つのはこの DaemonSet だけなので、runner が届く namespace から外すと
+# 「一時コンテナや exec で全ワーカーのノードに届く」経路が根から消える。
+# DaemonSet（sync-wave -1）より先に作るため wave -2。仕様は vault Projects/codex-workspace-least-privilege/spec.md（決まり 6〜10）。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: codex-workspace-prepull
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
