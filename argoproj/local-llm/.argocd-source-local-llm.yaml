@@ -1,3 +1,7 @@
+# BOXP-1070: 暫定ピン。llama.cpp #33385 (SYCL weight scales) が上流 master に入り、
+# boxp/arch の通常 latest (LLAMA_REF 更新) に含まれたことをソースと digest で確認したら
+# latest@<digest> の通常ピンへ戻す。pr-16296 は boxp/arch#16296 (merge しない評価 build) の tag。
+# 戻し先の直前の通常版: latest@sha256:343837b87137fb54bb82bb0e49f2a3cd1b2c16091813b5db8b1f20e5190e4358 (b12973)
 kustomize:
   images:
-  - ghcr.io/boxp/arch/llama-sycl=ghcr.io/boxp/arch/llama-sycl:latest@sha256:343837b87137fb54bb82bb0e49f2a3cd1b2c16091813b5db8b1f20e5190e4358
+  - ghcr.io/boxp/arch/llama-sycl=ghcr.io/boxp/arch/llama-sycl:pr-16296@sha256:3ac98026b9e880fb61c88562c9629d7f06553299f3bd29856f037dff5a4f6b65
