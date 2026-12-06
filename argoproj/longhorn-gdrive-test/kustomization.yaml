@@ -29,6 +29,8 @@ resources:
   - pack/deployment.yaml
   # BOXP-1091 案D 2 段目: 試験 Job boxp1091-d1（§7.3）。adapter boot と BackupTarget gdrive-pack-1091 available を確認済み (2026-12-06)。
   - pack/job.yaml
+  # BOXP-1095: 既存枠内の最大規模での再試験 Job boxp1095-d2（§7.10）。
+  - pack/job-d2.yaml
 
 configMapGenerator:
   # BOXP-988 TD-01 §8.1: c1-src-release.clj loads c1-src-delete.clj and capacity-test.clj.
@@ -70,3 +72,8 @@ configMapGenerator:
   - name: longhorn-gdrive-pack-d1-script
     files:
       - pack/d1.clj
+  # BOXP-1095: d2.clj loads d1.clj from the same directory.
+  - name: longhorn-gdrive-pack-d2-script
+    files:
+      - pack/d1.clj
+      - pack/d2.clj
