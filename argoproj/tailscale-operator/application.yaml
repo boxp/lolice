@@ -1,9 +1,3 @@
-# BOXP-1081（本人方針: Tailscale は復旧・更新せず撤去）: 段階撤去の 1 段目。
-# 唯一の用途だった lolice-argocd の公開は BOXP-937 CD-10 で止まり、CI と本人入口は Cloudflare Access 経由だけ。
-# helm chart の source を外して参照先を空にし、子の自動 prune で管理資源を全部消す
-# （allowEmpty: true がないと Argo CD は全削除の自動同期を拒む）。
-# CreateNamespace は外す（消した名前空間を同期が作り直さないため）。
-# finalizer は付けない（親から外す時に連鎖させず、argocd-prune-guard の形 2 で外すため）。
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -12,6 +6,15 @@ metadata:
 spec:
   project: default
   sources:
+    - repoURL: https://github.com/boxp/lolice
+      targetRevision: main
+      ref: lolice
+    - repoURL: https://pkgs.tailscale.com/helmcharts
+      targetRevision: 1.104.7
+      chart: tailscale-operator
+      helm:
+        valueFiles:
+          - $lolice/argoproj/tailscale-operator/helm/values.yaml
     - path: argoproj/tailscale-operator
       repoURL: https://github.com/boxp/lolice
       targetRevision: main
@@ -22,6 +25,6 @@ spec:
     automated:
       prune: true
       selfHeal: true
-      allowEmpty: true
     syncOptions:
+      - CreateNamespace=true
       - ServerSideApply=true
