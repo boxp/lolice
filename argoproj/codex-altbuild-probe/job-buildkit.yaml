@@ -1,76 +1,11 @@
-# BOXP-1094 段階 2: BuildKit の 3 通り（仕様 決まり 13・14）。どれも privileged なし・SA token なし。
-#  b2-buildkit-rootless : 設計 B2 そのまま。uid 1000、capability 追加なし、ユーザー名前空間なし。
-#                         Ubuntu 24.04 の apparmor_restrict_unprivileged_userns=1 で rootlesskit が止まるかを見る（sysctl は変えない）。
-#  b2u-buildkit-rootless: B2 を hostUsers: false の中で（uid 1000）。
-#  b4-buildkitd         : 設計 B4。root の buildkitd を hostUsers: false の中で（capability は Pod のユーザー名前空間の中だけ）。
-# 配置は golyat-3/4（kernel 6.8、Ubuntu 24.04）。golyat-3 を優先。
----
+# BOXP-1094 段階 2 の 2 回目: B2（rootless BuildKit）を hostUsers: false の中で（仕様 決まり 13・20）。
+# 1 回目は image の /etc/subuid（user:100000:65536）が Pod の uid_map（65536 個）の外で newuidmap が失敗した。
+# 今回は subordinate id を Pod の範囲内の user:1001:64535 に置き換えるだけで、ほかは 1 回目と同じ。
+# b2-buildkit-rootless・b4-buildkitd は 1 回目で build pass を記録済みなので外した。
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: altbuild-b2-buildkit-rootless-1
-spec:
-  backoffLimit: 0
-  activeDeadlineSeconds: 1800
-  template:
-    metadata:
-      labels:
-        altbuild-probe/variant: b2-buildkit-rootless
-    spec:
-      restartPolicy: Never
-      automountServiceAccountToken: false
-      enableServiceLinks: false
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000
-        runAsGroup: 1000
-        fsGroup: 1000
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - {key: kubernetes.io/hostname, operator: In, values: [golyat-3, golyat-4]}
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              preference:
-                matchExpressions:
-                  - {key: kubernetes.io/hostname, operator: In, values: [golyat-3]}
-      containers:
-        - name: probe
-          image: docker.io/moby/buildkit:v0.35.1-rootless
-          command: ["/bin/sh", "/probe/buildkit.sh"]
-          env:
-            - {name: VARIANT, value: b2-buildkit-rootless}
-            - name: NODE_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
-            - {name: BUILDKITD_FLAGS, value: --oci-worker-no-process-sandbox}
-          securityContext:
-            privileged: false
-            seccompProfile:
-              type: Unconfined
-            appArmorProfile:
-              type: Unconfined
-          resources:
-            requests: {cpu: 200m, memory: 256Mi}
-            limits: {cpu: "2", memory: 2Gi, ephemeral-storage: 6Gi}
-          volumeMounts:
-            - {name: scripts, mountPath: /probe, readOnly: true}
-            - {name: state, mountPath: /home/user/.local/share/buildkit}
-      volumes:
-        - name: scripts
-          configMap:
-            name: altbuild-probe-scripts
-        - name: state
-          emptyDir:
-            sizeLimit: 5Gi
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: altbuild-b2u-buildkit-rootless-1
+  name: altbuild-b2u-buildkit-rootless-2
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 1800
@@ -123,67 +58,13 @@ spec:
           volumeMounts:
             - {name: scripts, mountPath: /probe, readOnly: true}
             - {name: state, mountPath: /home/user/.local/share/buildkit}
+            # 決まり 20: image の subuid（100000〜）は Pod の 65536 個の範囲の外なので、範囲内（1001〜65535）に置き換える。
+            - {name: subid, mountPath: /etc/subuid, subPath: subuid, readOnly: true}
+            - {name: subid, mountPath: /etc/subgid, subPath: subgid, readOnly: true}
       volumes:
-        - name: scripts
+        - name: subid
           configMap:
-            name: altbuild-probe-scripts
-        - name: state
-          emptyDir:
-            sizeLimit: 5Gi
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: altbuild-b4-buildkitd-1
-spec:
-  backoffLimit: 0
-  activeDeadlineSeconds: 1800
-  template:
-    metadata:
-      labels:
-        altbuild-probe/variant: b4-buildkitd
-    spec:
-      restartPolicy: Never
-      automountServiceAccountToken: false
-      enableServiceLinks: false
-      hostUsers: false
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - {key: kubernetes.io/hostname, operator: In, values: [golyat-3, golyat-4]}
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              preference:
-                matchExpressions:
-                  - {key: kubernetes.io/hostname, operator: In, values: [golyat-3]}
-      containers:
-        - name: probe
-          image: docker.io/moby/buildkit:v0.35.1
-          command: ["/bin/sh", "/probe/buildkit.sh"]
-          env:
-            - {name: VARIANT, value: b4-buildkitd}
-            - name: NODE_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
-          securityContext:
-            privileged: false
-            capabilities:
-              add: [SYS_ADMIN, NET_ADMIN, NET_RAW, MKNOD, SYS_CHROOT, SETFCAP, AUDIT_WRITE, SYS_PTRACE, SYS_RESOURCE]
-            seccompProfile:
-              type: Unconfined
-            appArmorProfile:
-              type: Unconfined
-            procMount: Unmasked
-          resources:
-            requests: {cpu: 200m, memory: 256Mi}
-            limits: {cpu: "2", memory: 2Gi, ephemeral-storage: 6Gi}
-          volumeMounts:
-            - {name: scripts, mountPath: /probe, readOnly: true}
-            - {name: state, mountPath: /var/lib/buildkit}
-      volumes:
+            name: altbuild-probe-subid
         - name: scripts
           configMap:
             name: altbuild-probe-scripts

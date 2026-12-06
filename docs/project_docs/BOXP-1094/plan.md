@@ -41,3 +41,12 @@ Lean・TLA+: 不使用（render と RBAC・PSA の 1 要求ごとの判定で、
 - 本番確認: Job 4 つが Complete、Loki に各 variant の `step=done`、本体 Pod 不変、runner SA の can-i（exec・pods create・ephemeralcontainers）が no。
 - 後片付け: 結果を設計・Notes に記録した後、Application ごと外す PR（`argocd-prune-allow` を付ける）。
 - Lean・TLA+: 不使用（外部のカーネル・CRI-O の応答で決まる一回限りの測定で、状態・順序の決まりを持たない）。chainsaw: 不使用（測る対象が本番ノードのカーネル・CRI-O そのもので、使い捨て k3s では代わりにならない。render の静的判定は unittest、RBAC は本番の can-i で確認）。
+
+## 段階 2 の結果と 2 回目（2026-12-06, run 20261206T165623Z）
+
+- #1773 を merge（a72ad646）。本番 1 回目（16:57〜16:58Z）: B4 の非特権 dockerd（hostUsers: false、golyat-3）で daemon（overlay2）・build・run・run-net・host-dev（`devs=none`）が pass、入れ子 k3s だけ fail（kubelet の `kubepods` cgroup が `invalid state`）。B4 root buildkitd・B2 rootless BuildKit（golyat-4、`apparmor_restrict_unprivileged_userns=1` のまま）は build pass。B2u は image の subuid が Pod の 65536 個の外で fail。本体 Pod 不変、runner の can-i は no（pods/log も no なので結果は Loki で読んだ）。
+- 2 回目（この PR、仕様 決まり 18〜20）: `-1` の 4 Job を外し（子 Application の prune。親 `argocd-apps` の資源は不変）、次の 2 Job を置く。
+  - `altbuild-b4-k3s-2`: 1 回目の b4-dockerd と同じ Pod の形で、入れ子 k3s を `k3s-default` と `k3s-noqos`（`cgroups-per-qos=false`・`enforce-node-allocatable=`）の 2 通り。失敗理由を読むため `cgroup-types`（型が domain でない cgroup）と `docker logs` の fatal 行を出す。run・host-dev の判定はレビュー P2 に合わせて厳しく（終了コードと完全一致、全ブロックデバイス）。
+  - `altbuild-b2u-buildkit-rootless-2`: subordinate id を `user:1001:64535` に置き換えるだけ。
+- 事前確認: 単体テストは実装前 4 件失敗→合格（全 47 件）。変異 4 種（host-dev を緩める・run の終了コードを無視・nodeName 指定・subgid を元に戻す）で各失敗。ローカルの特権 dind（現行相当）で k3s.sh を流し、run pass・k3s 2 通り pass・host-dev fail（NVMe/SATA と Longhorn ボリュームが読める）を確認。
+- 後片付け（次以降）: 結果を記録した後、まず子の中身（Job・Namespace）を外す PR、続いて finalizer なしの Application を親から外す PR（`argocd-prune-allow: Application/argocd/codex-altbuild-probe`）の 2 段で撤去する（Application だけ先に外すと ns と Job が管理外に残るため）。
