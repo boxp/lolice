@@ -226,3 +226,27 @@ data:
     ubatch-size = 512
     threads = 14
     threads-batch = 14
+
+    # BOXP-1058: Japanese-tuned Qwen4 for an isolated, non-commercial comparison
+    # against qwen4-35b-a3b and gemma4-26b. HF
+    # soyaakinohara/Qwen4-35B-A3B-Uncensored-ja-fixed-MXFP4-GGUF revision
+    # 2f5b36cc, single text-only GGUF 33.03 GB (sha256 9eecff9f…3de58); the
+    # mmproj is not fetched. Mixed precision: routed experts MXFP4,
+    # per_layer_token_embd Q4_0, embd/output/shared expert/PLE F16, some
+    # hyper-connection/SSM BF16, rest Q8_0. LICENSE allows non-commercial use
+    # only (training data include CC-BY-NC-4.0), so this is an evaluation
+    # preset, not an adopted model. Weights seeded and verified under
+    # /models/boxp1058/. Same settings as qwen4-35b-a3b so the two compare on
+    # quantization and fine-tune only: load-mode = mmap lets the default
+    # --lazy-mode auto keep the >4 GiB per_layer_token_embd table on disk;
+    # ctx 32768. The router's --reasoning off applies (the publisher tested
+    # tool calls with reasoning on). Selectable only: gemma4-26b stays the
+    # default and --models-max 1 swaps them. Callers pass the sampler.
+    [qwen4-35b-a3b-ja-mxfp4]
+    model = /models/boxp1058/qwen4-ja-mxfp4/Qwen4-35B-A3B-Uncensored-ja-fixed-MXFP4-GGUF.gguf
+    ctx-size = 32768
+    load-mode = mmap
+    batch-size = 2048
+    ubatch-size = 512
+    threads = 14
+    threads-batch = 14
