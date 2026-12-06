@@ -3,6 +3,7 @@
 # 期待値の出典: vault Projects/codex-workspace-least-privilege/spec.md「例」。
 set -euo pipefail
 : "${REPO_ROOT:?REPO_ROOT is required}"
+"$REPO_ROOT/tests/workflows/require-isolated-kind.sh"
 SA=system:serviceaccount:codex-workspace:codex-workspace
 POLICY=codex-workspace-ephemeral-guard
 IMAGE=registry.k8s.io/pause:3.10
@@ -65,12 +66,13 @@ target hermes-agent guard-target
 target default guard-target
 
 n=0
-debug() { # as ns pod profile custom-json -> stdout/stderr in $tmp/out
+debug() { # as ns pod profile(空なら --profile を付けない = kubectl の既定) custom-json -> stdout/stderr in $tmp/out
   local as="$1" ns="$2" pod="$3" profile="$4" custom="$5" args=()
   n=$((n + 1))
   [ "$as" = admin ] || args+=(--as="$SA")
+  [ -z "$profile" ] || args+=(--profile="$profile")
   if [ -n "$custom" ]; then printf '%s' "$custom" > "$tmp/custom.json"; args+=(--custom="$tmp/custom.json"); fi
-  kubectl debug "${args[@]}" -n "$ns" "$pod" --image="$IMAGE" --profile="$profile" -c "dbg-$n" >"$tmp/out" 2>&1
+  kubectl debug "${args[@]}" -n "$ns" "$pod" --image="$IMAGE" -c "dbg-$n" >"$tmp/out" 2>&1
 }
 
 # VAP は作成から有効になるまで数秒かかる。probe Pod への sysadmin が拒否されるまで待つ。
@@ -107,6 +109,8 @@ expect allow admin codex-workspace guard-target sysadmin ""
 expect vap   sa codex-workspace guard-target sysadmin   ""
 expect vap   sa codex-workspace guard-target general    ""
 expect vap   sa codex-workspace guard-target netadmin   ""
+# --profile 省略: kubectl 1.3x 以降の既定は general（SYS_PTRACE）なので拒否
+expect vap   sa codex-workspace guard-target ""         ""
 expect allow sa codex-workspace guard-target restricted ""
 expect allow sa codex-workspace guard-target baseline   ""
 expect allow sa codex-workspace guard-target legacy     ""
@@ -115,21 +119,26 @@ expect vap   sa codex-workspace guard-target baseline   '{"securityContext":{"ca
 expect vap   sa codex-workspace guard-target baseline   '{"securityContext":{"seccompProfile":{"type":"Unconfined"}}}'
 expect vap   sa codex-workspace guard-target baseline   '{"securityContext":{"appArmorProfile":{"type":"Unconfined"}}}'
 expect vap   sa codex-workspace guard-target baseline   '{"securityContext":{"seLinuxOptions":{"type":"spc_t"}}}'
+expect vap   sa codex-workspace guard-target baseline   '{"securityContext":{"seLinuxOptions":{"user":"system_u"}}}'
+expect vap   sa codex-workspace guard-target baseline   '{"securityContext":{"seLinuxOptions":{"role":"system_r"}}}'
 # runner SA・ns hermes-agent（VAP が PSA より先に評価されるとは限らないので、拒否主体は vap か psa）
 deny_any() { # profile custom
   local p="$1"
   if debug sa hermes-agent guard-target "$p" "$2"; then
-    echo "FAIL want=deny got=allow as=sa ns=hermes-agent profile=$p" >&2; fail=1
+    echo "FAIL want=deny got=allow as=sa ns=hermes-agent profile=${p:-（省略）}" >&2; fail=1
   elif grep -q -e "$POLICY" -e 'violates PodSecurity' "$tmp/out"; then
-    echo "ok   want=deny(vap|psa) as=sa ns=hermes-agent profile=$p"
+    echo "ok   want=deny(vap|psa) as=sa ns=hermes-agent profile=${p:-（省略）}"
   else
-    echo "FAIL want=deny(vap|psa) as=sa ns=hermes-agent profile=$p" >&2; sed 's/^/     /' "$tmp/out" >&2; fail=1
+    echo "FAIL want=deny(vap|psa) as=sa ns=hermes-agent profile=${p:-（省略）}" >&2; sed 's/^/     /' "$tmp/out" >&2; fail=1
   fi
 }
 deny_any sysadmin ""
 deny_any general ""
+deny_any netadmin ""
+deny_any "" ""
 deny_any baseline '{"securityContext":{"capabilities":{"add":["SYS_PTRACE"]}}}'
 expect allow sa hermes-agent guard-target restricted ""
+expect allow sa hermes-agent guard-target baseline   ""
 expect allow sa hermes-agent guard-target legacy     ""
 # 本人（管理者）: hermes-agent は PSA baseline で拒否
 expect psa   admin hermes-agent guard-target sysadmin ""

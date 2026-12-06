@@ -4,11 +4,12 @@
 # prepull DaemonSet（amd64 全ノード）も同じ ns にいる。ここで止めないと、runner は
 # `kubectl debug --profile=sysadmin` で全ワーカーのノード root に届く。
 # 本人（管理者）・Argo CD などの要求は matchConditions で評価しない。RBAC（rbac.yaml・
-# hermes-agent/rbac.yaml）は変えないので、kubectl debug の既定・restricted・baseline は従来どおり使える。
+# hermes-agent/rbac.yaml）は変えない。runner は `kubectl debug --profile=baseline`（または restricted）を明示して使う
+# （kubectl 1.3x 以降は --profile 省略時の既定が general = SYS_PTRACE なので、省略すると拒否される）。
 #
 # 例（runner SA として）:
-#   --profile=sysadmin（privileged）/ general（SYS_PTRACE）/ netadmin（NET_ADMIN）-> 拒否
-#   --profile=restricted / baseline / legacy（既定）                            -> 許可
+#   --profile=sysadmin（privileged）/ general（SYS_PTRACE・省略時の既定）/ netadmin（NET_ADMIN） -> 拒否
+#   --profile=restricted / baseline / legacy                                                    -> 許可
 #   既に Pod にある一時コンテナ（本人が足した sysadmin など）は検査しない（作成後に変えられないため）。
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

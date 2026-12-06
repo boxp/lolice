@@ -2,6 +2,7 @@
 # BOXP-1089: hermes-agent の PSA baseline と本番 Pod 定義の互換性。
 set -euo pipefail
 : "${REPO_ROOT:?REPO_ROOT is required}"
+"$REPO_ROOT/tests/workflows/require-isolated-kind.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 if [ -n "${MANIFEST_DIR:-}" ] && [ -f "$MANIFEST_DIR/hermes-agent.yaml" ]; then
@@ -25,7 +26,8 @@ done
 # 本番 Deployment の Pod テンプレートを、そのまま Pod として server-side dry-run する（PSA は Pod にだけ効く）。
 yq -o=json 'select(.kind == "Deployment" and .metadata.name == "hermes-agent")' "$tmp/render.yaml" \
   | jq '{apiVersion: "v1", kind: "Pod",
-         metadata: {name: "psa-probe", namespace: "hermes-agent", labels: .spec.template.metadata.labels},
+         metadata: {name: "psa-probe", namespace: "hermes-agent", labels: .spec.template.metadata.labels,
+                   annotations: (.spec.template.metadata.annotations // {})},
          spec: .spec.template.spec}' > "$tmp/pod.json"
 kubectl create --dry-run=server -f "$tmp/pod.json" > "$tmp/ok.out" 2>&1 \
   || { cat "$tmp/ok.out" >&2; echo "本番の Pod 定義が baseline で拒否された" >&2; exit 1; }

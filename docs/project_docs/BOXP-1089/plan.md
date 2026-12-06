@@ -18,7 +18,7 @@ prepull DaemonSet の namespace 移動、制御面の設定（監査ログ）、
 ## 検証と復旧
 
 - 反映後: `kubectl get vap,vapbinding`、ns hermes-agent のラベル、hermes-agent Pod の健全性、
-  runner から `kubectl debug --profile=sysadmin` が拒否され `--profile=restricted` が通ること。
+  runner から `kubectl debug --profile=sysadmin` が拒否され `--profile=restricted`・`--profile=baseline` が通り、`--profile` 省略（kubectl 1.37 の既定 general）が拒否されること。
 - 復旧: PR の revert（Argo CD が戻す）。緊急時は管理者が VAP binding を削除・PSA ラベルを外す（bastion 経由）。
 
 ## Lean / TLA+
