@@ -39,3 +39,11 @@ compare/ と isolated-compare/ のマニフェスト・スクリプト・単体�
 ## 仕様先行・Lean・TLA+
 
 設定（GitOps マニフェスト）の撤去のみで、状態機械として述べる規則がないため Lean / TLA+ は使わない。
+
+## 段 1 の結果（2026-12-06、#1746 merge 1922396e 反映後）
+
+- Application longhorn-gdrive-test-compare: 参照先 compare-retired、finalizer なし、`status.resources` 0 件、Synced / Healthy。
+- 名前空間 boxp926-compare は NotFound。boxp926-* の ClusterRole/Binding・VAP/Binding、longhorn-system / longhorn-gdrive-test 内の Role/RoleBinding も 0 件。
+- longhorn-gdrive-test-target は Synced / Healthy、BackupTarget default・gdrive-test-891 とも AVAILABLE=true。
+  longhorn-gdrive-test は Degraded だが原因は 2026-12-02 から失敗済みの Job capacity-1（BOXP-1060 側、今回と無関係）。
+- 以上で CD-03 の条件を満たしたため段 2（親から外す）へ進む。
