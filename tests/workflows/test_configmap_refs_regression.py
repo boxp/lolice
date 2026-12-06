@@ -24,8 +24,11 @@ class ConfigMapRegressionTest(unittest.TestCase):
                 if broken:
                     path = target / 'kustomization.yaml'
                     text = path.read_text()
-                    self.assertIn('namespace: codex-workspace\n', text)
-                    path.write_text(text.replace('namespace: codex-workspace\n', '', 1))
+                    # BOXP-1094: 既定 namespace は NamespaceTransformer(unsetOnly) で入れる。
+                    # それを外すと生成 ConfigMap が namespace なしになる（以前の `namespace:` 行を消すのと同じ壊れ方）。
+                    marker = 'transformers:\n  - namespace-transformer.yaml\n'
+                    self.assertIn(marker, text)
+                    path.write_text(text.replace(marker, '', 1))
                 manifest.write_bytes(subprocess.check_output(['kustomize', 'build', str(target)]))
                 result = subprocess.run(['conftest', 'test', '--no-color', '--combine', '-p', str(ROOT / 'policy/references'), str(manifest)], capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, not broken, result.stdout + result.stderr)
