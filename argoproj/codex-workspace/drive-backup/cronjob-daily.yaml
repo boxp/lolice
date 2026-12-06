@@ -1,0 +1,102 @@
+# BOXP-1078 案H spec §3-6b（段階 3）: 本番 Drive への日次バックアップ（初回 run-1 と同じ読む側 Pod）。
+# 06:00 UTC 開始（S3 日次 00:00 と Longhorn の負荷帯を避ける）・23:00 UTC 打ち切り・前の回が動いていれば作らない。
+# 新経路だけ止めるときは suspend: true にする PR（S3・PVC・中継・既存スナップショットは無関係）。
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: codex-drive-backup-daily
+spec:
+  schedule: "0 6 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  suspend: false
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 64800
+      template:
+        metadata:
+          labels:
+            app: codex-drive-backup-job
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          nodeSelector:
+            kubernetes.io/arch: amd64
+          # RWO の本番ボリュームは codex-workspace Pod のノードにだけ attach される。
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchLabels:
+                      app: codex-workspace
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+              command: ["sh", "/app/drive-backup.sh"]
+              env:
+                - name: MODE
+                  value: backup
+                - name: HOME
+                  value: /tmp
+                - name: TMPDIR
+                  value: /tmp
+                - name: DATA
+                  value: /data
+                - name: RESTIC_CACHE_DIR
+                  value: /cache
+                - name: RESTIC_REPOSITORY
+                  value: rest:http://relay.codex-drive-backup.svc.cluster.local:8080/codex-workspace/
+                - name: RESTIC_REST_USERNAME
+                  value: codex-workspace
+              envFrom:
+                - secretRef:
+                    name: codex-drive-backup-env
+              resources:
+                requests:
+                  cpu: 200m
+                  memory: 1Gi
+                  ephemeral-storage: 1Gi
+                limits:
+                  cpu: "2"
+                  memory: 3Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: script
+                  mountPath: /app
+                  readOnly: true
+                - name: home
+                  mountPath: /data
+                  readOnly: true
+                - name: cache
+                  mountPath: /cache
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: script
+              configMap:
+                name: codex-drive-backup-script
+            - name: home
+              persistentVolumeClaim:
+                claimName: codex-workspace-home
+                readOnly: true
+            - name: cache
+              emptyDir:
+                sizeLimit: 10Gi
+            - name: tmp
+              emptyDir:
+                sizeLimit: 512Mi

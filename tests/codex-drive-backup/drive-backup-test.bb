@@ -294,5 +294,29 @@ esac
     (check "照合 Job: kustomization に載っている"
            (str/includes? (slurp "argoproj/codex-workspace/kustomization.yaml") "drive-backup/job-verify-1.yaml"))))
 
+
+;; ---------------------------------------------------------------- §3-6b 日次 CronJob（段階 3）
+(def cfile "argoproj/codex-workspace/drive-backup/cronjob-daily.yaml")
+(check "日次: マニフェストがある" (fs/exists? cfile))
+(when (fs/exists? cfile)
+  (let [cj (first (filter #(= "CronJob" (:kind %)) (docs cfile)))
+        cjs (:spec cj)
+        jt (get-in cjs [:jobTemplate :spec])]
+    (check "日次: 名前 codex-drive-backup-daily" (= "codex-drive-backup-daily" (get-in cj [:metadata :name])))
+    (check "日次: 06:00 UTC（schedule 0 6 * * *・timeZone Etc/UTC）"
+           (and (= "0 6 * * *" (:schedule cjs)) (= "Etc/UTC" (:timeZone cjs))))
+    (check "日次: 重ねない（Forbid）・07:00 を過ぎたら飛ばす（startingDeadlineSeconds 3600）"
+           (and (= "Forbid" (:concurrencyPolicy cjs)) (= 3600 (:startingDeadlineSeconds cjs))))
+    (check "日次: 動かす（suspend false）・履歴 成功 3・失敗 3"
+           (and (false? (:suspend cjs)) (= 3 (:successfulJobsHistoryLimit cjs)) (= 3 (:failedJobsHistoryLimit cjs))))
+    (check "日次: Job は初回 run-1 と同じ（backoffLimit・期限・Pod テンプレート）"
+           (and (= (get-in job [:spec :backoffLimit]) (:backoffLimit jt))
+                (= (get-in job [:spec :activeDeadlineSeconds]) (:activeDeadlineSeconds jt))
+                (= (get-in job [:spec :template]) (:template jt)))
+           (:template jt))
+    (check "日次: kustomization に載っている（run-1・verify-1 も残す）"
+           (let [k (slurp "argoproj/codex-workspace/kustomization.yaml")]
+             (every? #(str/includes? k %) ["drive-backup/cronjob-daily.yaml" "drive-backup/job-run-1.yaml" "drive-backup/job-verify-1.yaml"])))))
+
 (println)
 (if (zero? @failures) (println "ALL OK") (do (println @failures "FAILURE(S)") (System/exit 1)))
