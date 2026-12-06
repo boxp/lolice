@@ -64,8 +64,11 @@ if grep -q "git show \"\$BASE_SHA:scripts/argocd-prune-guard/scope.sh\"" "$WF"; 
 # 照合を飛ばす条件は出力が skip の時だけ（!= 'skip'）。== 'target' だと判定失敗で飛ばされる。
 if grep -qE "steps\.scope\.outputs\.scope == 'target'" "$WF"; then ng "照合の条件が == 'target' になっている"; else ok; fi
 if grep -qE "steps\.scope\.outputs\.scope != 'skip'" "$WF"; then ok; else ng "照合の条件に != 'skip' がない"; fi
-if grep -qE '^\s+continue-on-error: true' "$WF" && [ "$(grep -cE '^\s+continue-on-error: true' "$WF")" -ne 1 ]; then
-  ng "continue-on-error は Tailscale 接続の 1 つだけ"; else ok; fi
+# BOXP-1081: 本番の読み取りは Cloudflare Access 経由だけ。失敗を合格に化けさせる continue-on-error は 1 つも置かない。
+if grep -qE '^\s+continue-on-error:' "$WF"; then ng "continue-on-error が残っている"; else ok; fi
+if grep -qiE 'tailscale' "$WF"; then ng "workflow に Tailscale の経路が残っている"; else ok; fi
+if grep -qE '^\s+id-token:' "$WF"; then ng "使わない id-token 権限が残っている"; else ok; fi
+if grep -q 'read via cloudflare' "$WF"; then ok; else ng "Cloudflare Access 経由の読み取りがない"; fi
 
 echo "scope tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
