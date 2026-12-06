@@ -221,6 +221,10 @@ jobs:
           bb tests/longhorn-gdrive-test/compare-test.bb
           bb tests/longhorn-gdrive-test/e1-test.bb
 
+      # BOXP-1060 R-0: Drive 上り・下り帯域計測 Job（偽 rclone 相手、実 Drive は呼ばない）。
+      - name: longhorn-gdrive-test R-0 bandwidth tests
+        run: bb tests/longhorn-gdrive-test/r0-bandwidth-test.bb
+
       # BOXP-877: vault を boxp/obsidian-vault へ反映する sidecar（一時の bare repo と一時 vault だけを使う）。
       - name: obsidian-git-mirror tests
         run: bash tests/obsidian-git-mirror/mirror-test.sh
