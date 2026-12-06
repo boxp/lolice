@@ -1,0 +1,13 @@
+# 決まり 11・12: runner の SA に Role・RoleBinding を作らない（exec・attach・一時コンテナ・Pod 作成はできない）。
+# capability の追加と seccomp/AppArmor の Unconfined が要るので enforce は privileged。
+# warn・audit は baseline にして、baseline から外れていることを記録に残す。privileged: true の Pod は置かない（unittest で確認）。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: codex-altbuild-probe
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: baseline
+    pod-security.kubernetes.io/audit: baseline
