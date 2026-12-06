@@ -1,5 +1,6 @@
 # BOXP-1078 案H spec §3-6b（段階 3）: 本番 Drive への日次バックアップ（初回 run-1 と同じ読む側 Pod）。
 # 06:00 UTC 開始（S3 日次 00:00 と Longhorn の負荷帯を避ける）・23:00 UTC 打ち切り・前の回が動いていれば作らない。
+# 本体が DNS で 3 回続けて見えなければ（別ノードで作り直し中など）PVC を譲って exit 32。
 # 新経路だけ止めるときは suspend: true にする PR（S3・PVC・中継・既存スナップショットは無関係）。
 apiVersion: batch/v1
 kind: CronJob
@@ -59,6 +60,9 @@ spec:
                   value: rest:http://relay.codex-drive-backup.svc.cluster.local:8080/codex-workspace/
                 - name: RESTIC_REST_USERNAME
                   value: codex-workspace
+                # 本体（Ready な codex-workspace）が DNS で見えなくなったら PVC を譲って止まる（spec §3-6b）。
+                - name: PRESENCE_HOST
+                  value: codex-workspace-presence.codex-workspace.svc.cluster.local
               envFrom:
                 - secretRef:
                     name: codex-drive-backup-env
@@ -100,3 +104,18 @@ spec:
             - name: tmp
               emptyDir:
                 sizeLimit: 512Mi
+---
+# spec §3-6b: 日次 Job が本体の存否を DNS だけで知るための headless Service（通信はしない・API 権限不要）。
+# Ready な codex-workspace Pod の IP だけを返す。本体が別ノードで PVC 待ち（未 Ready）なら引けない。
+apiVersion: v1
+kind: Service
+metadata:
+  name: codex-workspace-presence
+spec:
+  clusterIP: None
+  selector:
+    app: codex-workspace
+  ports:
+    - name: ssh
+      port: 2222
+      targetPort: ssh

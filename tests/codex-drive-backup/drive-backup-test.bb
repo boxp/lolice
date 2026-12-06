@@ -145,6 +145,45 @@ esac
   (check "打ち切り時刻到達 -> exit 30 deadline" (and (= 30 (:exit r)) (logged? r "deadline")) r)
   (check "打ち切りは時刻どおり（10 秒待たない）" (< (- (System/currentTimeMillis) t0) 8000)))
 
+;; ---------------------------------------------------------------- §3-6b 本体に譲る（PRESENCE_HOST）
+;; getent スタブ: STUB_PRESENCE の空白区切り列を呼び出しごとに 1 つ読む（1=引ける・0=引けない、尽きたら最後の値）。
+(def stub-getent
+  "#!/bin/sh
+echo \"getent $*\" >> \"$STUB_LOG\"
+n=$(cat \"$STUB_LOG.getent\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"$STUB_LOG.getent\"
+set -- ${STUB_PRESENCE:-1}
+v=1; i=0
+for x in \"$@\"; do i=$((i + 1)); v=$x; [ \"$i\" -ge \"$n\" ] && break; done
+[ \"$v\" = 1 ] && { echo '10.0.0.5 codex-workspace-presence'; exit 0; }
+exit 2
+")
+(defn setup-p []
+  (let [e (setup)]
+    (spit (str (fs/path (:bin e) "getent")) stub-getent)
+    (fs/set-posix-file-permissions (fs/path (:bin e) "getent") "rwxr-xr-x")
+    e))
+(def presence "codex-workspace-presence.codex-workspace.svc.cluster.local")
+(let [e (setup-p) r (run-b e {"NOW_EPOCH" (str (at 6 0)) "PRESENCE_HOST" presence "STUB_PRESENCE" "0"})]
+  (check "譲る: 開始時に本体が見えない -> exit 32 yielded（not_present）" (and (= 32 (:exit r)) (logged? r "yielded")
+                                                                       (str/includes? (:out r) "not_present")) r)
+  (check "譲る: 開始時に見えなければ restic を呼ばない" (empty? (calls-of r "restic")) (:calls r))
+  (check "譲る: getent hosts で PRESENCE_HOST を引く" (some #(= (str "getent hosts " presence) %) (calls-of r "getent")) (:calls r)))
+(let [e (setup-p) t0 (System/currentTimeMillis)
+      r (run-b e {"NOW_EPOCH" (str (at 6 0)) "PRESENCE_HOST" presence "PRESENCE_SECS" "1" "PRESENCE_MISSES" "3"
+                  "STUB_PRESENCE" "1 0 0 0" "STUB_BACKUP_SLEEP" "30"})]
+  (check "譲る: 送信中に 3 回続けて見えない -> restic を止め exit 32 backup yielded" (and (= 32 (:exit r)) (logged? r "yielded")) r)
+  (check "譲る: 送信の終わり（30 秒）を待たずに止める" (< (- (System/currentTimeMillis) t0) 15000))
+  (check "譲る: done を記録しない" (not (logged? r "done")) (:out r))
+  (check "譲る: ログに鍵・ファイル名が出ない" (no-secret-b? r) (str (:out r) (:err r))))
+(let [e (setup-p)
+      r (run-b e {"NOW_EPOCH" (str (at 6 0)) "PRESENCE_HOST" presence "PRESENCE_SECS" "1" "PRESENCE_MISSES" "3"
+                  "STUB_PRESENCE" "1 0 0 1 0 0 1" "STUB_BACKUP_SLEEP" "7"})]
+  (check "譲る: 不在が 3 回続かなければ止めない（間に 1 回見えれば数え直す）-> exit 0 done"
+         (and (= 0 (:exit r)) (logged? r "done") (not (logged? r "yielded"))) r))
+(let [e (setup-p) r (run-b e {"NOW_EPOCH" (str (at 6 0)) "STUB_PRESENCE" "0"})]
+  (check "譲る: PRESENCE_HOST が空（run-1・verify-1）なら確認しない -> exit 0・getent なし"
+         (and (= 0 (:exit r)) (empty? (calls-of r "getent"))) r))
+
 ;; ---------------------------------------------------------------- §3-6 照合
 (defn verify-setup [mutate]
   (let [e (setup)
@@ -309,11 +348,23 @@ esac
            (and (= "Forbid" (:concurrencyPolicy cjs)) (= 3600 (:startingDeadlineSeconds cjs))))
     (check "日次: 動かす（suspend false）・履歴 成功 3・失敗 3"
            (and (false? (:suspend cjs)) (= 3 (:successfulJobsHistoryLimit cjs)) (= 3 (:failedJobsHistoryLimit cjs))))
-    (check "日次: Job は初回 run-1 と同じ（backoffLimit・期限・Pod テンプレート）"
+    (check "日次: Job は初回 run-1 と同じ（backoffLimit・期限・Pod テンプレート。差は PRESENCE_HOST の env だけ）"
            (and (= (get-in job [:spec :backoffLimit]) (:backoffLimit jt))
                 (= (get-in job [:spec :activeDeadlineSeconds]) (:activeDeadlineSeconds jt))
-                (= (get-in job [:spec :template]) (:template jt)))
+                (= (get-in job [:spec :template])
+                   (update-in (update-in (:template jt) [:spec :containers] vec) [:spec :containers 0 :env]
+                              (fn [env] (vec (remove #(= "PRESENCE_HOST" (:name %)) env))))))
            (:template jt))
+    (check "日次: 本体に譲る（env PRESENCE_HOST=codex-workspace-presence の FQDN）"
+           (some #(and (= "PRESENCE_HOST" (:name %)) (= presence (:value %)))
+                 (:env (first (get-in jt [:template :spec :containers])))))
+    (let [svc (first (filter #(and (= "Service" (:kind %)) (= "codex-workspace-presence" (get-in % [:metadata :name])))
+                             (docs cfile)))]
+      (check "日次: headless Service codex-workspace-presence（clusterIP None・selector app=codex-workspace・Ready のみ）"
+             (and svc (= "None" (get-in svc [:spec :clusterIP]))
+                  (= {:app "codex-workspace"} (get-in svc [:spec :selector]))
+                  (not (get-in svc [:spec :publishNotReadyAddresses])))
+             svc))
     (check "日次: kustomization に載っている（run-1・verify-1 も残す）"
            (let [k (slurp "argoproj/codex-workspace/kustomization.yaml")]
              (every? #(str/includes? k %) ["drive-backup/cronjob-daily.yaml" "drive-backup/job-run-1.yaml" "drive-backup/job-verify-1.yaml"])))))
