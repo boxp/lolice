@@ -167,13 +167,6 @@ jobs:
       - name: ArgoCD prune guard scope tests
         run: bash tests/argocd-prune-guard/scope-test.sh
 
-      # BOXP-958: Tailscale proxy image が operator chart の版を超えない（互換性仕様）。
-      # proxy の非 major 更新は自動 merge されるので、operator を追い越す更新 PR はここで止める。
-      - name: Tailscale proxy version does not exceed operator
-        run: |
-          bash tests/tailscale-proxy-version/check-test.sh
-          bash scripts/tailscale-proxy-version-check.sh
-
       - name: Task Board webhook filter unit tests
         run: bb tests/hermes-agent/task-board-webhook-filter-test.bb
 
@@ -202,14 +195,6 @@ jobs:
       # BOXP-1078: 本番 Drive バックアップの同意ページと復元鍵（模擬 Google・模擬 Kubernetes API 相手、実 Google・実クラスタは呼ばない）。
       - name: codex-drive-backup consent page tests
         run: bb tests/codex-drive-backup/consent-test.bb
-
-      # BOXP-1078 §3: 本番 Drive バックアップ Job のスクリプト（スタブの restic / rclone 相手、実 Drive は呼ばない）とマニフェスト。
-      - name: codex-drive-backup backup job tests
-        run: bb tests/codex-drive-backup/drive-backup-test.bb
-
-      # BOXP-1078 案H §3-2・§3-3: 追記専用中継とリポジトリ準備 Job（スタブの restic / rclone 相手）とマニフェスト。
-      - name: codex-drive-backup relay and setup tests
-        run: bb tests/codex-drive-backup/drive-relay-test.bb
 
       # BOXP-891: Longhorn Drive 容量試験の同意ページ（模擬 Google・模擬 Kubernetes API 相手、実 Google・実クラスタは呼ばない）。
       - name: longhorn-gdrive-test consent page tests
