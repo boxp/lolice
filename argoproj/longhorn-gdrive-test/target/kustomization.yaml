@@ -7,3 +7,5 @@ namespace: longhorn-system
 resources:
   - secret-store.yaml
   - backup-target.yaml
+  # BOXP-1091 案D: BackupTarget for the pack-s3 adapter (spec.md §7).
+  - backup-target-pack.yaml
