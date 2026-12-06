@@ -6,6 +6,9 @@ kind: Application
 metadata:
   name: longhorn-gdrive-test-compare
   namespace: argocd
+  # BOXP-1066: 撤去時に管理資源も cascade 削除させる（次の PR で親から外す）。
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
 spec:
   destination:
     namespace: boxp926-compare
