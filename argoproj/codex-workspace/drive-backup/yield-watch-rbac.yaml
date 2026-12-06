@@ -1,0 +1,23 @@
+# BOXP-1078 方式 B1（CD-09）spec §3-6b: 見張り役 yield-watch（ns codex-drive-backup、秘密なし）が
+# この ns の Pod を List→Watch するためだけの読取権限。Secret・書込・削除・サブリソース・他 ns なし。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: yield-watch-pods
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: yield-watch-pods
+subjects:
+  - kind: ServiceAccount
+    name: yield-watch
+    namespace: codex-drive-backup
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: yield-watch-pods

@@ -1,0 +1,175 @@
+# BOXP-1078 方式 B1（CD-09）spec §3-1・§3-6b: 日次 Drive バックアップ Job に「本番 PVC を本体に譲れ」を
+# 知らせる見張り役。秘密は持たない（Drive 認証・restic 鍵・中継パスワードなし、中継とは別 Pod・別 SA）。
+# SA yield-watch に付くのは ns codex-workspace の pods get/list/watch だけ
+# （Role・RoleBinding は ns codex-workspace 側: argoproj/codex-workspace/drive-backup/yield-watch-rbac.yaml）。
+# 本体の作り直しを妨げないよう、本体と同じノードには載らず、優先度 −100 で本体が来たら退く。2 副本。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: yield-watch
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yield-watch
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: codex-drive-backup-yield-watch
+  template:
+    metadata:
+      labels:
+        app: codex-drive-backup-yield-watch
+    spec:
+      serviceAccountName: yield-watch
+      automountServiceAccountToken: true
+      priorityClassName: drive-backup-low
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              namespaces: [codex-workspace]
+              labelSelector:
+                matchLabels:
+                  app: codex-workspace
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: codex-drive-backup-yield-watch
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      # §3-6b 起動前の決まり: 日次 Pod（イメージは本体と同じ curl）に restic 本体を配る。
+      # restic イメージから取り出すだけ（秘密・トークンなし）。日次 Pod 側が固定 sha256 で照合する。
+      initContainers:
+        - name: restic-bin
+          image: docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+          command: ["cp", "/usr/bin/restic", "/restic-bin/restic"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: restic-bin
+              mountPath: /restic-bin
+      containers:
+        - name: yield-watch
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/yield-watch.clj"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: PORT
+              value: "8082"
+            - name: RESTIC_FILE
+              value: /restic-bin/restic
+          ports:
+            - name: http
+              containerPort: 8082
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: restic-bin
+              mountPath: /restic-bin
+              readOnly: true
+      volumes:
+        - name: restic-bin
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: script
+          configMap:
+            name: codex-drive-backup-yield-watch-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: yield-watch
+spec:
+  selector:
+    app: codex-drive-backup-yield-watch
+  ports:
+    - name: http
+      port: 8082
+      targetPort: http
+---
+# 受信は ns codex-workspace の見張りラベル付き日次 Job からの 8082 だけ。
+# 送信は kube-dns と Kubernetes API（Service 443 → 制御面 6443）だけ。公開網へは出ない。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: codex-drive-backup-yield-watch
+  namespace: codex-drive-backup
+spec:
+  selector: app == 'codex-drive-backup-yield-watch'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'codex-workspace'
+        selector: app == 'codex-drive-backup-job' && drive-backup.lolice.io/yield == 'watch'
+      destination:
+        ports: [8082]
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [10.96.0.1/32]
+        ports: [443]
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [192.168.10.99/32, 192.168.10.102/32, 192.168.10.103/32, 192.168.10.104/32]
+        ports: [6443]

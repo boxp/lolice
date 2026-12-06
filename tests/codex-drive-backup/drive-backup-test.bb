@@ -31,6 +31,7 @@ for a in \"$@\"; do
     backup)
       echo '{\"message_type\":\"status\",\"percent_done\":0.5}'
       echo '{\"message_type\":\"error\",\"error\":{\"message\":\"permission denied\"},\"during\":\"archival\",\"item\":\"/data/very-private-name\"}'
+      [ -n \"${STUB_IGNORE_TERM:-}\" ] && trap '' TERM
       [ -n \"${STUB_BACKUP_SLEEP:-}\" ] && sleep \"$STUB_BACKUP_SLEEP\"
       echo '{\"message_type\":\"summary\",\"files_new\":3,\"files_changed\":1,\"files_unmodified\":2,\"data_added\":1234,\"total_files_processed\":6,\"total_bytes_processed\":5678,\"snapshot_id\":\"abcd\"}'
       exit ${STUB_BACKUP_RC:-0} ;;
@@ -145,6 +146,128 @@ esac
   (check "打ち切り時刻到達 -> exit 30 deadline" (and (= 30 (:exit r)) (logged? r "deadline")) r)
   (check "打ち切りは時刻どおり（10 秒待たない）" (< (- (System/currentTimeMillis) t0) 8000)))
 
+;; ---------------------------------------------------------------- §3-6b 本体に譲る（方式 B1、YIELD_URL）
+;; wget スタブ: 接続ごとに STUB_YW の「|」区切りの 1 区画を再生する（尽きたら最後の区画）。
+;; 区画内は空白区切りで ok / hb（heartbeat）/ y:<理由>（yield 行）/ s<N>（N 秒待つ）/ hang（長く待つ）。
+;; 区画を出し切ると接続を閉じる（wget 終了）。-O のファイルへ 1 行ずつ追記する（実物の BusyBox wget -O と同じく届いた分から書く）。
+(def stub-wget
+  "#!/bin/sh
+out=''; url=''
+while [ $# -gt 0 ]; do case \"$1\" in -O) out=\"$2\"; shift 2 ;; -*) shift ;; *) url=\"$1\"; shift ;; esac; done
+echo \"wget $url\" >> \"$STUB_LOG\"
+case \"$url\" in */restic)
+  [ -n \"${STUB_RESTIC_HANG:-}\" ] && sleep 1000
+  cat \"$STUB_RESTIC_SRC\" > \"$out\" 2>/dev/null || exit 1
+  exit 0 ;;
+esac
+n=$(cat \"$STUB_LOG.wget\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"$STUB_LOG.wget\"
+seg=$(printf '%s' \"${STUB_YW:-ok hang}\" | awk -v n=\"$n\" -F'|' '{ i = (n <= NF) ? n : NF; print $i }')
+: > \"$out\"
+for t in $seg; do
+  case \"$t\" in
+    ok) echo ok >> \"$out\" ;;
+    hb) echo heartbeat >> \"$out\" ;;
+    y:*) echo \"yield:${t#y:}\" >> \"$out\" ;;
+    s*) sleep \"${t#s}\" ;;
+    hang) sleep 1000 ;;
+  esac
+done
+exit 0
+")
+(defn setup-y []
+  (let [e (setup)]
+    (spit (str (fs/path (:bin e) "wget")) stub-wget)
+    (fs/set-posix-file-permissions (fs/path (:bin e) "wget") "rwxr-xr-x")
+    e))
+(def yurl "http://yield-watch.codex-drive-backup.svc.cluster.local:8082/watch")
+(defn run-y [e env]
+  (run-b e (merge {"YIELD_URL" yurl "MY_NODE" "golyat-4" "MY_POD" "codex-drive-backup-daily-x-abc"
+                   "YIELD_POLL_SECS" "1" "YIELD_GRACE_SECS" "2" "YIELD_CONNECT_SECS" "4"
+                   "YIELD_STALE_SECS" "4" "YIELD_RETRIES" "2"} env)))
+(defn yield-line? [r op reason] (and (str/includes? (:out r) (str "\"op\":\"" op "\",\"code\":\"yielded\""))
+                                     (str/includes? (:out r) (str "\"reason\":\"" reason "\""))))
+(defn procs-left? [d] ;; テスト用ディレクトリを参照するプロセス（restic スタブ・wget スタブ・sleep）が残っていないか
+  (Thread/sleep 300)
+  (let [o (:out (p/shell {:out :string :continue true} "ps" "-eo" "args"))]
+    (some #(str/includes? % d) (str/split-lines o))))
+
+(let [e (setup-y) r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "ok hb s1 hb s1 hb"})]
+  (check "B1: 見張りが ok を返し続ければ送信まで進み exit 0 done" (and (= 0 (:exit r)) (logged? r "done") (not (logged? r "yielded"))) r)
+  (check "B1: 見張りへの問い合わせは ns・pvc・自ノード・自 Pod を付ける"
+         (some #(= (str "wget " yurl "?ns=codex-workspace&pvc=codex-workspace-home&node=golyat-4&self=codex-drive-backup-daily-x-abc") %)
+               (calls-of r "wget")) (:calls r))
+  (check "B1: 終了後に wget・sleep を残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-y) r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "y:target_terminating"})]
+  (check "B1: 開始時に yield -> restic を呼ばず exit 32 yield yielded（reason target_terminating, phase start）"
+         (and (= 32 (:exit r)) (yield-line? r "yield" "target_terminating") (str/includes? (:out r) "\"phase\":\"start\"")
+              (empty? (calls-of r "restic"))) r))
+(let [e (setup-y) t0 (System/currentTimeMillis) r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "hang"})]
+  (check "B1: 開始時に ok が来ない（YIELD_CONNECT_SECS）-> restic を呼ばず exit 32 watcher_unreachable"
+         (and (= 32 (:exit r)) (yield-line? r "yield" "watcher_unreachable") (empty? (calls-of r "restic"))) r)
+  (check "B1: 開始時の待ちは YIELD_CONNECT_SECS で打ち切る" (< (- (System/currentTimeMillis) t0) 10000))
+  (check "B1: 見張り不能で止めても wget を残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-y) t0 (System/currentTimeMillis)
+      r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "ok s2 y:target_terminating" "STUB_BACKUP_SLEEP" "30"})]
+  (check "B1: 送信中に yield -> restic を止め exit 32 backup yielded（reason target_terminating）"
+         (and (= 32 (:exit r)) (yield-line? r "backup" "target_terminating") (not (logged? r "done"))) r)
+  (check "B1: 送信の終わり（30 秒）を待たずに止める（数秒）" (< (- (System/currentTimeMillis) t0) 10000))
+  (check "B1: 止めた後に restic・wget・sleep を残さない" (not (procs-left? (:dir e))))
+  (check "B1: ログに鍵・ファイル名が出ない" (no-secret-b? r) (str (:out r) (:err r))))
+(let [e (setup-y) t0 (System/currentTimeMillis)
+      r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "ok s2 y:contending_pod" "STUB_BACKUP_SLEEP" "30"
+                  "STUB_IGNORE_TERM" "1" "YIELD_GRACE_SECS" "2"})]
+  (check "B1: TERM で終わらない restic は YIELD_GRACE_SECS 後に KILL して exit 32"
+         (and (= 32 (:exit r)) (yield-line? r "backup" "contending_pod")) r)
+  (check "B1: KILL まで含めて数秒（2 秒＋確認間隔）" (< (- (System/currentTimeMillis) t0) 12000))
+  (check "B1: KILL 後に restic を残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-y) t0 (System/currentTimeMillis)
+      r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_CAT_RC" "10" "WAIT_TRIES" "100" "WAIT_SECS" "1"
+                  "STUB_YW" "ok s2 y:target_gone"})]
+  (check "B1: リポジトリ待ちの間に yield -> exit 32 yield yielded（phase repo_wait）・backup を呼ばない"
+         (and (= 32 (:exit r)) (yield-line? r "yield" "target_gone") (str/includes? (:out r) "repo_wait")
+              (not (restic-sub? r "backup")) (not (logged? r "repo_unavailable"))) r)
+  (check "B1: 待ちの途中で止める（100 回待ち切らない）" (< (- (System/currentTimeMillis) t0) 12000)))
+(let [e (setup-y) r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "ok s1|ok hb s1 hb s1 hb s1 hb" "STUB_BACKUP_SLEEP" "4"})]
+  (check "B1: ストリームが切れても張り直して ok なら続ける -> exit 0 done"
+         (and (= 0 (:exit r)) (logged? r "done") (>= (count (calls-of r "wget")) 2)) r))
+(let [e (setup-y) t0 (System/currentTimeMillis)
+      r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "ok s1|hang" "STUB_BACKUP_SLEEP" "60"})]
+  (check "B1: 張り直しても ok が来ない（YIELD_RETRIES 回）-> restic を止め exit 32 backup yielded watcher_unreachable"
+         (and (= 32 (:exit r)) (yield-line? r "backup" "watcher_unreachable")) r)
+  (check "B1: 見張り不能で止めるまで有限（STALE 4 秒×2＋α）" (< (- (System/currentTimeMillis) t0) 25000))
+  (check "B1: 見張り不能で止めた後に何も残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-y) t0 (System/currentTimeMillis)
+      r (run-y e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "ok hang" "STUB_BACKUP_SLEEP" "60"})]
+  (check "B1: 接続は生きているが行が来ない（STALE）も見張り不能として数える -> exit 32"
+         (and (= 32 (:exit r)) (yield-line? r "backup" "watcher_unreachable")) r)
+  (check "B1: STALE 検出も有限時間" (< (- (System/currentTimeMillis) t0) 25000)))
+(let [e (setup-y)
+      pr (p/process {:out :string :err :string
+                     :extra-env {"PATH" (str (:bin e) ":" (System/getenv "PATH")) "STUB_LOG" (:log e)
+                                 "DATA" (str (:dir e) "/data") "TMPDIR" (str (:dir e) "/tmp")
+                                 "RESTIC_REPOSITORY" repo "RESTIC_PASSWORD" "PW-SECRET-123" "RESTIC_REST_PASSWORD" "RELAY-SECRET-999" "WAIT_TRIES" "3" "WAIT_SECS" "0"
+                                 "NOW_EPOCH" (str (at 6 0)) "YIELD_URL" yurl "MY_NODE" "golyat-4" "MY_POD" "p"
+                                 "YIELD_POLL_SECS" "1" "YIELD_GRACE_SECS" "2" "YIELD_CONNECT_SECS" "4" "YIELD_STALE_SECS" "4"
+                                 "STUB_YW" "ok hb s1 hb s1 hb s1 hb s1 hb s1 hb s1 hb s1 hb s1 hb" "STUB_BACKUP_SLEEP" "60"}}
+                    "sh" script)
+      _ (Thread/sleep 3500)
+      t0 (System/currentTimeMillis)
+      _ (p/shell {:continue true} "kill" "-TERM" (str (.pid (:proc pr))))
+      r @pr]
+  (check "B1: Job 自身が TERM を受けた（drain・削除）-> restic を止め exit 32 backup yielded（job_terminated）"
+         (and (= 32 (:exit r)) (yield-line? r "backup" "job_terminated")) r)
+  (check "B1: 自分への TERM から数秒で終わる（Pod の grace 10 秒以内）" (< (- (System/currentTimeMillis) t0) 8000))
+  (check "B1: TERM で止めた後に何も残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-y) r (run-b e {"NOW_EPOCH" (str (at 6 0)) "STUB_YW" "y:target_terminating"})]
+  (check "B1: YIELD_URL が空（run-1・verify-1）なら見張らない -> exit 0・wget なし"
+         (and (= 0 (:exit r)) (empty? (calls-of r "wget"))) r))
+(check "B1: 既定値 GRACE 6 秒・CONNECT 15 秒・STALE 15 秒・RETRIES 2・POLL 1 秒・対象 codex-workspace/codex-workspace-home"
+       (every? #(str/includes? (slurp script) %)
+               ["YIELD_GRACE_SECS=${YIELD_GRACE_SECS:-6}" "YIELD_CONNECT_SECS=${YIELD_CONNECT_SECS:-15}"
+                "YIELD_STALE_SECS=${YIELD_STALE_SECS:-15}" "YIELD_RETRIES=${YIELD_RETRIES:-2}" "YIELD_POLL_SECS=${YIELD_POLL_SECS:-1}"
+                "TARGET_NS=${TARGET_NS:-codex-workspace}" "TARGET_PVC=${TARGET_PVC:-codex-workspace-home}"]))
+(check "B1: DNS 見張り（PRESENCE_HOST・getent）は持たない" (not (str/includes? (slurp script) "PRESENCE_HOST")))
+
 ;; ---------------------------------------------------------------- §3-6 照合
 (defn verify-setup [mutate]
   (let [e (setup)
@@ -258,6 +381,46 @@ esac
        (= [{:kind "ServiceAccount" :name "codex-drive-backup-reader" :namespace "codex-workspace"}] (:subjects reader-binding)))
 
 
+;; ---------------------------------------------------------------- §3-6b 起動前の決まり: restic 本体の取得（RESTIC_URL）
+;; wget スタブは URL が /restic で終わるとき STUB_RESTIC_SRC の中身を -O へ書く（STUB_RESTIC_HANG で止まる）。
+;; PATH に restic を置かず、取得した $TMPDIR の restic が使われることを確かめる。
+(defn setup-f []
+  (let [e (setup-y)
+        src (str (fs/path (:dir e) "restic.src"))]
+    (fs/move (fs/path (:bin e) "restic") src)
+    (assoc e :src src
+           :sha (str/trim (first (str/split (:out (p/shell {:out :string} "sha256sum" src)) #" "))))))
+(defn run-f [e env]
+  (run-y e (merge {"RESTIC_URL" "http://yield-watch.codex-drive-backup.svc.cluster.local:8082/restic"
+                   "RESTIC_SHA256" (:sha e) "STUB_RESTIC_SRC" (:src e) "STUB_YW" "ok hb s1 hb s1 hb s1 hb"} env)))
+(let [e (setup-f) r (run-f e {"NOW_EPOCH" (str (at 6 0))})]
+  (check "取得: 見張りの ok の後に /restic を取り、sha256 一致で使って exit 0 done"
+         (and (= 0 (:exit r)) (logged? r "done") (restic-sub? r "backup")
+              (some #(str/ends-with? % "/restic") (calls-of r "wget"))) r)
+  (check "取得: /restic の取得は /watch の後"
+         (let [ws (vec (calls-of r "wget"))]
+           (and (str/includes? (first ws) "/watch?") (some #(str/ends-with? % "/restic") (rest ws)))) (:calls r))
+  (check "取得: ok をログに出す（sha 一致）" (str/includes? (:out r) "\"op\":\"fetch\",\"code\":\"ok\"") (:out r)))
+(let [e (setup-f) r (run-f e {"NOW_EPOCH" (str (at 6 0)) "RESTIC_SHA256" (apply str (repeat 64 "0"))})]
+  (check "取得: sha256 不一致 -> restic を呼ばず exit 25 restic_unverified"
+         (and (= 25 (:exit r)) (logged? r "restic_unverified") (empty? (calls-of r "restic"))) r)
+  (check "取得: 不一致で終わっても wget・sleep を残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-f) r (run-f e {"NOW_EPOCH" (str (at 6 0)) "STUB_RESTIC_SRC" (str (:dir e) "/nothing")})]
+  (check "取得: 取れない -> restic を呼ばず exit 25" (and (= 25 (:exit r)) (empty? (calls-of r "restic"))) r))
+(let [e (setup-f) t0 (System/currentTimeMillis)
+      r (run-f e {"NOW_EPOCH" (str (at 6 0)) "STUB_RESTIC_HANG" "1" "STUB_YW" "ok hb s1 y:target_terminating"})]
+  (check "取得: 取得中に yield -> 取得を止め restic を呼ばず exit 32（phase fetch）"
+         (and (= 32 (:exit r)) (yield-line? r "yield" "target_terminating") (str/includes? (:out r) "\"phase\":\"fetch\"")
+              (empty? (calls-of r "restic"))) r)
+  (check "取得: 取得中の yield から 10 秒以内に終わる" (< (- (System/currentTimeMillis) t0) 12000))
+  (check "取得: 止めた後に wget・sleep を残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-f) r (run-f e {"NOW_EPOCH" (str (at 6 0)) "RESTIC_PASSWORD" ""})]
+  (check "起動前の決まり: PVC 専用鍵が無い（Secret 未作成）-> 見張りにも中継にも触れず exit 23 no_credentials"
+         (and (= 23 (:exit r)) (str/includes? (:out r) "no_credentials") (empty? (:calls r))) r))
+(let [e (setup-f) r (run-f e {"NOW_EPOCH" (str (at 6 0)) "RESTIC_REST_PASSWORD" ""})]
+  (check "起動前の決まり: 中継パスワードが無い -> exit 23 no_credentials"
+         (and (= 23 (:exit r)) (str/includes? (:out r) "no_credentials") (empty? (:calls r))) r))
+
 ;; ---------------------------------------------------------------- §3-6 隔離復元照合 Job（段階 2）
 (def vfile "argoproj/codex-workspace/drive-backup/job-verify-1.yaml")
 (check "照合 Job: マニフェストがある" (fs/exists? vfile))
@@ -293,6 +456,104 @@ esac
                 (pos-int? (get-in vjob [:spec :activeDeadlineSeconds]))))
     (check "照合 Job: kustomization に載っている"
            (str/includes? (slurp "argoproj/codex-workspace/kustomization.yaml") "drive-backup/job-verify-1.yaml"))))
+
+
+;; ---------------------------------------------------------------- §3-6b 日次 CronJob（段階 3）
+(def cfile "argoproj/codex-workspace/drive-backup/cronjob-daily.yaml")
+(check "日次: マニフェストがある" (fs/exists? cfile))
+(when (fs/exists? cfile)
+  (let [cj (first (filter #(= "CronJob" (:kind %)) (docs cfile)))
+        cjs (:spec cj)
+        jt (get-in cjs [:jobTemplate :spec])]
+    (check "日次: 名前 codex-drive-backup-daily" (= "codex-drive-backup-daily" (get-in cj [:metadata :name])))
+    (check "日次: 06:00 UTC（schedule 0 6 * * *・timeZone Etc/UTC）"
+           (and (= "0 6 * * *" (:schedule cjs)) (= "Etc/UTC" (:timeZone cjs))))
+    (check "日次: 重ねない（Forbid）・07:00 を過ぎたら飛ばす（startingDeadlineSeconds 3600）"
+           (and (= "Forbid" (:concurrencyPolicy cjs)) (= 3600 (:startingDeadlineSeconds cjs))))
+    (check "日次: 動かす（suspend false）・履歴 成功 3・失敗 3"
+           (and (false? (:suspend cjs)) (= 3 (:successfulJobsHistoryLimit cjs)) (= 3 (:failedJobsHistoryLimit cjs))))
+    (check "日次: 現行スクリプト（ConfigMap codex-drive-backup-script-daily）を使う"
+           (some #(= "codex-drive-backup-script-daily" (get-in % [:configMap :name])) (get-in jt [:template :spec :volumes])))
+    (let [k (slurp "argoproj/codex-workspace/kustomization.yaml")
+          frozen "argoproj/codex-workspace/drive-backup/frozen-run1-verify1/drive-backup.sh"
+          deployed (:out (p/shell {:out :string :err :string :continue true}
+                                  "git" "show" "c5184965:argoproj/codex-workspace/drive-backup/drive-backup.sh"))]
+      (check "完了済み run-1・verify-1 の ConfigMap は投入時の版に固定（Job の Pod テンプレートは変更不可のため）"
+             (and (fs/exists? frozen) (seq deployed) (= deployed (slurp frozen))
+                  (str/includes? k "- name: codex-drive-backup-script\n    files:\n      - drive-backup/frozen-run1-verify1/drive-backup.sh")
+                  (str/includes? k "- name: codex-drive-backup-script-daily\n    files:\n      - drive-backup/drive-backup.sh"))))
+    (let [tspec (get-in jt [:template :spec])
+          c0 (first (:containers tspec))
+          envm (into {} (map (juxt :name identity) (:env c0)))
+          added #{"YIELD_URL" "MY_NODE" "MY_POD" "RESTIC_URL" "RESTIC_SHA256"}]
+      (check "日次: Job は初回 run-1 と同じ（backoffLimit・期限・Pod テンプレート。差は §3-6b の見張り用 env・優先度・grace・ラベルとスクリプトの ConfigMap 名だけ）"
+             (and (= (get-in job [:spec :backoffLimit]) (:backoffLimit jt))
+                  (= (get-in job [:spec :activeDeadlineSeconds]) (:activeDeadlineSeconds jt))
+                  (= (get-in job [:spec :template])
+                     (-> (:template jt)
+                         (update-in [:metadata :labels] dissoc :drive-backup.lolice.io/yield)
+                         (update :spec dissoc :priorityClassName :terminationGracePeriodSeconds)
+                         (update-in [:spec :containers] vec)
+                         (update-in [:spec :containers 0] dissoc :imagePullPolicy)
+                         (update-in [:spec :containers 0] assoc :image (:image (first (get-in job [:spec :template :spec :containers]))))
+                         (update-in [:spec :containers 0 :envFrom] (fn [ef] (mapv #(update % :secretRef dissoc :optional) ef)))
+                         (update-in [:spec :containers 0 :env] (fn [env] (vec (remove #(added (:name %)) env))))
+                         (update-in [:spec :volumes] (fn [vs] (mapv #(if (= "script" (:name %))
+                                                                       (-> % (assoc-in [:configMap :name] "codex-drive-backup-script") (update :configMap dissoc :optional)) %) vs))))))
+             (:template jt))
+      (check "日次: 見張り先 YIELD_URL は yield-watch の /watch（ns codex-drive-backup・8082）"
+             (= yurl (get-in envm ["YIELD_URL" :value])) (get envm "YIELD_URL"))
+      (check "日次: MY_NODE=spec.nodeName・MY_POD=metadata.name（Downward API）"
+             (and (= "spec.nodeName" (get-in envm ["MY_NODE" :valueFrom :fieldRef :fieldPath]))
+                  (= "metadata.name" (get-in envm ["MY_POD" :valueFrom :fieldRef :fieldPath]))))
+      (check "日次: priorityClassName drive-backup-low・terminationGracePeriodSeconds 10"
+             (and (= "drive-backup-low" (:priorityClassName tspec)) (= 10 (:terminationGracePeriodSeconds tspec))))
+      (check "日次: SA トークンなし（API に触れない）" (false? (:automountServiceAccountToken tspec)))
+      (check "日次: ラベル drive-backup.lolice.io/yield=watch（8082 への送信許可の対象）"
+             (= "watch" (get-in jt [:template :metadata :labels :drive-backup.lolice.io/yield]))))
+    (check "日次: DNS 見張り用の headless Service codex-workspace-presence は置かない"
+           (not-any? #(= "codex-workspace-presence" (get-in % [:metadata :name])) (docs cfile)))
+    (let [np (first (filter #(= "NetworkPolicy" (:kind %)) (docs cfile)))
+          eg (get-in np [:spec :egress])]
+      (check "日次: Calico で見張りラベルの Job から yield-watch の 8082 へだけ送信を足す（受信なし）"
+             (and np (= "codex-workspace" (get-in np [:metadata :namespace]))
+                  (= "app == 'codex-drive-backup-job' && drive-backup.lolice.io/yield == 'watch'" (get-in np [:spec :selector]))
+                  (= ["Egress"] (get-in np [:spec :types]))
+                  (= 1 (count eg))
+                  (= "app == 'codex-drive-backup-yield-watch'" (get-in (first eg) [:destination :selector]))
+                  (= "kubernetes.io/metadata.name == 'codex-drive-backup'" (get-in (first eg) [:destination :namespaceSelector]))
+                  (= [8082] (get-in (first eg) [:destination :ports])))
+             np))
+    ;; §3-6b 起動前の決まり（第2版）: 起動前に頼るものは「必ずノードにある」か「optional」だけ。
+    (let [dep (first (filter #(= "Deployment" (:kind %)) (docs "argoproj/codex-workspace/deployment.yaml")))
+          first-init (first (get-in dep [:spec :template :spec :initContainers]))
+          ts (get-in cjs [:jobTemplate :spec :template :spec])
+          dc (first (:containers ts))
+          envm (into {} (map (juxt :name :value) (:env dc)))]
+      (check "起動前: 日次のイメージは本体 Deployment の最初の init コンテナと同じ文字列（本体がノードで起動を始めた時点で取得済み）"
+             (and first-init (= (:image first-init) (:image dc))) [(:image first-init) (:image dc)])
+      (check "起動前: imagePullPolicy IfNotPresent" (= "IfNotPresent" (:imagePullPolicy dc)) (:imagePullPolicy dc))
+      (check "起動前: init コンテナ・サイドカーを持たない（コンテナは 1 つ）"
+             (and (empty? (:initContainers ts)) (= 1 (count (:containers ts)))))
+      (check "起動前: Secret（envFrom）は optional（無くても起動して no_credentials で終わる）"
+             (and (seq (:envFrom dc)) (every? #(true? (get-in % [:secretRef :optional])) (:envFrom dc))) (:envFrom dc))
+      (check "起動前: env に secretKeyRef・configMapKeyRef を使わない"
+             (not-any? #(or (get-in % [:valueFrom :secretKeyRef]) (get-in % [:valueFrom :configMapKeyRef])) (:env dc)))
+      (check "起動前: PVC・emptyDir 以外のボリューム（ConfigMap・Secret・projected）は optional"
+             (every? #(or (:persistentVolumeClaim %) (:emptyDir %)
+                          (true? (get-in % [:configMap :optional])) (true? (get-in % [:secret :optional])))
+                     (:volumes ts)) (:volumes ts))
+      (check "restic 本体は yield-watch の /restic から取り、固定 sha256（restic 0.20.0 の /usr/bin/restic）で照合する"
+             (and (= "http://yield-watch.codex-drive-backup.svc.cluster.local:8082/restic" (get envm "RESTIC_URL"))
+                  (= "c109579d3a1a4d26094bef5400ac5645fceb1043414c05f51b8fb48272001c72" (get envm "RESTIC_SHA256"))) envm))
+    (check "第1版の常駐 DaemonSet drive-backup-image-hold は置かない"
+           (and (not (fs/exists? "argoproj/codex-drive-backup/image-hold.yaml"))
+                (not (str/includes? (slurp "argoproj/codex-drive-backup/kustomization.yaml") "image-hold"))))
+    (check "スクリプトは jq を使わない（curl イメージに無い）"
+           (not (re-find #"(^|[\s|(])jq(\s|$)" (slurp script))))
+    (check "日次: kustomization に載っている（run-1・verify-1 も残す）"
+           (let [k (slurp "argoproj/codex-workspace/kustomization.yaml")]
+             (every? #(str/includes? k %) ["drive-backup/cronjob-daily.yaml" "drive-backup/job-run-1.yaml" "drive-backup/job-verify-1.yaml"])))))
 
 (println)
 (if (zero? @failures) (println "ALL OK") (do (println @failures "FAILURE(S)") (System/exit 1)))

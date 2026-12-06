@@ -39,10 +39,20 @@ resources:
   - drive-backup/job-run-1.yaml
   # 段階 2: 初回の隔離復元照合（spec §3-6）。
   - drive-backup/job-verify-1.yaml
+  # 段階 3: 日次（spec §3-6b）。
+  - drive-backup/cronjob-daily.yaml
+  # 日次の見張り役 yield-watch（ns codex-drive-backup）がこの ns の pods を読むだけの Role（CD-09）。
+  - drive-backup/yield-watch-rbac.yaml
 
 configMapGenerator:
   # BOXP-1078: 本番 Drive バックアップ Job のスクリプト。
+  # 完了済みの初回 run-1・照合 verify-1 は Job の Pod テンプレートを変えられない（immutable）ため、
+  # 投入時の版を frozen-run1-verify1/ に固定して同じ ConfigMap 名（ハッシュ）を保つ。編集しない。
   - name: codex-drive-backup-script
+    files:
+      - drive-backup/frozen-run1-verify1/drive-backup.sh
+  # 日次 CronJob（spec §3-6b）が使う現行版。
+  - name: codex-drive-backup-script-daily
     files:
       - drive-backup/drive-backup.sh
   # BOXP-815: drive-broker の CLI。正本は argoproj/drive-broker/client/drive.sh（CI が写しとの一致を確かめる）。

@@ -1,0 +1,154 @@
+# BOXP-1078 案H spec §3-6b（段階 3）: 本番 Drive への日次バックアップ（初回 run-1 と同じ読む側 Pod）。
+# 06:00 UTC 開始（S3 日次 00:00 と Longhorn の負荷帯を避ける）・23:00 UTC 打ち切り・前の回が動いていれば作らない。
+# 本体の削除開始・競合 Pod・不在を ns codex-drive-backup の見張り役 yield-watch から受けたら、restic を止めて
+# （TERM→6 秒で KILL）PVC を譲り exit 32（方式 B1、CD-09）。この Pod は API に触れない（SA トークンなし）。
+# 新経路だけ止めるときは suspend: true にする PR（S3・PVC・中継・既存スナップショットは無関係）。
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: codex-drive-backup-daily
+spec:
+  schedule: "0 6 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  suspend: false
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 64800
+      template:
+        metadata:
+          labels:
+            app: codex-drive-backup-job
+            # yield-watch の 8082 へ送れるのはこのラベルの Pod だけ（下の NetworkPolicy と yield-watch 側の受信）。
+            drive-backup.lolice.io/yield: watch
+        spec:
+          automountServiceAccountToken: false
+          # 同じノードで資源が足りないとき本体を押しのけない。drain・削除で TERM を受けたら 10 秒以内に終わる。
+          priorityClassName: drive-backup-low
+          terminationGracePeriodSeconds: 10
+          restartPolicy: Never
+          nodeSelector:
+            kubernetes.io/arch: amd64
+          # RWO の本番ボリュームは codex-workspace Pod のノードにだけ attach される。
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchLabels:
+                      app: codex-workspace
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              # §3-6b 起動前の決まり: kubelet はイメージ取得より前に PVC をマウントするため、起動前に頼るものは
+              # 「必ずこのノードにあるもの」か optional だけにする。イメージは本体 Deployment の最初の init コンテナ
+              # （fetch-ssh-keys）と同じ文字列: podAffinity で本体と同じノードにしか置かれず、本体がここで起動を
+              # 始めた時点で取得済み（テストで一致を検査）。restic 本体は見張りの ok の後に yield-watch の /restic から
+              # 取り、RESTIC_SHA256 と一致したときだけ使う。
+              image: docker.io/curlimages/curl:8.23.0
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "/app/drive-backup.sh"]
+              env:
+                - name: MODE
+                  value: backup
+                - name: HOME
+                  value: /tmp
+                - name: TMPDIR
+                  value: /tmp
+                - name: DATA
+                  value: /data
+                - name: RESTIC_CACHE_DIR
+                  value: /cache
+                - name: RESTIC_REPOSITORY
+                  value: rest:http://relay.codex-drive-backup.svc.cluster.local:8080/codex-workspace/
+                - name: RESTIC_REST_USERNAME
+                  value: codex-workspace
+                # 本体の削除開始などを受けたら PVC を譲って止まる（spec §3-6b 方式 B1）。
+                - name: YIELD_URL
+                  value: http://yield-watch.codex-drive-backup.svc.cluster.local:8082/watch
+                # restic 0.20.0（docker.io/restic/restic:0.20.0@sha256:93999df8…）の /usr/bin/restic。
+                - name: RESTIC_URL
+                  value: http://yield-watch.codex-drive-backup.svc.cluster.local:8082/restic
+                - name: RESTIC_SHA256
+                  value: c109579d3a1a4d26094bef5400ac5645fceb1043414c05f51b8fb48272001c72
+                - name: MY_NODE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: spec.nodeName
+                - name: MY_POD
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.name
+              envFrom:
+                # 無くても起動して no_credentials で終わる（CreateContainerConfigError で PVC を掴まない）。
+                - secretRef:
+                    name: codex-drive-backup-env
+                    optional: true
+              resources:
+                requests:
+                  cpu: 200m
+                  memory: 1Gi
+                  ephemeral-storage: 1Gi
+                limits:
+                  cpu: "2"
+                  memory: 3Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: script
+                  mountPath: /app
+                  readOnly: true
+                - name: home
+                  mountPath: /data
+                  readOnly: true
+                - name: cache
+                  mountPath: /cache
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: script
+              configMap:
+                name: codex-drive-backup-script-daily
+                # 無ければ sh が即失敗して Pod が終わる（ContainerCreating のまま PVC を掴まない）。
+                optional: true
+            - name: home
+              persistentVolumeClaim:
+                claimName: codex-workspace-home
+                readOnly: true
+            - name: cache
+              emptyDir:
+                sizeLimit: 10Gi
+            - name: tmp
+              emptyDir:
+                sizeLimit: 512Mi
+---
+# spec §3-6b: 見張りラベル付きの日次 Job から yield-watch の 8082 へだけ送信を足す（受信なし）。
+# kube-dns・中継 8080 は job-run-1.yaml の codex-drive-backup-job で許可済み（Calico は許可を足し合わせる）。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: codex-drive-backup-daily-yield
+  namespace: codex-workspace
+spec:
+  selector: app == 'codex-drive-backup-job' && drive-backup.lolice.io/yield == 'watch'
+  types:
+    - Egress
+  egress:
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: app == 'codex-drive-backup-yield-watch'
+        namespaceSelector: kubernetes.io/metadata.name == 'codex-drive-backup'
+        ports: [8082]
