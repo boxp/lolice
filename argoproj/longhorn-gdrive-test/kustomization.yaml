@@ -25,9 +25,10 @@ resources:
   - networkpolicy-test.yaml
   # BOXP-1060 R-0: Drive の上り・下り帯域の隔離計測（spec.md §6）。
   - r0/job.yaml
-  # BOXP-1091 案D: pack-s3 adapter (spec.md §7.2). 1 段目は adapter と BackupTarget だけ。
-  # 試験 Job pack/job.yaml（§7.3）は adapter の起動と BackupTarget available を確かめてから 2 段目で足す。
+  # BOXP-1091 案D: pack-s3 adapter (spec.md §7.2).
   - pack/deployment.yaml
+  # BOXP-1091 案D 2 段目: 試験 Job boxp1091-d1（§7.3）。adapter boot と BackupTarget gdrive-pack-1091 available を確認済み (2026-12-06)。
+  - pack/job.yaml
 
 configMapGenerator:
   # BOXP-988 TD-01 §8.1: c1-src-release.clj loads c1-src-delete.clj and capacity-test.clj.

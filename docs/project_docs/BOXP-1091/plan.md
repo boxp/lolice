@@ -30,3 +30,9 @@ Longhorn 標準の snapshot と差分 backup（Longhorn 自身が volume を読�
 
 - 本番 PVC・本番 S3・Longhorn 全体設定・既存中継 `rclone-s3`・`gdrive-test-891`・`b1`・codex-drive-backup は変えない。
 - Drive の試験データは `b1` と合わせて 45 GB 以内（本試験の見込み 約 1.1 GB）。
+
+## 2 段目（試験 Job boxp1091-d1 の有効化）
+
+- 1 段目 #1766 merge 後、pack-s3 の boot/ready（PACK-EVENT、http403/429/5xx=0）と BackupTarget `gdrive-pack-1091` available=true を確認済み（2026-12-06 15:44 UTC）。
+- 本 PR は `pack/job.yaml` を kustomization に足すだけ。merge は CD-01 に従い 23:45〜03:45 UTC の外で、本番 S3 backup の InProgress と codex-drive-backup Job 実行が無いことを kubectl で確かめてから行う。
+- 変更は設定 1 行のみで新しい振る舞いは無いため、Lean/TLA+ の追加はしない（TLA+ は 1 段目 PackS3.tla で中断・再開・世代削除を検査済み）。
