@@ -62,3 +62,10 @@ Lean・TLA+: 不使用（render と RBAC・PSA の 1 要求ごとの判定で、
 - 残る判断（本人）: 自律 run に入れ子 k3s を残すか。残すなら、B4 では Pod の段が動かないので、別の隔離（専用ノード・VM 等、ノード全体に及ぶ変更）を検討する必要がある。残さないなら B4（build・run）＋ B6 で特権 dind を外せる見込み。いずれも本番の特権 Docker 撤去で、この票の範囲外。
 - Lean・TLA+: 不使用（設定の削除のみで状態・順序の決まりを持たない）。テストは unittest（実装前 2 失敗→合格、変異 2 種で各失敗）。
 - レビュー P1 対応（run 20261206T173118Z）: 対象 0 件の自動同期は `automated.allowEmpty` が無いと Argo CD に拒否され ns が残るため、子 Application に `allowEmpty: true` を追加（仕様 決まり 21 に追記）。テストは実装前 1 失敗→合格（codex-workspace 全 37 件）。
+
+## 段階 2 の後片付け 2 段目（2026-12-06, run 20261206T173918Z）
+
+- #1775 を merge（9dd70b9c、17:39Z）。Argo CD の prune で ns `codex-altbuild-probe` が消え、Application の管理資源が 0 件になるのを本番で確認してから、この PR を merge する。
+- この PR（仕様 決まり 22）: Application `codex-altbuild-probe`（finalizer なし）を親 `argocd-apps` から外し、`argoproj/codex-altbuild-probe` を消す。コミットに `argocd-prune-allow: Application/argocd/codex-altbuild-probe`。
+- テスト: unittest（実装前 2 失敗→合格、codex-workspace 全 37 件）。Lean・TLA+ は不使用（設定の削除のみで状態・順序の決まりを持たない）。
+- 本番確認（merge 後）: Application が無い、ns が無い、本体 Pod 不変。
