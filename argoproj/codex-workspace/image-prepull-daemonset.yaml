@@ -7,11 +7,13 @@
 #   codex-workspace は kustomize images（image updater の .argocd-source）が両方を同じ sha tag に書き換える。
 # - ノードが NotReady のままだとこの DaemonSet が Healthy にならず、sync が wave -1 で待つ。その間も旧 Pod は動き続ける
 #   （新版の反映が遅れるだけ）。README「再起動の短縮（BOXP-1030）」参照。
+# - BOXP-1094: runner の権限が無い ns codex-workspace-prepull（PSA restricted）に置く。kustomization の
+#   namespace transformer は unsetOnly なので、ここに書いた namespace がそのまま使われる。
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: codex-workspace-image-prepull
-  namespace: codex-workspace
+  namespace: codex-workspace-prepull
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
 spec:
@@ -36,6 +38,9 @@ spec:
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000
+        # PSA restricted の要件（BOXP-1094）。
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
         - name: curl
           image: docker.io/curlimages/curl:8.23.0

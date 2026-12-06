@@ -1,0 +1,27 @@
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: codex-workspace-prepull-isolation
+spec:
+  description: |
+    BOXP-1094（設計の案 A1）: イメージ事前取得の DaemonSet を runner の権限が無い ns codex-workspace-prepull
+    （PSA restricted）へ移す。期待値は vault Projects/codex-workspace-least-privilege/spec.md の「例（BOXP-1094）」から取る。
+    本番 render の Namespace・ServiceAccount・RBAC と prepull DaemonSet の Pod 定義を kind に入れ、
+    PSA restricted が prepull Pod を通して特権 Pod を拒否すること、runner SA が新 ns では読取以外できないことを確かめる。
+  steps:
+  - name: require-isolated-kind
+    try:
+    - script:
+        timeout: 15s
+        content: '"${REPO_ROOT}/tests/workflows/require-isolated-kind.sh"'
+
+  - name: prepull-isolation-matrix
+    try:
+    - script:
+        timeout: 240s
+        content: '"${REPO_ROOT}/tests/chainsaw/codex-workspace/prepull-isolation/scenario.sh"'
+    cleanup:
+    - command:
+        timeout: 30s
+        entrypoint: kubectl
+        args: [delete, pod, -n, codex-workspace-prepull, -l, boxp1094-prepull=target, --ignore-not-found, --wait=false]

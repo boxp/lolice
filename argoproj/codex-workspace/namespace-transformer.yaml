@@ -1,0 +1,11 @@
+# BOXP-1094: kustomization の `namespace:` 相当。metadata.namespace を明示していない資源だけに codex-workspace を入れる。
+apiVersion: builtin
+kind: NamespaceTransformer
+metadata:
+  name: codex-workspace-default-namespace
+  namespace: codex-workspace
+unsetOnly: true
+setRoleBindingSubjects: defaultOnly
+fieldSpecs:
+  - path: metadata/namespace
+    create: true
