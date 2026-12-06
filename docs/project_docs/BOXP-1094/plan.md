@@ -50,3 +50,14 @@ Lean・TLA+: 不使用（render と RBAC・PSA の 1 要求ごとの判定で、
   - `altbuild-b2u-buildkit-rootless-2`: subordinate id を `user:1001:64535` に置き換えるだけ。
 - 事前確認: 単体テストは実装前 4 件失敗→合格（全 47 件）。変異 4 種（host-dev を緩める・run の終了コードを無視・nodeName 指定・subgid を元に戻す）で各失敗。ローカルの特権 dind（現行相当）で k3s.sh を流し、run pass・k3s 2 通り pass・host-dev fail（NVMe/SATA と Longhorn ボリュームが読める）を確認。
 - 後片付け（次以降）: 結果を記録した後、まず子の中身（Job・Namespace）を外す PR、続いて finalizer なしの Application を親から外す PR（`argocd-prune-allow: Application/argocd/codex-altbuild-probe`）の 2 段で撤去する（Application だけ先に外すと ns と Job が管理外に残るため）。
+
+## 段階 2 の 2 回目の結果と後片付け 1 段目（2026-12-06, run 20261206T171556Z）
+
+- #1774 を merge（80c7db8b）。本番 2 回目（17:17〜17:21Z、golyat-3、2 Job Complete）:
+  - b4-k3s: daemon・run（終了コードと完全一致）・host-dev（`devs=none`）pass。入れ子 k3s は既定引数で node fail（`kubepods ... invalid state`）、`cgroups-per-qos=false` で node Ready（約 6 秒）だが Pod は sandbox 作成で runc が cgroup を当てられず Pending。cgroup 木はすべて `domain`。
+  - b2u-2: newuidmap は通るが、入れ子の名前空間の内側は 0 と 1〜64535 しか持てず image の 65534 を lchown できず build fail。構造上の制約なので候補から外す（同じ用途は B4 の root buildkitd で満たせる）。
+  - 本体 Pod 不変、runner の can-i はすべて no。結果は Loki で読んだ（runner の pods/log は拒否のまま）。
+- 後片付け 1 段目（この PR、仕様 決まり 21）: 子 Application の中身（Namespace・NetworkPolicy・ConfigMap・Job・スクリプト）をすべて外し、render を 0 件にする。Argo CD の prune で ns ごと消える。親 `argocd-apps` の Application は残すので prune-guard の許可は不要。
+- 2 段目（次）: Application を親から外す（コミットに `argocd-prune-allow: Application/argocd/codex-altbuild-probe`）。
+- 残る判断（本人）: 自律 run に入れ子 k3s を残すか。残すなら、B4 では Pod の段が動かないので、別の隔離（専用ノード・VM 等、ノード全体に及ぶ変更）を検討する必要がある。残さないなら B4（build・run）＋ B6 で特権 dind を外せる見込み。いずれも本番の特権 Docker 撤去で、この票の範囲外。
+- Lean・TLA+: 不使用（設定の削除のみで状態・順序の決まりを持たない）。テストは unittest（実装前 2 失敗→合格、変異 2 種で各失敗）。
