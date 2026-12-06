@@ -77,10 +77,12 @@
 (def api-srv (srv/run-server #'api {:port api-port :legacy-return-value? false}))
 (def tok (str (fs/create-temp-file {:prefix "yw-token"})))
 (spit tok "TOKEN-SECRET-123\n")
+(def rfile (str (fs/create-temp-file {:prefix "yw-restic"})))
+(spit rfile "RESTIC-BINARY-BYTES\n")
 (def yw-port (free-port))
 (reset! pods {"cw-a" (pod "cw-a" :node "golyat-4") "daily-1" me})
 (def proc (p/process ["bb" script] {:extra-env {"PORT" (str yw-port) "K8S_API" (str "http://127.0.0.1:" api-port)
-                                                "K8S_TOKEN_FILE" tok "HEARTBEAT_MS" "300" "POLL_MS" "200"
+                                                "K8S_TOKEN_FILE" tok "RESTIC_FILE" rfile "HEARTBEAT_MS" "300" "POLL_MS" "200"
                                                 "LIST_TIMEOUT_MS" "500" "FRESH_MS" "800" "UNSYNCED_MS" "2500"}
                                     :out :string :err :string}))
 (defn wait-until [f ms] (loop [t 0] (cond (f) true (>= t ms) false :else (do (Thread/sleep 50) (recur (+ t 50))))))
@@ -93,6 +95,10 @@
   (Thread/sleep 1000)
   (check "List を POLL_MS ごとに取り直す（1 秒で 3 回以上）" (>= (- @lists l0) 3) (- @lists l0)))
 (check "Watch は張らない" (zero? @watch-reqs) @watch-reqs)
+;; §3-6b 起動前の決まり: restic 本体は yield-watch が配る（日次 Pod のイメージは本体と同じ curl。照合は Job 側の固定 sha256）
+(let [r (try (http/get (str "http://127.0.0.1:" yw-port "/restic") {:throw false :timeout 3000}) (catch Exception e {:status 0 :body (str e)}))]
+  (check "GET /restic -> 200・RESTIC_FILE の中身そのまま" (and (= 200 (:status r)) (= "RESTIC-BINARY-BYTES\n" (:body r))) (:status r)))
+(check "GET /restic/x など他の道は 404" (= 404 (get-status "/restic/x")))
 
 (defn stream [qs]
   ;; 1 行ずつ [ミリ秒 行] を貯める。
@@ -234,6 +240,19 @@
                 (true? (get-in ps [:securityContext :runAsNonRoot]))
                 (true? (get-in c [:securityContext :readOnlyRootFilesystem]))
                 (false? (get-in c [:securityContext :allowPrivilegeEscalation]))))
+    (let [ic (first (:initContainers ps))
+          vol (first (filter #(= "restic-bin" (:name %)) (:volumes ps)))
+          envm (into {} (map (juxt :name :value) (:env c)))]
+      (check "Deployment: init コンテナが restic 0.20.0（日次・中継と同じ digest）から restic を emptyDir restic-bin へ取り出す"
+             (and ic (= "docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a" (:image ic))
+                  (str/includes? (str/join " " (:command ic)) "/usr/bin/restic")
+                  (some #(= "restic-bin" (:name %)) (:volumeMounts ic))
+                  (:emptyDir vol) (nil? (:envFrom ic)) (empty? (:env ic))
+                  (true? (get-in ic [:securityContext :readOnlyRootFilesystem]))
+                  (false? (get-in ic [:securityContext :allowPrivilegeEscalation]))) ic)
+      (check "Deployment: 本体コンテナは restic-bin を読取専用で持ち RESTIC_FILE で配る"
+             (and (some #(and (= "restic-bin" (:name %)) (true? (:readOnly %))
+                              (str/starts-with? (get envm "RESTIC_FILE" "") (str (:mountPath %) "/"))) (:volumeMounts c))) c))
     (check "Deployment: readiness は /healthz（同期できていない副本は Service から外れる）"
            (= "/healthz" (get-in c [:readinessProbe :httpGet :path])))
     (check "Service yield-watch: 8082" (= 8082 (:port (first (get-in svc [:spec :ports])))))

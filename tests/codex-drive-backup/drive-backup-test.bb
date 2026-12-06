@@ -155,6 +155,11 @@ esac
 out=''; url=''
 while [ $# -gt 0 ]; do case \"$1\" in -O) out=\"$2\"; shift 2 ;; -*) shift ;; *) url=\"$1\"; shift ;; esac; done
 echo \"wget $url\" >> \"$STUB_LOG\"
+case \"$url\" in */restic)
+  [ -n \"${STUB_RESTIC_HANG:-}\" ] && sleep 1000
+  cat \"$STUB_RESTIC_SRC\" > \"$out\" 2>/dev/null || exit 1
+  exit 0 ;;
+esac
 n=$(cat \"$STUB_LOG.wget\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"$STUB_LOG.wget\"
 seg=$(printf '%s' \"${STUB_YW:-ok hang}\" | awk -v n=\"$n\" -F'|' '{ i = (n <= NF) ? n : NF; print $i }')
 : > \"$out\"
@@ -240,7 +245,7 @@ exit 0
       pr (p/process {:out :string :err :string
                      :extra-env {"PATH" (str (:bin e) ":" (System/getenv "PATH")) "STUB_LOG" (:log e)
                                  "DATA" (str (:dir e) "/data") "TMPDIR" (str (:dir e) "/tmp")
-                                 "RESTIC_REPOSITORY" repo "RESTIC_REST_PASSWORD" "RELAY-SECRET-999" "WAIT_TRIES" "3" "WAIT_SECS" "0"
+                                 "RESTIC_REPOSITORY" repo "RESTIC_PASSWORD" "PW-SECRET-123" "RESTIC_REST_PASSWORD" "RELAY-SECRET-999" "WAIT_TRIES" "3" "WAIT_SECS" "0"
                                  "NOW_EPOCH" (str (at 6 0)) "YIELD_URL" yurl "MY_NODE" "golyat-4" "MY_POD" "p"
                                  "YIELD_POLL_SECS" "1" "YIELD_GRACE_SECS" "2" "YIELD_CONNECT_SECS" "4" "YIELD_STALE_SECS" "4"
                                  "STUB_YW" "ok hb s1 hb s1 hb s1 hb s1 hb s1 hb s1 hb s1 hb s1 hb" "STUB_BACKUP_SLEEP" "60"}}
@@ -376,6 +381,46 @@ exit 0
        (= [{:kind "ServiceAccount" :name "codex-drive-backup-reader" :namespace "codex-workspace"}] (:subjects reader-binding)))
 
 
+;; ---------------------------------------------------------------- §3-6b 起動前の決まり: restic 本体の取得（RESTIC_URL）
+;; wget スタブは URL が /restic で終わるとき STUB_RESTIC_SRC の中身を -O へ書く（STUB_RESTIC_HANG で止まる）。
+;; PATH に restic を置かず、取得した $TMPDIR の restic が使われることを確かめる。
+(defn setup-f []
+  (let [e (setup-y)
+        src (str (fs/path (:dir e) "restic.src"))]
+    (fs/move (fs/path (:bin e) "restic") src)
+    (assoc e :src src
+           :sha (str/trim (first (str/split (:out (p/shell {:out :string} "sha256sum" src)) #" "))))))
+(defn run-f [e env]
+  (run-y e (merge {"RESTIC_URL" "http://yield-watch.codex-drive-backup.svc.cluster.local:8082/restic"
+                   "RESTIC_SHA256" (:sha e) "STUB_RESTIC_SRC" (:src e) "STUB_YW" "ok hb s1 hb s1 hb s1 hb"} env)))
+(let [e (setup-f) r (run-f e {"NOW_EPOCH" (str (at 6 0))})]
+  (check "取得: 見張りの ok の後に /restic を取り、sha256 一致で使って exit 0 done"
+         (and (= 0 (:exit r)) (logged? r "done") (restic-sub? r "backup")
+              (some #(str/ends-with? % "/restic") (calls-of r "wget"))) r)
+  (check "取得: /restic の取得は /watch の後"
+         (let [ws (vec (calls-of r "wget"))]
+           (and (str/includes? (first ws) "/watch?") (some #(str/ends-with? % "/restic") (rest ws)))) (:calls r))
+  (check "取得: ok をログに出す（sha 一致）" (str/includes? (:out r) "\"op\":\"fetch\",\"code\":\"ok\"") (:out r)))
+(let [e (setup-f) r (run-f e {"NOW_EPOCH" (str (at 6 0)) "RESTIC_SHA256" (apply str (repeat 64 "0"))})]
+  (check "取得: sha256 不一致 -> restic を呼ばず exit 25 restic_unverified"
+         (and (= 25 (:exit r)) (logged? r "restic_unverified") (empty? (calls-of r "restic"))) r)
+  (check "取得: 不一致で終わっても wget・sleep を残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-f) r (run-f e {"NOW_EPOCH" (str (at 6 0)) "STUB_RESTIC_SRC" (str (:dir e) "/nothing")})]
+  (check "取得: 取れない -> restic を呼ばず exit 25" (and (= 25 (:exit r)) (empty? (calls-of r "restic"))) r))
+(let [e (setup-f) t0 (System/currentTimeMillis)
+      r (run-f e {"NOW_EPOCH" (str (at 6 0)) "STUB_RESTIC_HANG" "1" "STUB_YW" "ok hb s1 y:target_terminating"})]
+  (check "取得: 取得中に yield -> 取得を止め restic を呼ばず exit 32（phase fetch）"
+         (and (= 32 (:exit r)) (yield-line? r "yield" "target_terminating") (str/includes? (:out r) "\"phase\":\"fetch\"")
+              (empty? (calls-of r "restic"))) r)
+  (check "取得: 取得中の yield から 10 秒以内に終わる" (< (- (System/currentTimeMillis) t0) 12000))
+  (check "取得: 止めた後に wget・sleep を残さない" (not (procs-left? (:dir e)))))
+(let [e (setup-f) r (run-f e {"NOW_EPOCH" (str (at 6 0)) "RESTIC_PASSWORD" ""})]
+  (check "起動前の決まり: PVC 専用鍵が無い（Secret 未作成）-> 見張りにも中継にも触れず exit 23 no_credentials"
+         (and (= 23 (:exit r)) (str/includes? (:out r) "no_credentials") (empty? (:calls r))) r))
+(let [e (setup-f) r (run-f e {"NOW_EPOCH" (str (at 6 0)) "RESTIC_REST_PASSWORD" ""})]
+  (check "起動前の決まり: 中継パスワードが無い -> exit 23 no_credentials"
+         (and (= 23 (:exit r)) (str/includes? (:out r) "no_credentials") (empty? (:calls r))) r))
+
 ;; ---------------------------------------------------------------- §3-6 隔離復元照合 Job（段階 2）
 (def vfile "argoproj/codex-workspace/drive-backup/job-verify-1.yaml")
 (check "照合 Job: マニフェストがある" (fs/exists? vfile))
@@ -440,7 +485,7 @@ exit 0
     (let [tspec (get-in jt [:template :spec])
           c0 (first (:containers tspec))
           envm (into {} (map (juxt :name identity) (:env c0)))
-          added #{"YIELD_URL" "MY_NODE" "MY_POD"}]
+          added #{"YIELD_URL" "MY_NODE" "MY_POD" "RESTIC_URL" "RESTIC_SHA256"}]
       (check "日次: Job は初回 run-1 と同じ（backoffLimit・期限・Pod テンプレート。差は §3-6b の見張り用 env・優先度・grace・ラベルとスクリプトの ConfigMap 名だけ）"
              (and (= (get-in job [:spec :backoffLimit]) (:backoffLimit jt))
                   (= (get-in job [:spec :activeDeadlineSeconds]) (:activeDeadlineSeconds jt))
@@ -450,9 +495,11 @@ exit 0
                          (update :spec dissoc :priorityClassName :terminationGracePeriodSeconds)
                          (update-in [:spec :containers] vec)
                          (update-in [:spec :containers 0] dissoc :imagePullPolicy)
+                         (update-in [:spec :containers 0] assoc :image (:image (first (get-in job [:spec :template :spec :containers]))))
+                         (update-in [:spec :containers 0 :envFrom] (fn [ef] (mapv #(update % :secretRef dissoc :optional) ef)))
                          (update-in [:spec :containers 0 :env] (fn [env] (vec (remove #(added (:name %)) env))))
                          (update-in [:spec :volumes] (fn [vs] (mapv #(if (= "script" (:name %))
-                                                                       (assoc-in % [:configMap :name] "codex-drive-backup-script") %) vs))))))
+                                                                       (-> % (assoc-in [:configMap :name] "codex-drive-backup-script") (update :configMap dissoc :optional)) %) vs))))))
              (:template jt))
       (check "日次: 見張り先 YIELD_URL は yield-watch の /watch（ns codex-drive-backup・8082）"
              (= yurl (get-in envm ["YIELD_URL" :value])) (get envm "YIELD_URL"))
@@ -477,29 +524,33 @@ exit 0
                   (= "kubernetes.io/metadata.name == 'codex-drive-backup'" (get-in (first eg) [:destination :namespaceSelector]))
                   (= [8082] (get-in (first eg) [:destination :ports])))
              np))
-    ;; §3-6b コンテナ起動前: 取得待ちで PVC を掴まないよう、同じイメージを全 amd64 ノードに常駐させる。
-    (let [hfile "argoproj/codex-drive-backup/image-hold.yaml"
-          ds (when (fs/exists? hfile) (first (filter #(= "DaemonSet" (:kind %)) (docs hfile))))
-          hs (get-in ds [:spec :template :spec])
-          hc (first (:containers hs))
-          dc (first (get-in cjs [:jobTemplate :spec :template :spec :containers]))]
-      (check "日次: imagePullPolicy IfNotPresent" (= "IfNotPresent" (:imagePullPolicy dc)) (:imagePullPolicy dc))
-      (check "保持: DaemonSet drive-backup-image-hold が日次と同じイメージ文字列を常駐（sleep）させる"
-             (and ds (= "drive-backup-image-hold" (get-in ds [:metadata :name]))
-                  (= (:image dc) (:image hc)) (str/includes? (:image hc) "@sha256:")
-                  (= "IfNotPresent" (:imagePullPolicy hc)) (= "sleep" (first (:command hc)))) hc)
-      (check "保持: 全 amd64 ノード（nodeSelector arch=amd64 だけ・本体との配置条件なし）・全ノード同時に入れ替え"
-             (and (= {:kubernetes.io/arch "amd64"} (:nodeSelector hs)) (nil? (:affinity hs))
-                  (= "100%" (get-in ds [:spec :updateStrategy :rollingUpdate :maxUnavailable]))) hs)
-      (check "保持: 何も持たない（SA トークン・ボリューム・ポート・env なし）・優先度 drive-backup-low・最小資源"
-             (and (false? (:automountServiceAccountToken hs)) (empty? (:volumes hs)) (empty? (:ports hc))
-                  (empty? (:env hc)) (empty? (:envFrom hc)) (= "drive-backup-low" (:priorityClassName hs))
-                  (= "1m" (get-in hc [:resources :requests :cpu]))
-                  (true? (get-in hs [:securityContext :runAsNonRoot]))
-                  (true? (get-in hc [:securityContext :readOnlyRootFilesystem]))
-                  (false? (get-in hc [:securityContext :allowPrivilegeEscalation]))) hs)
-      (check "保持: codex-drive-backup の kustomization に載っている"
-             (str/includes? (slurp "argoproj/codex-drive-backup/kustomization.yaml") "- image-hold.yaml")))
+    ;; §3-6b 起動前の決まり（第2版）: 起動前に頼るものは「必ずノードにある」か「optional」だけ。
+    (let [dep (first (filter #(= "Deployment" (:kind %)) (docs "argoproj/codex-workspace/deployment.yaml")))
+          first-init (first (get-in dep [:spec :template :spec :initContainers]))
+          ts (get-in cjs [:jobTemplate :spec :template :spec])
+          dc (first (:containers ts))
+          envm (into {} (map (juxt :name :value) (:env dc)))]
+      (check "起動前: 日次のイメージは本体 Deployment の最初の init コンテナと同じ文字列（本体がノードで起動を始めた時点で取得済み）"
+             (and first-init (= (:image first-init) (:image dc))) [(:image first-init) (:image dc)])
+      (check "起動前: imagePullPolicy IfNotPresent" (= "IfNotPresent" (:imagePullPolicy dc)) (:imagePullPolicy dc))
+      (check "起動前: init コンテナ・サイドカーを持たない（コンテナは 1 つ）"
+             (and (empty? (:initContainers ts)) (= 1 (count (:containers ts)))))
+      (check "起動前: Secret（envFrom）は optional（無くても起動して no_credentials で終わる）"
+             (and (seq (:envFrom dc)) (every? #(true? (get-in % [:secretRef :optional])) (:envFrom dc))) (:envFrom dc))
+      (check "起動前: env に secretKeyRef・configMapKeyRef を使わない"
+             (not-any? #(or (get-in % [:valueFrom :secretKeyRef]) (get-in % [:valueFrom :configMapKeyRef])) (:env dc)))
+      (check "起動前: PVC・emptyDir 以外のボリューム（ConfigMap・Secret・projected）は optional"
+             (every? #(or (:persistentVolumeClaim %) (:emptyDir %)
+                          (true? (get-in % [:configMap :optional])) (true? (get-in % [:secret :optional])))
+                     (:volumes ts)) (:volumes ts))
+      (check "restic 本体は yield-watch の /restic から取り、固定 sha256（restic 0.20.0 の /usr/bin/restic）で照合する"
+             (and (= "http://yield-watch.codex-drive-backup.svc.cluster.local:8082/restic" (get envm "RESTIC_URL"))
+                  (= "c109579d3a1a4d26094bef5400ac5645fceb1043414c05f51b8fb48272001c72" (get envm "RESTIC_SHA256"))) envm))
+    (check "第1版の常駐 DaemonSet drive-backup-image-hold は置かない"
+           (and (not (fs/exists? "argoproj/codex-drive-backup/image-hold.yaml"))
+                (not (str/includes? (slurp "argoproj/codex-drive-backup/kustomization.yaml") "image-hold"))))
+    (check "スクリプトは jq を使わない（curl イメージに無い）"
+           (not (re-find #"(^|[\s|(])jq(\s|$)" (slurp script))))
     (check "日次: kustomization に載っている（run-1・verify-1 も残す）"
            (let [k (slurp "argoproj/codex-workspace/kustomization.yaml")]
              (every? #(str/includes? k %) ["drive-backup/cronjob-daily.yaml" "drive-backup/job-run-1.yaml" "drive-backup/job-verify-1.yaml"])))))

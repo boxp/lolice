@@ -8,6 +8,8 @@
 # MODE=backup : 時間帯確認 -> PVC 専用鍵で開けるまで待つ -> backup（23:00 UTC 打ち切り）
 #   YIELD_URL があれば yield-watch のストリームで本体の削除開始・競合・不在を受け、RWO の本番 PVC を
 #   本体に譲って exit 32（開始前・リポジトリ待ち・送信中。restic へ TERM→YIELD_GRACE_SECS で KILL。§3-6b）
+#   RESTIC_URL があれば restic 本体を見張りの ok の後に取得し、RESTIC_SHA256 と一致したときだけ使う
+#   （日次 Pod のイメージは本体と同じ curl で、restic を持たない。§3-6b 起動前の決まり。取得中も譲れる）
 # MODE=verify : 時間帯確認 -> restic check（2%）-> 照合サブツリーを emptyDir へ restore --verify -> 本番と sha256 照合
 #
 # ログは 1 行 JSON（op / code と件数・バイト数）だけ。鍵・パスワード・ファイル名は出さない。
@@ -26,6 +28,9 @@ YIELD_CONNECT_SECS=${YIELD_CONNECT_SECS:-15}
 YIELD_STALE_SECS=${YIELD_STALE_SECS:-15}
 YIELD_RETRIES=${YIELD_RETRIES:-2}
 YIELD_POLL_SECS=${YIELD_POLL_SECS:-1}
+RESTIC_URL=${RESTIC_URL:-}
+RESTIC_SHA256=${RESTIC_SHA256:-}
+FETCH_SECS=${FETCH_SECS:-300}
 TARGET_NS=${TARGET_NS:-codex-workspace}
 TARGET_PVC=${TARGET_PVC:-codex-workspace-home}
 MY_NODE=${MY_NODE:-}
@@ -59,6 +64,10 @@ remain=$(( now - now % 86400 + DEADLINE_H * 3600 - now ))
 log start started "\"hour\":$hour,\"remain_s\":$remain"
 if [ -z "${RESTIC_REPOSITORY:-}" ]; then
   log repo repo_unavailable '"reason":"no_repository"'; exit 23
+fi
+# 鍵の Secret は optional（§3-6b 起動前の決まり）。無ければ見張りにも中継にも触れずに終わる。
+if [ -z "${RESTIC_PASSWORD:-}" ] || { [ -n "${RESTIC_REST_USERNAME:-}" ] && [ -z "${RESTIC_REST_PASSWORD:-}" ]; }; then
+  log repo repo_unavailable '"reason":"no_credentials"'; exit 23
 fi
 
 # ---------------------------------------------------------------- verify（§3-6）
@@ -196,6 +205,31 @@ if [ -n "$YIELD_URL" ]; then
   log watch ok
 fi
 
+# ---------------------------------------------------------------- restic 本体の取得（§3-6b 起動前の決まり）
+# 見張りが動いている間に取る（取得中に譲るときは wget を止める）。固定 sha256 と一致しなければ使わない。
+if [ -n "$RESTIC_URL" ]; then
+  phase=fetch; phase_op=fetch
+  rdir="$WORK/bin"; rbin="$rdir/restic"
+  mkdir -p "$rdir"; rm -f "$rbin"
+  timeout "$FETCH_SECS" wget -q -O "$rbin" "$RESTIC_URL" >/dev/null 2>&1 &
+  fpid=$!
+  echo "$fpid" > "$curf"
+  [ -f "$yielded" ] && stop_pid "$fpid"
+  wait "$fpid"
+  frc=$?
+  while kill -0 "$fpid" 2>/dev/null; do wait "$fpid"; frc=$?; done
+  if [ -f "$yielded" ]; then
+    rm -f "$rbin"; yw_stop; log yield yielded "\"reason\":\"$(yreason)\",\"phase\":\"fetch\""; exit 32
+  fi
+  got=$(sha256sum < "$rbin" 2>/dev/null | cut -d' ' -f1)
+  if [ "$frc" -ne 0 ] || [ -z "$RESTIC_SHA256" ] || [ "$got" != "$RESTIC_SHA256" ]; then
+    rm -f "$rbin"; yw_stop; log fetch restic_unverified "\"rc\":$frc"; exit 25
+  fi
+  chmod 0755 "$rbin"
+  PATH="$rdir:$PATH"; export PATH
+  log fetch ok
+fi
+
 # ---------------------------------------------------------------- リポジトリ待ち（§3-4）
 # 準備 Job（本人鍵で init・PVC 専用鍵を追加）が済むまで待つ。自分では init しない。待つ間も見張る。
 phase=repo_wait
@@ -236,9 +270,13 @@ while kill -0 "$bpid" 2>/dev/null; do wait "$bpid"; rc=$?; done
 yw_stop
 elapsed=$(( $(date -u +%s) - t0 ))
 errors=$(grep -c '"message_type":"error"' "$out" 2>/dev/null)
-summary=$(grep '"message_type":"summary"' "$out" 2>/dev/null | tail -n 1 \
-  | jq -c '{files_new, files_changed, files_unmodified, data_added, total_files_processed, total_bytes_processed}' 2>/dev/null \
-  | sed 's/^{//; s/}$//')
+# 件数だけ取り出す（ファイル名は出さない。日次 Pod の curl イメージには JSON 整形の道具が無いので grep で拾う）
+sline=$(grep '"message_type":"summary"' "$out" 2>/dev/null | tail -n 1)
+summary=''
+for k in files_new files_changed files_unmodified data_added total_files_processed total_bytes_processed; do
+  v=$(printf '%s' "$sline" | grep -o "\"$k\":[0-9][0-9]*" | head -n 1)
+  [ -n "$v" ] && summary="${summary:+$summary,}$v"
+done
 fields="\"rc\":$rc,\"elapsed_s\":$elapsed,\"errors\":${errors:-0}${summary:+,$summary}"
 rm -f "$out"
 

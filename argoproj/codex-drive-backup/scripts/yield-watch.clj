@@ -31,6 +31,7 @@
    ;; CD-09: 対象は現行 1 PVC だけ。
    :watch-ns "codex-workspace"
    :allow #{["codex-workspace" "codex-workspace-home"]}
+   :restic-file (env "RESTIC_FILE" "/restic-bin/restic")
    :heartbeat-ms (parse-long (env "HEARTBEAT_MS" "5000"))
    :poll-ms (parse-long (env "POLL_MS" "1000"))
    :list-timeout-ms (parse-long (env "LIST_TIMEOUT_MS" "2000"))
@@ -169,6 +170,11 @@
 (defn handler [req]
   (case (:uri req)
     "/healthz" (if (fresh?) {:status 200 :body "ok\n"} {:status 503 :body "stale\n"})
+    ;; §3-6b 起動前の決まり: restic 本体を配る（日次 Pod が固定 sha256 で照合してから使う）。
+    "/restic" (let [f (java.io.File. ^String (:restic-file config))]
+                (if (.isFile f)
+                  {:status 200 :headers {"Content-Type" "application/octet-stream" "Cache-Control" "no-store"} :body f}
+                  {:status 404 :body "not found\n"}))
     "/watch"
     (let [{:strs [ns pvc node self]} (params (:query-string req))]
       (cond

@@ -48,6 +48,26 @@ spec:
         runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      # §3-6b 起動前の決まり: 日次 Pod（イメージは本体と同じ curl）に restic 本体を配る。
+      # restic イメージから取り出すだけ（秘密・トークンなし）。日次 Pod 側が固定 sha256 で照合する。
+      initContainers:
+        - name: restic-bin
+          image: docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+          command: ["cp", "/usr/bin/restic", "/restic-bin/restic"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: restic-bin
+              mountPath: /restic-bin
       containers:
         - name: yield-watch
           image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
@@ -57,6 +77,8 @@ spec:
               value: /tmp
             - name: PORT
               value: "8082"
+            - name: RESTIC_FILE
+              value: /restic-bin/restic
           ports:
             - name: http
               containerPort: 8082
@@ -82,7 +104,13 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            - name: restic-bin
+              mountPath: /restic-bin
+              readOnly: true
       volumes:
+        - name: restic-bin
+          emptyDir:
+            sizeLimit: 128Mi
         - name: script
           configMap:
             name: codex-drive-backup-yield-watch-script
