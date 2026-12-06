@@ -1,0 +1,13 @@
+# Reached only by the k8s cloudflared (codex-drive-backup.b0xp.io behind
+# Cloudflare Access, arch terraform/cloudflare/b0xp.io/k8s/codex_drive_backup.tf, BOXP-1078).
+apiVersion: v1
+kind: Service
+metadata:
+  name: consent
+spec:
+  selector:
+    app: codex-drive-backup-consent
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http

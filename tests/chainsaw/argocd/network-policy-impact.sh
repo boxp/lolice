@@ -26,7 +26,6 @@ probes=(
   "denied-same-ns argocd"
   "spoof-cross-ns netpol-spoof"
   "cloudflare-proxy netpol-spoof"
-  "tailscale-proxy netpol-spoof"
 )
 
 tcp_check() {
@@ -135,7 +134,6 @@ policies_restored_matrix() {
   # clientからserver ServiceのHTTP/HTTPS portが到達可能なことも確認する。
   tcp_check cloudflare-proxy netpol-spoof argocd-server.argocd.svc.cluster.local 443 reachable
   tcp_check cloudflare-proxy netpol-spoof argocd-server.argocd.svc.cluster.local 80 reachable
-  tcp_check tailscale-proxy netpol-spoof argocd-server.argocd.svc.cluster.local 443 reachable
 }
 
 fixture_resync_and_teardown() {

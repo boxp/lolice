@@ -26,7 +26,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write # Tailscale WIF
     env:
       KUSTOMIZE_VERSION: v5.7.1
       KUSTOMIZE_SHA256: ea375e7372f9aa029129d4b2d16c66b7750b7f1213c4f66f910d981c895818d8
@@ -120,36 +119,20 @@ jobs:
           cp "$RUNNER_TEMP/pg/base/argoproj/argocd-apps/application.yaml" "$RUNNER_TEMP/pg/parent-before.yaml" || true
           cp argoproj/argocd-apps/application.yaml "$RUNNER_TEMP/pg/parent-after.yaml" || true
 
-      - name: Connect to Tailscale (WIF keyless)
-        id: tailscale
-        if: steps.scope.outputs.scope != 'skip'
-        continue-on-error: true
-        uses: tailscale/github-action@v4
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          audience: ${{ secrets.TS_AUDIENCE }}
-          tags: tag:ci
-          hostname: gha-argocd-prune-guard-${{ github.run_id }}
-
       - name: Read production Argo CD applications (read-only)
         if: steps.scope.outputs.scope != 'skip'
         env:
-          ARGOCD_SERVER_TAILSCALE: "lolice-argocd"
           ARGOCD_SERVER_CF: "${{ vars.ARGOCD_SERVER_URL }}"
           ARGOCD_AUTH_TOKEN: "${{ secrets.ARGOCD_AUTH_TOKEN }}"
           CF_ACCESS_CLIENT_ID: "${{ secrets.ARGOCD_API_TOKEN_ID }}"
           CF_ACCESS_CLIENT_SECRET: "${{ secrets.ARGOCD_API_TOKEN_SECRET }}"
-          TS_OUTCOME: "${{ steps.tailscale.outcome }}"
         run: |
           set -uo pipefail
           OUT="$RUNNER_TEMP/pg/live.json"
           ERR="$RUNNER_TEMP/pg/live-error.txt"
           : > "$ERR"
-          # Tailscale を先に試し、だめなら Cloudflare Access 経由（ArgoCD Diff Check と同じ経路）。
-          if [ "$TS_OUTCOME" = "success" ] && \
-             ARGOCD_SERVER="$ARGOCD_SERVER_TAILSCALE" timeout 120 argocd app list -o json --grpc-web --plaintext > "$OUT" 2>>"$ERR"; then
-            echo "::notice::read via tailscale"
-          elif ARGOCD_SERVER="$ARGOCD_SERVER_CF" timeout 120 argocd app list -o json --grpc-web --insecure \
+          # BOXP-1081: 経路は Cloudflare Access だけ（ArgoCD Diff Check と同じ）。
+          if ARGOCD_SERVER="$ARGOCD_SERVER_CF" timeout 120 argocd app list -o json --grpc-web --insecure \
                  --header "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID,CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" > "$OUT" 2>>"$ERR"; then
             echo "::notice::read via cloudflare"
           else
