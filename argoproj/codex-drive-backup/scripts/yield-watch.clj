@@ -9,6 +9,9 @@
 ;;   ok → HEARTBEAT_MS ごとに heartbeat → 譲るべきになったら yield:<理由> を送って閉じる。
 ;;   鮮度がない間は何も送らず、最後の成功 List から UNSYNCED_MS を超えたら yield:watcher_unsynced。
 ;; - GET /healthz : 鮮度があれば 200、なければ 503（Service から外れ、Job は他の副本に繋ぐ）。
+;; - 起動前の決まり 第3版（CD-11）: ゲート drive-backup.lolice.io/main-started 付きの日次 Pod は、鮮度のある List で
+;;   本体が同じノードで init を終えて動いていると分かったときだけ、JSON Patch でゲートだけを外す
+;;   （patch でできることは VAP codex-drive-backup-ungate-guard がゲート解除だけに絞る）。
 ;; - ログは op / code と件数だけ（Pod 名・ノード名・トークンは出さない）。
 (ns codex-drive-backup-yield-watch
   (:require [babashka.http-client :as http]
@@ -61,6 +64,56 @@
       (some #(not= node (get-in % ["spec" "nodeName"])) targets) "contending_pod"
       (empty? targets) "target_gone"
       :else nil)))
+
+;; ---------------------------------------------------------------- ゲート解除（§3-6b 起動前の決まり 第3版、CD-11）
+
+(def gate "drive-backup.lolice.io/main-started")
+(def daily-app "codex-drive-backup-job")
+(def main-pvc "codex-workspace-home")
+
+(defn- app-of [p] (get-in p ["metadata" "labels" "app"]))
+
+(defn gated-pods
+  "解除の判定 1: ゲートを持つ日次 Pod（削除開始なし・ノード未割当）。"
+  [pods]
+  (filter (fn [p]
+            (and (= daily-app (app-of p))
+                 (some #(= gate (get % "name")) (get-in p ["spec" "schedulingGates"]))
+                 (not (get-in p ["metadata" "deletionTimestamp"]))
+                 (str/blank? (get-in p ["spec" "nodeName"]))))
+          pods))
+
+(defn- init-done? [p]
+  (let [n (count (get-in p ["spec" "initContainers"]))
+        ss (get-in p ["status" "initContainerStatuses"])]
+    (and (= n (count ss))
+         (every? #(= 0 (get-in % ["state" "terminated" "exitCode"])) ss))))
+
+(defn ungate-blocker
+  "解除の判定 2〜3。外してよければ nil、まだなら理由の文字列。"
+  [pods]
+  (let [targets (filter (fn [p]
+                          (and (contains? (claims p) main-pvc)
+                               (not= daily-app (app-of p))
+                               (not (#{"Succeeded" "Failed"} (get-in p ["status" "phase"])))))
+                        pods)
+        t (first targets)]
+    (cond
+      (empty? targets) "no_target"
+      (next targets) "multiple_targets"
+      (not= "codex-workspace" (app-of t)) "target_unlabeled"
+      (get-in t ["metadata" "deletionTimestamp"]) "target_terminating"
+      (str/blank? (get-in t ["spec" "nodeName"])) "target_unscheduled"
+      (not= "Running" (get-in t ["status" "phase"])) "target_not_running"
+      (not (init-done? t)) "target_init_incomplete"
+      :else nil)))
+
+(defn ungate-patch
+  "List 時の resourceVersion とゲートを test してから schedulingGates を外すだけの JSON Patch。"
+  [p]
+  [{"op" "test" "path" "/metadata/resourceVersion" "value" (get-in p ["metadata" "resourceVersion"])}
+   {"op" "test" "path" "/spec/schedulingGates" "value" [{"name" gate}]}
+   {"op" "remove" "path" "/spec/schedulingGates"}])
 
 ;; ---------------------------------------------------------------- 状態（§3-6b 鮮度の決まり）
 
@@ -124,6 +177,36 @@
     (when-not (= 200 (:status r)) (throw (ex-info "list failed" {:status (:status r)})))
     (into {} (map (juxt #(get-in % ["metadata" "name"]) identity) (get (json/parse-string (:body r)) "items")))))
 
+(defn patch-pod!
+  "1 回の JSON Patch（期限付き）。HTTP の状態コードを返す。"
+  [pod-name body]
+  (:status (http/request {:method :patch :uri (str (:k8s-api config) (pods-path) "/" pod-name) :client @client :throw false
+                          :timeout (:list-timeout-ms config)
+                          :headers {"Authorization" (str "Bearer " (str/trim (slurp (:k8s-token-file config))))
+                                    "Content-Type" "application/json-patch+json"
+                                    "Accept" "application/json"}
+                          :body (json/generate-string body)})))
+
+(def last-ungate-wait (atom nil))
+
+(defn ungate-once!
+  "鮮度のある一覧でだけ判定する。ゲートは本体が同じノードで init を終えて動いているときだけ外す。
+   ゲートの形がゲート 1 つだけでない日次 Pod には触らない（VAP の test と同じ条件）。"
+  []
+  (when (fresh?)
+    (let [pods (vals (:pods @state))
+          gs (filter #(= [{"name" gate}] (get-in % ["spec" "schedulingGates"])) (gated-pods pods))]
+      (when (seq gs)
+        (if-let [why (ungate-blocker pods)]
+          (when (not= why @last-ungate-wait)
+            (reset! last-ungate-wait why)
+            (log {:op "ungate" :code "wait" :reason why}))
+          (do (reset! last-ungate-wait nil)
+              (doseq [p gs]
+                (let [st (try (patch-pod! (get-in p ["metadata" "name"]) (ungate-patch p))
+                              (catch Exception _ 0))]
+                  (log {:op "ungate" :code (if (= 200 st) "released" "error") :reason (str st)})))))))))
+
 (defn poll-once!
   "期限付きで List を 1 回。LIST_TIMEOUT_MS で応答（本文まで）が揃わなければ捨てて割り込む
    （止まった接続に引きずられない。JDK HttpClient の send は割り込みで取り消され、要求の :timeout もヘッダ待ちを打ち切る）。
@@ -148,6 +231,7 @@
           (reset! was now-fresh)
           (log {:op "sync" :code (if now-fresh "fresh" "stale") :pods (count (:pods @state))})))
       (try (notify! false) (catch Exception _ nil))
+      (try (ungate-once!) (catch Exception _ nil))
       (Thread/sleep (:poll-ms config))
       (recur))))
 

@@ -51,6 +51,46 @@
   (check "対象外: 別の PVC の Pod の削除開始では止めない"
          (nil? (decide [(pod "cw-a" :node "golyat-4") (pod "x" :node "golyat-3" :claim "other" :deleting true :app "other")] q))))
 
+;; ---------------------------------------------------------------- 起動前の決まり 第3版: ゲート解除の判定（§3-6b 解除の判定 1〜4、CD-11）
+(def gate "drive-backup.lolice.io/main-started")
+(def ungate-blocker (when loaded? (resolve 'codex-drive-backup-yield-watch/ungate-blocker)))
+(def gated-pods (when loaded? (resolve 'codex-drive-backup-yield-watch/gated-pods)))
+(check "ungate-blocker・gated-pods がある" (and ungate-blocker gated-pods))
+(defn main-pod [name & {:keys [node deleting phase app inits done exit] :or {phase "Running" app "codex-workspace" inits 2 done 2 exit 0 node "golyat-4"}}]
+  (-> (pod name :node node :deleting deleting :phase phase :app app)
+      (assoc-in ["spec" "initContainers"] (vec (for [i (range inits)] {"name" (str "init-" i)})))
+      (assoc-in ["status" "initContainerStatuses"]
+                (vec (for [i (range done)] {"name" (str "init-" i) "state" {"terminated" {"exitCode" exit}}})))))
+(defn gated-pod [name & {:keys [gates app node deleting rv] :or {gates [gate] app "codex-drive-backup-job" rv "77"}}]
+  (cond-> (pod name :phase "Pending" :app app :deleting deleting :node node)
+    true (assoc-in ["metadata" "resourceVersion"] rv)
+    (seq gates) (assoc-in ["spec" "schedulingGates"] (mapv (fn [g] {"name" g}) gates))))
+(when (and ungate-blocker gated-pods)
+  (let [g (gated-pod "daily-2")]
+    (check "解除: 本体が同じノードで Running・init 全完了 -> 外してよい（nil）" (nil? (ungate-blocker [(main-pod "cw-a") g])))
+    (check "解除 2: 本体がない -> no_target" (= "no_target" (ungate-blocker [g])))
+    (check "解除 2: 終わった本体（Failed）しかない -> no_target" (= "no_target" (ungate-blocker [(main-pod "cw-a" :phase "Failed") g])))
+    (check "解除 2: 作り直しの途中で 2 つ -> multiple_targets"
+           (= "multiple_targets" (ungate-blocker [(main-pod "cw-a") (main-pod "cw-b" :node "golyat-1") g])))
+    (check "解除 3: 対象の app が codex-workspace でない -> target_unlabeled"
+           (= "target_unlabeled" (ungate-blocker [(main-pod "cw-a" :app "other") g])))
+    (check "解除 3: 削除開始 -> target_terminating" (= "target_terminating" (ungate-blocker [(main-pod "cw-a" :deleting true) g])))
+    (check "解除 3: nodeName なし -> target_unscheduled"
+           (= "target_unscheduled" (ungate-blocker [(update (main-pod "cw-a") "spec" dissoc "nodeName") g])))
+    (check "解除 3: Pending（取得中）-> target_not_running" (= "target_not_running" (ungate-blocker [(main-pod "cw-a" :phase "Pending" :done 0) g])))
+    (check "解除 3: init が途中（2 個中 1 個）-> target_init_incomplete"
+           (= "target_init_incomplete" (ungate-blocker [(main-pod "cw-a" :done 1) g])))
+    (check "解除 3: init が非 0 で終わった -> target_init_incomplete"
+           (= "target_init_incomplete" (ungate-blocker [(main-pod "cw-a" :exit 1) g])))
+    (check "解除 3: init が running のまま -> target_init_incomplete"
+           (= "target_init_incomplete"
+              (ungate-blocker [(assoc-in (main-pod "cw-a") ["status" "initContainerStatuses" 1 "state"] {"running" {}}) g])))
+    (check "対象外: 他の日次 Job Pod（ゲート付き）は本体として数えない" (nil? (ungate-blocker [(main-pod "cw-a") g (gated-pod "daily-3")])))
+    (check "解除 1: ゲート付きの日次 Pod だけを選ぶ"
+           (= ["daily-2"] (mapv #(get-in % ["metadata" "name"])
+                                (gated-pods [g (gated-pod "x" :app "other") (gated-pod "y" :gates ["other/gate"])
+                                             (gated-pod "z" :deleting true) (gated-pod "w" :node "golyat-4") (main-pod "cw-a")]))))))
+
 ;; ---------------------------------------------------------------- 結合（偽の Kubernetes API。List だけ）
 ;; §3-6b 鮮度の決まり: 期限付き List を POLL_MS ごと。最後の成功 List から FRESH_MS 以内のときだけ
 ;; ok / heartbeat / /healthz 200。UNSYNCED_MS を超えたら yield:watcher_unsynced。Watch は張らない。
@@ -63,9 +103,17 @@
 (defn put! [p] (swap! pods assoc (get-in p ["metadata" "name"]) p))
 (defn del! [n] (swap! pods dissoc n))
 (def auth-seen (atom nil))
+(def patches (atom []))        ;; [{:name :ctype :body}]
+(def pods-uri-re #"/api/v1/namespaces/codex-workspace/pods/([a-z0-9.-]+)")
 (defn api [req]
   (reset! auth-seen (get-in req [:headers "authorization"]))
   (cond
+    (and (= :patch (:request-method req)) (re-matches pods-uri-re (:uri req)))
+    (let [n (second (re-matches pods-uri-re (:uri req)))
+          body (json/parse-string (slurp (:body req)))]
+      (swap! patches conj {:name n :ctype (get-in req [:headers "content-type"]) :body body})
+      (swap! pods update n #(-> % (update "spec" dissoc "schedulingGates") (assoc-in ["metadata" "resourceVersion"] "78")))
+      {:status 200 :headers {"Content-Type" "application/json"} :body (json/generate-string (get @pods n))})
     (not= (:uri req) "/api/v1/namespaces/codex-workspace/pods") {:status 403 :body "forbidden"}
     (str/includes? (or (:query-string req) "") "watch=") (do (swap! watch-reqs inc) {:status 400 :body "no watch here"})
     (= :hang @api-mode) (srv/as-channel req {:on-open (fn [ch] (swap! hung conj ch))})
@@ -154,6 +202,25 @@
 (let [s (stream good)]
   (check "本体が自ノードにない -> yield:target_gone" (wait-until #(= "yield:target_gone" (first (texts s))) 3000) (texts s)))
 
+;; §3-6b 起動前の決まり 第3版（CD-11）: ゲート付きの日次 Pod は本体が同じノードで init を終えてから外す
+(put! (main-pod "cw-d" :done 1))
+(put! (gated-pod "daily-2"))
+(settle)
+(Thread/sleep 600)
+(check "第3版: 本体の init が途中の間はゲートを外さない（patch なし）" (empty? @patches) @patches)
+(put! (main-pod "cw-d"))
+(check "第3版: 本体の init が全部終わったら次の List でゲートを外す" (wait-until #(seq @patches) 3000))
+(let [{:keys [name ctype body]} (first @patches)]
+  (check "第3版: patch は対象の日次 Pod へ JSON Patch で" (and (= "daily-2" name) (str/starts-with? (str ctype) "application/json-patch+json")) [name ctype])
+  (check "第3版: List 時の resourceVersion とゲートを test してから schedulingGates を remove するだけ"
+         (= [{"op" "test" "path" "/metadata/resourceVersion" "value" "77"}
+             {"op" "test" "path" "/spec/schedulingGates" "value" [{"name" gate}]}
+             {"op" "remove" "path" "/spec/schedulingGates"}] body) body))
+(Thread/sleep 800)
+(check "第3版: 外した Pod を再び patch しない" (= 1 (count @patches)) (count @patches))
+(del! "cw-d") (del! "daily-2")
+(settle)
+
 ;; 例 5: API が応答しないまま接続を開いている（無通信）。別経路で本体が削除開始しても、古い一覧で heartbeat を続けない。
 (put! (pod "cw-c" :node "golyat-4"))
 (settle)
@@ -214,16 +281,33 @@
         ps (get-in dep [:spec :template :spec])
         c (first (:containers ps))]
     (check "SA yield-watch（ns codex-drive-backup）" (and sa (nil? (get-in sa [:metadata :namespace]))))
-    (check "Role は ns codex-workspace の pods get/list/watch だけ（Secret・書込・削除・サブリソースなし）"
+    (check "Role は ns codex-workspace の pods get/list/watch と patch だけ（CD-11。Secret・update・削除・作成・サブリソースなし）"
            (and role
-                (= [{:apiGroups [""] :resources ["pods"] :verbs ["get" "list" "watch"]}] (:rules role))) role)
+                (= [{:apiGroups [""] :resources ["pods"] :verbs ["get" "list" "watch"]}
+                    {:apiGroups [""] :resources ["pods"] :verbs ["patch"]}] (:rules role))) role)
+    ;; §3-6b 第3版 権限（CD-11）: VAP で yield-watch の pods 系要求をゲート解除だけに絞る（fail-closed）。
+    (let [vap (rby "ValidatingAdmissionPolicy" "codex-drive-backup-ungate-guard")
+          vb (rby "ValidatingAdmissionPolicyBinding" "codex-drive-backup-ungate-guard")
+          rr (get-in vap [:spec :matchConstraints :resourceRules])]
+      (check "VAP codex-drive-backup-ungate-guard: failurePolicy Fail・yield-watch SA だけを評価"
+             (and vap (= "Fail" (get-in vap [:spec :failurePolicy]))
+                  (some #(str/includes? (:expression %) "system:serviceaccount:codex-drive-backup:yield-watch")
+                        (get-in vap [:spec :matchConditions]))) vap)
+      (check "VAP: pods とそのサブリソースの全操作・全 ns に効く（通す側を列挙し、それ以外は拒否）"
+             (and (= 1 (count rr)) (= #{"pods" "pods/*"} (set (:resources (first rr))))
+                  (= ["*"] (:operations (first rr))) (nil? (get-in vap [:spec :matchConstraints :namespaceSelector]))) rr)
+      (check "VAP Binding: Deny" (and vb (= ["Deny"] (get-in vb [:spec :validationActions]))
+                                      (= "codex-drive-backup-ungate-guard" (get-in vb [:spec :policyName]))) vb)
+      (check "VAP の検査式にゲート名と日次ラベルがある"
+             (let [ex (str/join "\n" (map #(str (:expression %)) (concat (get-in vap [:spec :validations]) (get-in vap [:spec :variables]))))]
+               (and (str/includes? ex gate) (str/includes? ex "codex-drive-backup-job")))))
     (check "RoleBinding は ns codex-workspace で SA codex-drive-backup/yield-watch だけに付ける"
            (and rb
                 (= [{:kind "ServiceAccount" :name "yield-watch" :namespace "codex-drive-backup"}] (:subjects rb))
                 (= {:apiGroup "rbac.authorization.k8s.io" :kind "Role" :name "yield-watch-pods"} (:roleRef rb))) rb)
     (check "ClusterRole・ClusterRoleBinding を置かない・RBAC ファイルは Role と RoleBinding だけ"
            (and (not-any? #(#{"ClusterRole" "ClusterRoleBinding" "Role" "RoleBinding"} (:kind %)) ds)
-                (= #{"Role" "RoleBinding"} (set (map :kind rds)))))
+                (= #{"Role" "RoleBinding" "ValidatingAdmissionPolicy" "ValidatingAdmissionPolicyBinding"} (set (map :kind rds)))))
     (check "RBAC は codex-workspace アプリの kustomization（namespace codex-workspace）に載っている"
            (str/includes? (slurp "argoproj/codex-workspace/kustomization.yaml") "- drive-backup/yield-watch-rbac.yaml"))
     (check "Deployment: 2 副本・SA yield-watch・優先度 drive-backup-low"

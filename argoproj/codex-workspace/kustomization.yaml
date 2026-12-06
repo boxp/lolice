@@ -35,7 +35,8 @@ resources:
   - drive-backup/job-verify-1.yaml
   # 段階 3: 日次（spec §3-6b）。
   - drive-backup/cronjob-daily.yaml
-  # 日次の見張り役 yield-watch（ns codex-drive-backup）がこの ns の pods を読むだけの Role（CD-09）。
+  # 日次の見張り役 yield-watch（ns codex-drive-backup）がこの ns の pods を読む Role（CD-09）と、
+  # 日次 Pod のゲート解除だけに限った patch（Role＋VAP codex-drive-backup-ungate-guard、CD-11）。
   - drive-backup/yield-watch-rbac.yaml
 
 configMapGenerator:

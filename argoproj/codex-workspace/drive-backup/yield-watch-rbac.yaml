@@ -1,5 +1,7 @@
 # BOXP-1078 方式 B1（CD-09）spec §3-6b: 見張り役 yield-watch（ns codex-drive-backup、秘密なし）が
-# この ns の Pod を List→Watch するためだけの読取権限。Secret・書込・削除・サブリソース・他 ns なし。
+# この ns の Pod を List で読むための権限と、日次 Pod のスケジューリングゲートを外すためだけの patch（CD-11、
+# 起動前の決まり 第3版）。Secret・update・作成・削除・サブリソース・他 ns なし。
+# patch で何ができるかは下の ValidatingAdmissionPolicy でゲート解除だけに絞る（RBAC との二重）。
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -8,6 +10,9 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -21,3 +26,79 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: yield-watch-pods
+---
+# spec §3-6b 起動前の決まり 第3版・権限（CD-11）: SA yield-watch の pods 系の要求（全 ns・全操作・サブリソース含む）は、
+# 「ns codex-workspace の日次 Pod（app=codex-drive-backup-job）からゲート drive-backup.lolice.io/main-started を
+# 外すだけの UPDATE」だけを通し、それ以外はすべて拒否する（通す形を 1 つだけ書く fail-closed）。
+# spec と metadata は「ゲート／サーバが付ける項目（managedFields・resourceVersion・generation）以外の全項目が変更前と同じ」
+# を項目名の列挙なしで比べる（新しい項目が増えても変えられない側に倒れる）。
+# 管理者・Argo CD・CronJob コントローラなど他の利用者の要求は matchConditions で評価しない。
+#
+# 例（yield-watch として。期待値は spec §3-6b 権限境界の表）:
+#   ゲート付き日次 Pod からゲートだけを外す                         -> 許可
+#   同時にラベル変更・注釈追加・nodeSelector／nodeAffinity 追加        -> 拒否
+#   ゲートを残したまま image を変える                               -> 拒否
+#   app が日次でない Pod（本体など）・ゲートのない日次 Pod の patch    -> 拒否
+#   pods/status・pods/exec・delete・create・他 ns                  -> 拒否（RBAC でも拒否）
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: codex-drive-backup-ungate-guard
+spec:
+  # 評価できない時は拒否（対象は yield-watch だけなので、止まっても日次がゲートのまま期限で終わるだけ）。
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: ["pods", "pods/*"]
+  matchConditions:
+    - name: yield-watch-only
+      expression: request.userInfo.username == 'system:serviceaccount:codex-drive-backup:yield-watch'
+  variables:
+    - name: gate
+      expression: "'drive-backup.lolice.io/main-started'"
+    - name: isUpdate
+      expression: >-
+        request.operation == 'UPDATE' && (!has(request.subResource) || request.subResource == '') &&
+        request.namespace == 'codex-workspace'
+    # サーバが要求ごとに付け直す項目。これ以外の metadata は変更前と同じでなければならない。
+    - name: serverMeta
+      expression: "['managedFields', 'resourceVersion', 'generation']"
+  validations:
+    - expression: variables.isUpdate
+      messageExpression: >-
+        'codex-drive-backup-ungate-guard: yield-watch may only UPDATE pods in codex-workspace (got ' + request.operation +
+        (has(request.subResource) && request.subResource != '' ? ' ' + request.subResource : '') + ' in ' + request.namespace + ')'
+    - expression: >-
+        !variables.isUpdate || (has(oldObject.metadata.labels) && 'app' in oldObject.metadata.labels &&
+          oldObject.metadata.labels['app'] == 'codex-drive-backup-job')
+      message: "codex-drive-backup-ungate-guard: only pods labelled app=codex-drive-backup-job"
+    - expression: >-
+        !variables.isUpdate || (has(oldObject.spec.schedulingGates) &&
+          oldObject.spec.schedulingGates.exists(g, g.name == variables.gate))
+      message: "codex-drive-backup-ungate-guard: the pod must still carry the drive-backup.lolice.io/main-started gate"
+    - expression: >-
+        !variables.isUpdate || !has(oldObject.spec.schedulingGates) ||
+        (has(object.spec.schedulingGates) ? object.spec.schedulingGates.map(g, g.name) : []) ==
+          oldObject.spec.schedulingGates.map(g, g.name).filter(n, n != variables.gate)
+      message: "codex-drive-backup-ungate-guard: only the drive-backup.lolice.io/main-started gate may be removed"
+    - expression: >-
+        !variables.isUpdate || (
+          object.spec.all(k, k == 'schedulingGates' || (k in oldObject.spec && object.spec[k] == oldObject.spec[k])) &&
+          oldObject.spec.all(k, k == 'schedulingGates' || k in object.spec))
+      message: "codex-drive-backup-ungate-guard: no pod spec field other than schedulingGates may change"
+    - expression: >-
+        !variables.isUpdate || (
+          object.metadata.all(k, k in variables.serverMeta || (k in oldObject.metadata && object.metadata[k] == oldObject.metadata[k])) &&
+          oldObject.metadata.all(k, k in variables.serverMeta || k in object.metadata))
+      message: "codex-drive-backup-ungate-guard: pod metadata (labels, annotations, owners, finalizers, ...) must not change"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: codex-drive-backup-ungate-guard
+spec:
+  policyName: codex-drive-backup-ungate-guard
+  validationActions: [Deny]

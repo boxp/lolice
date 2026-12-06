@@ -2,6 +2,7 @@
 # 06:00 UTC 開始（S3 日次 00:00 と Longhorn の負荷帯を避ける）・23:00 UTC 打ち切り・前の回が動いていれば作らない。
 # 本体の削除開始・競合 Pod・不在を ns codex-drive-backup の見張り役 yield-watch から受けたら、restic を止めて
 # （TERM→6 秒で KILL）PVC を譲り exit 32（方式 B1、CD-09）。この Pod は API に触れない（SA トークンなし）。
+# Pod はゲート drive-backup.lolice.io/main-started 付きで作られ、本体が同じノードで起動を終えてから yield-watch が外す（CD-11）。
 # 新経路だけ止めるときは suspend: true にする PR（S3・PVC・中継・既存スナップショットは無関係）。
 apiVersion: batch/v1
 kind: CronJob
@@ -26,6 +27,11 @@ spec:
             # yield-watch の 8082 へ送れるのはこのラベルの Pod だけ（下の NetworkPolicy と yield-watch 側の受信）。
             drive-backup.lolice.io/yield: watch
         spec:
+          # spec §3-6b 起動前の決まり 第3版（CD-11）: ノードに置かれていない Pod は PVC をマウントしない。
+          # yield-watch が「本体が同じノードで init を終えて Running」を確かめてからこのゲートだけを外す
+          # （VAP codex-drive-backup-ungate-guard がそれ以外の変更を拒否）。外れないまま期限に達しても PVC は掴まない。
+          schedulingGates:
+            - name: drive-backup.lolice.io/main-started
           automountServiceAccountToken: false
           # 同じノードで資源が足りないとき本体を押しのけない。drain・削除で TERM を受けたら 10 秒以内に終わる。
           priorityClassName: drive-backup-low

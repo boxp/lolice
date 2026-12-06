@@ -1,0 +1,33 @@
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: codex-drive-backup-ungate-guard
+spec:
+  description: |
+    BOXP-1078 CD-11: 見張り役 yield-watch（SA codex-drive-backup/yield-watch）の pods patch は、
+    日次 Drive バックアップ Pod（app=codex-drive-backup-job）からゲート drive-backup.lolice.io/main-started を
+    外すことだけに限る（Role yield-watch-pods ＋ ValidatingAdmissionPolicy codex-drive-backup-ungate-guard）。
+    期待値は vault Projects/codex-drive-backup/spec.md §3-6b「権限境界の例」の表から取る。
+    本番 render の Namespace・Role・RoleBinding・VAP だけを kind に入れ、kubectl --as=<yield-watch SA> で
+    許可・拒否と拒否した主体（VAP / RBAC）を確かめる。
+  steps:
+  - name: require-isolated-kind
+    try:
+    - script:
+        timeout: 15s
+        content: '"${REPO_ROOT}/tests/workflows/require-isolated-kind.sh"'
+
+  - name: ungate-permission-matrix
+    try:
+    - script:
+        timeout: 240s
+        content: '"${REPO_ROOT}/tests/chainsaw/codex-workspace/ungate-guard/scenario.sh"'
+    cleanup:
+    - command:
+        timeout: 30s
+        entrypoint: kubectl
+        args: [delete, pod, -n, codex-workspace, -l, boxp1078-ungate-guard=target, --ignore-not-found, --wait=false]
+    - command:
+        timeout: 30s
+        entrypoint: kubectl
+        args: [delete, pod, -n, codex-drive-backup, -l, boxp1078-ungate-guard=target, --ignore-not-found, --wait=false]

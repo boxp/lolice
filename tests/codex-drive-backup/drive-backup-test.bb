@@ -501,7 +501,7 @@ exit 0
                   (= (get-in job [:spec :template])
                      (-> (:template jt)
                          (update-in [:metadata :labels] dissoc :drive-backup.lolice.io/yield)
-                         (update :spec dissoc :priorityClassName :terminationGracePeriodSeconds)
+                         (update :spec dissoc :priorityClassName :terminationGracePeriodSeconds :schedulingGates)
                          (update-in [:spec :containers] vec)
                          (update-in [:spec :containers 0] dissoc :imagePullPolicy)
                          (update-in [:spec :containers 0] assoc :image (:image (first (get-in job [:spec :template :spec :containers]))))
@@ -517,6 +517,8 @@ exit 0
                   (= "metadata.name" (get-in envm ["MY_POD" :valueFrom :fieldRef :fieldPath]))))
       (check "日次: priorityClassName drive-backup-low・terminationGracePeriodSeconds 10"
              (and (= "drive-backup-low" (:priorityClassName tspec)) (= 10 (:terminationGracePeriodSeconds tspec))))
+      (check "日次 第3版（CD-11）: Pod はゲート drive-backup.lolice.io/main-started だけを持って作られる（本体の起動後に yield-watch が外す）"
+             (= [{:name "drive-backup.lolice.io/main-started"}] (:schedulingGates tspec)) (:schedulingGates tspec))
       (check "日次: SA トークンなし（API に触れない）" (false? (:automountServiceAccountToken tspec)))
       (check "日次: ラベル drive-backup.lolice.io/yield=watch（8082 への送信許可の対象）"
              (= "watch" (get-in jt [:template :metadata :labels :drive-backup.lolice.io/yield]))))
