@@ -1,7 +1,6 @@
+# BOXP-1081: tailscale-operator の段階撤去（argocd-prune-guard 仕様 9.1 の「中身を先に空にする」段）。
+# 子の自動 prune（allowEmpty）で operator・CRD・名前空間 tailscale-operator などの管理資源を全部消す。
+# 管理資源 0 件を確認した後の PR で Application（finalizer なし）を親から外し、このディレクトリも消す。
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-resources:
-  - namespace.yaml
-  - external-secret.yaml
-  - networkpolicy.yaml
-  - proxyclass.yaml
+resources: []

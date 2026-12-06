@@ -124,7 +124,7 @@ Pod間通信を制限するNetworkPolicyリソースを通じてセキュリテ�
 - ArgoCDへの安全なAPIアクセスにCloudflare Accessを使用
 - diff出力を自動的にPRにコメント
 - 手元で静的ゲートを再現: `scripts/static-manifest-check.sh`（kustomize / yq / conftest が必要）
-- Renovate: minor/patchは自動merge（`renovate.json`）。GitHubのauto-mergeがrequired status check通過後にmergeする。major、tailscale-operator、external-secretsは手動
+- Renovate: minor/patchは自動merge（`renovate.json`）。GitHubのauto-mergeがrequired status check通過後にmergeする。major、external-secretsは手動
 - Argo CD 本体（`argoproj/argocd`）の upstream manifests/base は `argoproj/argocd/vendor/argo-cd/` に取り込み済み（BOXP-1008、生成時に GitHub を取得しない）。版は `argoproj/argocd/upstream.env` が正。Renovate の版更新 PR は自動 merge せず、PR ブランチで `scripts/argocd-upstream/vendor.sh` を実行して commit する。vendor/ は手で編集せず、lolice 側の変更は `overlays/` に書く
 
 ## 重要なガイドライン

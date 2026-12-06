@@ -167,13 +167,6 @@ jobs:
       - name: ArgoCD prune guard scope tests
         run: bash tests/argocd-prune-guard/scope-test.sh
 
-      # BOXP-958: Tailscale proxy image が operator chart の版を超えない（互換性仕様）。
-      # proxy の非 major 更新は自動 merge されるので、operator を追い越す更新 PR はここで止める。
-      - name: Tailscale proxy version does not exceed operator
-        run: |
-          bash tests/tailscale-proxy-version/check-test.sh
-          bash scripts/tailscale-proxy-version-check.sh
-
       - name: Task Board webhook filter unit tests
         run: bb tests/hermes-agent/task-board-webhook-filter-test.bb
 
