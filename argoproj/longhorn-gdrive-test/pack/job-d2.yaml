@@ -1,0 +1,63 @@
+# BOXP-1095: one-shot re-test of 案D at the largest scale the existing Drive quota allows
+# (Obsidian Projects/longhorn-gdrive-test/spec.md §7.10). Same SA capacity-test, label and
+# NetworkPolicy as boxp1091-d1; the adapter pack-s3 and BackupTarget gdrive-pack-1091 are unchanged.
+# Starts only 03:45-18:45 UTC (the 5 h deadline then ends before the 23:45 daily window).
+# backoffLimit 0: never retried; a rerun is a new Job name (and RUN_ID) in a new PR.
+# The result JSON is in .status.containerStatuses[].state.terminated.message.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: boxp1095-d2
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 18000
+  template:
+    metadata:
+      labels:
+        app: boxp891-capacity-test
+    spec:
+      serviceAccountName: capacity-test
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: test
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/d2.clj"]
+          terminationMessagePolicy: File
+          env:
+            - name: HOME
+              value: /tmp
+            - name: RUN_ID
+              value: d2
+            - name: DATA_IMAGE
+              value: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: longhorn-gdrive-pack-d2-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

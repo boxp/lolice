@@ -227,6 +227,8 @@ jobs:
         run: |
           bb tests/longhorn-gdrive-test/pack-s3-test.bb
           bb tests/longhorn-gdrive-test/d1-test.bb
+          # BOXP-1095: 既存枠内の最大規模の再試験 Job（d2.clj）の純関数。
+          bb tests/longhorn-gdrive-test/d2-test.bb
 
       # BOXP-877: vault を boxp/obsidian-vault へ反映する sidecar（一時の bare repo と一時 vault だけを使う）。
       - name: obsidian-git-mirror tests
