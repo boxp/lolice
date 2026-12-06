@@ -18,14 +18,18 @@
 - 未完了チケット・open PR（#1742 を含む）から compare への参照なし。
 - Job のログは Loki から `/home/boxp/verification-artifacts/BOXP-1066/compare-before-removal/` に保全済み。
 
-## 手順（GitOps、2 段）
+## 手順（GitOps、段階撤去 2 段）
 
-Application に `resources-finalizer.argocd.argoproj.io` が無く、親 argocd-apps から外すだけでは
-管理資源が孤児として残るため、2 段に分ける。
+lolice の argocd-prune-guard（必須チェック、仕様 9.1）は、finalizer 付き Application の削除を許可があっても
+照合不能で止め、「中身を先に空にする段階撤去」を求める。当初案（finalizer を付けて親から外し cascade 削除）は
+このチェックで「保護不足」となり CI が失敗したため、次の 2 段に改めた。
 
-1. PR1: compare-application.yaml に finalizer を付ける。argocd-apps の同期で cluster の Application に付いたことを確認する。
-2. PR2: argoproj/kustomization.yaml から compare-application.yaml を外し、ファイルを削除する。
-   argocd-apps の prune で Application が削除され、finalizer により管理資源が cascade 削除される。
+1. PR1（#1746）: compare Application の参照先を空の `compare-retired/`（`resources: []`）に替え、
+   `automated.allowEmpty: true` を付ける。finalizer は付けない。親から見ると Application の変更だけ（prune 対象 0 件＝形 1）。
+   同期後、子 compare の自動 prune で名前空間 boxp926-compare と boxp926-* の専用資源 24 件が消える。
+2. PR2: 子の `status.resources` 0 件・boxp926-* の資源が本番に 0 件を確認してから、
+   argoproj/kustomization.yaml から compare-application.yaml を外し、ファイルと `compare-retired/` を削除する。
+   コミットメッセージに `argocd-prune-allow: Application/argocd/longhorn-gdrive-test-compare` を書く（finalizer なし＝形 2）。
 3. 確認: Application・名前空間 boxp926-compare・boxp926-* のクラスタ資源が無く再作成されないこと、
    longhorn-gdrive-test / -target が Synced のまま、BackupTarget（default / gdrive-test-891）が Available のままであること。
 
