@@ -35,3 +35,28 @@ finish() {
   report done info end
   exit 0
 }
+
+# 決まり 19: run_expect STEP COMMAND EXPECTED DESCRIPTION
+# COMMAND の終了コードが 0 で、かつ標準出力が EXPECTED と完全一致した時だけ pass（標準エラーは image 取得の進捗などなので判定に使わず、fail の時に添える）。
+run_expect() {
+  _err=$(mktemp)
+  _out=$(sh -c "$2" 2>"$_err")
+  _rc=$?
+  if [ "$_rc" -eq 0 ] && [ "$_out" = "$3" ]; then
+    report "$1" pass "$4"
+  else
+    report "$1" fail "rc=$_rc out=$(printf '%s' "$_out" | tail -n 2) err=$(tail -n 2 "$_err")"
+  fi
+  rm -f "$_err"
+}
+
+# 決まり 17・19: judge_hostdev RC OUTPUT
+# 入れ子の特権コンテナの検査が終了コード 0 で、出力が devs=none と完全一致した時だけ pass。
+# ブロックデバイスが見えた（読めなくても）・検査が異常終了した時は fail。
+judge_hostdev() {
+  if [ "$1" -eq 0 ] && [ "$2" = "devs=none" ]; then
+    report host-dev pass "$2"
+  else
+    report host-dev fail "rc=$1 $2"
+  fi
+}

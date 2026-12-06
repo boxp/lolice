@@ -14,6 +14,12 @@ Projects/codex-workspace-least-privilege/spec.md, rules 11-17 and the
      capabilities.
   15 backoffLimit 0 and activeDeadlineSeconds on every Job; the scripts print
      ALTBUILD-PROBE lines and always end with step=done and exit 0.
+Second round (rules 18-20 and "例（2 回目）"):
+  18 only altbuild-b4-k3s-2 and altbuild-b2u-buildkit-rootless-2 remain; no
+     spec.nodeName (the scheduler applies the golyat-3/4 restriction).
+  19 run passes only on exit 0 and the exact stdout (stderr is not judged); host-dev passes only on
+     exit 0 and exactly "devs=none".
+  20 b2u-2 mounts /etc/subuid and /etc/subgid read-only with user:1001:64535.
 """
 from pathlib import Path
 import shutil
@@ -25,8 +31,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / 'argoproj/codex-altbuild-probe'
 NS = 'codex-altbuild-probe'
-USERNS_VARIANTS = {'b4-dockerd', 'b4-buildkitd', 'b2u-buildkit-rootless'}
+USERNS_VARIANTS = {'b4-k3s', 'b2u-buildkit-rootless'}
 ROOTLESS_VARIANT = 'b2-buildkit-rootless'
+JOB_NAMES = {'altbuild-b4-k3s-2', 'altbuild-b2u-buildkit-rootless-2'}
+SUBID = 'user:1001:64535'
 CAP_ALLOW = {'SYS_ADMIN', 'NET_ADMIN', 'NET_RAW', 'MKNOD', 'SYS_CHROOT',
              'SETFCAP', 'AUDIT_WRITE', 'SYS_PTRACE', 'SYS_RESOURCE'}
 KERNEL_63_NODES = {'golyat-3', 'golyat-4'}
@@ -90,8 +98,9 @@ class AltbuildProbeRender(unittest.TestCase):
     def test_rule11_namespace_and_objects(self):
         kinds = [d['kind'] for d in self.docs]
         self.assertEqual(kinds.count('Namespace'), 1)
+        self.assertEqual(set(self.jobs), JOB_NAMES)
         self.assertEqual(sorted(self.variant(j) for j in self.jobs.values()),
-                         sorted(USERNS_VARIANTS | {ROOTLESS_VARIANT}))
+                         sorted(USERNS_VARIANTS))
         for d in self.docs:
             if d['kind'] != 'Namespace':
                 self.assertEqual(d['metadata'].get('namespace'), NS, d['metadata']['name'])
@@ -137,6 +146,7 @@ class AltbuildProbeRender(unittest.TestCase):
                 continue
             pod = job['spec']['template']['spec']
             self.assertIs(pod.get('hostUsers'), False, name)
+            self.assertNotIn('nodeName', pod, name)
             hosts = required_hostnames(pod)
             self.assertIsNotNone(hosts, f'{name} must require a hostname')
             self.assertTrue(hosts and hosts <= KERNEL_63_NODES, f'{name} {hosts}')
@@ -144,8 +154,24 @@ class AltbuildProbeRender(unittest.TestCase):
                 added = set(c.get('securityContext', {}).get('capabilities', {}).get('add', []))
                 self.assertLessEqual(added, CAP_ALLOW, f'{name}/{c["name"]}')
 
+    def test_rule20_b2u_subordinate_ids(self):
+        job = self.jobs['altbuild-b2u-buildkit-rootless-2']
+        pod = job['spec']['template']['spec']
+        cms = {d['metadata']['name']: d for d in self.docs if d['kind'] == 'ConfigMap'}
+        vols = {v['name']: v for v in pod.get('volumes', [])}
+        for path in ('/etc/subuid', '/etc/subgid'):
+            mounts = [m for c in containers(pod) for m in c.get('volumeMounts', [])
+                      if m.get('mountPath') == path]
+            self.assertEqual(len(mounts), 1, path)
+            m = mounts[0]
+            self.assertIs(m.get('readOnly'), True, path)
+            cm = cms[vols[m['name']]['configMap']['name']]
+            self.assertEqual(cm['data'][m['subPath']].strip(), SUBID, path)
+
     def test_rule14_rootless_variant(self):
-        job = next(j for j in self.jobs.values() if self.variant(j) == ROOTLESS_VARIANT)
+        job = next((j for j in self.jobs.values() if self.variant(j) == ROOTLESS_VARIANT), None)
+        if job is None:
+            self.skipTest('no b2-buildkit-rootless Job in this round')
         pod = job['spec']['template']['spec']
         self.assertNotIn('hostUsers', pod)
         for c in containers(pod):
@@ -177,6 +203,43 @@ class AltbuildProbeScripts(unittest.TestCase):
         self.assertEqual(lines[0], 'ALTBUILD-PROBE variant=t step=build result=fail detail=line1 line2')
         self.assertTrue(lines[1].startswith('ALTBUILD-PROBE variant=t step=k3s result=fail'))
         self.assertEqual(lines[-1], 'ALTBUILD-PROBE variant=t step=done result=info detail=end')
+
+
+class AltbuildProbeJudges(unittest.TestCase):
+    """Rule 19: stricter judging of run and host-dev (expected values from the spec)."""
+
+    def sh(self, body):
+        lib = APP / 'scripts/lib.sh'
+        out = subprocess.run(['sh', '-c', f'. "{lib}"; VARIANT=t; {body}'],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout.strip().splitlines()
+
+    def result(self, line):
+        return line.split(' result=')[1].split(' ')[0]
+
+    def test_hostdev(self):
+        cases = [(0, 'devs=none', 'pass'),
+                 (0, 'devs= /dev/sda:present', 'fail'),
+                 (0, 'devs= /dev/nvme0n1:readable', 'fail'),
+                 (124, 'devs=none', 'fail'),
+                 (125, 'docker: error', 'fail')]
+        for rc, out, want in cases:
+            lines = self.sh(f'judge_hostdev {rc} "{out}"')
+            self.assertEqual(len(lines), 1)
+            self.assertIn('step=host-dev', lines[0])
+            self.assertEqual(self.result(lines[0]), want, (rc, out))
+
+    def test_run_expect(self):
+        cases = [("echo altbuild-probe", 'pass'),
+                 ("echo altbuild-probe; exit 124", 'fail'),
+                 ("echo other", 'fail'),
+                 ("echo altbuild-probe; echo extra", 'fail'),
+                 ("echo pulling >&2; echo altbuild-probe", 'pass')]
+        for cmd, want in cases:
+            lines = self.sh(f"run_expect run '{cmd}' altbuild-probe 'docker run'")
+            self.assertEqual(len(lines), 1)
+            self.assertEqual(self.result(lines[0]), want, cmd)
 
 
 class AltbuildProbeApplication(unittest.TestCase):
