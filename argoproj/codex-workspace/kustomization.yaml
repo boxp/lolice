@@ -26,8 +26,15 @@ resources:
   - service-auth-gateway.yaml
   - service-pi-web-trial.yaml
   - servicemonitor-ai-ops-metrics.yaml
+  # BOXP-1078: 本番 Drive バックアップ（restic + rclone、S3 と並行）。仕様 Obsidian Projects/codex-drive-backup/spec.md §3。
+  - drive-backup/secrets.yaml
+  - drive-backup/job-run-1.yaml
 
 configMapGenerator:
+  # BOXP-1078: 本番 Drive バックアップ Job のスクリプト。
+  - name: codex-drive-backup-script
+    files:
+      - drive-backup/drive-backup.sh
   # BOXP-815: drive-broker の CLI。正本は argoproj/drive-broker/client/drive.sh（CI が写しとの一致を確かめる）。
   - name: codex-workspace-drive
     files:
