@@ -7,7 +7,7 @@
 #
 # MODE=backup : 時間帯確認 -> PVC 専用鍵で開けるまで待つ -> backup（23:00 UTC 打ち切り）
 #   PRESENCE_HOST があれば本体（Ready な codex-workspace）が DNS で見えるかを確かめ、
-#   見えなければ RWO の本番 PVC を本体に譲って exit 32（開始前・送信中とも。§3-6b）
+#   見えなければ RWO の本番 PVC を本体に譲って exit 32（開始前・リポジトリ待ち・送信直前・送信中。§3-6b）
 # MODE=verify : 時間帯確認 -> restic check（2%）-> 照合サブツリーを emptyDir へ restore --verify -> 本番と sha256 照合
 #
 # ログは 1 行 JSON（op / code と件数・バイト数）だけ。鍵・パスワード・ファイル名は出さない。
@@ -21,7 +21,7 @@ DEADLINE_H=${DEADLINE_H:-23}
 WAIT_TRIES=${WAIT_TRIES:-30}
 WAIT_SECS=${WAIT_SECS:-60}
 PRESENCE_HOST=${PRESENCE_HOST:-}
-PRESENCE_SECS=${PRESENCE_SECS:-60}
+PRESENCE_SECS=${PRESENCE_SECS:-10}
 PRESENCE_MISSES=${PRESENCE_MISSES:-3}
 SUBTREE=${SUBTREE:-Documents/obsidian-headless/BOXP/Projects}
 RESTORE_DIR=${RESTORE_DIR:-/restore}
@@ -92,20 +92,56 @@ fi
 
 # ---------------------------------------------------------------- 本体に譲る（§3-6b）
 # RWO の本番 PVC を掴んだまま本体の作り直し（別ノード）を妨げないため、本体が DNS で見えなければ始めない。
+# 始めた後もリポジトリ待ち・送信中を見張り、送信直前にもう一度確かめる。
 present() { [ -z "$PRESENCE_HOST" ] || getent hosts "$PRESENCE_HOST" >/dev/null 2>&1; }
+yielded="$WORK/yielded"
+rm -f "$yielded"
+wpid=''
+# 見張り: 対象 pid が動いている間 PRESENCE_SECS ごとに引き、PRESENCE_MISSES 回続けて見えなければ
+# 対象を TERM で止めて $yielded を作る。出力は捨てる（止めた後の sleep が標準出力を握ったまま残らないように）。
+watch_start() {
+  wpid=''
+  [ -n "$PRESENCE_HOST" ] || return 0
+  ( miss=0
+    while kill -0 "$1" 2>/dev/null; do
+      sleep "$PRESENCE_SECS"
+      if present; then miss=0; else miss=$((miss + 1)); fi
+      if [ "$miss" -ge "$PRESENCE_MISSES" ]; then
+        : > "$yielded"; kill -TERM "$1" 2>/dev/null; break
+      fi
+    done ) >/dev/null 2>&1 &
+  wpid=$!
+}
+watch_stop() {
+  if [ -n "$wpid" ]; then kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; fi
+  wpid=''
+}
 if ! present; then
-  log yield yielded '"reason":"not_present"'; exit 32
+  log yield yielded '"reason":"not_present","phase":"start"'; exit 32
 fi
 
 # ---------------------------------------------------------------- リポジトリ待ち（§3-4）
-# 準備 Job（本人鍵で init・PVC 専用鍵を追加）が済むまで待つ。自分では init しない。
-i=1
-while :; do
-  if restic_ cat config >/dev/null 2>&1; then log repo ready "\"tries\":$i"; break; fi
-  if [ "$i" -ge "$WAIT_TRIES" ]; then log repo repo_unavailable "\"tries\":$i"; exit 23; fi
-  i=$((i + 1))
-  sleep "$WAIT_SECS"
-done
+# 準備 Job（本人鍵で init・PVC 専用鍵を追加）が済むまで待つ。自分では init しない。待つ間も本体を見張る。
+( i=1
+  while :; do
+    if restic_ cat config >/dev/null 2>&1; then log repo ready "\"tries\":$i"; exit 0; fi
+    if [ "$i" -ge "$WAIT_TRIES" ]; then log repo repo_unavailable "\"tries\":$i"; exit 23; fi
+    i=$((i + 1))
+    sleep "$WAIT_SECS" >/dev/null 2>&1
+  done ) &
+rpid=$!
+watch_start "$rpid"
+wait "$rpid"
+rrc=$?
+watch_stop
+if [ -f "$yielded" ]; then
+  rm -f "$yielded"; log yield yielded '"reason":"not_present","phase":"repo_wait"'; exit 32
+fi
+[ "$rrc" -eq 0 ] || exit 23
+# 待ちの最後の見張りから間が空くため、送信を始める直前にもう一度確かめる。
+if ! present; then
+  log yield yielded '"reason":"not_present","phase":"before_backup"'; exit 32
+fi
 
 # ---------------------------------------------------------------- backup
 out="$WORK/backup.jsonl"
@@ -115,24 +151,11 @@ timeout "$remain" $LOWPRIO restic backup --json \
   --host "$HOST_TAG" --tag boxp1078 --one-file-system --exclude-caches \
   --exclude "$DATA/.cache" "$DATA" > "$out" 2>/dev/null &
 bpid=$!
-yielded="$WORK/yielded"
-rm -f "$yielded"
-wpid=''
-if [ -n "$PRESENCE_HOST" ]; then
-  # 送信中も見張り、本体が PRESENCE_MISSES 回続けて見えなければ restic を止めて PVC を譲る。
-  ( miss=0
-    while kill -0 "$bpid" 2>/dev/null; do
-      sleep "$PRESENCE_SECS"
-      if present; then miss=0; else miss=$((miss + 1)); fi
-      if [ "$miss" -ge "$PRESENCE_MISSES" ]; then
-        : > "$yielded"; kill -TERM "$bpid" 2>/dev/null; break
-      fi
-    done ) &
-  wpid=$!
-fi
+# 送信中も見張り、本体が PRESENCE_MISSES 回続けて見えなければ restic を止めて PVC を譲る。
+watch_start "$bpid"
 wait "$bpid"
 rc=$?
-if [ -n "$wpid" ]; then kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; fi
+watch_stop
 elapsed=$(( $(date -u +%s) - t0 ))
 errors=$(grep -c '"message_type":"error"' "$out" 2>/dev/null)
 summary=$(grep '"message_type":"summary"' "$out" 2>/dev/null | tail -n 1 \

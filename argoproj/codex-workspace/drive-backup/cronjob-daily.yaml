@@ -93,7 +93,7 @@ spec:
           volumes:
             - name: script
               configMap:
-                name: codex-drive-backup-script
+                name: codex-drive-backup-script-daily
             - name: home
               persistentVolumeClaim:
                 claimName: codex-workspace-home

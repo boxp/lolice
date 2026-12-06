@@ -170,16 +170,35 @@ exit 2
   (check "譲る: getent hosts で PRESENCE_HOST を引く" (some #(= (str "getent hosts " presence) %) (calls-of r "getent")) (:calls r)))
 (let [e (setup-p) t0 (System/currentTimeMillis)
       r (run-b e {"NOW_EPOCH" (str (at 6 0)) "PRESENCE_HOST" presence "PRESENCE_SECS" "1" "PRESENCE_MISSES" "3"
-                  "STUB_PRESENCE" "1 0 0 0" "STUB_BACKUP_SLEEP" "30"})]
-  (check "譲る: 送信中に 3 回続けて見えない -> restic を止め exit 32 backup yielded" (and (= 32 (:exit r)) (logged? r "yielded")) r)
+                  "STUB_PRESENCE" "1 1 0 0 0" "STUB_BACKUP_SLEEP" "30"})]
+  (check "譲る: 送信中に 3 回続けて見えない -> restic を止め exit 32 backup yielded" (and (= 32 (:exit r)) (str/includes? (:out r) "\"op\":\"backup\",\"code\":\"yielded\"")) r)
   (check "譲る: 送信の終わり（30 秒）を待たずに止める" (< (- (System/currentTimeMillis) t0) 15000))
   (check "譲る: done を記録しない" (not (logged? r "done")) (:out r))
   (check "譲る: ログに鍵・ファイル名が出ない" (no-secret-b? r) (str (:out r) (:err r))))
 (let [e (setup-p)
       r (run-b e {"NOW_EPOCH" (str (at 6 0)) "PRESENCE_HOST" presence "PRESENCE_SECS" "1" "PRESENCE_MISSES" "3"
-                  "STUB_PRESENCE" "1 0 0 1 0 0 1" "STUB_BACKUP_SLEEP" "7"})]
+                  "STUB_PRESENCE" "1 1 0 0 1 0 0 1" "STUB_BACKUP_SLEEP" "7"})]
   (check "譲る: 不在が 3 回続かなければ止めない（間に 1 回見えれば数え直す）-> exit 0 done"
          (and (= 0 (:exit r)) (logged? r "done") (not (logged? r "yielded"))) r))
+;; lolice#1762 再レビュー P0: リポジトリ待ちの間も見張る・送信直前にもう一度確かめる・既定間隔 10 秒
+(let [e (setup-p) t0 (System/currentTimeMillis)
+      r (run-b e {"NOW_EPOCH" (str (at 6 0)) "PRESENCE_HOST" presence "PRESENCE_SECS" "1" "PRESENCE_MISSES" "3"
+                  "STUB_CAT_RC" "10" "WAIT_TRIES" "100" "WAIT_SECS" "1" "STUB_PRESENCE" "1 0 0 0"})]
+  (check "譲る: リポジトリ待ちの間に 3 回続けて見えない -> exit 32 yield yielded（phase repo_wait）"
+         (and (= 32 (:exit r)) (str/includes? (:out r) "\"op\":\"yield\",\"code\":\"yielded\"")
+              (str/includes? (:out r) "repo_wait")) r)
+  (check "譲る: 待ちの途中で止める（100 回待ち切らない）" (< (- (System/currentTimeMillis) t0) 15000))
+  (check "譲る: 待ち中に譲れば backup を呼ばない・repo_unavailable を記録しない"
+         (and (not (restic-sub? r "backup")) (not (logged? r "repo_unavailable"))) r))
+(let [e (setup-p) t0 (System/currentTimeMillis)
+      r (run-b e {"NOW_EPOCH" (str (at 6 0)) "PRESENCE_HOST" presence "PRESENCE_SECS" "100"
+                  "STUB_PRESENCE" "1 0"})]
+  (check "譲る: リポジトリが開けた直後の確認で見えない -> backup を始めず exit 32"
+         (and (= 32 (:exit r)) (logged? r "yielded") (logged? r "ready") (not (restic-sub? r "backup"))) r)
+  (check "譲る: 見張りの待機（100 秒）が終了を遅らせない" (< (- (System/currentTimeMillis) t0) 10000)))
+(check "譲る: 見張りの既定間隔は 10 秒・3 回（約 30 秒で譲る）"
+       (and (str/includes? (slurp script) "PRESENCE_SECS=${PRESENCE_SECS:-10}")
+            (str/includes? (slurp script) "PRESENCE_MISSES=${PRESENCE_MISSES:-3}")))
 (let [e (setup-p) r (run-b e {"NOW_EPOCH" (str (at 6 0)) "STUB_PRESENCE" "0"})]
   (check "譲る: PRESENCE_HOST が空（run-1・verify-1）なら確認しない -> exit 0・getent なし"
          (and (= 0 (:exit r)) (empty? (calls-of r "getent"))) r))
@@ -348,13 +367,26 @@ exit 2
            (and (= "Forbid" (:concurrencyPolicy cjs)) (= 3600 (:startingDeadlineSeconds cjs))))
     (check "日次: 動かす（suspend false）・履歴 成功 3・失敗 3"
            (and (false? (:suspend cjs)) (= 3 (:successfulJobsHistoryLimit cjs)) (= 3 (:failedJobsHistoryLimit cjs))))
-    (check "日次: Job は初回 run-1 と同じ（backoffLimit・期限・Pod テンプレート。差は PRESENCE_HOST の env だけ）"
+    (check "日次: Job は初回 run-1 と同じ（backoffLimit・期限・Pod テンプレート。差は PRESENCE_HOST の env とスクリプトの ConfigMap 名だけ）"
            (and (= (get-in job [:spec :backoffLimit]) (:backoffLimit jt))
                 (= (get-in job [:spec :activeDeadlineSeconds]) (:activeDeadlineSeconds jt))
                 (= (get-in job [:spec :template])
-                   (update-in (update-in (:template jt) [:spec :containers] vec) [:spec :containers 0 :env]
-                              (fn [env] (vec (remove #(= "PRESENCE_HOST" (:name %)) env))))))
+                   (-> (:template jt)
+                       (update-in [:spec :containers] vec)
+                       (update-in [:spec :containers 0 :env] (fn [env] (vec (remove #(= "PRESENCE_HOST" (:name %)) env))))
+                       (update-in [:spec :volumes] (fn [vs] (mapv #(if (= "script" (:name %))
+                                                                     (assoc-in % [:configMap :name] "codex-drive-backup-script") %) vs))))))
            (:template jt))
+    (check "日次: 現行スクリプト（ConfigMap codex-drive-backup-script-daily）を使う"
+           (some #(= "codex-drive-backup-script-daily" (get-in % [:configMap :name])) (get-in jt [:template :spec :volumes])))
+    (let [k (slurp "argoproj/codex-workspace/kustomization.yaml")
+          frozen "argoproj/codex-workspace/drive-backup/frozen-run1-verify1/drive-backup.sh"
+          deployed (:out (p/shell {:out :string :err :string :continue true}
+                                  "git" "show" "c5184965:argoproj/codex-workspace/drive-backup/drive-backup.sh"))]
+      (check "完了済み run-1・verify-1 の ConfigMap は投入時の版に固定（Job の Pod テンプレートは変更不可のため）"
+             (and (fs/exists? frozen) (seq deployed) (= deployed (slurp frozen))
+                  (str/includes? k "- name: codex-drive-backup-script\n    files:\n      - drive-backup/frozen-run1-verify1/drive-backup.sh")
+                  (str/includes? k "- name: codex-drive-backup-script-daily\n    files:\n      - drive-backup/drive-backup.sh"))))
     (check "日次: 本体に譲る（env PRESENCE_HOST=codex-workspace-presence の FQDN）"
            (some #(and (= "PRESENCE_HOST" (:name %)) (= presence (:value %)))
                  (:env (first (get-in jt [:template :spec :containers])))))
