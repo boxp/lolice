@@ -1,0 +1,67 @@
+# BOXP-1078 案H spec §3-1: codex-workspace 用の PVC 専用 restic 鍵と、中継の利用者 codex-workspace のパスワード。
+# クラスタ内で 1 回だけ生成する（値は Git・SSM・vault に出ない。BOXP-891 relay-key と同形）。
+# refreshInterval "0": 再生成すると登録済みの鍵・中継の利用者と食い違うため。作り直したときは準備 Job を
+# 名前を変えて再実行し、新しい PVC 専用鍵を追加する。本人保管の鍵（drive-backup-restic）はここで扱わない。
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: codex-workspace-repo-key
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  length: 48
+  digits: 8
+  symbols: 0
+  symbolCharacters: ""
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: codex-workspace-repo-key
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshInterval: "0"
+  target:
+    name: codex-workspace-repo-key
+    creationPolicy: Owner
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: codex-workspace-repo-key
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: relay-user-codex-workspace
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  length: 48
+  digits: 8
+  symbols: 0
+  symbolCharacters: ""
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: relay-user-codex-workspace
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshInterval: "0"
+  target:
+    name: relay-user-codex-workspace
+    creationPolicy: Owner
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: relay-user-codex-workspace

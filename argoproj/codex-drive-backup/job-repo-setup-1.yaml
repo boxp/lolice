@@ -1,0 +1,162 @@
+# BOXP-1078 案H spec §3-3: codex-workspace 用リポジトリの準備（1 回限り）。
+# 事前確認 -> 本人保管の鍵で init（無ければ）-> PVC 専用鍵を追加。backup・forget はしない。
+# 本人保管の鍵（drive-backup-restic、CD-03）を持つので、置き場の条件は中継と同じ（本体と同居しない）。
+# backoffLimit 0: やり直しは名前を変えた Job を別 PR で。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: codex-workspace-repo-setup-1
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        app: codex-drive-backup-setup
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      priorityClassName: drive-backup-low
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              namespaces: [codex-workspace]
+              labelSelector:
+                matchLabels:
+                  app: codex-workspace
+      hostAliases:
+        - ip: 172.217.221.95
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.112.4
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.119.4
+          hostnames: [oauth2.googleapis.com]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: rclone
+          image: docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+          command: ["cp", "/usr/local/bin/rclone", "/tools/rclone"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tools
+              mountPath: /tools
+      containers:
+        - name: setup
+          image: docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+          command: ["sh", "/app/drive-relay.sh"]
+          env:
+            - name: MODE
+              value: setup
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /tmp
+            - name: RCLONE
+              value: /tools/rclone
+            - name: RESTIC_CACHE_DIR
+              value: /tmp/cache
+            - name: RCLONE_CONFIG
+              value: /tmp/rclone.conf
+            - name: RCLONE_CONFIG_GD_TYPE
+              value: drive
+            - name: RCLONE_CONFIG_GD_SCOPE
+              value: drive.file
+            - name: RCLONE_CONFIG_GD_USE_TRASH
+              value: "false"
+            - name: RCLONE_CONFIG_GD_CLIENT_ID
+              valueFrom:
+                secretKeyRef: {name: drive-backup-client, key: client_id}
+            - name: RCLONE_CONFIG_GD_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: drive-backup-client, key: client_secret}
+            - name: RCLONE_CONFIG_GD_TOKEN
+              valueFrom:
+                secretKeyRef: {name: drive-backup-token, key: token}
+            - name: RESTIC_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: drive-backup-restic, key: password}
+            - name: PVC_KEY
+              valueFrom:
+                secretKeyRef: {name: codex-workspace-repo-key, key: password}
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tools
+              mountPath: /tools
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: codex-drive-backup-relay-script
+        - name: tools
+          emptyDir:
+            sizeLimit: 256Mi
+        # PVC 専用鍵を key add に渡す一時ファイルを置くのでメモリ上に置く（終了時に消える）。
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 128Mi
+---
+# 受信なし。送信は kube-dns と公開 HTTPS（Google）だけ。Kubernetes API へは出さない。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: codex-drive-backup-setup
+  namespace: codex-drive-backup
+spec:
+  selector: app == 'codex-drive-backup-setup'
+  types:
+    - Ingress
+    - Egress
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [0.0.0.0/0]
+        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16]
+        ports: [443]
