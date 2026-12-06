@@ -1,0 +1,19 @@
+# BOXP-1094 段階 2: 代替のビルド・実行経路の実測（設計 BOXP-1087 §6.2 の B2・B4）。
+# 仕様: vault Projects/codex-workspace-least-privilege/spec.md 決まり 11〜17。
+# 結果は Loki（namespace codex-altbuild-probe）の ALTBUILD-PROBE 行で読む。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: codex-altbuild-probe
+
+resources:
+  - namespace.yaml
+  - networkpolicy.yaml
+  - job-b4-dockerd.yaml
+  - job-buildkit.yaml
+
+configMapGenerator:
+  - name: altbuild-probe-scripts
+    files:
+      - scripts/lib.sh
+      - scripts/dockerd.sh
+      - scripts/buildkit.sh

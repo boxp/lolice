@@ -1,0 +1,10 @@
+# 決まり 11: デーモンは Pod 内の unix ソケットだけで待ち受ける。外からの接続は全部拒否する。
+# egress はイメージ取得（Docker Hub）と入れ子コンテナの通信確認に要るので制限しない。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all-ingress
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress

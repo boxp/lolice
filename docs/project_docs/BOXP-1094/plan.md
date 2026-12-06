@@ -27,3 +27,17 @@ Lean・TLA+: 不使用（render と RBAC・PSA の 1 要求ごとの判定で、
 
 - #1769 を merge（4747d8b2）。本番で新 ns の DS 4/4 Ready・旧 ns の DS prune・本体 Pod UID 不変・runner の exec/debug が RBAC で拒否を確認。
 - レビュー P2 4 件に追従: chainsaw の can-i を `--subresource` で照会し、exec/debug の拒否は runner SA の RBAC 拒否文言でのみ合格。単体テストは seccomp を RuntimeDefault のみ許可し、runner の User 名・所属 Group へのバインドも読み取り専用判定の対象にする。
+
+## 段階 2（2026-12-06, run 20261206T162350Z）: 代替経路の実測 Job
+
+- #1770 を merge（da4ba424、テストのみ）。
+- 新しい Application `codex-altbuild-probe`（ns `codex-altbuild-probe`）に一回限りの Job を 4 つ置く。仕様は vault spec.md 決まり 11〜17。
+  - `b4-dockerd`: `hostUsers: false`・privileged なし・capability は許可リスト内（Pod のユーザー名前空間の中だけで効く）。daemon（overlay2→vfs→iptables なし）→ build → run → run-net → host-dev（入れ子の特権コンテナでノードのディスクが見えないこと）→ 入れ子 k3s（node Ready・Pod Running）。
+  - `b4-buildkitd`: root の buildkitd を `hostUsers: false` の中で。
+  - `b2-buildkit-rootless`: 設計 B2 そのまま（uid 1000、capability 追加なし、ユーザー名前空間なし）。ノードの `apparmor_restrict_unprivileged_userns=1` は変えない。
+  - `b2u-buildkit-rootless`: B2 を `hostUsers: false` の中で。
+  - 配置は golyat-3/4（kernel 6.8）、golyat-3 優先。runner の RBAC は増やさない（Role/RoleBinding なし、token なし、ingress 全拒否）。結果は Loki の `ALTBUILD-PROBE` 行で読む。失敗は結果として記録し Job は 0 で終わる（Argo CD を Degraded にしない）。
+- 事前確認: 単体テストは実装前に失敗（3 件）、privileged・hostUsers・capability・配置・終了コードの変異で各 1 件失敗、戻すと合格（codex-workspace 全 44 件合格）。スクリプトはローカルの特権 dind で流れを確認（その基準環境では入れ子の特権コンテナから NVMe/SATA が読めて host-dev=fail、つまり現行の特権 dind の危険を再現）。
+- 本番確認: Job 4 つが Complete、Loki に各 variant の `step=done`、本体 Pod 不変、runner SA の can-i（exec・pods create・ephemeralcontainers）が no。
+- 後片付け: 結果を設計・Notes に記録した後、Application ごと外す PR（`argocd-prune-allow` を付ける）。
+- Lean・TLA+: 不使用（外部のカーネル・CRI-O の応答で決まる一回限りの測定で、状態・順序の決まりを持たない）。chainsaw: 不使用（測る対象が本番ノードのカーネル・CRI-O そのもので、使い捨て k3s では代わりにならない。render の静的判定は unittest、RBAC は本番の can-i で確認）。
