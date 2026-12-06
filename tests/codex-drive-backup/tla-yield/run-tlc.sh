@@ -24,17 +24,18 @@ echo "${JAR_SHA256}  ${TLA2TOOLS_JAR}" | sha256sum -c --quiet - || { echo "tla2t
 
 out="${TLC_OUT:-$(mktemp -d)}"
 mkdir -p "${out}/tmp"
-# 版: 名前 ResetOnOk NoStale
+# 版: 名前 ResetOnOk NoStale HbWithoutFresh
 variants=(
-  "impl        FALSE FALSE"
-  "reset-on-ok TRUE  FALSE"
-  "no-stale    FALSE TRUE"
+  "impl             FALSE FALSE FALSE"
+  "reset-on-ok      TRUE  FALSE FALSE"
+  "no-stale         FALSE TRUE  FALSE"
+  "hb-without-fresh FALSE FALSE TRUE"
 )
 props=(StopsAfterTerminate NoBlindHold)
 actual="${out}/actual.tsv"
 : >"${actual}"
 for v in "${variants[@]}"; do
-  read -r name reset nostale <<<"${v}"
+  read -r name reset nostale hbnf <<<"${v}"
   for p in "${props[@]}"; do
     cfg="${out}/${name}.${p}.cfg"
     {
@@ -44,6 +45,7 @@ for v in "${variants[@]}"; do
       echo "  MaxBreaks = 3"
       echo "  ResetOnOk = ${reset}"
       echo "  NoStale = ${nostale}"
+      echo "  HbWithoutFresh = ${hbnf}"
       echo "INVARIANT TypeOK"
       if [ "${p}" = StopsAfterTerminate ]; then echo "PROPERTY ${p}"; else echo "INVARIANT ${p}"; fi
       echo "CHECK_DEADLOCK FALSE"

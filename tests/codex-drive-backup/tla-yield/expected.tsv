@@ -4,3 +4,5 @@ reset-on-ok	StopsAfterTerminate	violated
 reset-on-ok	NoBlindHold	ok
 no-stale	StopsAfterTerminate	violated
 no-stale	NoBlindHold	ok
+hb-without-fresh	StopsAfterTerminate	violated
+hb-without-fresh	NoBlindHold	ok

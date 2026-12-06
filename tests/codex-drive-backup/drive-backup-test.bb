@@ -449,6 +449,7 @@ exit 0
                          (update-in [:metadata :labels] dissoc :drive-backup.lolice.io/yield)
                          (update :spec dissoc :priorityClassName :terminationGracePeriodSeconds)
                          (update-in [:spec :containers] vec)
+                         (update-in [:spec :containers 0] dissoc :imagePullPolicy)
                          (update-in [:spec :containers 0 :env] (fn [env] (vec (remove #(added (:name %)) env))))
                          (update-in [:spec :volumes] (fn [vs] (mapv #(if (= "script" (:name %))
                                                                        (assoc-in % [:configMap :name] "codex-drive-backup-script") %) vs))))))
@@ -476,6 +477,29 @@ exit 0
                   (= "kubernetes.io/metadata.name == 'codex-drive-backup'" (get-in (first eg) [:destination :namespaceSelector]))
                   (= [8082] (get-in (first eg) [:destination :ports])))
              np))
+    ;; §3-6b コンテナ起動前: 取得待ちで PVC を掴まないよう、同じイメージを全 amd64 ノードに常駐させる。
+    (let [hfile "argoproj/codex-drive-backup/image-hold.yaml"
+          ds (when (fs/exists? hfile) (first (filter #(= "DaemonSet" (:kind %)) (docs hfile))))
+          hs (get-in ds [:spec :template :spec])
+          hc (first (:containers hs))
+          dc (first (get-in cjs [:jobTemplate :spec :template :spec :containers]))]
+      (check "日次: imagePullPolicy IfNotPresent" (= "IfNotPresent" (:imagePullPolicy dc)) (:imagePullPolicy dc))
+      (check "保持: DaemonSet drive-backup-image-hold が日次と同じイメージ文字列を常駐（sleep）させる"
+             (and ds (= "drive-backup-image-hold" (get-in ds [:metadata :name]))
+                  (= (:image dc) (:image hc)) (str/includes? (:image hc) "@sha256:")
+                  (= "IfNotPresent" (:imagePullPolicy hc)) (= "sleep" (first (:command hc)))) hc)
+      (check "保持: 全 amd64 ノード（nodeSelector arch=amd64 だけ・本体との配置条件なし）・全ノード同時に入れ替え"
+             (and (= {:kubernetes.io/arch "amd64"} (:nodeSelector hs)) (nil? (:affinity hs))
+                  (= "100%" (get-in ds [:spec :updateStrategy :rollingUpdate :maxUnavailable]))) hs)
+      (check "保持: 何も持たない（SA トークン・ボリューム・ポート・env なし）・優先度 drive-backup-low・最小資源"
+             (and (false? (:automountServiceAccountToken hs)) (empty? (:volumes hs)) (empty? (:ports hc))
+                  (empty? (:env hc)) (empty? (:envFrom hc)) (= "drive-backup-low" (:priorityClassName hs))
+                  (= "1m" (get-in hc [:resources :requests :cpu]))
+                  (true? (get-in hs [:securityContext :runAsNonRoot]))
+                  (true? (get-in hc [:securityContext :readOnlyRootFilesystem]))
+                  (false? (get-in hc [:securityContext :allowPrivilegeEscalation]))) hs)
+      (check "保持: codex-drive-backup の kustomization に載っている"
+             (str/includes? (slurp "argoproj/codex-drive-backup/kustomization.yaml") "- image-hold.yaml")))
     (check "日次: kustomization に載っている（run-1・verify-1 も残す）"
            (let [k (slurp "argoproj/codex-workspace/kustomization.yaml")]
              (every? #(str/includes? k %) ["drive-backup/cronjob-daily.yaml" "drive-backup/job-run-1.yaml" "drive-backup/job-verify-1.yaml"])))))

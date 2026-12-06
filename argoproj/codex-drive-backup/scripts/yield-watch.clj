@@ -2,11 +2,13 @@
 ;; 仕様: Obsidian Projects/codex-drive-backup/spec.md §3-6b（設計の元: early-yield-design-BOXP-1088）。
 ;;
 ;; - 秘密は持たない（Drive 認証・restic 鍵・中継パスワードなし）。SA トークンで ns codex-workspace の
-;;   pods を List→Watch するだけ（Role は pods get/list/watch のみ）。Watch が切れたら List からやり直す。
+;;   pods を期限付き List で POLL_MS ごとに取り直すだけ（Role は pods get/list/watch のみ）。Watch は使わない
+;;   （無通信で止まった Watch に古い一覧を信じ続けさせないため。lolice#1762 e82c524 の P0）。
+;; - 鮮度: 最後の成功 List から FRESH_MS 以内のときだけ ok / heartbeat / /healthz 200 を出す（heartbeat は直近の API 読取の証拠）。
 ;; - GET /watch?ns=&pvc=&node=&self= : 許可リストの ns/pvc だけ（他は 403）。1 行ずつのストリームで
 ;;   ok → HEARTBEAT_MS ごとに heartbeat → 譲るべきになったら yield:<理由> を送って閉じる。
-;;   Pod の一覧を UNSYNCED_MS を超えて同期できていなければ yield:watcher_unsynced。
-;; - GET /healthz : 同期できていれば 200、できていなければ 503（Service から外れ、Job は他の副本に繋ぐ）。
+;;   鮮度がない間は何も送らず、最後の成功 List から UNSYNCED_MS を超えたら yield:watcher_unsynced。
+;; - GET /healthz : 鮮度があれば 200、なければ 503（Service から外れ、Job は他の副本に繋ぐ）。
 ;; - ログは op / code と件数だけ（Pod 名・ノード名・トークンは出さない）。
 (ns codex-drive-backup-yield-watch
   (:require [babashka.http-client :as http]
@@ -14,8 +16,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [org.httpkit.server :as srv])
-  (:import (java.io BufferedReader InputStreamReader)
-           (java.security KeyStore)
+  (:import (java.security KeyStore)
            (java.security.cert CertificateFactory)
            (java.time Instant)
            (javax.net.ssl SSLContext TrustManagerFactory)))
@@ -31,8 +32,10 @@
    :watch-ns "codex-workspace"
    :allow #{["codex-workspace" "codex-workspace-home"]}
    :heartbeat-ms (parse-long (env "HEARTBEAT_MS" "5000"))
-   :unsynced-ms (parse-long (env "UNSYNCED_MS" "15000"))
-   :watch-timeout-s (parse-long (env "WATCH_TIMEOUT_SECONDS" "300"))})
+   :poll-ms (parse-long (env "POLL_MS" "1000"))
+   :list-timeout-ms (parse-long (env "LIST_TIMEOUT_MS" "2000"))
+   :fresh-ms (parse-long (env "FRESH_MS" "3000"))
+   :unsynced-ms (parse-long (env "UNSYNCED_MS" "15000"))})
 
 (defn log [m]
   (println (json/generate-string (merge {:ts (str (Instant/now))} (select-keys m [:op :code :reason :pods :subscribers]))))
@@ -58,17 +61,25 @@
       (empty? targets) "target_gone"
       :else nil)))
 
-;; ---------------------------------------------------------------- 状態
+;; ---------------------------------------------------------------- 状態（§3-6b 鮮度の決まり）
 
-;; :pods name->pod, :synced? 今の一覧が API と同期しているか, :since 同期が切れた時刻（ms）
-(def state (atom {:pods {} :synced? false :since (System/currentTimeMillis)}))
+;; :pods name->pod（最後に成功した List の中身）, :listed-at その List が成功した時刻（ms。nil は一度もない）
+(def started-at (System/currentTimeMillis))
+(def state (atom {:pods {} :listed-at nil}))
 (def subscribers (atom {})) ;; channel -> {:q q :sent-ok? bool}
 
+(defn fresh?
+  "最後の成功 List から FRESH_MS 以内か。ok・heartbeat・/healthz 200 はこのときだけ出す。"
+  ([] (fresh? (System/currentTimeMillis)))
+  ([now] (let [t (:listed-at @state)] (boolean (and t (<= (- now t) (:fresh-ms config)))))))
+
 (defn status-for [q]
-  (let [{:keys [pods synced? since]} @state]
+  (let [now (System/currentTimeMillis)
+        {:keys [pods listed-at]} @state]
     (cond
-      synced? (or (some->> (decide (vals pods) q) (str "yield:")) "ok")
-      (>= (- (System/currentTimeMillis) since) (:unsynced-ms config)) "yield:watcher_unsynced"
+      (fresh? now) (or (some->> (decide (vals pods) q) (str "yield:")) "ok")
+      ;; 同期していない間は何も送らない。最後の成功（無ければ起動）から UNSYNCED_MS を超えたら譲らせる。
+      (>= (- now (or listed-at started-at)) (:unsynced-ms config)) "yield:watcher_unsynced"
       :else nil)))
 
 (defn notify!
@@ -87,7 +98,7 @@
         (not sent-ok?) (do (swap! subscribers assoc-in [ch :sent-ok?] true) (srv/send! ch "ok\n" false))
         heartbeat? (srv/send! ch "heartbeat\n" false))))))
 
-;; ---------------------------------------------------------------- Kubernetes API（List → Watch）
+;; ---------------------------------------------------------------- Kubernetes API（期限付き List だけ）
 
 (def ssl-context
   (delay
@@ -100,55 +111,44 @@
           (doto (SSLContext/getInstance "TLS") (.init nil (.getTrustManagers tmf) nil)))))))
 (def client (delay (if @ssl-context (http/client {:ssl-context @ssl-context}) (http/client {}))))
 
-(defn- req [path opts]
-  (http/request (merge {:method :get :uri (str (:k8s-api config) path) :client @client :throw false
-                        :headers {"Authorization" (str "Bearer " (str/trim (slurp (:k8s-token-file config))))
-                                  "Accept" "application/json"}}
-                       opts)))
-
 (defn pods-path [] (str "/api/v1/namespaces/" (:watch-ns config) "/pods"))
 
-(defn unsync! []
-  (swap! state (fn [s] (if (:synced? s) (assoc s :synced? false :since (System/currentTimeMillis)) s))))
-
-(defn list! []
-  (let [r (req (pods-path) {:timeout 15000})]
+(defn list-pods
+  "1 回の List。成功なら name->pod、失敗なら例外。"
+  []
+  (let [r (http/request {:method :get :uri (str (:k8s-api config) (pods-path)) :client @client :throw false
+                         :timeout (:list-timeout-ms config)
+                         :headers {"Authorization" (str "Bearer " (str/trim (slurp (:k8s-token-file config))))
+                                   "Accept" "application/json"}})]
     (when-not (= 200 (:status r)) (throw (ex-info "list failed" {:status (:status r)})))
-    (let [b (json/parse-string (:body r))
-          pods (into {} (map (juxt #(get-in % ["metadata" "name"]) identity) (get b "items")))]
-      (swap! state assoc :pods pods :synced? true)
-      (log {:op "list" :code "ok" :pods (count pods)})
-      (get-in b ["metadata" "resourceVersion"]))))
+    (into {} (map (juxt #(get-in % ["metadata" "name"]) identity) (get (json/parse-string (:body r)) "items")))))
 
-(defn watch! [rv]
-  (let [r (req (str (pods-path) "?watch=1&allowWatchBookmarks=true&resourceVersion=" rv
-                    "&timeoutSeconds=" (:watch-timeout-s config))
-               {:as :stream})]
-    (when-not (= 200 (:status r)) (throw (ex-info "watch failed" {:status (:status r)})))
-    (with-open [rd (BufferedReader. (InputStreamReader. ^java.io.InputStream (:body r)))]
-      (loop []
-        (when-let [line (.readLine rd)]
-          (let [{:strs [type object]} (json/parse-string line)
-                name (get-in object ["metadata" "name"])]
-            (case type
-              ("ADDED" "MODIFIED") (do (swap! state assoc-in [:pods name] object) (notify! false) (recur))
-              "DELETED" (do (swap! state update :pods dissoc name) (notify! false) (recur))
-              "BOOKMARK" (recur)
-              ;; ERROR（410 Gone など）: List からやり直す
-              nil)))))))
+(defn poll-once!
+  "期限付きで List を 1 回。LIST_TIMEOUT_MS で応答（本文まで）が揃わなければ捨てて割り込む
+   （止まった接続に引きずられない。JDK HttpClient の send は割り込みで取り消され、要求の :timeout もヘッダ待ちを打ち切る）。
+   成功した時だけ :listed-at を List を始めた時刻にする（古い結果で鮮度を作らない）。"
+  []
+  (let [t0 (System/currentTimeMillis)
+        f (future (list-pods))
+        r (deref f (:list-timeout-ms config) ::timeout)]
+    (if (= ::timeout r)
+      (do (future-cancel f) (log {:op "list" :code "timeout"}))
+      (swap! state (fn [s] (if (and (:listed-at s) (< t0 (:listed-at s))) s (assoc s :pods r :listed-at t0)))))))
 
-(defn sync-loop []
-  (loop []
-    (try
-      (let [rv (list!)]
-        (notify! false)
-        (watch! rv))
-      (catch Exception e
-        (log {:op "sync" :code "error" :reason (or (some-> (ex-data e) :status str) "exception")})
-        (Thread/sleep 1000)))
-    (unsync!)
-    (notify! false)
-    (recur)))
+(defn poll-loop []
+  (let [was (atom nil)]
+    (loop []
+      (try (poll-once!)
+           (catch Exception e
+             (let [e (or (.getCause e) e)]
+               (log {:op "list" :code "error" :reason (or (some-> (ex-data e) :status str) "exception")}))))
+      (let [now-fresh (fresh?)]
+        (when (not= now-fresh @was)
+          (reset! was now-fresh)
+          (log {:op "sync" :code (if now-fresh "fresh" "stale") :pods (count (:pods @state))})))
+      (try (notify! false) (catch Exception _ nil))
+      (Thread/sleep (:poll-ms config))
+      (recur))))
 
 (defn heartbeat-loop []
   (loop []
@@ -168,7 +168,7 @@
 
 (defn handler [req]
   (case (:uri req)
-    "/healthz" {:status (if (:synced? @state) 200 503) :body "ok\n"}
+    "/healthz" (if (fresh?) {:status 200 :body "ok\n"} {:status 503 :body "stale\n"})
     "/watch"
     (let [{:strs [ns pvc node self]} (params (:query-string req))]
       (cond
@@ -188,7 +188,7 @@
   (srv/run-server #'handler {:port (:port config)})
   (log {:op "start" :code "listening"})
   (future (heartbeat-loop))
-  (sync-loop))
+  (poll-loop))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (-main))

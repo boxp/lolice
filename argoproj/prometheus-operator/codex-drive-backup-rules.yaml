@@ -38,3 +38,18 @@ spec:
               {{ $labels.pod }} is still on NotReady node {{ $labels.node }}. Job Pods are not force-deleted by Longhorn,
               so codex-workspace may fail to attach its RWO volume elsewhere. After confirming the node is down,
               taint it out-of-service or force-delete only this read-only Job Pod (spec §3-6b N1).
+        # spec §3-6b コンテナ起動前: kubelet はイメージ取得より前に PVC をマウントするため、backup コンテナが
+        # waiting（イメージ取得・Secret 待ちなど）のままの Pod は見張りが動く前から PVC を掴む。2 分続いたら知らせる。
+        # 対応（自動の強制削除はしない）: 本体が PVC 待ちなら読取専用の Job Pod だけ kubectl delete pod -n codex-workspace <pod>
+        - alert: CodexDriveBackupJobNotStarted
+          expr: |
+            max by (namespace, pod) (kube_pod_container_status_waiting{namespace="codex-workspace", pod=~"codex-drive-backup-.*", container="backup"}) == 1
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: Drive backup Job Pod has not started its container and may hold the codex-workspace PVC
+            description: >-
+              {{ $labels.pod }} has mounted its volumes but its backup container is still waiting, so it cannot
+              yield the RWO volume to codex-workspace yet. Check codex-workspace and, if it is waiting for the volume,
+              delete only this read-only Job Pod (spec §3-6b, before container start).

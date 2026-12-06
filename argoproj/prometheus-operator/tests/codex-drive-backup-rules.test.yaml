@@ -61,3 +61,31 @@ tests:
       - eval_time: 15m
         alertname: CodexDriveBackupJobOnUnreadyNode
         exp_alerts: []
+  # 例 6（spec §3-6b コンテナ起動前）: 日次 Pod の backup コンテナがイメージ取得などで waiting のまま。
+  # 2 分続いたら発報（PVC はマウント済みで、見張りはまだ動いていない）。1 分で起動した Pod は発報しない。
+  - name: backup container waiting before start
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_waiting{namespace="codex-workspace",pod="codex-drive-backup-daily-3-ghi",container="backup"}'
+        values: '0 1 1 1 1 1 1 1 1 1 1'
+      - series: 'kube_pod_container_status_waiting{namespace="codex-workspace",pod="codex-drive-backup-daily-4-jkl",container="backup"}'
+        values: '1 0 0 0 0 0 0 0 0 0 0'
+      - series: 'kube_pod_container_status_waiting{namespace="codex-workspace",pod="codex-workspace-abc-123",container="runner"}'
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: CodexDriveBackupJobNotStarted
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: CodexDriveBackupJobNotStarted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: codex-workspace
+              pod: codex-drive-backup-daily-3-ghi
+            exp_annotations:
+              summary: Drive backup Job Pod has not started its container and may hold the codex-workspace PVC
+              description: >-
+                codex-drive-backup-daily-3-ghi has mounted its volumes but its backup container is still waiting, so it cannot
+                yield the RWO volume to codex-workspace yet. Check codex-workspace and, if it is waiting for the volume,
+                delete only this read-only Job Pod (spec §3-6b, before container start).

@@ -50,6 +50,8 @@ spec:
           containers:
             - name: backup
               image: docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+              # 取得待ちで PVC を掴まない: 同じイメージを ns codex-drive-backup の drive-backup-image-hold が全ノードに常駐（§3-6b）。
+              imagePullPolicy: IfNotPresent
               command: ["sh", "/app/drive-backup.sh"]
               env:
                 - name: MODE

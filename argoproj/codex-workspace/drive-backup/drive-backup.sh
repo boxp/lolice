@@ -99,7 +99,7 @@ fi
 
 # ---------------------------------------------------------------- 本体に譲る（§3-6b、方式 B1）
 # RWO の本番 PVC を掴んだまま本体の作り直しを妨げないため、ns codex-drive-backup の yield-watch が
-# Kubernetes の Watch で見ている本体の削除開始・競合 Pod・不在を、1 行ずつのストリームで受ける。
+# Kubernetes API の期限付き List（毎秒、鮮度があるときだけ ok・heartbeat）で見ている本体の削除開始・競合 Pod・不在を、1 行ずつのストリームで受ける。
 # この Pod 自身は API に触れない（SA トークンなし）。YIELD_URL が空（run-1・verify-1）なら見張らない。
 yielded="$WORK/yielded"   # 中身は譲る理由（a-z と _ だけ）
 ywok="$WORK/yw.ok"        # 最初の ok を受けた印

@@ -2,8 +2,8 @@
 ;; BOXP-1078 方式 B1（CD-09）: 見張り役 yield-watch（argoproj/codex-drive-backup/scripts/yield-watch.clj）と
 ;; そのマニフェストのテスト。期待値は Obsidian Projects/codex-drive-backup/spec.md §3-1・§3-6b
 ;; （判定 1〜4・受付・許可リスト・同期できていないとき・例 1〜3）から書いている。
-;; Kubernetes API はこのテスト内の偽物（List と Watch のストリーム）で、実 API・実クラスタの挙動ではない。
-;; 時間は HEARTBEAT_MS・UNSYNCED_MS を縮めて確かめる。
+;; Kubernetes API はこのテスト内の偽物（List だけ。応答しない・403 も再現）で、実 API・実クラスタの挙動ではない。
+;; 時間は HEARTBEAT_MS・POLL_MS・FRESH_MS・UNSYNCED_MS を縮めて確かめる。
 (require '[clojure.string :as str] '[babashka.process :as p] '[babashka.fs :as fs]
          '[clj-yaml.core :as yaml] '[cheshire.core :as json] '[org.httpkit.server :as srv] '[babashka.http-client :as http])
 (import '(java.net ServerSocket) '(java.io BufferedReader InputStreamReader))
@@ -51,29 +51,28 @@
   (check "対象外: 別の PVC の Pod の削除開始では止めない"
          (nil? (decide [(pod "cw-a" :node "golyat-4") (pod "x" :node "golyat-3" :claim "other" :deleting true :app "other")] q))))
 
-;; ---------------------------------------------------------------- 結合（偽の Kubernetes API）
+;; ---------------------------------------------------------------- 結合（偽の Kubernetes API。List だけ）
+;; §3-6b 鮮度の決まり: 期限付き List を POLL_MS ごと。最後の成功 List から FRESH_MS 以内のときだけ
+;; ok / heartbeat / /healthz 200。UNSYNCED_MS を超えたら yield:watcher_unsynced。Watch は張らない。
 (defn free-port [] (with-open [s (ServerSocket. 0)] (.getLocalPort s)))
 (def pods (atom {}))           ;; name -> pod
-(def rv (atom 100))
-(def watchers (atom #{}))      ;; 開いている Watch の channel
 (def lists (atom 0))
-(defn ev! [type p]
-  (swap! rv inc)
-  (if (= type "DELETED") (swap! pods dissoc (get-in p ["metadata" "name"])) (swap! pods assoc (get-in p ["metadata" "name"]) p))
-  (doseq [ch @watchers]
-    (srv/send! ch (str (json/generate-string {"type" type "object" (assoc-in p ["metadata" "resourceVersion"] (str @rv))}) "\n") false)))
+(def watch-reqs (atom 0))
+(def api-mode (atom :ok))      ;; :ok | :hang（応答ヘッダも返さず接続を開いたまま） | :forbidden
+(def hung (atom #{}))
+(defn put! [p] (swap! pods assoc (get-in p ["metadata" "name"]) p))
+(defn del! [n] (swap! pods dissoc n))
 (def auth-seen (atom nil))
 (defn api [req]
   (reset! auth-seen (get-in req [:headers "authorization"]))
-  (if (= (:uri req) "/api/v1/namespaces/codex-workspace/pods")
-    (if (str/includes? (or (:query-string req) "") "watch=")
-      (srv/as-channel req {:on-open (fn [ch] (srv/send! ch {:status 200 :headers {"Content-Type" "application/json"}} false)
-                                      (swap! watchers conj ch))
-                           :on-close (fn [ch _] (swap! watchers disj ch))})
-      (do (swap! lists inc)
-          {:status 200 :headers {"Content-Type" "application/json"}
-           :body (json/generate-string {"kind" "PodList" "metadata" {"resourceVersion" (str @rv)} "items" (vec (vals @pods))})}))
-    {:status 403 :body "forbidden"}))
+  (cond
+    (not= (:uri req) "/api/v1/namespaces/codex-workspace/pods") {:status 403 :body "forbidden"}
+    (str/includes? (or (:query-string req) "") "watch=") (do (swap! watch-reqs inc) {:status 400 :body "no watch here"})
+    (= :hang @api-mode) (srv/as-channel req {:on-open (fn [ch] (swap! hung conj ch))})
+    (= :forbidden @api-mode) {:status 403 :body "no"}
+    :else (do (swap! lists inc)
+              {:status 200 :headers {"Content-Type" "application/json"}
+               :body (json/generate-string {"kind" "PodList" "metadata" {"resourceVersion" "1"} "items" (vec (vals @pods))})})))
 (def api-port (free-port))
 (def api-srv (srv/run-server #'api {:port api-port :legacy-return-value? false}))
 (def tok (str (fs/create-temp-file {:prefix "yw-token"})))
@@ -81,15 +80,19 @@
 (def yw-port (free-port))
 (reset! pods {"cw-a" (pod "cw-a" :node "golyat-4") "daily-1" me})
 (def proc (p/process ["bb" script] {:extra-env {"PORT" (str yw-port) "K8S_API" (str "http://127.0.0.1:" api-port)
-                                                "K8S_TOKEN_FILE" tok "HEARTBEAT_MS" "300" "UNSYNCED_MS" "1500"}
+                                                "K8S_TOKEN_FILE" tok "HEARTBEAT_MS" "300" "POLL_MS" "200"
+                                                "LIST_TIMEOUT_MS" "500" "FRESH_MS" "800" "UNSYNCED_MS" "2500"}
                                     :out :string :err :string}))
 (defn wait-until [f ms] (loop [t 0] (cond (f) true (>= t ms) false :else (do (Thread/sleep 50) (recur (+ t 50))))))
 (defn get-status [path]
   (try (:status (http/get (str "http://127.0.0.1:" yw-port path) {:throw false :timeout 3000}))
        (catch Exception _ 0)))
-(check "起動して List→Watch で同期し /healthz 200" (wait-until #(= 200 (get-status "/healthz")) 15000))
+(check "起動して List で同期し /healthz 200" (wait-until #(= 200 (get-status "/healthz")) 15000))
 (check "API へは SA トークンで問い合わせる" (= "Bearer TOKEN-SECRET-123" @auth-seen))
-(check "Watch を 1 本張っている" (wait-until #(= 1 (count @watchers)) 3000))
+(let [l0 @lists]
+  (Thread/sleep 1000)
+  (check "List を POLL_MS ごとに取り直す（1 秒で 3 回以上）" (>= (- @lists l0) 3) (- @lists l0)))
+(check "Watch は張らない" (zero? @watch-reqs) @watch-reqs)
 
 (defn stream [qs]
   ;; 1 行ずつ [ミリ秒 行] を貯める。
@@ -103,6 +106,9 @@
                             (catch Exception _ nil))
                        (swap! lines conj [(System/currentTimeMillis) :closed])))}))
 (defn texts [s] (mapv second @(:lines s)))
+;; 偽 API を書き換えた後、次の List が 2 回終わるまで待つ（見張りの一覧は最大 POLL_MS 遅れる。§3-6b）
+(defn settle [] (let [l0 @lists] (wait-until #(>= (- @lists l0) 2) 3000)))
+(defn yields [s] (filter #(and (string? %) (str/starts-with? % "yield:")) (texts s)))
 (def good "ns=codex-workspace&pvc=codex-workspace-home&node=golyat-4&self=daily-1")
 
 (let [s (stream "ns=codex-workspace&pvc=other&node=golyat-4&self=daily-1")]
@@ -116,51 +122,65 @@
   (check "受付: 本体が同じノードで動いている -> 200・最初の行 ok" (and (= 200 (:code s)) (wait-until #(= "ok" (first (texts s))) 3000)) (texts s))
   (check "heartbeat が続く" (wait-until #(<= 3 (count (filter #{"heartbeat"} (texts s)))) 3000) (texts s))
   ;; 例 2: Ready=False でも止めない
-  (ev! "MODIFIED" (assoc-in (pod "cw-a" :node "golyat-4") ["status" "conditions"] [{"type" "Ready" "status" "False"}]))
+  (put! (assoc-in (pod "cw-a" :node "golyat-4") ["status" "conditions"] [{"type" "Ready" "status" "False"}]))
   (Thread/sleep 800)
-  (check "例 2: 本体の readiness が落ちても yield しない" (not-any? #(and (string? %) (str/starts-with? % "yield:")) (texts s)) (texts s))
+  (check "例 2: 本体の readiness が落ちても yield しない" (empty? (yields s)) (texts s))
   ;; 例 1: 削除開始
   (let [t0 (System/currentTimeMillis)]
-    (ev! "MODIFIED" (pod "cw-a" :node "golyat-4" :deleting true))
-    (check "例 1: 削除開始の Watch イベントで yield:target_terminating を送る"
+    (put! (pod "cw-a" :node "golyat-4" :deleting true))
+    (check "例 1: 削除開始を次の List で拾って yield:target_terminating を送る"
            (wait-until #(some #{"yield:target_terminating"} (texts s)) 3000) (texts s))
     (let [[t _] (first (filter #(= "yield:target_terminating" (second %)) @(:lines s)))]
-      (check "例 1: heartbeat を待たずにすぐ送る（1 秒未満）" (and t (< (- t t0) 1000)) (and t (- t t0))))
+      (check "例 1: heartbeat を待たずに List 1〜2 回分（1 秒未満）で送る" (and t (< (- t t0) 1000)) (and t (- t t0))))
     (check "yield の後で接続を閉じる" (wait-until #(= :closed (last (texts s))) 3000) (texts s))))
 
 (let [s (stream good)]
   (check "削除開始中に新しく繋いだら最初の行が yield:target_terminating" (wait-until #(= "yield:target_terminating" (first (texts s))) 3000) (texts s)))
 
 ;; 新しい本体が別ノードに Pending → 古い本体が消える
-(ev! "DELETED" (pod "cw-a" :node "golyat-4" :deleting true))
-(ev! "ADDED" (pod "cw-b" :phase "Pending"))
+(del! "cw-a")
+(put! (pod "cw-b" :phase "Pending"))
+(settle)
 (let [s (stream good)]
   (check "新しい本体が未割当（Pending）-> yield:contending_pod" (wait-until #(= "yield:contending_pod" (first (texts s))) 3000) (texts s)))
-(ev! "DELETED" (pod "cw-b" :phase "Pending"))
+(del! "cw-b")
+(settle)
 (let [s (stream good)]
   (check "本体が自ノードにない -> yield:target_gone" (wait-until #(= "yield:target_gone" (first (texts s))) 3000) (texts s)))
 
-;; Watch が切れたら List からやり直す
-(ev! "ADDED" (pod "cw-c" :node "golyat-4"))
-(let [s (stream good) l0 @lists]
-  (check "戻った本体で ok" (wait-until #(= "ok" (first (texts s))) 3000) (texts s))
-  (doseq [ch @watchers] (srv/close ch))
-  (check "Watch が切れたら List からやり直す" (wait-until #(and (> @lists l0) (= 1 (count @watchers))) 5000) [@lists (count @watchers)])
-  ;; 切れている間に起きた削除開始（Watch では届かない）も、やり直しの List で拾う
-  (doseq [ch @watchers] (srv/close ch))
-  (swap! pods assoc "cw-c" (pod "cw-c" :node "golyat-4" :deleting true))
-  (check "張り直し中の取りこぼしも List で拾って yield:target_terminating"
-         (wait-until #(some #{"yield:target_terminating"} (texts s)) 5000) (texts s)))
-
-;; 同期できない（API が 403 を返し続ける）
-(ev! "MODIFIED" (pod "cw-c" :node "golyat-4"))  ;; 張り直した Watch で戻す
+;; 例 5: API が応答しないまま接続を開いている（無通信）。別経路で本体が削除開始しても、古い一覧で heartbeat を続けない。
+(put! (pod "cw-c" :node "golyat-4"))
+(settle)
 (let [s (stream good)]
   (check "（前提）戻った本体で ok" (wait-until #(= "ok" (first (texts s))) 3000) (texts s))
-  (alter-var-root #'api (fn [_] (fn [_] {:status 403 :body "no"})))
-  (doseq [ch @watchers] (srv/close ch))
-  (check "同期できない状態が UNSYNCED_MS を超えたら yield:watcher_unsynced"
+  (reset! api-mode :hang)
+  (put! (pod "cw-c" :node "golyat-4" :deleting true))   ;; 見張りからは見えない
+  (let [t0 (System/currentTimeMillis)
+        n0 (count (texts s))]
+    (Thread/sleep 1500)
+    (let [after (subvec (texts s) n0)
+          ;; FRESH_MS（0.8 秒）＋ HEARTBEAT_MS（0.3 秒）より後に届いた heartbeat
+          late (filter (fn [[t l]] (and (= l "heartbeat") (> (- t t0) 1200))) @(:lines s))]
+      (check "例 5: List が止まると FRESH_MS の後は heartbeat を送らない" (empty? late) after))
+    (check "例 5: 鮮度がない間 /healthz は 503（Service から外れる）" (= 503 (get-status "/healthz")))
+    (check "例 5: 鮮度がない副本に新しく繋いでも ok を返さない"
+           (let [s2 (stream good)] (Thread/sleep 600) (not-any? #{"ok" "heartbeat"} (texts s2))))
+    (check "例 5: UNSYNCED_MS を超えたら yield:watcher_unsynced"
+           (wait-until #(some #{"yield:watcher_unsynced"} (texts s)) 5000) (texts s))
+    (let [[t _] (first (filter #(= "yield:watcher_unsynced" (second %)) @(:lines s)))]
+      (check "例 5: 最後の成功 List から UNSYNCED_MS＋1 秒以内" (and t (< (- t t0) 3500)) (and t (- t t0))))))
+(doseq [ch @hung] (srv/close ch))
+
+;; 応答が戻れば同期し直す（止まった List に引きずられない）
+(reset! api-mode :ok)
+(put! (pod "cw-c" :node "golyat-4"))
+(check "API が戻れば /healthz 200 に戻る" (wait-until #(= 200 (get-status "/healthz")) 5000))
+(let [s (stream good)]
+  (check "戻ったあと ok" (wait-until #(= "ok" (first (texts s))) 3000) (texts s))
+  (reset! api-mode :forbidden)
+  (check "List が 403 を返し続けたら yield:watcher_unsynced"
          (wait-until #(some #{"yield:watcher_unsynced"} (texts s)) 6000) (texts s))
-  (check "同期できない間 /healthz は 503（Service から外れ、他の副本へ）" (= 503 (get-status "/healthz"))))
+  (check "同期できない間 /healthz は 503" (= 503 (get-status "/healthz"))))
 
 (p/destroy-tree proc)
 (let [r (deref proc 5000 nil) logs (str (:out r) (:err r))]
