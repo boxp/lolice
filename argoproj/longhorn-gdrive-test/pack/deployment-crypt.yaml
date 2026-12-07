@@ -1,0 +1,276 @@
+# BOXP-1102 (Obsidian Projects/longhorn-gdrive-test/spec.md §7.11.1-1): 案D with Drive-side
+# encryption. The same, unchanged pack-s3.clj as pack-s3 (BOXP-1091), but PACK_REMOTE is the
+# rclone crypt remote gdc: over gd:boxp891-longhorn-test/boxp1102-crypt, so packs, idx and meta
+# land on Drive as ciphertext with encrypted names. The crypt config is written by an init
+# container from the key Secrets (crypt-key.yaml) to a memory-only volume. Test BackupTarget
+# gdrive-pack-1102 (target/backup-target-pack-crypt.yaml). pack-s3 / gdrive-pack-1091 are unchanged.
+# Same Drive credentials and S3 key as pack-s3; no ServiceAccount token, no new Role.
+# replicas is not set (default 1): the test Job deletes the Pod (full-loss restart, §7.11.1-5).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pack-s3-crypt
+spec:
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: boxp1102-pack-crypt
+  template:
+    metadata:
+      labels:
+        app: boxp1102-pack-crypt
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Same as the relay: the Pod CIDR overlaps Google public IPs.
+      hostAliases:
+        - ip: 172.217.221.95
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.112.4
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.119.4
+          hostnames: [oauth2.googleapis.com]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: rclone-bin
+          image: docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+          command: ["cp", "/usr/local/bin/rclone", "/rbin/rclone"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: rbin
+              mountPath: /rbin
+        # rclone wants the crypt passwords obscured; the keys only pass through stdin and
+        # the config file stays in memory (conf is a Memory emptyDir). Nothing is printed.
+        - name: crypt-conf
+          image: docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              umask 077
+              p=$(printf %s "$CRYPT_PASSWORD" | rclone obscure -)
+              s=$(printf %s "$CRYPT_SALT" | rclone obscure -)
+              printf '[gdc]\ntype = crypt\nremote = %s\nfilename_encryption = standard\ndirectory_name_encryption = true\npassword = %s\npassword2 = %s\n' \
+                "$CRYPT_REMOTE" "$p" "$s" > /conf/rclone.conf
+          env:
+            - name: HOME
+              value: /conf
+            - name: RCLONE_CONFIG
+              value: /dev/null
+            - name: CRYPT_REMOTE
+              value: gd:boxp891-longhorn-test/boxp1102-crypt
+            - name: CRYPT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: boxp1102-crypt-key
+                  key: password
+            - name: CRYPT_SALT
+              valueFrom:
+                secretKeyRef:
+                  name: boxp1102-crypt-salt
+                  key: password
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: conf
+              mountPath: /conf
+      containers:
+        - name: adapter
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/pack-s3.clj"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: PACK_RCLONE_BIN
+              value: /rbin/rclone
+            # crypt remote defined in /conf/rclone.conf (above); gd: comes from the env below.
+            - name: PACK_REMOTE
+              value: "gdc:"
+            - name: PACK_BUCKET
+              value: boxp1102
+            - name: PACK_ACCESS_KEY
+              value: boxp1102
+            - name: PACK_WORK
+              value: /work
+            - name: PACK_RCLONE_LOG
+              value: /work/rclone.log
+            - name: RCLONE_CONFIG
+              value: /conf/rclone.conf
+            - name: RCLONE_CONFIG_GD_TYPE
+              value: drive
+            - name: RCLONE_CONFIG_GD_SCOPE
+              value: drive.file
+            - name: RCLONE_CONFIG_GD_USE_TRASH
+              value: "false"
+            - name: RCLONE_CONFIG_GD_CHUNK_SIZE
+              value: 64M
+            - name: RCLONE_CONFIG_GD_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: rclone-drive-client
+                  key: client_id
+            - name: RCLONE_CONFIG_GD_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: rclone-drive-client
+                  key: client_secret
+            - name: RCLONE_CONFIG_GD_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: rclone-drive-token
+                  key: token
+            - name: PACK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: rclone-relay-key
+                  key: password
+          ports:
+            - name: s3
+              containerPort: 8080
+          terminationMessagePolicy: FallbackToLogsOnError
+          # 8080 opens only after the index is rebuilt (decrypted) from Drive (§7.2-5).
+          readinessProbe:
+            tcpSocket:
+              port: s3
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 1536Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: app
+              mountPath: /app
+              readOnly: true
+            - name: rbin
+              mountPath: /rbin
+              readOnly: true
+            # rclone may write a refreshed Drive token back into its config file.
+            - name: conf
+              mountPath: /conf
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: app
+          configMap:
+            name: longhorn-gdrive-pack-s3-script
+        - name: rbin
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: conf
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: work
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pack-s3-crypt
+spec:
+  type: ClusterIP
+  selector:
+    app: boxp1102-pack-crypt
+  ports:
+    - name: s3
+      port: 8080
+      targetPort: s3
+---
+# Same shape as boxp1091-pack-s3: receive only from longhorn-system on 8080; send only to
+# kube-dns and public HTTPS (Google).
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: boxp1102-pack-crypt
+  namespace: longhorn-gdrive-test
+spec:
+  selector: app == 'boxp1102-pack-crypt'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'longhorn-system'
+      destination:
+        ports: [8080]
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [0.0.0.0/0]
+        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16]
+        ports: [443]
+---
+# Audit Pods created by the Job boxp1102-d3 (§7.11.2): read the raw Drive folder only.
+# No ingress; send only to kube-dns and public HTTPS (Google).
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: boxp1102-audit
+  namespace: longhorn-gdrive-test
+spec:
+  selector: app == 'boxp1102-audit'
+  types:
+    - Ingress
+    - Egress
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [0.0.0.0/0]
+        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16]
+        ports: [443]
