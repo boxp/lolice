@@ -69,3 +69,15 @@ Lean・TLA+: 不使用（render と RBAC・PSA の 1 要求ごとの判定で、
 - この PR（仕様 決まり 22）: Application `codex-altbuild-probe`（finalizer なし）を親 `argocd-apps` から外し、`argoproj/codex-altbuild-probe` を消す。コミットに `argocd-prune-allow: Application/argocd/codex-altbuild-probe`。
 - テスト: unittest（実装前 2 失敗→合格、codex-workspace 全 37 件）。Lean・TLA+ は不使用（設定の削除のみで状態・順序の決まりを持たない）。
 - 本番確認（merge 後）: Application が無い、ns が無い、本体 Pod 不変。
+
+## 段階 3 B1・F2（2026-12-07, run 20261207T010856Z、本人承認 CD-02）
+
+- 本人が「時間帯の指定なしで反映してよい」と承認（CD-02、CD-01 は取消）。入れ子 k3s の廃止・特権 Docker 撤去・F1/E1 は含まない。
+- この PR（仕様 決まり 23〜28）:
+  - B1: dockerd の待受を `unix:///run/docker-socket/docker.sock`（`--group=1000`）だけにし、TCP `127.0.0.1:2375` をやめる。ソケットの emptyDir は `docker`・`workspace`・`task-board-runner` だけに mount。`DOCKER_HOST` を unix ソケットに。同じ Pod の他の 14 コンテナと 3 init は Docker に届かなくなる。
+  - F2: Pod の `seccompProfile: RuntimeDefault`。特権の `workspace`・`docker` はコンテナ側で `Unconfined` を明示（Kubernetes では特権コンテナは元々 Unconfined なので挙動は不変、入れ子 k3s・`docker run --privileged` も不変）。
+- 事前確認: unittest は実装前 5 失敗→合格（codex-workspace 全 43 件）。手元の dind で同じ引数の dockerd を起こし、uid 1000・既定 seccomp（`Seccomp: 2`）のクライアントで build・run・ポート公開が通り、uid 2000 は permission denied、TCP の待受なしを確認。runner イメージの主要コマンドを既定 seccomp・uid 1000 で起動確認。
+- 反映手順（安全な区切り）: ゲート通過後、merge をその run の最後の操作にして run を終える（Argo CD の同期で本体 Pod が 1 回再起動し、runner の prepare-shutdown が中断を記録する。再起動は image 更新で日常的に起きている経路）。
+- 反映後の確認（次の run）: 新 Pod の全コンテナ Ready・runner が ticket を拾う、runner で `docker build`・`docker run`・`Seccomp: 2`、workspace（ssh 相当）で `docker version`、`127.0.0.1:2375` が接続拒否、prepull DS 不変。
+- 復旧: revert を main に入れる（runner が動かなければ本人が GitHub で revert PR を merge）。特定コンテナだけ壊れたらそのコンテナだけ `Unconfined`。
+- Lean・TLA+: 不使用（Pod 定義の静的な性質で、状態・順序の決まりを持たない。再起動の順序は Argo CD と kubelet、runner の中断・再開は既存の仕組み）。chainsaw: 不使用（seccomp の効き目は本番ノードの CRI-O が決めるので、使い捨て k3s の結果は代わりにならない。静的な性質は unittest、効き目は本番の `/proc/self/status` で確かめる）。
