@@ -76,7 +76,7 @@ Lean・TLA+: 不使用（render と RBAC・PSA の 1 要求ごとの判定で、
 - この PR（仕様 決まり 23〜28）:
   - B1: dockerd の待受を `unix:///run/docker-socket/docker.sock`（`--group=1000`）だけにし、TCP `127.0.0.1:2375` をやめる。ソケットの emptyDir は `docker`・`workspace`・`task-board-runner` だけに mount。`DOCKER_HOST` を unix ソケットに。同じ Pod の他の 14 コンテナと 3 init は Docker に届かなくなる。
   - F2: Pod の `seccompProfile: RuntimeDefault`。特権の `workspace`・`docker` はコンテナ側で `Unconfined` を明示（Kubernetes では特権コンテナは元々 Unconfined なので挙動は不変、入れ子 k3s・`docker run --privileged` も不変）。
-- 事前確認: unittest は実装前 5 失敗→合格（codex-workspace 全 43 件）。手元の dind で同じ引数の dockerd を起こし、uid 1000・既定 seccomp（`Seccomp: 2`）のクライアントで build・run・ポート公開が通り、uid 2000 は permission denied、TCP の待受なしを確認。runner イメージの主要コマンドを既定 seccomp・uid 1000 で起動確認。
+- 事前確認: unittest は実装前 5 失敗→合格（codex-workspace 全 43 件）。手元の dind で同じ引数の dockerd を起こし、uid 1000・既定 seccomp（`Seccomp: 2`）のクライアントで build・run・ポート公開が通り、uid 2000 は permission denied、TCP の待受なしを確認。runner イメージ（sha-3fb2588）の bb・git・node・claude・codex・kubectl・gh・python3・pi・kustomize が既定 seccomp・uid 1000 で起動（すべて終了コード 0）。ユーザー名前空間の作成（`unshare -Ur`）は拒否されるが、runner・codex は OS サンドボックスを使っていないので影響なし（仕様 決まり 29）。
 - 反映手順（安全な区切り）: ゲート通過後、merge をその run の最後の操作にして run を終える（Argo CD の同期で本体 Pod が 1 回再起動し、runner の prepare-shutdown が中断を記録する。再起動は image 更新で日常的に起きている経路）。
 - 反映後の確認（次の run）: 新 Pod の全コンテナ Ready・runner が ticket を拾う、runner で `docker build`・`docker run`・`Seccomp: 2`、workspace（ssh 相当）で `docker version`、`127.0.0.1:2375` が接続拒否、prepull DS 不変。
 - 復旧: revert を main に入れる（runner が動かなければ本人が GitHub で revert PR を merge）。特定コンテナだけ壊れたらそのコンテナだけ `Unconfined`。
