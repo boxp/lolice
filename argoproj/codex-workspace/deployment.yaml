@@ -32,6 +32,11 @@ spec:
                 matchExpressions:
                   - {key: kubernetes.io/hostname, operator: In, values: [golyat-4]}
       serviceAccountName: codex-workspace
+      # BOXP-1094 (design F2): every non-privileged container uses the runtime's
+      # default seccomp filter. workspace and docker state Unconfined.
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       # BOXP-634: the Pod CIDR (192.178.0.0/16) overlaps Google public IPs. When
       # oauth2.googleapis.com resolves to 192.178.x the connection stays inside the
       # cluster and times out, which broke agy OAuth token exchange. Pin it to Google
@@ -172,14 +177,19 @@ spec:
               value: injected-by-grafana-auth-proxy
             - name: PI_CODING_AGENT_DIR
               value: /home/boxp/.pi/agent
+            # BOXP-1094 (design B1): Docker only over the unix socket in the
+            # docker-socket emptyDir; no TCP listener in the Pod network namespace.
             - name: DOCKER_HOST
-              value: tcp://127.0.0.1:2375
+              value: unix:///run/docker-socket/docker.sock
             - name: DOCKER_BUILDKIT
               value: "1"
             - name: KUBECONFIG
               value: /var/run/secrets/codex-workspace/kubeconfig/config
           securityContext:
             privileged: true
+            # BOXP-1094 (F2): see the docker container.
+            seccompProfile:
+              type: Unconfined
             runAsNonRoot: false
             runAsUser: 0
             allowPrivilegeEscalation: true
@@ -238,6 +248,8 @@ spec:
               mountPath: /usr/local/bin/docker
               subPath: docker
               readOnly: true
+            - name: docker-socket
+              mountPath: /run/docker-socket
             - name: kubeconfig
               mountPath: /var/run/secrets/codex-workspace/kubeconfig
               readOnly: true
@@ -391,14 +403,20 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - dockerd
-            - --host=tcp://127.0.0.1:2375
-            - --host=unix:///var/run/docker.sock
+            # BOXP-1094 (design B1): unix socket only, group gid 1000 (runner and
+            # ssh user boxp). Only docker/workspace/task-board-runner mount it.
+            - --host=unix:///run/docker-socket/docker.sock
+            - --group=1000
             - --storage-driver=overlay2
           env:
             - name: DOCKER_TLS_CERTDIR
               value: ""
           securityContext:
             privileged: true
+            # BOXP-1094 (F2): privileged containers run Unconfined anyway; stated so
+            # the Pod-level RuntimeDefault does not read as applying here.
+            seccompProfile:
+              type: Unconfined
             runAsNonRoot: false
             runAsUser: 0
             allowPrivilegeEscalation: true
@@ -413,6 +431,8 @@ spec:
           volumeMounts:
             - name: docker-graph-storage
               mountPath: /var/lib/docker
+            - name: docker-socket
+              mountPath: /run/docker-socket
         - name: codex-cron-scheduler
           image: ghcr.io/boxp/arch/codex-workspace:latest
           imagePullPolicy: IfNotPresent
@@ -611,8 +631,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.uid
+            # BOXP-1094 (design B1): Docker only over the unix socket in the
+            # docker-socket emptyDir; no TCP listener in the Pod network namespace.
             - name: DOCKER_HOST
-              value: tcp://127.0.0.1:2375
+              value: unix:///run/docker-socket/docker.sock
             - name: DOCKER_BUILDKIT
               value: "1"
             - name: KUBECONFIG
@@ -645,6 +667,8 @@ spec:
               mountPath: /usr/local/bin/docker
               subPath: docker
               readOnly: true
+            - name: docker-socket
+              mountPath: /run/docker-socket
             - name: kubeconfig
               mountPath: /var/run/secrets/codex-workspace/kubeconfig
               readOnly: true
@@ -1247,6 +1271,9 @@ spec:
         - name: docker-cli
           emptyDir: {}
         - name: docker-graph-storage
+          emptyDir: {}
+        # BOXP-1094 (B1): holds dockerd's unix socket.
+        - name: docker-socket
           emptyDir: {}
         - name: kubeconfig
           configMap:
