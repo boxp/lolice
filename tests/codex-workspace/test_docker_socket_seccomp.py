@@ -10,9 +10,13 @@ Projects/codex-workspace-least-privilege/spec.md, rules 23-28 and the
      task-board-runner.
   25 DOCKER_HOST of workspace and task-board-runner is that socket; no
      container keeps 127.0.0.1:2375 in env or args.
-  26 Pod seccompProfile RuntimeDefault; no non-privileged container overrides it.
+  26 Pod seccompProfile RuntimeDefault; no non-privileged container overrides it,
+     except task-board-runner (rule 29a).
   27 privileged containers (workspace, docker) state Unconfined explicitly.
   28 docker/workspace stay privileged, container names unchanged.
+  29a (BOXP-1093, owner choice A) task-board-runner alone states seccomp
+     Unconfined and keeps uid 1000, no privilege escalation, all capabilities
+     dropped and not privileged.
 """
 from pathlib import Path
 import shutil
@@ -29,6 +33,8 @@ SOCKET_VOLUME = 'docker-socket'
 SOCKET_USERS = {'docker', 'workspace', 'task-board-runner'}
 DOCKER_CLIENTS = {'workspace', 'task-board-runner'}
 PRIVILEGED = {'docker', 'workspace'}
+# Rule 29a: the only non-privileged container allowed to be Unconfined.
+UNCONFINED_UNPRIVILEGED = 'task-board-runner'
 # Container names before this change (rule 28: unchanged).
 EXPECTED_CONTAINERS = {
     'workspace', 'obsidian-sync', 'obsidian-task-board-draft', 'obsidian-git-mirror',
@@ -109,7 +115,7 @@ class DockerSocketAndSeccomp(unittest.TestCase):
                          {'type': 'RuntimeDefault'})
         for c in all_containers(self.pod):
             sc = c.get('securityContext', {})
-            if sc.get('privileged'):
+            if sc.get('privileged') or c['name'] == UNCONFINED_UNPRIVILEGED:
                 continue
             prof = sc.get('seccompProfile')
             self.assertIn(prof, (None, {'type': 'RuntimeDefault'}), c['name'])
@@ -122,6 +128,21 @@ class DockerSocketAndSeccomp(unittest.TestCase):
         for name in PRIVILEGED:
             self.assertEqual(self.by_name[name]['securityContext'].get('seccompProfile'),
                              {'type': 'Unconfined'}, name)
+
+    # rule 29a
+    def test_r29a_runner_alone_unconfined_and_otherwise_restricted(self):
+        sc = self.by_name[UNCONFINED_UNPRIVILEGED]['securityContext']
+        self.assertEqual(sc.get('seccompProfile'), {'type': 'Unconfined'})
+        self.assertFalse(sc.get('privileged', False))
+        self.assertEqual(sc.get('runAsUser'), 1000)
+        self.assertTrue(sc.get('runAsNonRoot'))
+        self.assertIs(sc.get('allowPrivilegeEscalation'), False)
+        self.assertEqual(sc.get('capabilities'), {'drop': ['ALL']})
+        self.assertNotIn('appArmorProfile', sc)
+        unconfined = {c['name'] for c in all_containers(self.pod)
+                      if c.get('securityContext', {}).get('seccompProfile')
+                      == {'type': 'Unconfined'}}
+        self.assertEqual(unconfined, PRIVILEGED | {UNCONFINED_UNPRIVILEGED})
 
     # rule 28
     def test_r28_containers_unchanged(self):
