@@ -31,6 +31,7 @@ fi
 export PACK_SCRIPT=/w/pack-s3.clj PACK_RCLONE_BIN=/usr/local/bin/rclone PACK_WORK=/w/work PACK_RCLONE_LOG=/w/work/rclone.log
 export PACK_REMOTE=gd:boxp1091-pack PACK_SECRET=e2e-secret
 [ "${E2E_CRYPT:-0}" = 1 ] && export PACK_REMOTE=gdc:
+echo store: PACK_REMOTE=\$PACK_REMOTE
 export AWS_ACCESS_KEY_ID=boxp1091 AWS_SECRET_ACCESS_KEY=e2e-secret AWS_ENDPOINTS=http://127.0.0.1:18080
 go test -count=1 -run TestPackS3E2E -v -timeout 20m . 2>&1 | grep -v '^time=' | tail -${E2E_TAIL:-120}
 left=\$(find /w/remote -type f | wc -l); echo files-left: \$left; test \$left -eq 0
