@@ -118,11 +118,24 @@
         "docker.io/postgres"
       ],
       "allowedVersions": "<17"
+    },
+    {
+      "description": "BOXP-1123: ghcr.io / cgr.dev / registry.k8s.io は公開日時が取れず保留のままになるので、docker 更新だけ 3 日待機の対象から外す",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/**",
+        "cgr.dev/**",
+        "registry.k8s.io/**"
+      ],
+      "minimumReleaseAge": null
     }
   ],
   "major": {
     "automerge": false
   },
+  "minimumReleaseAge": "3 days",
   "automerge": true,
   "platformAutomerge": true
 }
