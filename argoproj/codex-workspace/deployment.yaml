@@ -646,6 +646,12 @@ spec:
             - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
               value: injected-by-grafana-auth-proxy
           securityContext:
+            # BOXP-1093 (owner choice A, spec rule 29a): only this container leaves
+            # RuntimeDefault. The localllm-coder confinement (localllm_coder_sandbox.py)
+            # needs user namespaces, which RuntimeDefault refuses (ENOSYS). uid 1000,
+            # no privilege escalation and all capabilities dropped stay as they are.
+            seccompProfile:
+              type: Unconfined
             runAsNonRoot: true
             runAsUser: 1000
             runAsGroup: 1000
