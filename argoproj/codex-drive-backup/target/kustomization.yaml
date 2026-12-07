@@ -1,6 +1,6 @@
 # BOXP-1078 案D 本番（Obsidian Projects/codex-drive-backup/spec.md §5-4）: longhorn-system に置く本番の
 # BackupTarget codex-drive と、その資格情報（アダプタ codex-pack の S3 互換署名鍵を写す）。
-# 段階1 ではどの volume も向けない。default の BackupTarget・RecurringJob・Longhorn 全体設定は変えない。
+# 段階2（spec §5-5）で codex-workspace-home 1 つだけを codex-drive へ向ける（部分マニフェスト）。default の BackupTarget・RecurringJob・Longhorn 全体設定は変えない。
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: longhorn-system
@@ -8,3 +8,4 @@ namespace: longhorn-system
 resources:
   - secret-store.yaml
   - backup-target.yaml
+  - volume-codex-workspace-home.yaml
