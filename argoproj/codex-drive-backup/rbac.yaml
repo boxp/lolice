@@ -58,3 +58,28 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: codex-drive-backup-reader
+---
+# BOXP-1078 案D spec §5-2: longhorn-system の SecretStore（target/）が、アダプタの S3 互換署名鍵 1 つを読むだけ。
+# Drive 認証・本人保管の鍵・書込・一覧は不可（BOXP-891 gdrive-test-891-key-reader と同じ形）。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: codex-pack-key-reader
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["codex-pack-s3-key"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: codex-pack-key-reader
+subjects:
+  - kind: ServiceAccount
+    name: codex-pack-key-reader
+    namespace: longhorn-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: codex-pack-key-reader

@@ -1,0 +1,22 @@
+# BOXP-1078 案D 本番 spec §5-4・§5-5: longhorn-system 側（BackupTarget codex-drive と資格情報）。
+# ServerSideApply: 段階2 で本番 volume の spec.backupTargetName だけを部分適用するため（Prune=false・Delete=false 付き）。
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: codex-drive-backup-target
+  namespace: argocd
+spec:
+  destination:
+    namespace: longhorn-system
+    server: https://kubernetes.default.svc
+  project: default
+  source:
+    repoURL: https://github.com/boxp/lolice
+    targetRevision: main
+    path: argoproj/codex-drive-backup/target
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true

@@ -282,7 +282,7 @@ esac
 (check "中継の通信: Kubernetes API へ出さない" (let [s (pr-str rnp)] (not-any? #(str/includes? s %) ["10.96.0.1" "6443"])))
 (def gen (docs "argoproj/codex-drive-backup/generated-keys.yaml"))
 (check "生成: PVC 専用鍵と利用者パスワードを 1 回だけ作る（refreshInterval 0）"
-       (= #{"codex-workspace-repo-key" "relay-user-codex-workspace"}
+       (= #{"codex-workspace-repo-key" "relay-user-codex-workspace" "codex-pack-s3-key"} ; spec §5-2 で案D の S3 互換署名鍵を追加
           (set (map #(get-in % [:spec :target :name])
                     (filter #(and (= "ExternalSecret" (:kind %)) (= "0" (str (get-in % [:spec :refreshInterval])))) gen)))))
 (def rbac (docs "argoproj/codex-drive-backup/rbac.yaml"))

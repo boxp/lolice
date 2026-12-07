@@ -1,0 +1,39 @@
+# BOXP-1078 案D 本番（Obsidian Projects/codex-drive-backup/spec.md §5-7）: codex-workspace-home の日次は
+# 宛先を暗号化 Drive（アダプタ codex-pack）へ移すと S3 の予備が無くなるため、止まったことに気付けるようにする。
+# - CodexWorkspaceBackupError: この volume の Longhorn backup が Error（宛先によらない）。
+# - CodexDrivePackUnavailable: アダプタの使える副本が 0 のまま 2 時間（起動時の索引読み直しに数十分かかり得る）。
+# テスト: tests/codex-drive-backup-rules.test.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: codex-drive-backup-rules
+  namespace: monitoring
+  labels:
+    prometheus: k8s
+    role: alert-rules
+    release: prometheus
+spec:
+  groups:
+    - name: codex-drive-backup.rules
+      rules:
+        - alert: CodexWorkspaceBackupError
+          # longhorn_backup_state: 3=Completed, 4=Error。manager ごとに出るので backup で集約する。
+          expr: |
+            max by (volume, backup) (
+              longhorn_backup_state{volume="pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"}
+            ) == 4
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: codex-workspace-home daily backup failed
+            description: Longhorn backup {{ $labels.backup }} of codex-workspace-home ({{ $labels.volume }}) is in Error. Since BOXP-1078 the daily goes to the encrypted Drive target codex-drive (adapter codex-pack in ns codex-drive-backup); there is no S3 copy for that day. Check the adapter logs (PACK-EVENT / CODEX-PACK-INIT) and the BackupTarget; if it fails again the next day, revert the volume's backupTargetName to default (spec §5-5).
+        - alert: CodexDrivePackUnavailable
+          expr: |
+            max(kube_deployment_status_replicas_available{namespace="codex-drive-backup", deployment="codex-pack"}) < 1
+          for: 2h
+          labels:
+            severity: warning
+          annotations:
+            summary: codex-pack (encrypted Drive backup adapter) is unavailable
+            description: Deployment codex-pack in ns codex-drive-backup has had no available replica for 2 hours. The daily Longhorn backup of codex-workspace-home cannot be written. Check the init log CODEX-PACK-INIT (capacity free_low / over_cap / about_failed, no_key) and the adapter boot (spec §5-3).

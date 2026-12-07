@@ -1,0 +1,9 @@
+# spec §5-4: 本番の暗号化 Drive 宛先。codex-workspace-home を向けるのは段階2（§5-5）。
+apiVersion: longhorn.io/v1beta2
+kind: BackupTarget
+metadata:
+  name: codex-drive
+spec:
+  backupTargetURL: s3://codex@us-east-1/
+  credentialSecret: codex-drive-backup-secret
+  pollInterval: 10m0s
