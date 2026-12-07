@@ -430,6 +430,67 @@ spec:
               except Exception as exc:
                   print(f"[bootstrap] WARNING default model migration failed validation; not rewriting config.yaml: {exc}")
               PYMODEL
+              # BOXP-1099: let the Owner pick the local Qwen4 explicitly with
+              # `/model qwen4-35b-a3b --provider local-llm` (session only unless --global).
+              # The default model is not touched. Spec: vault Projects/hermes-local-llm-provider/spec.
+              # Appends providers.local-llm only when config.yaml has no top-level providers section;
+              # an existing entry (also one the Owner edited) is left alone, any other providers shape
+              # only logs a warning. context_length 65536 = the per-slot ctx of the qwen4-35b-a3b
+              # preset (Hermes refuses models under 64000). Roll back: drop this block and remove
+              # providers.local-llm from /opt/data/config.yaml by hand.
+              python3 - <<'PYLOCALLLM'
+              import os, re
+              try:
+                  import yaml
+                  safe_load = yaml.safe_load
+              except ImportError:
+                  from ruamel.yaml import YAML
+                  safe_load = YAML(typ="safe", pure=True).load
+              path = "/opt/data/config.yaml"
+              WANT = {
+                  "name": "Local LLM (llama-server)",
+                  "base_url": "http://llama-server.local-llm.svc.cluster.local:8080/v1",
+                  "api_key": "local-llm",
+                  "api_mode": "chat_completions",
+                  "models": {"qwen4-35b-a3b": {"context_length": 65536}},
+              }
+              SECTION = (
+                  "# BOXP-1099: local llama-server, selectable with /model ... --provider local-llm\n"
+                  "providers:\n"
+                  "  local-llm:\n"
+                  "    name: Local LLM (llama-server)\n"
+                  "    base_url: http://llama-server.local-llm.svc.cluster.local:8080/v1\n"
+                  "    api_key: local-llm\n"
+                  "    api_mode: chat_completions\n"
+                  "    models:\n"
+                  "      qwen4-35b-a3b:\n"
+                  "        context_length: 65536\n"
+              )
+              try:
+                  with open(path) as fh:
+                      text = fh.read()
+                  cfg = safe_load(text)
+                  if not isinstance(cfg, dict):
+                      raise ValueError("config.yaml is not a mapping")
+                  headers = [line for line in text.splitlines() if re.match(r"providers\s*:", line)]
+                  if "providers" not in cfg and not headers:
+                      new = text + ("" if text.endswith("\n") or not text else "\n") + SECTION
+                      assert safe_load(new) == {**cfg, "providers": {"local-llm": WANT}}
+                      tmp = path + ".tmp"
+                      with open(tmp, "w") as fh:
+                          fh.write(new)
+                      st = os.stat(path)
+                      os.chown(tmp, st.st_uid, st.st_gid)
+                      os.chmod(tmp, st.st_mode & 0o7777)
+                      os.replace(tmp, path)
+                      print("[bootstrap] added providers.local-llm (qwen4-35b-a3b)")
+                  elif len(headers) == 1 and isinstance(cfg.get("providers"), dict) and "local-llm" in cfg["providers"]:
+                      print("[bootstrap] providers.local-llm already configured; leaving it")
+                  else:
+                      print("[bootstrap] WARNING providers.local-llm not added: providers section has another shape; add it by hand")
+              except Exception as exc:
+                  print(f"[bootstrap] WARNING providers.local-llm not added; not rewriting config.yaml: {exc}")
+              PYLOCALLLM
               # BOXP-981: Hermes' boot recovery filters session_admissions by status/outcome/owner_epoch,
               # columns stored after the large payload_json, so every boot walked each row's overflow
               # pages (220MB, ~56k random Longhorn reads, 56-78 s before the API listens). Add an index on
