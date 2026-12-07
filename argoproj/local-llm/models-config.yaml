@@ -218,9 +218,13 @@ data:
     # inherited no-mmap env reading it into RAM. ctx 32768 keeps f16 KV at
     # ~0.64 GiB (10 full-attention layers x 2 KV heads x 256); ubatch 512 as the
     # other new MoE candidates. Callers pass the sampler.
+    # BOXP-1099: with --parallel 2 each slot gets ctx-size / 2. 131072 gives
+    # 65536 per slot because Hermes refuses models under 64000 context (it is
+    # selectable there with /model qwen4-35b-a3b --provider local-llm); f16 KV
+    # is ~2.6 GiB for both slots.
     [qwen4-35b-a3b]
     model = /models/boxp1018/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
-    ctx-size = 32768
+    ctx-size = 131072
     load-mode = mmap
     batch-size = 2048
     ubatch-size = 512

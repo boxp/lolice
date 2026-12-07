@@ -40,7 +40,7 @@ data:
               "name": "Gemma4 26B local",
               "reasoning": false,
               "input": ["text"],
-              "contextWindow": 262144,
+              "contextWindow": 131072,
               "maxTokens": 4096,
               "cost": {
                 "input": 0,
@@ -54,7 +54,7 @@ data:
               "name": "Gemma4 26B local vision",
               "reasoning": false,
               "input": ["text", "image"],
-              "contextWindow": 262144,
+              "contextWindow": 131072,
               "maxTokens": 4096,
               "cost": {
                 "input": 0,
@@ -68,7 +68,7 @@ data:
               "name": "Ornith 1.5 35B-A3B local",
               "reasoning": false,
               "input": ["text"],
-              "contextWindow": 262144,
+              "contextWindow": 131072,
               "maxTokens": 4096,
               "cost": {
                 "input": 0,
@@ -82,7 +82,7 @@ data:
               "name": "Qwen3-Coder-Next 80B-A3B local",
               "reasoning": false,
               "input": ["text"],
-              "contextWindow": 262144,
+              "contextWindow": 131072,
               "maxTokens": 8192,
               "cost": {
                 "input": 0,
@@ -110,7 +110,7 @@ data:
               "name": "Qwen4 35B-A3B local",
               "reasoning": false,
               "input": ["text"],
-              "contextWindow": 32768,
+              "contextWindow": 65536,
               "maxTokens": 4096,
               "cost": {
                 "input": 0,

@@ -48,8 +48,12 @@ spec:
             - "1"
             - -ngl
             - "99"
+            # BOXP-1099 (Owner-approved, compared in BOXP-1092): two slots permanently so an
+            # interactive request (Hermes) does not queue behind a long agent run. The router
+            # applies this to every preset, so each slot gets ctx-size / 2 (gemma4-26b:
+            # 262144 -> 131072 per slot); qwen4-35b-a3b doubles its ctx-size to keep 65536.
             - --parallel
-            - "1"
+            - "2"
             - -fa
             - auto
             - --jinja

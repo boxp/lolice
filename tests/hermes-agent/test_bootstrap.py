@@ -491,6 +491,62 @@ CREATE INDEX session_admissions_pending ON session_admissions(target_session_id,
         self.assertIn(['state.db-wal', st.st_uid, st.st_gid], calls)
         self.assertNotIn('state.db', [c[0] for c in calls])
 
+    # --- BOXP-1099: providers.local-llm. Expected values come from the vault spec
+    # Projects/hermes-local-llm-provider/spec.md (examples 1-6), not from the script.
+    LOCAL_LLM = {
+        'name': 'Local LLM (llama-server)',
+        'base_url': 'http://llama-server.local-llm.svc.cluster.local:8080/v1',
+        'api_key': 'local-llm',
+        'api_mode': 'chat_completions',
+        'models': {'qwen4-35b-a3b': {'context_length': 65536}},
+    }
+
+    def test_local_llm_provider(self):
+        path = self.root / 'data/config.yaml'
+        prefix = "python3 - <<'PYLOCALLLM'\n"
+
+        def start(text):
+            path.write_text(text)
+            path.chmod(0o640)
+            return self.run_block('PYLOCALLLM', prefix)
+
+        # Example 1: no providers section -> appended; everything else (incl. the default model) kept.
+        original = '# top\nmodel:\n  provider: openai-codex\n  default: gpt-6.2-sol\ndisplay:\n  tool_progress: new\n'
+        out = start(original)
+        self.assertNotIn('WARNING', out)
+        changed = path.read_text()
+        self.assertTrue(changed.startswith(original))
+        loaded = yaml.safe_load(changed)
+        self.assertEqual(loaded['providers'], {'local-llm': self.LOCAL_LLM})
+        self.assertEqual({k: v for k, v in loaded.items() if k != 'providers'}, yaml.safe_load(original))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertFalse((self.root / 'data/config.yaml.tmp').exists())
+        # Example 2: a second start changes nothing.
+        self.assertNotIn('WARNING', self.run_block('PYLOCALLLM', prefix))
+        self.assertEqual(path.read_text(), changed)
+        # Example 3: an entry the Owner edited is not overwritten.
+        edited = changed.replace('context_length: 65536', 'context_length: 70000')
+        self.assertNotEqual(edited, changed)
+        self.assertNotIn('WARNING', start(edited))
+        self.assertEqual(path.read_text(), edited)
+        # Examples 4-5: other providers, unsupported shapes, unreadable YAML -> warn, change nothing.
+        for kept in ('model: x\nproviders:\n  other:\n    base_url: http://x/v1\n',
+                     'providers: []\n',
+                     'providers: 3\n',
+                     'providers:\n',
+                     'providers: {}\n',
+                     'providers:\n  local-llm: {}\nproviders:\n  other: {}\n',
+                     'model: [\n'):
+            out = start(kept)
+            self.assertIn('[bootstrap] WARNING', out, kept)
+            self.assertEqual(path.read_text(), kept)
+        # Example 6: a file without a trailing newline gains one before the section.
+        out = start('model: x')
+        self.assertNotIn('WARNING', out)
+        text = path.read_text()
+        self.assertTrue(text.startswith('model: x\n'))
+        self.assertEqual(yaml.safe_load(text), {'model': 'x', 'providers': {'local-llm': self.LOCAL_LLM}})
+
     def test_hikae_manifest_wiring(self):
         """The switch value, the three mounted files and the generated ConfigMap agree."""
         deployment = yaml.safe_load((ROOT / 'argoproj/hermes-agent/deployment.yaml').read_text())
