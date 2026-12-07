@@ -174,6 +174,16 @@ esac
            (= "Prune=false,Delete=false" (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
     (check "volume patch: only spec.backupTargetName"
            (= [:backupTargetName] (keys (:spec v))))))
+;; §5-5 段階2: 本番 volume（codex-workspace-home）1 つだけを codex-drive へ向ける。
+(let [vs (filter #(= "Volume" (:kind %)) tdocs)
+      v (first vs)]
+  (check "stage2: exactly one Volume patch" (= 1 (count vs)))
+  (check "stage2: the codex-workspace-home volume"
+         (= "pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" (get-in v [:metadata :name])))
+  (check "stage2: apiVersion longhorn.io/v1beta2" (= "longhorn.io/v1beta2" (:apiVersion v)))
+  (check "stage2: backupTargetName codex-drive" (= "codex-drive" (get-in v [:spec :backupTargetName])))
+  (check "stage2: no labels or other metadata"
+         (= #{:name :namespace :annotations} (set (keys (:metadata v))))))
 (check "default BackupTarget is not in this app" (nil? (doc-of tdocs "BackupTarget" "default")))
 
 (println (if (zero? @failures) "ALL OK" (str @failures " FAILED")))

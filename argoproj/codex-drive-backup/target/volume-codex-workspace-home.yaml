@@ -1,0 +1,15 @@
+# BOXP-1078 案D 本番 段階2（Obsidian Projects/codex-drive-backup/spec.md §5-5）:
+# codex-workspace-home の日次（Longhorn RecurringJob c-u66405）の宛先を S3（default）から暗号化 Drive（codex-drive）へ移す。
+# ServerSideApply で spec.backupTargetName だけを持つ部分マニフェスト。ほかの項目には触れない。
+# Prune=false,Delete=false: このファイルを外しても Application を消しても本番 volume を消さない。
+# S3 へ戻すときはファイルを消さず、値を default に書き換える。
+# 既存 S3 の 3 世代は Longhorn の世代整理の対象外になり残る（世代整理はその時点の宛先の中だけ）。
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-f81b80fe-11e7-4539-b36a-dbe28416f524
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive
