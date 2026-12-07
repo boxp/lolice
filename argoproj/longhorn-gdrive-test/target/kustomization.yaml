@@ -9,3 +9,5 @@ resources:
   - backup-target.yaml
   # BOXP-1091 案D: BackupTarget for the pack-s3 adapter (spec.md §7).
   - backup-target-pack.yaml
+  # BOXP-1102: BackupTarget for the encrypting adapter pack-s3-crypt (spec.md §7.11).
+  - backup-target-pack-crypt.yaml

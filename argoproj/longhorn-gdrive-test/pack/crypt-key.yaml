@@ -1,0 +1,67 @@
+# BOXP-1102 (Obsidian Projects/longhorn-gdrive-test/spec.md §7.11.1-1): rclone crypt key and salt
+# for the test adapter pack-s3-crypt. Generated once inside the cluster (no value in Git, SSM,
+# Terraform state, the vault or logs), like rclone-relay-key. Test only; refreshInterval 0 so a
+# refresh never changes the key under data already on Drive.
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: boxp1102-crypt-key
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  length: 48
+  digits: 8
+  symbols: 0
+  symbolCharacters: ""
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: boxp1102-crypt-key
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshInterval: "0"
+  target:
+    name: boxp1102-crypt-key
+    creationPolicy: Owner
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: boxp1102-crypt-key
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: boxp1102-crypt-salt
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  length: 48
+  digits: 8
+  symbols: 0
+  symbolCharacters: ""
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: boxp1102-crypt-salt
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshInterval: "0"
+  target:
+    name: boxp1102-crypt-salt
+    creationPolicy: Owner
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: boxp1102-crypt-salt
