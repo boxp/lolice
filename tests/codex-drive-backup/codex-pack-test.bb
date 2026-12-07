@@ -125,7 +125,8 @@ esac
          (let [t (first (get-in spec [:affinity :podAntiAffinity :requiredDuringSchedulingIgnoredDuringExecution]))]
            (and (= "kubernetes.io/hostname" (:topologyKey t)) (= ["codex-workspace"] (:namespaces t))
                 (= {:app "codex-workspace"} (get-in t [:labelSelector :matchLabels])))))
-  (check "default priority (not drive-backup-low)" (nil? (:priorityClassName spec)))
+  ;; spec §5-3 本体に譲る決まり: 必須 anti-affinity が本体の再配置を妨げないよう本体より低い優先度で、追い出す側にならない
+  (check "yields to codex-workspace (drive-backup-low)" (= "drive-backup-low" (:priorityClassName spec)))
   (check "K only in init" (and (contains? (secret-refs init) "drive-backup-restic")
                                (not (contains? (secret-refs adapter) "drive-backup-restic"))))
   (check "adapter secrets are Drive auth + S3 key only"

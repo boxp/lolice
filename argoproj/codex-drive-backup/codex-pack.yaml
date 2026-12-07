@@ -21,6 +21,10 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      # spec §5-3 本体に譲る決まり: 下の必須 anti-affinity は既存 Pod の側からも本体の配置を拒む。本体（優先度 0）
+      # より低い -100（preemptionPolicy Never）にして、本体がこの Pod を追い出してでも載れるようにする
+      # （lolice#1784 codex review P0）。追い出されたら本体のいない別ノードで init からやり直す。
+      priorityClassName: drive-backup-low
       nodeSelector:
         kubernetes.io/arch: amd64
       affinity:
