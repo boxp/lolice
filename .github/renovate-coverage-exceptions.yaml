@@ -75,6 +75,43 @@ exceptions:
     reason: この repo で作っている hermes plugin (boxp-langfuse-observer) 自身の版。依存ではない。
     alternative: 不要。
     review: plugin を外部から取り込むようになったとき。
+  # 以下 BOXP-852 (2026-12-07 rebase): 検査が main に入る前に main へ入った固定を検査で見つけ、追わない理由のあるものを登録した。
+  - path: 'argoproj/argocd/vendor/argo-cd/**'
+    match: '.'
+    reason: scripts/argocd-upstream/vendor.sh が生成する Argo CD upstream manifests/base の写し (BOXP-1008)。中の版・commit・image は upstream のその版のもの。
+    alternative: 版の正は argoproj/argocd/upstream.env の ARGO_CD_VERSION で、Renovate (custom manager, 自動 merge なし) が追う。写しとの一致は static-policy の vendor 検査が見る。
+    review: vendor 方式をやめるとき。
+
+  - path: 'argoproj/vrchat-unity/ops/*.sh'
+    match: '"jp\.boxp\.ops-probe", "version": "0\.0\.1"'
+    reason: ops script が一時的に作る自前の probe package (jp.boxp.ops-probe) 自身の版。依存ではない。
+    alternative: 不要。
+    review: probe package を外部から取るようにしたとき。
+
+  - path: argoproj/vrchat-unity/ops/sdk-probe.sh
+    match: '3\.10\.1|0\.1\.29'
+    reason: VRChat SDK (VPM) を staging の同梱版と同じ版・zipSHA256 で入れる probe (BOXP-884)。版は staging project の SDK に合わせるもので単独で上げない。Renovate に VPM の datasource も無い。
+    alternative: staging project の SDK 更新の票で、この probe の版と sha256 も同じ PR で合わせる。週次の Renovate coverage audit が例外の見直し条件を確認する。
+    review: staging の VRChat SDK を上げるとき、または Renovate が VPM を扱えるようになったとき。
+
+  - path: tests/argocd-upstream/test.sh
+    match: 'v1\.0\.0'
+    reason: vendor.sh の試験で作る架空の upstream tag (試験の入力)。依存ではない。
+    alternative: 不要。
+    review: 試験の作りを変えるとき。
+
+  - path: tests/vrchat-unity/project-import-test.sh
+    match: '"version":"1\.0\.0"'
+    reason: 試験用に作る packages-lock.json の架空の版 (試験の入力)。依存ではない。
+    alternative: 不要。
+    review: 試験の作りを変えるとき。
+
+  - path: tests/longhorn-gdrive-test/pack-s3-e2e/run-e2e.sh
+    match: '^commit=|^rclone_url='
+    reason: 手動 e2e (CI 外, BOXP-1091)。backupstore の commit は本番 longhorn-engine v1.12.2 が vendor する commit に合わせ、rclone は sha256 検証付きで固定している。単独で上げると本番と違うものを試験してしまう。
+    alternative: 本番の Longhorn chart は argocd manager が追う。Longhorn を上げる票でこの commit (と必要なら rclone と sha256) を合わせる。
+    review: Longhorn を上げるとき、またはこの e2e を CI に入れるとき。
+
 
 exclude-paths:
   - path: tests/chainsaw/**

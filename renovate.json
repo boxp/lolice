@@ -125,12 +125,12 @@
     },
     {
       "customType": "regex",
-      "description": "BOXP-852: chainsaw preflight の Argo CD (ARGOCD_COMMIT_SHA を同じ PR で更新する)",
+      "description": "BOXP-852: chainsaw preflight の Argo CD (ARGOCD_COMMIT_SHA を同じ PR で更新する) と argocd-prune-guard の Argo CD CLI (ARGOCD_SHA256 を同じ PR で更新する)",
       "managerFilePatterns": [
         "/^\\.github/workflows/[^/]+\\.ya?ml$/"
       ],
       "matchStrings": [
-        "ARGOCD_TAG=(?<currentValue>v[0-9.]+)"
+        "ARGOCD_(?:TAG=|VERSION: )(?<currentValue>v[0-9.]+)"
       ],
       "depNameTemplate": "argoproj/argo-cd",
       "datasourceTemplate": "github-releases"
@@ -196,18 +196,6 @@
         "\\nimage:\\n  tag: (?<currentValue>v[0-9.]+)"
       ],
       "depNameTemplate": "docker.io/grafana/alloy",
-      "datasourceTemplate": "docker"
-    },
-    {
-      "customType": "regex",
-      "description": "BOXP-852: chart 既定の repository のまま tag だけ固定した Tailscale operator image",
-      "managerFilePatterns": [
-        "/^argoproj/tailscale-operator/helm/values\\.yaml$/"
-      ],
-      "matchStrings": [
-        "\\n  image:\\n    tag: (?<currentValue>v[0-9.]+)"
-      ],
-      "depNameTemplate": "docker.io/tailscale/k8s-operator",
       "datasourceTemplate": "docker"
     },
     {
@@ -317,8 +305,7 @@
         "argoproj/argo-cd",
         "leanprover/elan",
         "nyosegawa/speech.cpp",
-        "docker.io/grafana/alloy",
-        "docker.io/tailscale/k8s-operator"
+        "docker.io/grafana/alloy"
       ],
       "matchManagers": [
         "custom.regex"
@@ -335,7 +322,6 @@
       ],
       "matchFileNames": [
         "argoproj/**/application.yaml",
-        "!argoproj/tailscale-operator/application.yaml",
         "!argoproj/external-secrets-operator/application.yaml",
         "!argoproj/prometheus-operator-crd/application.yaml"
       ],
