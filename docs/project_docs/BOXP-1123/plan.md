@@ -2,7 +2,7 @@
 
 ## 変更
 
-`renovate.json` の top level に `"minimumReleaseAge": "3 days"` を追加する。自動マージ、手動承認、グルーピング、packageRules は変えない。
+`renovate.json` の top level に `"minimumReleaseAge": "3 days"` を追加し、下記の例外（案 A）の packageRule を 1 件足す。自動マージ、手動承認、グルーピング、既存の packageRules は変えない。
 
 仕様先行・Lean・TLA+ は使わない（設定 1 行で、判定は Renovate 側にあるため）。
 
@@ -23,14 +23,20 @@ hosted の Renovate が使っている版は 45.12.0（Renovate PR 本文の deb
 digest を持つ依存の digest を一時コピー上で古い値に置き換え、`cloudflared` 1 箇所は digest を外して比較した。
 待機なしでは全件が更新対象、待機ありでは `ghcr.io` / `cgr.dev` / `registry.k8s.io` の全件が保留になった。
 
-## 例外の候補（本 PR には入れない。本人判断）
+## 例外（本人が案 A を選択）
 
-- A: `ghcr.io/**`, `cgr.dev/**`, `registry.k8s.io/**` の docker だけ `minimumReleaseAge: null`。これらは今までどおり待たずに更新、Docker Hub は 3 日待機（日時が取れないものは保留）。
-- B: `minimumReleaseAgeBehaviour: "timestamp-optional"`。日時が取れないものはすべて待たずに通る。匿名の実測では公開当日の `clickhouse` も通った。
-- C: 例外なし。上記の更新は Dependency Dashboard から手で作る運用になる。
+`matchDatasources: ["docker"]` かつ `ghcr.io/**` / `cgr.dev/**` / `registry.k8s.io/**` だけ `minimumReleaseAge: null`。
+日時が取れない更新全般への例外（`timestamp-optional`）は入れない。
 
-推奨は A。
+BOXP-1125（HashiCorp 配布物の一時停止）は lolice の設定を変えないので競合しない（lolice に該当依存はない）。
 
-## マージ条件
+### 実測（Renovate 45.12.0、`--platform=local` lookup、全 digest を古い値に置き換えた一時コピー）
 
-例外の扱いが決まるまで PR は Draft のままにする。マージ後は main の `renovate.json` と Dependency Dashboard（issue #2）の保留一覧を確認する。
+- `ghcr.io` 8 件、`cgr.dev` 1 件、`registry.k8s.io` 10 件の更新はすべて保留なし。
+- Docker Hub は待機が効く。公開直後の `babashka` patch は保留。
+- Docker Hub で日時が取れないもの（匿名実測では `cloudflared`、`rclone`、`python`、`code-server`、`socat` の digest、`clickhouse` の patch）は保留のまま。
+  hosted 側で同じになるかは未確認。マージ後に Dependency Dashboard で確認する。
+
+## 反映確認
+
+マージ後に main の `renovate.json` と Dependency Dashboard（issue #2）の保留一覧を確認する。
