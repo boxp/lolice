@@ -65,3 +65,37 @@ spec:
           apiVersion: generators.external-secrets.io/v1alpha1
           kind: Password
           name: relay-user-codex-workspace
+---
+# BOXP-1078 案D spec §5-2: Longhorn → アダプタ codex-pack の S3 互換署名（SigV4）鍵。Drive の中身の鍵ではない。
+# クラスタ内で 1 回だけ生成し、longhorn-system の BackupTarget 用 Secret へは target/ の SecretStore で写す。
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: codex-pack-s3-key
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  length: 48
+  digits: 8
+  symbols: 0
+  symbolCharacters: ""
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: codex-pack-s3-key
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshInterval: "0"
+  target:
+    name: codex-pack-s3-key
+    creationPolicy: Owner
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: codex-pack-s3-key

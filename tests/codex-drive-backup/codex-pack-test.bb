@@ -1,0 +1,180 @@
+#!/usr/bin/env bb
+;; BOXP-1078 案D 本番（Obsidian Projects/codex-drive-backup/spec.md §5）のテスト。
+;; 期待値は仕様 §5-2〜§5-4 の例と、鍵の導出は openssl（実装と別の実装）から求める。
+;; rclone は応答を返すスタブで、実 Drive・実 Longhorn の挙動ではない（本番の初回で確かめる）。
+(require '[clojure.string :as str] '[babashka.process :as p] '[babashka.fs :as fs] '[clj-yaml.core :as yaml])
+
+(def failures (atom 0))
+(defn check [label ok? & [detail]]
+  (if ok? (println "ok  " label)
+      (do (swap! failures inc) (println "FAIL" label (or detail "")))))
+
+(def init-path "argoproj/codex-drive-backup/pack/codex-pack-init.clj")
+(def init-ns-loaded?
+  (try (load-file init-path) true (catch Exception e (println "load failed:" (ex-message e)) false)))
+(defn f [sym] (when init-ns-loaded? (ns-resolve 'codex-pack-init sym)))
+
+;; --- §5-3: アダプタは試験版と同じバイト列 ---------------------------------------
+(let [a (fs/file "argoproj/codex-drive-backup/pack/pack-s3.clj")
+      b (fs/file "argoproj/longhorn-gdrive-test/pack/pack-s3.clj")]
+  (check "pack-s3.clj is a byte-identical copy of the tested adapter"
+         (and (fs/exists? a) (= (seq (fs/read-all-bytes a)) (seq (fs/read-all-bytes b))))))
+
+;; --- §5-2: 鍵の導出 ----------------------------------------------------------------
+(defn openssl-hmac [k msg]
+  (-> (p/shell {:in msg :out :string} "openssl" "dgst" "-sha256" "-hmac" k "-r") :out (str/split #" ") first))
+
+(when-let [derive (f 'derive-keys)]
+  (let [ex (derive "example-restic-key")]
+    (check "spec example password"
+           (= (:password ex) "0ba7524defff4151bd968962c0ce17620c3d32ffe643bed1fbbfd42a2584457a"))
+    (check "spec example salt"
+           (= (:salt ex) "16dc568d55dba3a3adb4e82706064d52228ea57fe5707c7ae80bb131ad2a79d5")))
+  (doseq [k ["Abc123xyz" "k" (apply str (repeat 48 "Z9")) "日本語の鍵"]]
+    (let [d (derive k)]
+      (check (str "password = openssl HMAC for key len " (count k))
+             (= (:password d) (openssl-hmac k "boxp1078/codex-longhorn/crypt-password/v1")))
+      (check (str "salt = openssl HMAC for key len " (count k))
+             (= (:salt d) (openssl-hmac k "boxp1078/codex-longhorn/crypt-salt/v1")))
+      (check "password and salt differ and differ from K"
+             (and (not= (:password d) (:salt d)) (not= (:password d) k)))))
+  (check "blank K is refused"
+         (try (derive "") false (catch Exception _ true)))
+  (check "nil K is refused"
+         (try (derive nil) false (catch Exception _ true))))
+(check "derive-keys exists" (some? (f 'derive-keys)))
+
+;; --- §5-3: 容量の判定（例の表） ---------------------------------------------------
+(when-let [v (f 'capacity-verdict)]
+  (doseq [[label in code] [["first boot, no folder" {:free 4860000000000 :sizes [0 81600000000]} "ok"]
+                           ["free 3.9 TB" {:free 3900000000000 :sizes [0 81600000000]} "free_low"]
+                           ["free exactly 4 TB" {:free 4000000000000 :sizes [0 0]} "ok"]
+                           ["total 1.81 TB" {:free 4500000000000 :sizes [1728400000000 81600000000]} "over_cap"]
+                           ["total exactly 1.8 TB" {:free 4500000000000 :sizes [1718400000000 81600000000]} "ok"]
+                           ["about failed" {:free nil :sizes [0 0]} "about_failed"]
+                           ["size unknown" {:free 4500000000000 :sizes [nil 0]} "size_failed"]]]
+    (let [r (v in)]
+      (check (str "capacity: " label " -> " code)
+             (and (= code (:code r)) (= (= code "ok") (:ok r))) r))))
+(check "capacity-verdict exists" (some? (f 'capacity-verdict)))
+
+;; --- §5-2: crypt 設定の形（BOXP-1102 で試した形と同じ） ------------------------------
+(when-let [c (f 'crypt-conf)]
+  (check "crypt conf"
+         (= (c "gd:boxp1078-codex-longhorn" "OP" "OS")
+            "[gdc]\ntype = crypt\nremote = gd:boxp1078-codex-longhorn\nfilename_encryption = standard\ndirectory_name_encryption = true\npassword = OP\npassword2 = OS\n")))
+
+;; --- init 全体（スタブ rclone） ------------------------------------------------------
+(def stub
+  "#!/bin/sh
+case \"$1\" in
+  about) [ \"${STUB_ABOUT_RC:-0}\" = 0 ] || exit 1; echo \"{\\\"total\\\":5000000000000,\\\"free\\\":${STUB_FREE:-4860000000000}}\" ;;
+  lsjson) echo \"${STUB_DIRS:-[]}\" ;;
+  size) case \"$2\" in *restic) echo '{\"count\":10,\"bytes\":81600000000}' ;; *) echo \"{\\\"count\\\":1,\\\"bytes\\\":${STUB_LH:-0}}\" ;; esac ;;
+  obscure) read -r x; echo \"OBS-$(printf %s \"$x\" | cut -c1-8)\" ;;
+  *) exit 9 ;;
+esac
+")
+(defn run-init [env]
+  (let [d (str (fs/create-temp-dir))
+        r (str d "/rclone") conf (str d "/rclone.conf")]
+    (spit r stub) (fs/set-posix-file-permissions r "rwxr-xr-x")
+    (let [res (p/shell {:out :string :err :string :continue true
+                        :extra-env (merge {"RCLONE" r "CONF_PATH" conf} env)}
+                       "bb" init-path)]
+      (assoc res :conf (when (fs/exists? conf) (slurp conf))))))
+
+(let [r (run-init {"CODEX_PACK_K" "example-restic-key"
+                   "STUB_DIRS" "[{\"Name\":\"boxp1078-codex-restic\"}]"})]
+  (check "init ok: exit 0" (zero? (:exit r)) (:out r))
+  (check "init ok: conf written with obscured derived keys"
+         (and (:conf r) (str/includes? (:conf r) "password = OBS-0ba7524d")
+              (str/includes? (:conf r) "password2 = OBS-16dc568d")
+              (str/includes? (:conf r) "remote = gd:boxp1078-codex-longhorn")))
+  (check "init ok: K and derived keys are not printed"
+         (not-any? #(str/includes? (str (:out r) (:err r)) %)
+                   ["example-restic-key" "0ba7524def" "16dc568d55"]))
+  (check "init ok: CODEX-PACK-INIT done line"
+         (str/includes? (:out r) "\"step\":\"done\"")))
+(let [r (run-init {"CODEX_PACK_K" "k" "STUB_FREE" "3900000000000"})]
+  (check "init free_low: exit 20, no conf" (and (= 20 (:exit r)) (nil? (:conf r)) (str/includes? (:out r) "free_low"))))
+(let [r (run-init {"CODEX_PACK_K" "k" "STUB_ABOUT_RC" "1"})]
+  (check "init about failed: exit 20" (and (= 20 (:exit r)) (str/includes? (:out r) "about_failed"))))
+(let [r (run-init {"CODEX_PACK_K" "k" "STUB_LH" "1800000000000"
+                   "STUB_DIRS" "[{\"Name\":\"boxp1078-codex-longhorn\"},{\"Name\":\"boxp1078-codex-restic\"}]"})]
+  (check "init over_cap: exit 20" (and (= 20 (:exit r)) (str/includes? (:out r) "over_cap"))))
+(let [r (run-init {"CODEX_PACK_K" ""})]
+  (check "init without K: exit 21, no conf" (and (= 21 (:exit r)) (nil? (:conf r)))))
+
+;; --- マニフェスト（§5-2〜§5-4） -------------------------------------------------------
+(defn build [dir] (->> (p/shell {:out :string} "kustomize" "build" dir) :out
+                       (#(str/split % #"\n---\n")) (map yaml/parse-string) (remove nil?)))
+(def docs (build "argoproj/codex-drive-backup"))
+(def tdocs (build "argoproj/codex-drive-backup/target"))
+(defn doc-of [ds kind name] (first (filter #(and (= kind (:kind %)) (= name (get-in % [:metadata :name]))) ds)))
+
+(let [d (doc-of docs "Deployment" "codex-pack")
+      spec (get-in d [:spec :template :spec])
+      init (first (filter #(= "codex-pack-init" (:name %)) (:initContainers spec)))
+      adapter (first (filter #(= "adapter" (:name %)) (:containers spec)))
+      secret-refs (fn [c] (set (keep #(get-in % [:valueFrom :secretKeyRef :name]) (:env c))))
+      envv (fn [c k] (:value (first (filter #(= k (:name %)) (:env c)))))]
+  (check "deployment exists" (some? d))
+  (check "no SA token" (false? (:automountServiceAccountToken spec)))
+  (check "not on the codex-workspace node"
+         (let [t (first (get-in spec [:affinity :podAntiAffinity :requiredDuringSchedulingIgnoredDuringExecution]))]
+           (and (= "kubernetes.io/hostname" (:topologyKey t)) (= ["codex-workspace"] (:namespaces t))
+                (= {:app "codex-workspace"} (get-in t [:labelSelector :matchLabels])))))
+  ;; spec §5-3 本体に譲る決まり: 必須 anti-affinity が本体の再配置を妨げないよう本体より低い優先度で、追い出す側にならない
+  (check "yields to codex-workspace (drive-backup-low)" (= "drive-backup-low" (:priorityClassName spec)))
+  (check "K only in init" (and (contains? (secret-refs init) "drive-backup-restic")
+                               (not (contains? (secret-refs adapter) "drive-backup-restic"))))
+  (check "adapter secrets are Drive auth + S3 key only"
+         (= #{"drive-backup-client" "drive-backup-token" "codex-pack-s3-key"} (secret-refs adapter)))
+  (check "adapter writes through crypt" (= "gdc:" (envv adapter "PACK_REMOTE")))
+  (check "bucket/access key codex" (= ["codex" "codex"] [(envv adapter "PACK_BUCKET") (envv adapter "PACK_ACCESS_KEY")]))
+  (check "rclone log rotates" (and (= "64M" (envv adapter "RCLONE_LOG_FILE_MAX_SIZE")) (= "1" (envv adapter "RCLONE_LOG_FILE_MAX_BACKUPS"))))
+  (check "drive.file, no trash" (and (= "drive.file" (envv adapter "RCLONE_CONFIG_GD_SCOPE")) (= "false" (envv adapter "RCLONE_CONFIG_GD_USE_TRASH"))))
+  (check "conf is memory-only"
+         (= "Memory" (get-in (first (filter #(= "conf" (:name %)) (:volumes spec))) [:emptyDir :medium])))
+  (check "runs the copied pack-s3.clj" (= ["bb" "/app/pack-s3.clj"] (:command adapter))))
+
+(let [np (doc-of docs "NetworkPolicy" "codex-pack")]
+  (check "ingress only from longhorn-system:8080"
+         (= [{:action "Allow" :protocol "TCP"
+              :source {:namespaceSelector "kubernetes.io/metadata.name == 'longhorn-system'"}
+              :destination {:ports [8080]}}]
+            (get-in np [:spec :ingress]))))
+
+(let [role (doc-of docs "Role" "codex-pack-key-reader")
+      rb (doc-of docs "RoleBinding" "codex-pack-key-reader")]
+  (check "key reader role: get on codex-pack-s3-key only"
+         (= [{:apiGroups [""] :resources ["secrets"] :resourceNames ["codex-pack-s3-key"] :verbs ["get"]}]
+            (:rules role)))
+  (check "key reader bound to longhorn-system SA"
+         (= [{:kind "ServiceAccount" :name "codex-pack-key-reader" :namespace "longhorn-system"}] (:subjects rb))))
+(check "consent role unchanged (3 secrets)"
+       (= ["drive-backup-client" "drive-backup-token" "drive-backup-restic"]
+          (:resourceNames (first (:rules (doc-of docs "Role" "consent-secrets"))))))
+(check "S3 key generated once (refreshInterval 0)"
+       (= "0" (str (get-in (doc-of docs "ExternalSecret" "codex-pack-s3-key") [:spec :refreshInterval]))))
+
+(let [bt (doc-of tdocs "BackupTarget" "codex-drive")
+      es (doc-of tdocs "ExternalSecret" "codex-drive-backup-secret")]
+  (check "backup target codex-drive" (= "s3://codex@us-east-1/" (get-in bt [:spec :backupTargetURL])))
+  (check "backup target credential" (= "codex-drive-backup-secret" (get-in bt [:spec :credentialSecret])))
+  (check "credential endpoint is codex-pack"
+         (= "http://codex-pack.codex-drive-backup.svc.cluster.local:8080"
+            (get-in es [:spec :target :template :data :AWS_ENDPOINTS])))
+  (check "target objects are all in longhorn-system"
+         (every? #(= "longhorn-system" (get-in % [:metadata :namespace])) tdocs))
+  ;; §5-5: 段階2 の部分マニフェストを入れるときは Prune=false・Delete=false と backupTargetName だけ。
+  (doseq [v (filter #(= "Volume" (:kind %)) tdocs)]
+    (check "volume patch: Prune=false,Delete=false"
+           (= "Prune=false,Delete=false" (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
+    (check "volume patch: only spec.backupTargetName"
+           (= [:backupTargetName] (keys (:spec v))))))
+(check "default BackupTarget is not in this app" (nil? (doc-of tdocs "BackupTarget" "default")))
+
+(println (if (zero? @failures) "ALL OK" (str @failures " FAILED")))
+(System/exit (if (zero? @failures) 0 1))

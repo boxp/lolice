@@ -16,6 +16,7 @@ resources:
 - prometheus-k8s-db-pvc.yaml
 - control-plane-node-rules.yaml
 - longhorn-storage-rules.yaml
+- codex-drive-backup-rules.yaml
 - node-failover-memory-rules.yaml
 - log-ingestion-gap-rules.yaml
 - local-llm-gpu-observability-rules.yaml

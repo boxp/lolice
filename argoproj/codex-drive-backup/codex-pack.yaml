@@ -1,0 +1,272 @@
+# BOXP-1078 案D 本番（Obsidian Projects/codex-drive-backup/spec.md §5、CD-13）: codex-workspace-home の
+# Longhorn 日次の宛先になる S3 互換アダプタ。中身は BOXP-1091/1095/1102 で試した pack-s3.clj と同じバイト列
+# （pack/pack-s3.clj、テストで同一を確認）で、Drive の手前に rclone crypt を 1 段はさむ（Drive には暗号文だけ）。
+# 置き場: codex-workspace 本体と同じノードに載らない。Drive 認証・本人保管の鍵 K はこの Pod だけ（CD-07 を案D に
+# 当てはめたもの、spec §5-2）。K は init（codex-pack-init）にだけ渡し、平文を扱う adapter には渡さない。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codex-pack
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: codex-pack
+  template:
+    metadata:
+      labels:
+        app: codex-pack
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # spec §5-3 本体に譲る決まり: 下の必須 anti-affinity は既存 Pod の側からも本体の配置を拒む。本体（優先度 0）
+      # より低い -100（preemptionPolicy Never）にして、本体がこの Pod を追い出してでも載れるようにする
+      # （lolice#1784 codex review P0）。追い出されたら本体のいない別ノードで init からやり直す。
+      priorityClassName: drive-backup-low
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              namespaces: [codex-workspace]
+              labelSelector:
+                matchLabels:
+                  app: codex-workspace
+      # 中継と同じ: Pod CIDR (192.178.0.0/16) が Google の公開 IP と重なるため固定する。
+      hostAliases:
+        - ip: 172.217.221.95
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.112.4
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.119.4
+          hostnames: [oauth2.googleapis.com]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: rclone-bin
+          image: docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+          command: ["cp", "/usr/local/bin/rclone", "/rbin/rclone"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: rbin
+              mountPath: /rbin
+        # spec §5-3 容量確認 → §5-2 鍵の導出 → crypt 設定をメモリ上にだけ書く。NG なら起動しない。
+        - name: codex-pack-init
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/codex-pack-init.clj"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: RCLONE
+              value: /rbin/rclone
+            - name: RCLONE_CONFIG
+              value: /dev/null
+            - name: CONF_PATH
+              value: /conf/rclone.conf
+            - name: RCLONE_CONFIG_GD_TYPE
+              value: drive
+            - name: RCLONE_CONFIG_GD_SCOPE
+              value: drive.file
+            - name: RCLONE_CONFIG_GD_USE_TRASH
+              value: "false"
+            - name: RCLONE_CONFIG_GD_CLIENT_ID
+              valueFrom:
+                secretKeyRef: {name: drive-backup-client, key: client_id}
+            - name: RCLONE_CONFIG_GD_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: drive-backup-client, key: client_secret}
+            - name: RCLONE_CONFIG_GD_TOKEN
+              valueFrom:
+                secretKeyRef: {name: drive-backup-token, key: token}
+            # 本人保管の復元鍵（CD-03: 作り直し・削除しない）。導出にだけ使う。
+            - name: CODEX_PACK_K
+              valueFrom:
+                secretKeyRef: {name: drive-backup-restic, key: password}
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: app
+              mountPath: /app
+              readOnly: true
+            - name: rbin
+              mountPath: /rbin
+              readOnly: true
+            - name: conf
+              mountPath: /conf
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: adapter
+          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          command: ["bb", "/app/pack-s3.clj"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: PACK_RCLONE_BIN
+              value: /rbin/rclone
+            - name: PACK_REMOTE
+              value: "gdc:"
+            - name: PACK_BUCKET
+              value: codex
+            - name: PACK_ACCESS_KEY
+              value: codex
+            - name: PACK_WORK
+              value: /work
+            - name: PACK_RCLONE_LOG
+              value: /work/rclone.log
+            # spec §5-3: 長く動く本番 Pod で DEBUG ログが一時領域を使い切らないよう回す。
+            - name: RCLONE_LOG_FILE_MAX_SIZE
+              value: 64M
+            - name: RCLONE_LOG_FILE_MAX_BACKUPS
+              value: "1"
+            - name: RCLONE_CONFIG
+              value: /conf/rclone.conf
+            - name: RCLONE_CONFIG_GD_TYPE
+              value: drive
+            - name: RCLONE_CONFIG_GD_SCOPE
+              value: drive.file
+            - name: RCLONE_CONFIG_GD_USE_TRASH
+              value: "false"
+            - name: RCLONE_CONFIG_GD_CHUNK_SIZE
+              value: 64M
+            - name: RCLONE_CONFIG_GD_CLIENT_ID
+              valueFrom:
+                secretKeyRef: {name: drive-backup-client, key: client_id}
+            - name: RCLONE_CONFIG_GD_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: drive-backup-client, key: client_secret}
+            - name: RCLONE_CONFIG_GD_TOKEN
+              valueFrom:
+                secretKeyRef: {name: drive-backup-token, key: token}
+            - name: PACK_SECRET
+              valueFrom:
+                secretKeyRef: {name: codex-pack-s3-key, key: password}
+          ports:
+            - name: s3
+              containerPort: 8080
+          terminationMessagePolicy: FallbackToLogsOnError
+          # 8080 は Drive の暗号文 idx から索引を作り終えてから開く（数十分かかり得る）。
+          readinessProbe:
+            tcpSocket:
+              port: s3
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 200m
+              memory: 1Gi
+            limits:
+              memory: 3Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: app
+              mountPath: /app
+              readOnly: true
+            - name: rbin
+              mountPath: /rbin
+              readOnly: true
+            - name: conf
+              mountPath: /conf
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: app
+          configMap:
+            name: codex-pack-script
+        - name: rbin
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: conf
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: work
+          emptyDir:
+            sizeLimit: 4Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: codex-pack
+spec:
+  type: ClusterIP
+  selector:
+    app: codex-pack
+  ports:
+    - name: s3
+      port: 8080
+      targetPort: s3
+---
+# 受信は longhorn-system の Pod（Longhorn の backup/restore）から 8080 だけ。
+# 送信は kube-dns と公開 HTTPS（Google）だけ。Kubernetes API へは出さない。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: codex-pack
+  namespace: codex-drive-backup
+spec:
+  selector: app == 'codex-pack'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'longhorn-system'
+      destination:
+        ports: [8080]
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [0.0.0.0/0]
+        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16]
+        ports: [443]

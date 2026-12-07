@@ -19,6 +19,8 @@ resources:
   - generated-keys.yaml
   - relay.yaml
   - job-repo-setup-1.yaml
+  # spec §5（案D 本番、CD-13）: Longhorn 日次の宛先になる暗号化アダプタ。BackupTarget は target/。
+  - codex-pack.yaml
 
 configMapGenerator:
   - name: codex-drive-backup-consent-script
@@ -27,3 +29,8 @@ configMapGenerator:
   - name: codex-drive-backup-relay-script
     files:
       - scripts/drive-relay.sh
+  # spec §5-3: pack-s3.clj は argoproj/longhorn-gdrive-test/pack/pack-s3.clj と同じバイト列（テストで確認）。
+  - name: codex-pack-script
+    files:
+      - pack/pack-s3.clj
+      - pack/codex-pack-init.clj
