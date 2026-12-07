@@ -123,6 +123,7 @@
   "major": {
     "automerge": false
   },
+  "minimumReleaseAge": "3 days",
   "automerge": true,
   "platformAutomerge": true
 }
