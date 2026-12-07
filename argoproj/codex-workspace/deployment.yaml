@@ -625,8 +625,12 @@ spec:
             # BOXP-367: limited local coding trial route (assignee localllm-coder,
             # pi + llama.cpp provider only, no cloud fallback). Other routes and
             # Board defaults are unchanged.
+            # BOXP-1121 (TD-01, Owner instruction 2026-12-07): the default is the
+            # regular qwen4-35b-a3b router preset (Qwen4-35B-A3B UD-Q4_K_XL, see
+            # argoproj/local-llm/models-config.yaml; pi models.json entry in
+            # configmap.yaml). qwen3-coder-next stays served and selectable.
             - name: CODEX_TASK_BOARD_LOCALLLM_CODER_MODEL
-              value: qwen3-coder-next
+              value: qwen4-35b-a3b
             - name: CODEX_TASK_BOARD_OWNER_ID
               valueFrom:
                 fieldRef:
