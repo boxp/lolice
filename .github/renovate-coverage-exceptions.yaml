@@ -1,0 +1,174 @@
+# BOXP-852: Renovate で意図的に追わない固定依存の台帳。
+# scripts/renovate-coverage/check.bb (chainsaw.yaml の job renovate-coverage) が読む。
+# 仕様: Obsidian Projects/renovate-coverage-audit/coverage-gate-spec.md
+#
+# 新しく版・commit・digest・checksum を固定するときは、原則として renovate.json に
+# manager を足して Renovate に追わせる。ここに足すのは「追わない理由」があるものだけで、
+# reason / alternative / review を必ず書く。どの行にも当たらなくなった項目は
+# 検査が stale として失敗させるので、固定を消したら台帳からも消す。
+
+exceptions:
+  - path: argoproj/*/.argocd-source-*.yaml
+    match: '.'
+    reason: Argo CD Image Updater が書き戻す image の固定 (自前 image の build ごとの tag / commit)。
+    alternative: argoproj/argocd-image-updater/imageupdaters/ の ImageUpdater が registry の新 tag を追う。Renovate で二重に追わない。
+    review: その app を Image Updater の対象から外すとき。
+
+  - path: .github/workflows/chainsaw.yaml
+    match: 'CALICO_VERSION: '
+    reason: calico-upgrade の chainsaw 試験が「upgrade 前」の版として入れる Calico。本番の版 (argoproj/calico/application.yaml) より 1 つ前に置く。
+    alternative: 本番の Calico chart (argoproj/calico/application.yaml) を argocd manager が追う。その upgrade 票で upgrade 前の版をここに合わせる。
+    review: calico-upgrade 試験の作りを変えるとき。
+
+  - path: .github/workflows/chainsaw-preflight.yaml
+    match: '^\s*ARGOCD_COMMIT_SHA='
+    reason: ARGOCD_TAG が指す commit を検証する値 (tag の付け替えを検出する)。版そのものではない。
+    alternative: ARGOCD_TAG を argoproj/argo-cd (github-releases) として Renovate が追い、その PR (自動 merge しない) で commit も更新する。
+    review: tag 検証の方式を変えるとき。
+
+  - path: argoproj/even-g2-lab/deployment-kohako-stt.yaml
+    match: 'huggingface\.co/'
+    reason: Hugging Face 上の model file を commit と sha256 で固定している。Renovate に Hugging Face の datasource が無い。
+    alternative: model の更新は kohako-stt の精度確認を伴う票で手動で行う。Renovate に datasource が無く自動の上流監視は無い (BOXP-314 の定期棚卸しは未稼働で、有効化は Owner 判断)。
+    review: Renovate が Hugging Face を扱えるようになったとき、または model を image に焼き込むとき。
+
+  - path: argoproj/hermes-agent/configmap.yaml
+    match: 'api\.openweathermap\.org/data/2\.5/'
+    reason: OpenWeather の API の版 (path の /data/2.5/)。依存の固定ではない。
+    alternative: 不要。
+    review: API の版を上げるとき。
+
+  - path: argoproj/hermes-agent/plugins/*/plugin.yaml
+    match: '^version: '
+    reason: この repo で作っている hermes plugin 自身の版。依存ではない。
+    alternative: 不要。
+    review: plugin を外部から取り込むようになったとき。
+
+  - path: argoproj/kohako-studio/configmap-tts-launcher.yaml
+    match: 'latest_version='
+    reason: AivisSpeech の音声 model の版を launcher に渡す値で、model の配布元は Renovate の datasource で追えない。
+    alternative: model の更新は kohako-studio の音声確認を伴う票で手動で行う。Renovate に datasource が無く自動の上流監視は無い (BOXP-314 の定期棚卸しは未稼働で、有効化は Owner 判断)。
+    review: model の取得方法を変えるとき。
+
+  - path: argoproj/prometheus-operator/lolice-dora/collector.bb
+    match: 'text/plain; version=0\.0\.4'
+    reason: Prometheus text exposition format の版 (Content-Type)。依存ではない。
+    alternative: 不要。
+    review: exposition format を変えるとき。
+
+
+  # 以下 BOXP-852 (codex review P1): 検査対象を拡張子の許可リストから全追跡ファイルに広げて見えた、依存ではない値。
+  - path: 'argoproj/**/*.py'
+    match: 'text/plain; version=0\.0\.4'
+    reason: Prometheus exposition format の Content-Type (text/plain; version=0.0.4)。形式の版で依存の固定ではない。
+    alternative: 不要。
+    review: 自前 exporter を OpenMetrics 形式に切り替えるとき。
+
+  - path: argoproj/prometheus-operator/dashboards/*.json
+    match: '"pluginVersion": '
+    reason: Grafana が dashboard を保存した時の panel plugin 版を書き込む値。dashboard の描画には使われず、依存の固定ではない。
+    alternative: Grafana 本体・plugin の版は argoproj/prometheus-operator の chart / image を Renovate が追っている。
+    review: panel に外部 plugin を固定して入れるようになったとき。
+
+  - path: argoproj/hermes-agent/plugins/boxp-langfuse-observer/__init__.py
+    match: '^VERSION = '
+    reason: この repo で作っている hermes plugin (boxp-langfuse-observer) 自身の版。依存ではない。
+    alternative: 不要。
+    review: plugin を外部から取り込むようになったとき。
+  # 以下 BOXP-852 (2026-12-07 rebase): 検査が main に入る前に main へ入った固定を検査で見つけ、追わない理由のあるものを登録した。
+  - path: 'argoproj/argocd/vendor/argo-cd/**'
+    match: '.'
+    reason: scripts/argocd-upstream/vendor.sh が生成する Argo CD upstream manifests/base の写し (BOXP-1008)。中の版・commit・image は upstream のその版のもの。
+    alternative: 版の正は argoproj/argocd/upstream.env の ARGO_CD_VERSION で、Renovate (custom manager, 自動 merge なし) が追う。写しとの一致は static-policy の vendor 検査が見る。
+    review: vendor 方式をやめるとき。
+
+  - path: 'argoproj/vrchat-unity/ops/*.sh'
+    match: '"jp\.boxp\.ops-probe", "version": "0\.0\.1"'
+    reason: ops script が一時的に作る自前の probe package (jp.boxp.ops-probe) 自身の版。依存ではない。
+    alternative: 不要。
+    review: probe package を外部から取るようにしたとき。
+
+  - path: argoproj/vrchat-unity/ops/sdk-probe.sh
+    match: '3\.10\.1|0\.1\.29'
+    reason: VRChat SDK (VPM) を staging の同梱版と同じ版・zipSHA256 で入れる probe (BOXP-884)。版は staging project の SDK に合わせるもので単独で上げない。Renovate に VPM の datasource も無い。
+    alternative: staging project の SDK 更新の票で、この probe の版と sha256 も同じ PR で合わせる。週次の Renovate coverage audit が例外の見直し条件を確認する。
+    review: staging の VRChat SDK を上げるとき、または Renovate が VPM を扱えるようになったとき。
+
+  - path: tests/argocd-upstream/test.sh
+    match: 'v1\.0\.0'
+    reason: vendor.sh の試験で作る架空の upstream tag (試験の入力)。依存ではない。
+    alternative: 不要。
+    review: 試験の作りを変えるとき。
+
+  - path: tests/vrchat-unity/project-import-test.sh
+    match: '"version":"1\.0\.0"'
+    reason: 試験用に作る packages-lock.json の架空の版 (試験の入力)。依存ではない。
+    alternative: 不要。
+    review: 試験の作りを変えるとき。
+
+  - path: tests/longhorn-gdrive-test/pack-s3-e2e/run-e2e.sh
+    match: '^commit=|^rclone_url='
+    reason: 手動 e2e (CI 外, BOXP-1091)。backupstore の commit は本番 longhorn-engine v1.12.2 が vendor する commit に合わせ、rclone は sha256 検証付きで固定している。単独で上げると本番と違うものを試験してしまう。
+    alternative: 本番の Longhorn chart は argocd manager が追う。Longhorn を上げる票でこの commit (と必要なら rclone と sha256) を合わせる。
+    review: Longhorn を上げるとき、またはこの e2e を CI に入れるとき。
+
+
+exclude-paths:
+  - path: tests/chainsaw/**
+    reason: >-
+      chainsaw (kind) 試験の fixture (probe 用の python / curl image、試験用 commit 等)。本番に入る版ではなく、
+      Renovate も config:recommended の既定で tests/ を抽出しない。
+    alternative: 試験は PR ごとに image を取得するので、消えた・壊れた版は chainsaw の失敗で表に出る。本番の image・chart は argoproj/ を Renovate が追う。
+    review: fixture の版を本番と揃えて追う必要が出たとき。
+
+  - path: tests/renovate-coverage/**
+    reason: 監視漏れ検査そのもののテストで、検出させるための架空の版・commit・URL を書いている。
+    alternative: 不要 (検査の動作はこのテストと CI の実抽出で確かめる)。
+    review: テストを別の場所へ移すとき。
+
+  - path: tests/{hermes-agent,workflows}/test_*.py
+    reason: hermes-agent plugin 写し元の検査・workflow 検査の unittest で、検査させるための架空の tag・commit・chart 版を書いている。本番の版ではない。
+    alternative: 本番の写し元 (argoproj/hermes-agent/plugins/kohako-hikae/SOURCE.json) と chart は Renovate が追っている。
+    review: テストが実在の版を固定して取得するようになったとき。
+
+  - path: policy/**/*_test.rego
+    reason: conftest policy のテストの入力 fixture (架空の chart と targetRevision)。依存ではない。
+    alternative: 不要 (本番の Application は argocd manager が追っている)。
+    review: テストを本番の manifest から生成するようになったとき。
+
+# lookup-exceptions: 週次 lookup 検査 (scripts/renovate-coverage/lookup.sh、仕様 9 章) で、Renovate が
+# 抽出はしているが lookup に失敗する (warnings が付く) 依存のうち、既知で理由のあるもの。
+# dep (depName の正規表現) + path (packageFile の glob) に当たる lookup 失敗は known として一覧に出すが通す。
+# 4 欄 (reason / alternative / review) 必須。当たらなくなった項目は stale として失敗する。
+lookup-exceptions:
+  - dep: '\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/ark-discord-bot$'
+    path: argoproj/ark-discord-bot/deployment.yaml
+    reason: 自前の ECR image。Renovate に ECR の認証が無く lookup できない (BOXP-314 A9)。
+    alternative: argocd-image-updater (argoproj/argocd-image-updater/imageupdaters/ark-discord-bot.yaml) が newest-build で追従している。
+    review: ImageUpdater の対象から外すとき、または Renovate に ECR の読み取り認証を渡すとき。
+
+  - dep: '^docker\.io/envoyproxy/envoy$'
+    path: 'argoproj/{codex-workspace,local-llm,stable-diffusion}/*.yaml'
+    reason: >-
+      tag の無い digest だけの固定 (image: …envoy@sha256:…) で、Renovate はどの tag の新 digest を
+      追うか決められない (Could not determine new digest)。tag を付ける変更は pod の image 文字列を変え
+      再配備になるため、本票 (監視設定のみ) では行わない。
+    alternative: >-
+      自動の上流監視は無い (取得失敗の残件として Obsidian Projects/renovate-coverage-audit/inventory.md に記録)。
+      この週次 lookup 検査が known として毎週 job summary に出す。
+    review: image を tag + digest 形式 (envoy:vX.Y.Z@sha256:…) に直すとき (直せば lookup が通り stale になる)。
+
+  - dep: '^ghcr\.io/onedr0p/intel-gpu-exporter$'
+    path: argoproj/intel-gpu-device-plugin/exporter-daemonset.yaml
+    reason: tag の無い digest だけの固定で、Renovate が新 digest を決められない (envoy と同じ。BOXP-314 A8)。
+    alternative: >-
+      自動の上流監視は無い (取得失敗の残件として inventory.md に記録)。この週次 lookup 検査が known として毎週 job summary に出す。
+    review: image を tag + digest 形式に直すとき。
+
+  - dep: '^tigera/operator$'
+    path: argoproj/calico/values.yaml
+    reason: >-
+      helm-values manager が image (tigera/operator) を docker.io で引くが、registry は別キー (registry: quay.io) で
+      Renovate が結び付けられない (BOXP-314 A7)。operator 版は tigera-operator chart の組む版に合わせる (BOXP-619)。
+    alternative: tigera-operator chart (argoproj/calico/application.yaml) を Renovate の argocd manager が追い、その更新票で operator 版も合わせて上げる。
+    review: values の image を quay.io を含む完全な参照に直すとき、または chart と operator 版を独立に追うと決めたとき。
