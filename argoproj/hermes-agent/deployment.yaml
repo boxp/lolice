@@ -855,6 +855,10 @@ spec:
               cp /bootstrap-scripts/incident/incident.bb /opt/data/scripts/incident.bb
               chmod 0644 /opt/data/scripts/incident.bb
               chown 1000:10000 /opt/data/scripts/incident.bb
+              # BOXP-1149: 監視 cron の登録票照合（読み取り専用・状態は /opt/data/cache/supervision-reconcile）。Git 管理なので毎回上書き。
+              cp /bootstrap-scripts/supervision-reconcile/supervision_reconcile.bb /opt/data/scripts/supervision_reconcile.bb
+              chmod 0644 /opt/data/scripts/supervision_reconcile.bb
+              chown 1000:10000 /opt/data/scripts/supervision_reconcile.bb
               cp /bootstrap/quiet_gate.sh /opt/data/scripts/quiet_gate.sh
               chmod 0755 /opt/data/scripts/quiet_gate.sh
               chown 1000:10000 /opt/data/scripts/quiet_gate.sh
@@ -934,6 +938,9 @@ spec:
               readOnly: true
             - name: incident-cli
               mountPath: /bootstrap-scripts/incident
+              readOnly: true
+            - name: supervision-reconcile
+              mountPath: /bootstrap-scripts/supervision-reconcile
               readOnly: true
             - name: drive
               mountPath: /bootstrap-scripts/drive
@@ -1267,6 +1274,9 @@ spec:
         - name: incident-cli
           configMap:
             name: hermes-agent-incident
+        - name: supervision-reconcile
+          configMap:
+            name: hermes-agent-supervision-reconcile
         - name: drive
           configMap:
             name: hermes-agent-drive
