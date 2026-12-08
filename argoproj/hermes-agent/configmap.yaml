@@ -68,6 +68,18 @@ data:
         - file
         - session_search
 
+  # BOXP-1158: decisions for the plugins the upstream catalog marks default (Hermes installs and
+  # enables each once per home). bootstrap-config keeps every "disabled" one in plugins.disabled;
+  # "accepted" needs the Owner's approval in a ticket. scripts/hermes-default-plugins-check.sh fails
+  # CI (PRs and a daily run) while the live catalog has a default plugin missing from this table.
+  # Spec: vault Projects/kohako-home/toolset-check-spec.md rules 9-12.
+  default_plugins.json: |
+    {
+      "disabled": {
+        "hermes-mobile-app-connector": "BOXP-1158: mobile_device (phone calendar, health, location, contacts), push relay and dashboard routes are not approved by the Owner"
+      },
+      "accepted": {}
+    }
   task_board_webhook_route.json: |
     {
       "task-board-channel": {
