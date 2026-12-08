@@ -169,13 +169,16 @@ esac
   (check "target objects are all in longhorn-system"
          (every? #(= "longhorn-system" (get-in % [:metadata :namespace])) tdocs))
   ;; §5-5: 段階2 の部分マニフェストを入れるときは Prune=false・Delete=false と backupTargetName だけ。
-  (doseq [v (filter #(= "Volume" (:kind %)) tdocs)]
+  (doseq [v (filter #(= "pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" (get-in % [:metadata :name]))
+                   (filter #(= "Volume" (:kind %)) tdocs))]
     (check "volume patch: Prune=false,Delete=false"
            (= "Prune=false,Delete=false" (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
     (check "volume patch: only spec.backupTargetName"
            (= [:backupTargetName] (keys (:spec v))))))
 ;; §5-5 段階2: 本番 volume（codex-workspace-home）1 つだけを codex-drive へ向ける。
-(let [vs (filter #(= "Volume" (:kind %)) tdocs)
+(let [vs (filter #(and (= "Volume" (:kind %))
+                       (= "Prune=false,Delete=false" (get-in % [:metadata :annotations :argocd.argoproj.io/sync-options])))
+                 tdocs)
       v (first vs)]
   (check "stage2: exactly one Volume patch" (= 1 (count vs)))
   (check "stage2: the codex-workspace-home volume"
@@ -184,6 +187,25 @@ esac
   (check "stage2: backupTargetName codex-drive" (= "codex-drive" (get-in v [:spec :backupTargetName])))
   (check "stage2: no labels or other metadata"
          (= #{:name :namespace :annotations} (set (keys (:metadata v))))))
+;; §5-6 段階3a: Drive の世代 backup-52a79304306e4ab5 を別名 volume へ復元（本番 volume には触れない）。
+(let [vs (filter #(= "Volume" (:kind %)) tdocs)
+      v (doc-of tdocs "Volume" "codex-drive-verify-1")
+      sp (:spec v)]
+  (check "stage3a: only the production patch and codex-drive-verify-1"
+         (= #{"pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" "codex-drive-verify-1"}
+            (set (map #(get-in % [:metadata :name]) vs))))
+  (check "stage3a: restores the 12/8 codex-drive generation of codex-workspace-home"
+         (= "s3://codex@us-east-1/?backup=backup-52a79304306e4ab5&volume=pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"
+            (:fromBackup sp)))
+  (check "stage3a: from the codex-drive target" (= "codex-drive" (:backupTargetName sp)))
+  (check "stage3a: size equals the backup volumeSize" (= "236223201280" (str (:size sp))))
+  (check "stage3a: one replica" (= 1 (:numberOfReplicas sp)))
+  (check "stage3a: usb-ssd only (not the bulk disk of the codex-workspace node)" (= ["usb-ssd"] (:diskSelector sp)))
+  (check "stage3a: blockdev / rwo / v1"
+         (= ["blockdev" "rwo" "v1"] [(:frontend sp) (:accessMode sp) (:dataEngine sp)]))
+  (check "stage3a: no Prune=false (3c removes it by prune)"
+         (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
+  (check "stage3a: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace]))))
 (check "default BackupTarget is not in this app" (nil? (doc-of tdocs "BackupTarget" "default")))
 
 (println (if (zero? @failures) "ALL OK" (str @failures " FAILED")))
