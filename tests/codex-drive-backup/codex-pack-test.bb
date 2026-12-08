@@ -259,8 +259,8 @@ esac
 (defn run-fsck [env dev?]
   (let [d (str (fs/create-temp-dir)) dev (str d "/dev")]
     (when dev? (spit dev ""))
-    (spit (str d "/e2fsck") "#!/bin/sh\necho \"$@\" >> \"$LOG\"\ncase \"$*\" in *journal_only*) exit ${RC_J:-0};; *-fn*) exit ${RC_N:-0};; esac\nexit 99\n")
-    (spit (str d "/dumpe2fs") "#!/bin/sh\nprintf 'Filesystem state:         clean\\nInode count:              16384\\nBlock count:              65536\\nFree blocks:              56022\\nFree inodes:              16372\\nBlock size:               4096\\n'\n")
+    (spit (str d "/e2fsck") "#!/bin/sh\necho \"$@\" >> \"$LOG\"\necho \"File /home/runner/SECRET-out (inode #12) has 2 multiply-claimed block(s)\"\necho \"File /home/runner/SECRET-err (inode #13) shared\" >&2\ncase \"$*\" in *journal_only*) exit ${RC_J:-0};; *-fn*) exit ${RC_N:-0};; esac\nexit 99\n")
+    (spit (str d "/dumpe2fs") "#!/bin/sh\nprintf 'Filesystem volume name:   SECRET-vol\\nLast mounted on:          /SECRET-mnt\\nFilesystem state:         clean\\nInode count:              16384\\nBlock count:              65536\\nFree blocks:              56022\\nFree inodes:              16372\\nBlock size:               4096\\n'\n")
     (doseq [x ["e2fsck" "dumpe2fs"]] (fs/set-posix-file-permissions (str d "/" x) "rwxr-xr-x"))
     (if-not (fs/exists? fsck-path)
       {:exit -1 :out "" :log ""}
@@ -282,6 +282,12 @@ esac
 (let [r (run-fsck {"RC_N" "4"} true)]
   (check "fsck inconsistency -> fsck_errors rc=4 exit 42"
          (and (= 42 (:exit r)) (str/includes? (:out r) "code=fsck_errors") (str/includes? (:out r) "rc=4"))))
+(doseq [[env dev?] [[{} true] [{"RC_J" "1"} true] [{"RC_J" "8"} true] [{"RC_N" "4"} true]]]
+  (let [r (run-fsck env dev?)]
+    (check (str "fsck logs no e2fsck/dumpe2fs raw output (no paths) " env)
+           (and (>= (:exit r) 0) (not (str/includes? (str (:out r) (:err r)) "SECRET"))
+                (every? #(str/starts-with? % "FSCK ") (remove str/blank? (str/split-lines (str (:out r) (:err r))))))
+           (str (:out r) (:err r)))))
 (let [r (run-fsck {} false)]
   (check "fsck no device -> no_device exit 40" (and (= 40 (:exit r)) (str/includes? (:out r) "code=no_device"))))
 
