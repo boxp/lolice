@@ -283,11 +283,11 @@ _WEB_BLOCK = 'コハコの家: このターン（ふれあい/確認できない
 _NOTE_SESSIONS = ('kohako-note-', 'kohako-verify-note-')
 _NOTE_VAULT = '/home/boxp/Documents/obsidian-headless/BOXP/'
 _NOTE_VERIFY = 'Projects/kohako-home/verify/'
-_NOTE_SHOWN = 1800  # the home approval card shows the whole text (BFF keeps 2000 chars); never approve what it cannot show
+_NOTE_SHOWN = 1800  # the whole approval message (path, headings, text); the BFF keeps 2000 chars. Never approve what it cannot show
 _NOTE_BLOCK = ('ノートの相談: この道具・この場所は使えません。Vault のノートの読み取り・検索、Web 検索、'
                '新しいノートの作成（write_file）と今あるノートの書き換え（patch、1 か所）だけが使えます。'
                'Tickets/・Boards/ の下、ドットで始まる所、削除・移動はできません。')
-_NOTE_TOO_LONG = 'ノートの相談: 確認の画面に全文を出せない長さです。1800 字以内に分けて（作成の後は patch で足して）ください。'
+_NOTE_TOO_LONG = 'ノートの相談: 確認の画面に全文を出せない長さです。パスと本文で 1800 字以内に分けて（作成の後は patch で足して）ください。'
 _NOTE_CONFLICT = re.compile(r' \(Conflicted copy( [^)]*)?\)\.md$', re.I)
 
 
@@ -749,10 +749,10 @@ def _note_decide(tool_name, args, sid, tool_call_id):
         rel = _note_rel(args.get('path'), verifier, exists=False)
         if rel is None or not _note_writable(rel):
             return block
-        if len(content) > _NOTE_SHOWN:
+        message = f'新しいノートを作る: {rel}\n---\n{content}'
+        if len(message) > _NOTE_SHOWN:
             return {'action': 'block', 'message': _NOTE_TOO_LONG}
-        return {'action': 'approve', 'message': f'新しいノートを作る: {rel}\n---\n{content}',
-                'rule_key': f'kohako-note:write_file:{digest}'}
+        return {'action': 'approve', 'message': message, 'rule_key': f'kohako-note:write_file:{digest}'}
     if tool_name == 'patch':
         old, new = args.get('old_string'), args.get('new_string')
         if given - {'path', 'old_string', 'new_string', 'replace_all', 'mode'} or args.get('replace_all') \
@@ -762,10 +762,10 @@ def _note_decide(tool_name, args, sid, tool_call_id):
         rel = _note_rel(args.get('path'), verifier)
         if rel is None or not _note_writable(rel) or not os.path.isfile(os.path.join(_NOTE_VAULT, rel)):
             return block
-        if len(old) + len(new) > _NOTE_SHOWN:
+        message = f'ノートを書き換える: {rel}\n--- 前\n{old}\n--- 後\n{new}'
+        if len(message) > _NOTE_SHOWN:
             return {'action': 'block', 'message': _NOTE_TOO_LONG}
-        return {'action': 'approve', 'message': f'ノートを書き換える: {rel}\n--- 前\n{old}\n--- 後\n{new}',
-                'rule_key': f'kohako-note:patch:{digest}'}
+        return {'action': 'approve', 'message': message, 'rule_key': f'kohako-note:patch:{digest}'}
     return block
 
 

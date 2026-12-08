@@ -650,6 +650,17 @@ class WebGateTests(unittest.TestCase):
                            ('patch', {'path': str(v / 'Projects/x/a.md'), 'old_string': '', 'new_string': 'x'}),
                            ('patch', {'path': str(v / 'Projects/x/none.md'), 'old_string': 'a', 'new_string': 'b'})):
             self.assertEqual(self.note_gate(sid, tool, args)['action'], 'block', (tool, args))
+        # the whole approval message (path + text) must fit the home approval card
+        deep = v / ('d' * 200)
+        deep.mkdir()
+        r = self.note_gate(sid, 'write_file', {'path': str(deep / 'n.md'), 'content': 'あ' * 1700})
+        self.assertEqual(r, {'action': 'block', 'message': plugin._NOTE_TOO_LONG})
+        r = self.note_gate(sid, 'write_file', {'path': str(v / 'Projects/x/short.md'), 'content': 'あ' * 1700})
+        self.assertEqual(r['action'], 'approve')
+        self.assertLessEqual(len(r['message']), plugin._NOTE_SHOWN)
+        (deep / 'e.md').write_text('a')
+        r = self.note_gate(sid, 'patch', {'path': str(deep / 'e.md'), 'old_string': 'a', 'new_string': 'い' * 1600})
+        self.assertEqual(r, {'action': 'block', 'message': plugin._NOTE_TOO_LONG})
         # S12: anything else
         for tool in ('terminal', 'delegate_task', 'memory', 'browser_navigate', 'web_extract', 'skill_view', 'mcp__grafana__query_prometheus', 'session_search', None):
             self.assertEqual(self.note_gate(sid, tool, {'command': 'ls'})['action'], 'block', tool)
