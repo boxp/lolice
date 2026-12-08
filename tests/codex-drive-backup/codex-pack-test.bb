@@ -212,7 +212,7 @@ esac
 ;; --- §5-6c 段階3b: 読取検査 Job（静的 PV/PVC・e2fsck） ---------------------------------
 (let [pv (doc-of docs "PersistentVolume" "codex-drive-verify-1")
       pvc (doc-of docs "PersistentVolumeClaim" "codex-drive-verify-1")
-      job (doc-of docs "Job" "codex-drive-verify-1-fsck")
+      job (doc-of docs "Job" "codex-drive-verify-1-fsck-2")
       np (doc-of docs "NetworkPolicy" "codex-drive-verify-1-fsck")
       ps (get-in job [:spec :template :spec])
       c (first (:containers ps))]
@@ -259,15 +259,15 @@ esac
 (defn run-fsck [env dev?]
   (let [d (str (fs/create-temp-dir)) dev (str d "/dev")]
     (when dev? (spit dev ""))
-    (spit (str d "/e2fsck") "#!/bin/sh\necho \"$@\" >> \"$LOG\"\necho \"File /home/runner/SECRET-out (inode #12) has 2 multiply-claimed block(s)\"\necho \"File /home/runner/SECRET-err (inode #13) shared\" >&2\ncase \"$*\" in *journal_only*) exit ${RC_J:-0};; *-fn*) exit ${RC_N:-0};; esac\nexit 99\n")
+    (spit (str d "/e2fsck") "#!/bin/sh\necho \"$@\" >> \"$LOG\"\necho \"File /home/runner/SECRET-out (inode #12) has 2 multiply-claimed block(s)\"\necho \"File /home/runner/SECRET-err (inode #13) shared\" >&2\nfor a in \"$@\"; do case \"$a\" in problem_log=*) [ -n \"${PLXML:-}\" ] && printf \"%s\" \"$PLXML\" > \"${a#problem_log=}\";; esac; done\n[ -n \"${EXTRA:-}\" ] && echo \"$EXTRA\" >&2\ncase \"$*\" in *journal_only*) exit ${RC_J:-0};; *-fn*) exit ${RC_N:-0};; esac\nexit 99\n")
     (spit (str d "/dumpe2fs") "#!/bin/sh\nprintf 'Filesystem volume name:   SECRET-vol\\nLast mounted on:          /SECRET-mnt\\nFilesystem state:         clean\\nInode count:              16384\\nBlock count:              65536\\nFree blocks:              56022\\nFree inodes:              16372\\nBlock size:               4096\\n'\n")
     (doseq [x ["e2fsck" "dumpe2fs"]] (fs/set-posix-file-permissions (str d "/" x) "rwxr-xr-x"))
     (if-not (fs/exists? fsck-path)
       {:exit -1 :out "" :log ""}
       (let [r (p/shell {:out :string :err :string :continue true
-                        :extra-env (merge {"PATH" (str d ":" (System/getenv "PATH")) "FSCK_DEV" dev "LOG" (str d "/log")} env)}
+                        :extra-env (merge {"PATH" (str d ":" (System/getenv "PATH")) "FSCK_DEV" dev "FSCK_TMP" d "LOG" (str d "/log")} env)}
                        "sh" fsck-path)]
-        (assoc r :log (if (fs/exists? (str d "/log")) (slurp (str d "/log")) ""))))))
+        (assoc r :dir d :log (if (fs/exists? (str d "/log")) (slurp (str d "/log")) ""))))))
 (let [r (run-fsck {} true)]
   (check "fsck clean -> done exit 0 with used counts"
          (and (zero? (:exit r)) (str/includes? (:out r) "code=done")
@@ -291,5 +291,51 @@ esac
 (let [r (run-fsck {} false)]
   (check "fsck no device -> no_device exit 40" (and (= 40 (:exit r)) (str/includes? (:out r) "code=no_device"))))
 
+
+;; §5-6c-2 診断版: problem_log から問題コード別件数・到達パス、固定の分類だけを出す（期待値は仕様の例）
+(def pl-a (str "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<problem_log time=\"1\">\n<invocation prog=\"e2fsck\" arg1=\"-fn\"/>\n<filesystem dev=\"/dev/x\" uuid=\"u\"/>\n"
+               "<header code=\"0x010000\"/>\n<header code=\"0x020000\"/>\n<header code=\"0x030000\"/>\n<header code=\"0x040000\"/>\n"
+               "<problem code=\"0x040002\" answer=\"0\" ino=\"14\"/>\n<header code=\"0x050000\"/>\n"
+               "<problem code=\"0x050003\" answer=\"0\" blk=\"4388\"/>\n<problem code=\"0x05000f\" answer=\"0\" blk=\"10\" blk2=\"56019\" group=\"0\"/>\n</problem_log>\n"))
+(def pl-b (str "<?xml version=\"1.0\"?>\n<problem_log time=\"1\">\n<header code=\"0x010000\"/>\n"
+               "<problem code=\"0x01002c\" answer=\"0\" ino=\"99\"/>\n<problem code=\"0x01002c\" answer=\"0\" ino=\"98\"/>\n</problem_log>\n"))
+(let [r (run-fsck {"RC_N" "4" "PLXML" pl-a} true)]
+  (check "diag: -fn run writes a problem_log"
+         (str/includes? (:log r) "problem_log=") (:log r))
+  (check "diag: example 1 passes/problems/codes/kinds"
+         (and (= 42 (:exit r)) (str/includes? (:out r) "code=fsck_errors rc=4")
+              (str/includes? (:out r) "FSCK diag passes=1,2,3,4,5 problems=3")
+              (str/includes? (:out r) "FSCK diag code=0x040002 count=1")
+              (str/includes? (:out r) "FSCK diag code=0x050003 count=1")
+              (str/includes? (:out r) "FSCK diag code=0x05000f count=1")
+              (str/includes? (:out r) "FSCK diag kinds=none"))
+         (:out r))
+  (check "diag: no inode/block numbers in log" (not (re-find #"ino|blk|4388|56019" (:out r))) (:out r)))
+(let [r (run-fsck {"RC_N" "12" "PLXML" pl-b "EXTRA" "Error reading block 123 (Input/output error) while getting next inode from scan.  e2fsck: aborted /home/SECRET-x"} true)]
+  (check "diag: example 2 aborted in pass 1 with io"
+         (and (= 42 (:exit r)) (str/includes? (:out r) "rc=12")
+              (str/includes? (:out r) "FSCK diag passes=1 problems=2")
+              (str/includes? (:out r) "FSCK diag code=0x01002c count=2")
+              (str/includes? (:out r) "FSCK diag kinds=aborted,io"))
+         (:out r)))
+(let [r (run-fsck {"RC_N" "4" "PLXML" pl-b "EXTRA" "Clearing orphaned inode 5 (uid=0, gid=0, mode=0100644, size=0) /home/SECRET-o"} true)]
+  (check "diag: example 3 orphan kind" (str/includes? (:out r) "FSCK diag kinds=orphan") (:out r)))
+(let [r (run-fsck {"RC_N" "8" "EXTRA" "e2fsck: Cannot allocate memory while x"} true)]
+  (check "diag: no problem_log -> empty passes, problems=0, kinds from output"
+         (and (= 42 (:exit r)) (str/includes? (:out r) "FSCK diag passes= problems=0")
+              (str/includes? (:out r) "FSCK diag kinds=nomem"))
+         (:out r)))
+(let [r (run-fsck {"PLXML" pl-a} true)]
+  (check "diag: done -> no diag lines" (and (zero? (:exit r)) (not (str/includes? (:out r) "diag"))) (:out r)))
+(doseq [env [{"RC_N" "4" "PLXML" pl-a} {"RC_N" "12" "PLXML" pl-b "EXTRA" "e2fsck: aborted /home/SECRET-y"} {"RC_N" "8"}]]
+  (let [r (run-fsck env true)]
+    (check (str "diag: only FSCK lines, no SECRET/paths " (get env "RC_N"))
+           (and (not (str/includes? (str (:out r) (:err r)) "SECRET")) (not (str/includes? (str (:out r) (:err r)) "/home"))
+                (every? #(str/starts-with? % "FSCK ") (remove str/blank? (str/split-lines (str (:out r) (:err r))))))
+           (str (:out r) (:err r)))))
+(let [r (run-fsck {"RC_N" "4" "PLXML" pl-a "EXTRA" "x"} true)]
+  (check "diag: temp output files removed after run"
+         (and (:dir r) (empty? (filter #(re-find #"fsck-(out|problems)" (str %)) (fs/list-dir (:dir r)))))
+         (str (seq (some-> (:dir r) fs/list-dir)))))
 (println (if (zero? @failures) "ALL OK" (str @failures " FAILED")))
 (System/exit (if (zero? @failures) 0 1))

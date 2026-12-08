@@ -1,5 +1,5 @@
 # BOXP-1078 spec §5-6c 段階3b: 段階3a で Drive の世代から復元した別名 volume codex-drive-verify-1 を
-# 静的 PV/PVC（Block）で結び、1 回限りの Job で e2fsck の読取検査をする。秘密・通信・API 権限なし。
+# 静的 PV/PVC（Block）で結び、1 回限りの Job で e2fsck の読取検査をする（§5-6c-2 診断版 -fsck-2）。秘密・通信・API 権限なし。
 # 本番 volume（codex-workspace-home）には触れない。3c で Git から外し prune で片付ける。
 apiVersion: v1
 kind: PersistentVolume
@@ -38,7 +38,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: codex-drive-verify-1-fsck
+  name: codex-drive-verify-1-fsck-2
   namespace: codex-drive-backup
 spec:
   backoffLimit: 0
