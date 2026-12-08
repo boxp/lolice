@@ -719,6 +719,102 @@ spec:
                               os.replace(tmp, path)
                               print(f"[bootstrap] enabled {name}")
               PYCONFIG
+              # BOXP-1158: upstream Hermes installs and enables catalog default plugins once per home
+              # (hermes-mobile-app-connector added the unapproved mobile_device toolset on 2026-12-08). Keep each
+              # plugin the managed table disables in plugins.disabled (upstream then neither installs nor loads
+              # it) and out of plugins.enabled. Plugin files, plugin-data and the install record are kept.
+              # A shape the line edit cannot prove is left untouched with a WARNING. Spec rules 9-11.
+              python3 - <<'PYDEFAULTS'
+              import json, os, re
+              try:
+                  import yaml
+                  safe_load = yaml.safe_load
+              except ImportError:
+                  from ruamel.yaml import YAML
+                  safe_load = YAML(typ="safe", pure=True).load
+              path = "/opt/data/config.yaml"
+              with open("/bootstrap/default_plugins.json") as fh:
+                  table = json.load(fh)
+              KEY = re.compile(r"(\s+)([A-Za-z_][\w-]*):[ \t]*([^#\n]*?)[ \t]*(?:#.*)?\n?")
+              ITEM = re.compile(r"(\s*)-[ \t]+([^#\s]+)[ \t]*(?:#.*)?\n?")
+              for name in sorted(table["disabled"]):
+                  with open(path) as fh:
+                      text = fh.read()
+                  cfg = safe_load(text) or {}
+                  plugins = cfg.get("plugins") if isinstance(cfg, dict) else None
+                  enabled = plugins.get("enabled") if isinstance(plugins, dict) else None
+                  disabled = plugins.get("disabled") if isinstance(plugins, dict) else None
+                  if isinstance(disabled, list) and name in disabled and not (isinstance(enabled, list) and name in enabled):
+                      print(f"[bootstrap] default plugin {name} already disabled")
+                      continue
+                  lines = text.splitlines(keepends=True)
+                  headers = [i for i, line in enumerate(lines) if re.fullmatch(r"plugins:[ \t]*(?:#.*)?\n?", line)]
+                  new = None
+                  if isinstance(cfg, dict) and "plugins" not in cfg and not headers:
+                      new = text + ("" if text.endswith("\n") or not text else "\n") + f"\nplugins:\n  disabled:\n    - {name}\n"
+                  elif (isinstance(plugins, dict) and len(headers) == 1 and (enabled is None or isinstance(enabled, list))
+                        and (disabled is None or isinstance(disabled, list))):
+                      start = headers[0] + 1
+                      end = next((i for i in range(start, len(lines)) if re.match(r"[^\s#]", lines[i])), len(lines))
+                      key, keys, drop, items = None, {}, [], {}
+                      for i in range(start, end):
+                          k, it = KEY.fullmatch(lines[i]), ITEM.fullmatch(lines[i])
+                          if it and key is not None:
+                              items.setdefault(key, []).append(i)
+                              if key == "enabled" and it.group(2) == name:
+                                  drop.append(i)
+                          elif k:
+                              key = k.group(2)
+                              keys.setdefault(key, []).append((i, k.group(1), k.group(3)))
+                          elif lines[i].strip() and not lines[i].lstrip().startswith("#"):
+                              key = None
+                      indent = min((v[0][1] for v in keys.values()), key=len, default="  ")
+                      insert = None
+                      if isinstance(disabled, list) and name in disabled:
+                          insert = []
+                      elif "disabled" not in keys:
+                          insert = [(start, f"{indent}disabled:\n{indent}  - {name}\n")]
+                      elif len(keys["disabled"]) == 1:
+                          i, ind, rest = keys["disabled"][0]
+                          if rest == "[]":
+                              insert = [(i, f"{ind}disabled:\n{ind}  - {name}\n", True)]
+                          elif rest == "" and items.get("disabled"):
+                              last = items["disabled"][-1]
+                              insert = [(last + 1, f"{ITEM.fullmatch(lines[last]).group(1)}- {name}\n")]
+                          elif rest == "":
+                              insert = [(i + 1, f"{ind}  - {name}\n")]
+                      if insert is not None:
+                          before, replace = {}, {}
+                          for at, chunk, *rep in insert:
+                              (replace if rep else before)[at] = chunk
+                          out = []
+                          for i, line in enumerate(lines + [""]):
+                              out.append(before.get(i, ""))
+                              if i < len(lines) and i not in drop:
+                                  out.append(replace.get(i, line))
+                          new = "".join(out)
+                  try:
+                      if new is None:
+                          raise ValueError("unsupported shape")
+                      result = safe_load(new)
+                      rp = result["plugins"]
+                      want_disabled = (disabled or []) + ([] if isinstance(disabled, list) and name in disabled else [name])
+                      assert rp["disabled"] == want_disabled
+                      assert rp.get("enabled") == ([n for n in enabled if n != name] if isinstance(enabled, list) else enabled)
+                      assert {k: v for k, v in result.items() if k != "plugins"} == {k: v for k, v in cfg.items() if k != "plugins"}
+                      assert {k: v for k, v in rp.items() if k not in ("enabled", "disabled")} == {k: v for k, v in (plugins or {}).items() if k not in ("enabled", "disabled")}
+                  except Exception:
+                      print(f"[bootstrap] WARNING plugins has an unsupported shape; {name} not disabled")
+                  else:
+                      tmp = path + ".tmp"
+                      with open(tmp, "w") as fh:
+                          fh.write(new)
+                      st = os.stat(path)
+                      os.chown(tmp, st.st_uid, st.st_gid)
+                      os.chmod(tmp, st.st_mode & 0o7777)
+                      os.replace(tmp, path)
+                      print(f"[bootstrap] disabled default plugin {name}")
+              PYDEFAULTS
               # BOXP-503: Owner web text turns and their delegation children get the API
               # toolsets including MCP, behind the G2 context gate and native approvals.
               # G2 keeps its existing gate; touch, candidate and other API sessions are blocked.

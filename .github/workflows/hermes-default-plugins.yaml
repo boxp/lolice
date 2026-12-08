@@ -1,0 +1,31 @@
+name: Hermes default plugins check
+# BOXP-1158: upstream Hermes installs and enables every catalog `default: true` plugin once per home at
+# the next start. Fail while the live catalog has a default plugin that argoproj/hermes-agent/configmap.yaml
+# (default_plugins.json) has not decided, so a new upstream default is seen before it changes the toolsets
+# the Kohako BFFs expect. The daily run catches catalog changes that come without a lolice PR.
+# Spec: vault Projects/kohako-home/toolset-check-spec.md rule 12b.
+on:
+  pull_request:
+    paths:
+      - 'argoproj/hermes-agent/**'
+      - 'argoproj/kohako-studio/**'
+      - 'argoproj/even-g2-lab/**'
+      - 'scripts/hermes-default-plugins-check.bb'
+      - '.github/workflows/hermes-default-plugins.yaml'
+  schedule:
+    - cron: '17 21 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: DeLaGuardo/setup-clojure@13.7.0
+        with:
+          bb: 1.13.229
+      - run: bb scripts/hermes-default-plugins-check.bb
