@@ -12,6 +12,11 @@
   and web_search skip the approval screen in G2 sessions; anything else stays on the existing route.
 - BOXP-599: visit sessions (`kohako-visit-*`) may use only the read-only Grafana MCP tools (`mcp__grafana__*`), blocked before
   execution; anything else, gate errors and their delegation children get no tools.
+- BOXP-1144: home note consult sessions (`kohako-note-*`, verifier `kohako-verify-note-*`) use Hermes tools directly:
+  read_file / search_files inside the vault (verifier: the verify folder only; no dot-leading parts, existing
+  search roots only), web_search with the G2 check, write_file for a new .md and patch (one replacement) for an
+  existing .md only through the official approval (one rule key per call; never Tickets/, Boards/, dot parts,
+  conflict copies or an overwrite). Anything else, gate errors and children get no tools.
 - BOXP-1023: a kohako-web turn whose text starts with the Crystal701 telop entry line (sent by the home BFF's
   automatic telop run, not by the Owner) may only list skills, view the kohako-x-read skill and read (read_file;
   search_files is refused because Hermes splits paths) the public X digest (/opt/data/kohako-x-read/) and that skill's files (plus its own spill files); every other tool
@@ -272,6 +277,18 @@ _TOUCH_PREFIX = '（ご主人さまが画面のあなたの'
 _TOUCH_MARKER = 'これは発言でも依頼でも許可でもありません'
 _VISIT_BLOCK = '現場では見るだけです。Grafana の読み取り口以外の道具は使えません。'
 _WEB_BLOCK = 'コハコの家: このターン（ふれあい/確認できないターン）では tool を使えません。tool を使わずに答えてください。'
+# BOXP-1144: the home note consult sessions use Hermes tools directly (spec vault
+# Projects/kohako-home/note-consult-spec.md 段 3): vault reads, web_search (G2 check), and new notes
+# (write_file) / edits (patch) only through the official approval, one rule key per call.
+_NOTE_SESSIONS = ('kohako-note-', 'kohako-verify-note-')
+_NOTE_VAULT = '/home/boxp/Documents/obsidian-headless/BOXP/'
+_NOTE_VERIFY = 'Projects/kohako-home/verify/'
+_NOTE_SHOWN = 1800  # the home approval card shows the whole text (BFF keeps 2000 chars); never approve what it cannot show
+_NOTE_BLOCK = ('ノートの相談: この道具・この場所は使えません。Vault のノートの読み取り・検索、Web 検索、'
+               '新しいノートの作成（write_file）と今あるノートの書き換え（patch、1 か所）だけが使えます。'
+               'Tickets/・Boards/ の下、ドットで始まる所、削除・移動はできません。')
+_NOTE_TOO_LONG = 'ノートの相談: 確認の画面に全文を出せない長さです。1800 字以内に分けて（作成の後は patch で足して）ください。'
+_NOTE_CONFLICT = re.compile(r' \(Conflicted copy( [^)]*)?\)\.md$', re.I)
 
 
 def _remember_web_turn(sid, platform, turn_id, message, parent):
@@ -638,6 +655,8 @@ def _gate(*, tool_name=None, args=None, session_id=None, tool_call_id=None, **kw
         # the platform of every turn, so Telegram etc. are normally known without the DB).
         if sid.startswith('kohako-visit-'):
             return {'action': 'block', 'message': _VISIT_BLOCK}
+        if sid.startswith(_NOTE_SESSIONS):
+            return {'action': 'block', 'message': _NOTE_BLOCK}
         with _lock:
             known = _platforms.get(sid)
         return None if known is not None and known != 'api_server' else {'action': 'block', 'message': _BLOCK}
@@ -670,7 +689,89 @@ def _telop_decide(tool_name, args, sid, tool_call_id):
     return {'action': 'block', 'message': _TELOP_BLOCK}
 
 
+def _note_rel(path, verifier, exists=True):
+    """Vault-relative real path of `path`, or None when it leaves the vault (or the verify folder for the
+    verifier) or passes a dot-leading part. For a path to create, the real parent directory is used."""
+    if not isinstance(path, str) or not path.startswith('/'):
+        return None
+    vault = os.path.realpath(_NOTE_VAULT)
+    if exists:
+        real = os.path.realpath(path)
+    else:
+        parent = os.path.dirname(path)
+        if not os.path.isdir(parent) or os.path.lexists(path):
+            return None
+        real = os.path.join(os.path.realpath(parent), os.path.basename(path))
+    if real != vault and not real.startswith(vault + '/'):
+        return None
+    rel = '' if real == vault else real[len(vault) + 1:]
+    if any(part.startswith('.') for part in rel.split('/') if part):
+        return None
+    if verifier and not (rel + '/').startswith(_NOTE_VERIFY):
+        return None
+    return rel
+
+
+def _note_writable(rel):
+    parts = rel.split('/') if rel else []
+    return bool(parts) and parts[-1].lower().endswith('.md') and parts[0] not in ('Tickets', 'Boards') \
+        and not _NOTE_CONFLICT.search(parts[-1])
+
+
+def _note_decide(tool_name, args, sid, tool_call_id):
+    verifier = sid.startswith('kohako-verify-note-')
+    block = {'action': 'block', 'message': _NOTE_BLOCK}
+    given = set(k for k, v in args.items() if v is not None)
+    _remember_call(sid, tool_call_id)
+    if tool_name == 'web_search':
+        return None if _safe_web_search(args) else {'action': 'block', 'message': _SEARCH_REFUSED}
+    if tool_name == 'read_file':
+        path = args.get('path')
+        spill = isinstance(path, str) and _SPILLOVER.fullmatch(path)
+        if spill:
+            with _lock:
+                return None if spill.group(1) in _calls.get(sid, ()) else block
+        if given - {'path', 'offset', 'limit'}:
+            return block
+        rel = _note_rel(path, verifier)
+        return None if rel is not None and os.path.isfile(os.path.join(_NOTE_VAULT, rel)) else block
+    if tool_name == 'search_files':
+        # Hermes splits a path that does not exist into several search roots: only existing roots pass.
+        if given - {'pattern', 'path', 'target', 'file_glob', 'limit', 'offset', 'output_mode', 'context'}:
+            return block
+        rel = _note_rel(args.get('path'), verifier)
+        return None if rel is not None and os.path.exists(os.path.join(_NOTE_VAULT, rel)) else block
+    digest = hashlib.sha256(json.dumps([sid, tool_name, args, tool_call_id], sort_keys=True, default=str).encode()).hexdigest()[:16]
+    if tool_name == 'write_file':
+        content = args.get('content')
+        if given != {'path', 'content'} or not isinstance(content, str) or not content.strip():
+            return block
+        rel = _note_rel(args.get('path'), verifier, exists=False)
+        if rel is None or not _note_writable(rel):
+            return block
+        if len(content) > _NOTE_SHOWN:
+            return {'action': 'block', 'message': _NOTE_TOO_LONG}
+        return {'action': 'approve', 'message': f'新しいノートを作る: {rel}\n---\n{content}',
+                'rule_key': f'kohako-note:write_file:{digest}'}
+    if tool_name == 'patch':
+        old, new = args.get('old_string'), args.get('new_string')
+        if given - {'path', 'old_string', 'new_string', 'replace_all', 'mode'} or args.get('replace_all') \
+                or args.get('mode') not in (None, 'replace') or not isinstance(old, str) or not old \
+                or not isinstance(new, str):
+            return block
+        rel = _note_rel(args.get('path'), verifier)
+        if rel is None or not _note_writable(rel) or not os.path.isfile(os.path.join(_NOTE_VAULT, rel)):
+            return block
+        if len(old) + len(new) > _NOTE_SHOWN:
+            return {'action': 'block', 'message': _NOTE_TOO_LONG}
+        return {'action': 'approve', 'message': f'ノートを書き換える: {rel}\n--- 前\n{old}\n--- 後\n{new}',
+                'rule_key': f'kohako-note:patch:{digest}'}
+    return block
+
+
 def _decide(tool_name, args, sid, tool_call_id, turn_id=None):
+    if sid.startswith(_NOTE_SESSIONS):
+        return _note_decide(tool_name, args, sid, tool_call_id)
     if sid.startswith('kohako-visit-'):
         return None if isinstance(tool_name, str) and tool_name.startswith('mcp__grafana__') else {'action': 'block', 'message': _VISIT_BLOCK}
     if sid.startswith('kohako-g2-cand-'):

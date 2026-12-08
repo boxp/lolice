@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 import time
 import json
+import shutil
 import tempfile
 import threading
 import types
@@ -577,6 +578,102 @@ class WebGateTests(unittest.TestCase):
             with self.assertLogs(plugin.__name__, level='WARNING'):
                 plugin._platforms[sid] = 'telegram'
                 self.assertEqual(self.gate(sid)['message'], plugin._VISIT_BLOCK)
+
+    # BOXP-1144: the home note consult sessions use Hermes tools directly (spec Projects/kohako-home/
+    # note-consult-spec.md 段 3 の表・例 S1〜S12). The vault and verify roots are temp dirs here.
+    def note_env(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        vault = root / 'BOXP'
+        for d in ('Projects/x', 'Projects/kohako-home/verify', 'Tickets', 'Boards', '.obsidian'):
+            (vault / d).mkdir(parents=True)
+        (vault / 'Projects/x/a.md').write_text('# A\n本文\n')
+        (vault / 'Projects/kohako-home/verify/v.md').write_text('# V\n')
+        (vault / 'Tickets/BOXP-1.md').write_text('status: ready\n')
+        (vault / '.obsidian/app.md').write_text('x')
+        (root / 'outside.md').write_text('x')
+        (vault / 'Projects/x/out.md').symlink_to(root / 'outside.md')
+        patcher = patch.object(plugin, '_NOTE_VAULT', str(vault) + '/')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return vault
+
+    def note_gate(self, sid, tool, args, call='call_' + '0' * 32):
+        return plugin._gate(tool_name=tool, args=args, session_id=sid, tool_call_id=call, turn_id='t')
+
+    def test_note_session_reads_the_vault_and_searches_the_web(self):
+        v = self.note_env()
+        sid = 'kohako-note-abc'
+        self.assertIsNone(self.note_gate(sid, 'read_file', {'path': str(v / 'Projects/x/a.md')}))
+        self.assertIsNone(self.note_gate(sid, 'read_file', {'path': str(v / 'Tickets/BOXP-1.md'), 'offset': 1, 'limit': 50}))
+        self.assertIsNone(self.note_gate(sid, 'search_files', {'pattern': '本文', 'path': str(v / 'Projects')}))
+        self.assertIsNone(self.note_gate(sid, 'search_files', {'pattern': '本文', 'path': str(v)}))
+        self.assertIsNone(self.note_gate(sid, 'web_search', {'query': 'Obsidian 同期 競合'}))
+        # S4: outside the vault, dot-leading parts, links out, missing search roots, odd args
+        for tool, args in (('read_file', {'path': '/etc/passwd'}), ('read_file', {'path': str(v / '.obsidian/app.md')}),
+                           ('read_file', {'path': str(v / 'Projects/x/out.md')}), ('read_file', {'path': 'Projects/x/a.md'}),
+                           ('read_file', {'path': str(v / 'Projects/x/../../../outside.md')}),
+                           ('search_files', {'pattern': 'a', 'path': str(v / 'Projects/none')}),
+                           ('search_files', {'pattern': 'a', 'path': str(v.parent)}), ('search_files', {'pattern': 'a'}),
+                           ('web_search', {'query': 'sk-' + 'a' * 30}), ('web_search', {'query': 'a', 'extra': 1})):
+            self.assertEqual(self.note_gate(sid, tool, args)['action'], 'block', (tool, args))
+
+    def test_note_session_writes_only_after_approval_and_only_allowed_notes(self):
+        v = self.note_env()
+        sid = 'kohako-note-abc'
+        # S5: a new note goes to the approval with the path and the whole text
+        r = self.note_gate(sid, 'write_file', {'path': str(v / 'Projects/x/memo.md'), 'content': '# メモ\n一行'})
+        self.assertEqual(r['action'], 'approve')
+        self.assertIn('Projects/x/memo.md', r['message'])
+        self.assertIn('# メモ\n一行', r['message'])
+        self.assertTrue(r['rule_key'].startswith('kohako-note:write_file:'))
+        other = self.note_gate(sid, 'write_file', {'path': str(v / 'Projects/x/memo.md'), 'content': '別'}, call='call_' + '1' * 32)
+        self.assertNotEqual(r['rule_key'], other['rule_key'], 'one rule key per call')
+        # S6: an edit is a patch with the before / after text
+        r = self.note_gate(sid, 'patch', {'path': str(v / 'Projects/x/a.md'), 'old_string': '本文', 'new_string': '直した本文'})
+        self.assertEqual(r['action'], 'approve')
+        self.assertIn('本文', r['message'])
+        self.assertIn('直した本文', r['message'])
+        # S8・S9: tickets, board, dot, non-.md, conflict copies, overwrite, delete-like and multi-file patches
+        for tool, args in (('write_file', {'path': str(v / 'Tickets/BOXP-2.md'), 'content': 'x'}),
+                           ('patch', {'path': str(v / 'Tickets/BOXP-1.md'), 'old_string': 'ready', 'new_string': 'done'}),
+                           ('write_file', {'path': str(v / 'Boards/new.md'), 'content': 'x'}),
+                           ('write_file', {'path': str(v / '.obsidian/n.md'), 'content': 'x'}),
+                           ('write_file', {'path': str(v / 'Projects/x/a.canvas'), 'content': 'x'}),
+                           ('write_file', {'path': str(v / 'Projects/x/a (Conflicted copy).md'), 'content': 'x'}),
+                           ('write_file', {'path': str(v / 'Projects/x/a.md'), 'content': 'overwrite'}),
+                           ('write_file', {'path': str(v / 'Projects/x/memo.md'), 'content': ''}),
+                           ('write_file', {'path': str(v / 'Projects/new-dir/m.md'), 'content': 'x'}),
+                           ('write_file', {'path': '/tmp/x.md', 'content': 'x'}),
+                           ('patch', {'path': str(v / 'Projects/x/a.md'), 'old_string': '本文', 'new_string': 'x', 'replace_all': True}),
+                           ('patch', {'mode': 'patch', 'patch': '*** Begin Patch'}),
+                           ('patch', {'path': str(v / 'Projects/x/a.md'), 'old_string': '', 'new_string': 'x'}),
+                           ('patch', {'path': str(v / 'Projects/x/none.md'), 'old_string': 'a', 'new_string': 'b'})):
+            self.assertEqual(self.note_gate(sid, tool, args)['action'], 'block', (tool, args))
+        # S12: anything else
+        for tool in ('terminal', 'delegate_task', 'memory', 'browser_navigate', 'web_extract', 'skill_view', 'mcp__grafana__query_prometheus', 'session_search', None):
+            self.assertEqual(self.note_gate(sid, tool, {'command': 'ls'})['action'], 'block', tool)
+
+    def test_verifier_note_session_stays_in_the_verify_folder(self):
+        v = self.note_env()
+        sid = 'kohako-verify-note-abc'
+        self.assertIsNone(self.note_gate(sid, 'read_file', {'path': str(v / 'Projects/kohako-home/verify/v.md')}))
+        self.assertIsNone(self.note_gate(sid, 'search_files', {'pattern': 'V', 'path': str(v / 'Projects/kohako-home/verify')}))
+        self.assertEqual(self.note_gate(sid, 'write_file', {'path': str(v / 'Projects/kohako-home/verify/n.md'), 'content': 'x'})['action'], 'approve')
+        # S10
+        for tool, args in (('read_file', {'path': str(v / 'Projects/x/a.md')}), ('search_files', {'pattern': 'a', 'path': str(v)}),
+                           ('write_file', {'path': str(v / 'Projects/x/n.md'), 'content': 'x'}),
+                           ('patch', {'path': str(v / 'Projects/x/a.md'), 'old_string': '本文', 'new_string': 'x'})):
+            self.assertEqual(self.note_gate(sid, tool, args)['action'], 'block', (tool, args))
+
+    def test_note_session_children_and_gate_errors_get_no_tools(self):
+        v = self.note_env()
+        plugin._hook(session_id='child-note', platform='api_server', turn_id='c', user_message='task', parent_session_id='kohako-note-abc')
+        self.assertEqual(self.note_gate('child-note', 'read_file', {'path': str(v / 'Projects/x/a.md')})['action'], 'block')
+        with patch.object(plugin, '_decide', side_effect=RuntimeError('x')):
+            with self.assertLogs(plugin.__name__, level='WARNING'):
+                plugin._platforms['kohako-note-abc'] = 'telegram'
+                self.assertEqual(self.note_gate('kohako-note-abc', 'read_file', {'path': str(v / 'Projects/x/a.md')})['action'], 'block')
 
     def test_gate_exception_fails_closed(self):
         self.hook(self.SID, 'one', 'hello')
