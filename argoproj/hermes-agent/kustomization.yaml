@@ -85,6 +85,10 @@ configMapGenerator:
   - name: hermes-agent-incident
     files:
       - scripts/incident/incident.bb
+  # BOXP-1149: 監視 cron 410f33d091fc の登録票照合（未確認分を次回へ持ち越す）。仕様は vault Projects/task-board-monitor-reconcile/spec.md。
+  - name: hermes-agent-supervision-reconcile
+    files:
+      - scripts/supervision-reconcile/supervision_reconcile.bb
   - name: hermes-agent-ai-ops-metrics
     files:
       - ai-ops-metrics/server.py

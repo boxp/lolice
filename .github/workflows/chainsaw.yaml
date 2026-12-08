@@ -170,6 +170,10 @@ jobs:
       - name: Task Board webhook filter unit tests
         run: bb tests/hermes-agent/task-board-webhook-filter-test.bb
 
+      # BOXP-1149: 監視 cron の登録票照合（仕様 3 章の例と、Lean モデルの表 reconcile-steps.txt を実装に流す）。
+      - name: Supervision reconcile tests
+        run: bb tests/hermes-agent/supervision-reconcile-test.bb
+
       # BOXP-204 TD-02: 認証期限通知の再認証リンク（許可リスト完全一致のときだけ出す）。
       - name: Alertmanager relay reauth link tests
         run: bb tests/hermes-agent/alertmanager-relay-reauth-test.bb
@@ -269,7 +273,7 @@ jobs:
 
       # BOXP-800: 対応票への引継ぎのモデル（仕様 11.6）。定理が通ること、照合の表がモデルの出力と同じであること。
       # elan は版を固定した release の実行ファイルを使う（install script を流し込まない）。
-      - name: Incident handoff Lean model
+      - name: Incident handoff and supervision reconcile Lean models
         run: |
           set -euo pipefail
           curl -sSfL -o /tmp/elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
@@ -277,6 +281,9 @@ jobs:
           /tmp/elan-init -y --no-modify-path --default-toolchain leanprover/lean4:v4.35.0
           "$HOME/.elan/bin/lean" tests/incident/lean/Handoff.lean
           "$HOME/.elan/bin/lean" --run tests/incident/lean/Handoff.lean | diff -u tests/incident/handoff-steps.txt -
+          # BOXP-1149: 監視 cron の登録票照合のモデル（取りこぼし・重複・古い ack の定理）と照合の表。
+          "$HOME/.elan/bin/lean" tests/hermes-agent/lean/Reconcile.lean
+          "$HOME/.elan/bin/lean" --run tests/hermes-agent/lean/Reconcile.lean | diff -u tests/hermes-agent/reconcile-steps.txt -
 
       # BOXP-623: 監視入口ダッシュボードの生成再現性と、Grafana Alerting リンク等の不変条件。
       - name: Alert entry dashboard tests
