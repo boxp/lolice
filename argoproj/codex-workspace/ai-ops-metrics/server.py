@@ -751,13 +751,15 @@ def review_usage_files(runs_dir, now, errors):
             if not (TICKET_ID.fullmatch(ticket.name) and ticket.is_dir(follow_symlinks=False)
                     and ticket.stat(follow_symlinks=False).st_mtime >= horizon):
                 continue
-            runs = [r for r in os.scandir(ticket.path)
-                    if r.is_dir(follow_symlinks=False) and review_run_recent(r, horizon)]
+            runs = list(os.scandir(ticket.path))
         except OSError as exc:
             review_unreadable(errors, exc)
             continue
         for run in runs:
             try:
+                # Checked per run, so one run vanishing or unreadable does not drop the ticket's other runs.
+                if not (run.is_dir(follow_symlinks=False) and review_run_recent(run, horizon)):
+                    continue
                 entries = list(os.scandir(run.path))
             except OSError as exc:
                 review_unreadable(errors, exc)

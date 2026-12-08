@@ -224,6 +224,28 @@ class ReviewRefusalTest(unittest.TestCase):
         # the single invalid row is the smallest, so it is the one merged into the aggregate
         self.assertEqual(self.attempts(out, 'other', 'ok'), 3)
 
+    def failing_run_check(self, target, exc):
+        real = server.review_run_recent
+
+        def fake(entry, horizon):
+            if entry.path == str(target):
+                raise exc
+            return real(entry, horizon)
+        return mock.patch.object(server, 'review_run_recent', fake)
+
+    def test_example15_one_run_failing_does_not_drop_the_others(self):
+        self.rec(1, exit_code=1, code='cyber_policy')
+        bad = self.rec(2)
+        self.rec(3, exit_code=1, code='cyber_policy')
+        with self.failing_run_check(bad.parent, FileNotFoundError(2, 'gone')):
+            out = self.output()
+        self.assertEqual(self.value(out, 'codex_review_usage_scan_ok'), 1)
+        self.assertEqual(self.prs(out, 'gpt-test-a'), 2)
+        with self.failing_run_check(bad.parent, PermissionError(13, 'denied')):
+            out = self.output()
+        self.assertEqual(self.value(out, 'codex_review_usage_scan_ok'), 0)
+        self.assertEqual(self.prs(out, 'gpt-test-a'), 2)
+
 
 if __name__ == '__main__':
     unittest.main()
