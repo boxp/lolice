@@ -208,5 +208,82 @@ esac
   (check "stage3a: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace]))))
 (check "default BackupTarget is not in this app" (nil? (doc-of tdocs "BackupTarget" "default")))
 
+
+;; --- §5-6c 段階3b: 読取検査 Job（静的 PV/PVC・e2fsck） ---------------------------------
+(let [pv (doc-of docs "PersistentVolume" "codex-drive-verify-1")
+      pvc (doc-of docs "PersistentVolumeClaim" "codex-drive-verify-1")
+      job (doc-of docs "Job" "codex-drive-verify-1-fsck")
+      np (doc-of docs "NetworkPolicy" "codex-drive-verify-1-fsck")
+      ps (get-in job [:spec :template :spec])
+      c (first (:containers ps))]
+  (check "stage3b: PV is a Longhorn CSI handle of the 3a volume"
+         (and (= "driver.longhorn.io" (get-in pv [:spec :csi :driver]))
+              (= "codex-drive-verify-1" (get-in pv [:spec :csi :volumeHandle]))))
+  (check "stage3b: PV Block / RWO / Retain / longhorn-static / size of the generation"
+         (and (= "Block" (get-in pv [:spec :volumeMode])) (= ["ReadWriteOnce"] (get-in pv [:spec :accessModes]))
+              (= "Retain" (get-in pv [:spec :persistentVolumeReclaimPolicy]))
+              (= "longhorn-static" (get-in pv [:spec :storageClassName]))
+              (= "236223201280" (str (get-in pv [:spec :capacity :storage])))))
+  (check "stage3b: PV bound only to the verify PVC"
+         (= {:namespace "codex-drive-backup" :name "codex-drive-verify-1"}
+            (select-keys (get-in pv [:spec :claimRef]) [:namespace :name])))
+  (check "stage3b: PVC names the PV, Block, RWO"
+         (and (= "codex-drive-verify-1" (get-in pvc [:spec :volumeName])) (= "Block" (get-in pvc [:spec :volumeMode]))
+              (= "longhorn-static" (get-in pvc [:spec :storageClassName]))
+              (= "codex-drive-backup" (get-in pvc [:metadata :namespace]))))
+  (check "stage3b: one-shot job" (and job (= 0 (get-in job [:spec :backoffLimit])) (= "Never" (:restartPolicy ps))))
+  (check "stage3b: no SA token / no secrets / no envFrom"
+         (and (false? (:automountServiceAccountToken ps)) (nil? (:envFrom c))
+              (not-any? :secret (:volumes ps)) (not-any? :valueFrom (:env c))))
+  (check "stage3b: instance-manager image pinned by digest (e2fsprogs already on every node)"
+         (= "docker.io/longhornio/longhorn-instance-manager:v1.12.2@sha256:3ca065d7fd50bb163d1e9d0133dd7d72688e188f95b8c5c991e66dc746fde6bf" (:image c)))
+  (check "stage3b: block device from the PVC"
+         (and (= [{:name "verify" :devicePath "/dev/codex-drive-verify"}] (:volumeDevices c))
+              (some #(= "codex-drive-verify-1" (get-in % [:persistentVolumeClaim :claimName])) (:volumes ps))))
+  (check "stage3b: not privileged, drop ALL, read-only root"
+         (let [sc (:securityContext c)]
+           (and (not (:privileged sc)) (false? (:allowPrivilegeEscalation sc))
+                (= ["ALL"] (get-in sc [:capabilities :drop])) (true? (:readOnlyRootFilesystem sc)))))
+  (check "stage3b: low priority (never evicts codex-workspace)" (= "drive-backup-low" (:priorityClassName ps)))
+  (check "stage3b: prefers a node without codex-workspace"
+         (seq (get-in ps [:affinity :podAntiAffinity :preferredDuringSchedulingIgnoredDuringExecution])))
+  (check "stage3b: NetworkPolicy denies all ingress and egress for the job"
+         (and np (= "app == 'codex-drive-verify-1-fsck'" (get-in np [:spec :selector]))
+              (= ["Ingress" "Egress"] (get-in np [:spec :types]))
+              (empty? (get-in np [:spec :ingress])) (empty? (get-in np [:spec :egress]))))
+  (check "stage3b: job runs verify-fsck.sh from the ConfigMap"
+         (str/includes? (str/join " " (concat (:command c) (:args c))) "verify-fsck.sh")))
+
+;; verify-fsck.sh の分岐（スタブ e2fsck/dumpe2fs、期待値は §5-6c の表）
+(def fsck-path "argoproj/codex-drive-backup/scripts/verify-fsck.sh")
+(defn run-fsck [env dev?]
+  (let [d (str (fs/create-temp-dir)) dev (str d "/dev")]
+    (when dev? (spit dev ""))
+    (spit (str d "/e2fsck") "#!/bin/sh\necho \"$@\" >> \"$LOG\"\ncase \"$*\" in *journal_only*) exit ${RC_J:-0};; *-fn*) exit ${RC_N:-0};; esac\nexit 99\n")
+    (spit (str d "/dumpe2fs") "#!/bin/sh\nprintf 'Filesystem state:         clean\\nInode count:              16384\\nBlock count:              65536\\nFree blocks:              56022\\nFree inodes:              16372\\nBlock size:               4096\\n'\n")
+    (doseq [x ["e2fsck" "dumpe2fs"]] (fs/set-posix-file-permissions (str d "/" x) "rwxr-xr-x"))
+    (if-not (fs/exists? fsck-path)
+      {:exit -1 :out "" :log ""}
+      (let [r (p/shell {:out :string :err :string :continue true
+                        :extra-env (merge {"PATH" (str d ":" (System/getenv "PATH")) "FSCK_DEV" dev "LOG" (str d "/log")} env)}
+                       "sh" fsck-path)]
+        (assoc r :log (if (fs/exists? (str d "/log")) (slurp (str d "/log")) ""))))))
+(let [r (run-fsck {} true)]
+  (check "fsck clean -> done exit 0 with used counts"
+         (and (zero? (:exit r)) (str/includes? (:out r) "code=done")
+              (str/includes? (:out r) "used_inodes=12") (str/includes? (:out r) (str "used_bytes=" (* 4096 9514)))) (:out r))
+  (check "fsck: journal replay first, then -fn (no repair)"
+         (let [ls (str/split-lines (:log r))]
+           (and (= 2 (count ls)) (str/includes? (first ls) "journal_only") (str/includes? (second ls) "-fn")))))
+(let [r (run-fsck {"RC_J" "1"} true)]
+  (check "fsck journal replayed (rc 1) -> done" (and (zero? (:exit r)) (str/includes? (:out r) "code=done"))))
+(let [r (run-fsck {"RC_J" "8"} true)]
+  (check "fsck not ext4 -> journal_failed exit 41" (and (= 41 (:exit r)) (str/includes? (:out r) "code=journal_failed"))))
+(let [r (run-fsck {"RC_N" "4"} true)]
+  (check "fsck inconsistency -> fsck_errors rc=4 exit 42"
+         (and (= 42 (:exit r)) (str/includes? (:out r) "code=fsck_errors") (str/includes? (:out r) "rc=4"))))
+(let [r (run-fsck {} false)]
+  (check "fsck no device -> no_device exit 40" (and (= 40 (:exit r)) (str/includes? (:out r) "code=no_device"))))
+
 (println (if (zero? @failures) "ALL OK" (str @failures " FAILED")))
 (System/exit (if (zero? @failures) 0 1))
