@@ -34,6 +34,12 @@ beyond the heading.
 BOXP-769: also serves lolice_incident_* from the incident records (Incidents/Tickets/INC-N.md,
 Incidents/Synthetic/SYN-N.md frontmatter, schema incident/v1). Labels are IDs and enums only;
 titles and evidence text are never exported.
+
+BOXP-1156 (INC-14 AI-2): also serves codex_review_* from the runner's review usage records
+(runs/BOXP-N/<run>/codex-review-*-usage.jsonl): review attempts by model/result/window and the
+number of distinct PRs stopped by a provider safety refusal. Labels are model, result and window
+only; PR URLs are read only to count distinct PRs and never exported (spec: Obsidian
+Projects/codex-review-refusal-monitoring/spec.md).
 """
 import os
 import json
@@ -684,6 +690,153 @@ def cached_incidents():
     return _incident_cache["body"]
 
 
+# ---- BOXP-1156: review usage records -> codex_review_* (spec: Obsidian Projects/codex-review-refusal-monitoring/spec.md) ----
+REVIEW_TTL = 60
+REVIEW_WINDOWS = (("24h", 86400), ("7d", 7 * 86400))
+REVIEW_SCAN_SECONDS = 8 * 86400
+REVIEW_FUTURE_SKEW = 300
+REVIEW_MODEL_LIMIT = 20
+REVIEW_RESULTS = ("ok", "provider_refusal", "other_failure")
+# Same values as the provider-refusal row of Projects/task-board-review-command-failure/spec.md rule 3.
+REVIEW_REFUSAL_CODES = {"cyber_policy", "bio_policy", "misalignment_policy_violation"}
+REVIEW_MODEL = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+REVIEW_USAGE_FILE = re.compile(r"codex-review-.*-usage\.jsonl")
+_review_cache = {"at": 0.0, "body": b""}
+
+
+def review_time(value):
+    if not isinstance(value, str):
+        return None
+    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?Z", value)
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def review_model(value):
+    if value is None or value == "":
+        return "unknown"
+    return value if isinstance(value, str) and REVIEW_MODEL.fullmatch(value) else "invalid"
+
+
+def review_run_recent(entry, horizon):
+    """Run directories are named <UTC start>Z-<id>; without that name the directory mtime decides."""
+    m = re.match(r"(\d{8}T\d{6})Z", entry.name)
+    if m:
+        try:
+            # A run lasts far less than a day, so a start a day before the horizon cannot write inside it.
+            return datetime.strptime(m.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc).timestamp() >= horizon - 86400
+        except ValueError:
+            pass
+    return entry.stat(follow_symlinks=False).st_mtime >= horizon
+
+
+def review_usage_files(runs_dir, now):
+    """Usage files of ticket runs touched within the scan horizon. Raises OSError if runs_dir is unreadable."""
+    horizon = now - REVIEW_SCAN_SECONDS
+    for ticket in os.scandir(runs_dir):
+        try:
+            # A new run directory updates the ticket directory's mtime, so an older one holds no recent run.
+            if not (TICKET_ID.fullmatch(ticket.name) and ticket.is_dir(follow_symlinks=False)
+                    and ticket.stat(follow_symlinks=False).st_mtime >= horizon):
+                continue
+            runs = [r for r in os.scandir(ticket.path)
+                    if r.is_dir(follow_symlinks=False) and review_run_recent(r, horizon)]
+        except OSError:
+            continue
+        for run in runs:
+            try:
+                entries = list(os.scandir(run.path))
+            except OSError:
+                continue
+            for e in entries:
+                try:
+                    if (REVIEW_USAGE_FILE.fullmatch(e.name) and e.is_file(follow_symlinks=False)
+                            and e.stat(follow_symlinks=False).st_mtime >= horizon):
+                        yield e.path
+                except OSError:
+                    continue
+
+
+def review_refusal_metrics(runs_dir, now=None):
+    now = time.time() if now is None else now
+    rows, invalid, ok = [], 0, 1
+    try:
+        files = list(review_usage_files(runs_dir, now)) if runs_dir else []
+        if not runs_dir:
+            ok = 0
+    except OSError:
+        files, ok = [], 0
+    for path in files:
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read(MAX_BYTES)
+        except OSError:
+            continue
+        for raw in data.decode("utf-8", "replace").splitlines():
+            if not raw.strip():
+                continue
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                invalid += 1
+                continue
+            t = review_time(row.get("recorded_at")) if isinstance(row, dict) else None
+            if t is None or t > now + REVIEW_FUTURE_SKEW:
+                invalid += 1
+                continue
+            if row.get("exit_code") == 0:
+                result = "ok"
+            elif row.get("review_failure_code") in REVIEW_REFUSAL_CODES:
+                result = "provider_refusal"
+            else:
+                result = "other_failure"
+            rows.append((t, review_model(row.get("model")), result, str(row.get("pr_url"))))
+    counts = {}
+    for _, model, _, _ in rows:
+        counts[model] = counts.get(model, 0) + 1
+    ranked = sorted(counts, key=lambda m: (-counts[m], m))
+    kept = set(ranked[:REVIEW_MODEL_LIMIT])
+    truncated = len(ranked) > REVIEW_MODEL_LIMIT
+    models = sorted(kept | ({"other"} if truncated else set()))
+    attempts, prs = {}, {}
+    for t, model, result, pr in rows:
+        model = model if model in kept else "other"
+        for window, seconds in REVIEW_WINDOWS:
+            if t > now - seconds:
+                attempts[(model, result, window)] = attempts.get((model, result, window), 0) + 1
+                if result == "provider_refusal":
+                    prs.setdefault((model, window), set()).add(pr)
+    lines = []
+
+    def metric(name, help_text, samples):
+        lines.extend([f"# HELP {name} {help_text}", f"# TYPE {name} gauge"])
+        lines.extend(f"{name}{{{lbl}}} {v}" if lbl else f"{name} {v}" for lbl, v in samples)
+
+    metric("codex_review_attempts", "Review runs in the window by model and result (ok, provider_refusal, other_failure).",
+           [(labels(model=m, result=r, window=w), attempts.get((m, r, w), 0))
+            for m in models for w, _ in REVIEW_WINDOWS for r in REVIEW_RESULTS])
+    metric("codex_review_provider_refusal_prs", "Distinct PRs with a provider safety refusal in the window by model.",
+           [(labels(model=m, window=w), len(prs.get((m, w), ()))) for m in models for w, _ in REVIEW_WINDOWS])
+    metric("codex_review_usage_scan_ok", "Whether the review usage records could be scanned.", [("", ok)])
+    metric("codex_review_usage_invalid_lines", "Unreadable review usage lines in the scanned files.", [("", invalid)])
+    metric("codex_review_usage_models_truncated", "Whether models beyond the limit were merged into model=\"other\".",
+           [("", int(truncated))])
+    metric("codex_review_usage_generated_timestamp_seconds", "When the review usage records were scanned.", [("", int(now))])
+    return ("\n".join(lines) + "\n").encode()
+
+
+def cached_review_refusal():
+    now = time.time()
+    if now - _review_cache["at"] > REVIEW_TTL:
+        _review_cache["body"] = review_refusal_metrics(TICKET_RUNS_DIR, now)
+        _review_cache["at"] = now
+    return _review_cache["body"]
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/healthz":
@@ -713,6 +866,8 @@ class Handler(BaseHTTPRequestHandler):
             out += cached_ticket_titles()
         if INCIDENTS_DIR:
             out += cached_incidents()
+        if TICKET_RUNS_DIR:
+            out += cached_review_refusal()
         out += watch_metrics(int(time.time()))
         self._send(200, out, "text/plain; version=0.0.4")
 
