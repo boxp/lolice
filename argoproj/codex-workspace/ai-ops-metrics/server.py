@@ -719,7 +719,8 @@ def review_time(value):
 def review_model(value):
     if value is None or value == "":
         return "unknown"
-    return value if isinstance(value, str) and REVIEW_MODEL.fullmatch(value) else "invalid"
+    # "other" is reserved for the over-limit aggregate, so a model really named that cannot mix into it.
+    return value if isinstance(value, str) and value != "other" and REVIEW_MODEL.fullmatch(value) else "invalid"
 
 
 def review_run_recent(entry, horizon):
@@ -734,8 +735,15 @@ def review_run_recent(entry, horizon):
     return entry.stat(follow_symlinks=False).st_mtime >= horizon
 
 
-def review_usage_files(runs_dir, now):
-    """Usage files of ticket runs touched within the scan horizon. Raises OSError if runs_dir is unreadable."""
+def review_unreadable(errors, exc):
+    """An entry that vanished during the scan holds nothing to count; any other read error leaves the counts unknown."""
+    if not isinstance(exc, FileNotFoundError):
+        errors.append(type(exc).__name__)
+
+
+def review_usage_files(runs_dir, now, errors):
+    """Usage files of ticket runs touched within the scan horizon. Raises OSError if runs_dir is unreadable;
+    read errors below it are appended to errors."""
     horizon = now - REVIEW_SCAN_SECONDS
     for ticket in os.scandir(runs_dir):
         try:
@@ -745,27 +753,30 @@ def review_usage_files(runs_dir, now):
                 continue
             runs = [r for r in os.scandir(ticket.path)
                     if r.is_dir(follow_symlinks=False) and review_run_recent(r, horizon)]
-        except OSError:
+        except OSError as exc:
+            review_unreadable(errors, exc)
             continue
         for run in runs:
             try:
                 entries = list(os.scandir(run.path))
-            except OSError:
+            except OSError as exc:
+                review_unreadable(errors, exc)
                 continue
             for e in entries:
                 try:
                     if (REVIEW_USAGE_FILE.fullmatch(e.name) and e.is_file(follow_symlinks=False)
                             and e.stat(follow_symlinks=False).st_mtime >= horizon):
                         yield e.path
-                except OSError:
+                except OSError as exc:
+                    review_unreadable(errors, exc)
                     continue
 
 
 def review_refusal_metrics(runs_dir, now=None):
     now = time.time() if now is None else now
-    rows, invalid, ok = [], 0, 1
+    rows, invalid, ok, errors = [], 0, 1, []
     try:
-        files = list(review_usage_files(runs_dir, now)) if runs_dir else []
+        files = list(review_usage_files(runs_dir, now, errors)) if runs_dir else []
         if not runs_dir:
             ok = 0
     except OSError:
@@ -774,7 +785,8 @@ def review_refusal_metrics(runs_dir, now=None):
         try:
             with open(path, "rb") as fh:
                 data = fh.read(MAX_BYTES)
-        except OSError:
+        except OSError as exc:
+            review_unreadable(errors, exc)
             continue
         for raw in data.decode("utf-8", "replace").splitlines():
             if not raw.strip():
@@ -795,6 +807,8 @@ def review_refusal_metrics(runs_dir, now=None):
             else:
                 result = "other_failure"
             rows.append((t, review_model(row.get("model")), result, str(row.get("pr_url"))))
+    if errors:
+        ok = 0
     counts = {}
     for _, model, _, _ in rows:
         counts[model] = counts.get(model, 0) + 1
@@ -821,7 +835,7 @@ def review_refusal_metrics(runs_dir, now=None):
             for m in models for w, _ in REVIEW_WINDOWS for r in REVIEW_RESULTS])
     metric("codex_review_provider_refusal_prs", "Distinct PRs with a provider safety refusal in the window by model.",
            [(labels(model=m, window=w), len(prs.get((m, w), ()))) for m in models for w, _ in REVIEW_WINDOWS])
-    metric("codex_review_usage_scan_ok", "Whether the review usage records could be scanned.", [("", ok)])
+    metric("codex_review_usage_scan_ok", "Whether every review usage record in scope could be read (0 = counts are unknown).", [("", ok)])
     metric("codex_review_usage_invalid_lines", "Unreadable review usage lines in the scanned files.", [("", invalid)])
     metric("codex_review_usage_models_truncated", "Whether models beyond the limit were merged into model=\"other\".",
            [("", int(truncated))])

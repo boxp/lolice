@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 path = Path(__file__).resolve().parents[2] / 'argoproj/codex-workspace/ai-ops-metrics/server.py'
 spec = importlib.util.spec_from_file_location('ai_ops_metrics_review_refusal', path)
@@ -166,6 +167,61 @@ class ReviewRefusalTest(unittest.TestCase):
             self.rec(i, model=f'gpt-test-{i:02d}')
         out = self.output()
         self.assertEqual(self.value(out, 'codex_review_usage_models_truncated'), 1)
+        self.assertEqual(self.attempts(out, 'other', 'ok'), 3)
+
+    def failing_open(self, target, exc):
+        real = open
+
+        def fake(path, *a, **kw):
+            if str(path) == str(target):
+                raise exc
+            return real(path, *a, **kw)
+        return mock.patch.object(server, 'open', fake, create=True)
+
+    def failing_scandir(self, target, exc):
+        real = os.scandir
+
+        def fake(path):
+            if str(path) == str(target):
+                raise exc
+            return real(path)
+        return mock.patch.object(server.os, 'scandir', fake)
+
+    def test_example12_unreadable_file_or_run_dir_sets_scan_not_ok(self):
+        self.rec(1, exit_code=1, code='cyber_policy')
+        bad = self.rec(2, exit_code=1, code='cyber_policy')
+        with self.failing_open(bad, PermissionError(13, 'denied')):
+            out = self.output()
+        self.assertEqual(self.value(out, 'codex_review_usage_scan_ok'), 0)
+        self.assertEqual(self.attempts(out, 'gpt-test-a', 'provider_refusal'), 1)
+        with self.failing_scandir(bad.parent, PermissionError(13, 'denied')):
+            out = self.output()
+        self.assertEqual(self.value(out, 'codex_review_usage_scan_ok'), 0)
+        with self.failing_scandir(self.runs / 'BOXP-9001', PermissionError(13, 'denied')):
+            out = self.output()
+        self.assertEqual(self.value(out, 'codex_review_usage_scan_ok'), 0)
+
+    def test_example13_vanished_entries_are_not_failures(self):
+        self.rec(1)
+        gone = self.rec(2)
+        with self.failing_open(gone, FileNotFoundError(2, 'gone')):
+            out = self.output()
+        self.assertEqual(self.value(out, 'codex_review_usage_scan_ok'), 1)
+        self.assertEqual(self.attempts(out, 'gpt-test-a', 'ok'), 1)
+        with self.failing_scandir(gone.parent, FileNotFoundError(2, 'gone')):
+            out = self.output()
+        self.assertEqual(self.value(out, 'codex_review_usage_scan_ok'), 1)
+
+    def test_example14_input_model_other_is_invalid(self):
+        self.rec(1, model='other')
+        out = self.output()
+        self.assertEqual(self.attempts(out, 'invalid', 'ok'), 1)
+        self.assertNotIn('codex_review_attempts{model="other"', out)
+        for i in range(server.REVIEW_MODEL_LIMIT + 1):
+            self.rec(100 + i, model=f'gpt-test-{i:02d}')
+            self.rec(200 + i, model=f'gpt-test-{i:02d}')
+        out = self.output()
+        # the single invalid row is the smallest, so it is the one merged into the aggregate
         self.assertEqual(self.attempts(out, 'other', 'ok'), 3)
 
 
