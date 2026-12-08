@@ -70,7 +70,7 @@ data:
 
   # BOXP-1158: decisions for the plugins the upstream catalog marks default (Hermes installs and
   # enables each once per home). bootstrap-config keeps every "disabled" one in plugins.disabled;
-  # "accepted" needs the Owner's approval in a ticket. scripts/hermes-default-plugins-check.sh fails
+  # "accepted" needs the Owner's approval in a ticket. scripts/hermes-default-plugins-check.bb fails
   # CI (PRs and a daily run) while the live catalog has a default plugin missing from this table.
   # Spec: vault Projects/kohako-home/toolset-check-spec.md rules 9-12.
   default_plugins.json: |
