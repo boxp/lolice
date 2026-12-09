@@ -116,6 +116,28 @@
         (is (= now (:run_at state)))
         (is (= "2026-12-11T00:30:00Z" (:next_run_at state)))))))
 
+(deftest broken-state-is-not-first-run
+  (testing "状態ファイルはあるのに読めない・予定が読めない → 初回と見なさず確認する（当日の確認を黙って飛ばさない）"
+    (doseq [text ["{not json" "[1]" "{}" "{\"next_run_at\":\"あした\"}"]]
+      (let [v (vault) dir (str (fs/create-temp-dir)) now "2026-12-10T03:00:00Z"]
+        (spit (str (fs/path dir "daily-review.json")) text)
+        (let [{:keys [state]} (tick v dir now (fixture! now []))]
+          (is (= now (:run_at state)) text)
+          (is (true? (:ok state)) text)
+          (is (= "2026-12-11T00:30:00Z" (:next_run_at state)) text)))))
+  (testing "読めない状態で確認も失敗 → 失敗として残り、10 分後に再試行（翌日まで黙らない）"
+    (let [v (vault) dir (str (fs/create-temp-dir)) now "2026-12-10T03:00:00Z"]
+      (spit (str (fs/path dir "daily-review.json")) "{not json")
+      (let [{:keys [state exit]} (tick v dir now "/nonexistent/fixture.json")]
+        (is (not (zero? exit)))
+        (is (false? (:ok state)))
+        (is (= "2026-12-10T03:10:00Z" (:next_run_at state))))))
+  (testing "静音時間は読めない状態でも待つ（ファイルは変えない）"
+    (let [v (vault) dir (str (fs/create-temp-dir)) now "2026-12-09T18:00:00Z" f (str (fs/path dir "daily-review.json"))]
+      (spit f "{not json")
+      (sh now review "tick" "--vault" v "--state-dir" dir "--fixture" (fixture! now []))
+      (is (= "{not json" (slurp f))))))
+
 (deftest disabled
   (let [v (vault) dir (str (fs/create-temp-dir))
         r (p/shell {:out :string :err :string :continue true

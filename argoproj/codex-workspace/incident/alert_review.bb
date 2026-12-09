@@ -352,13 +352,14 @@
           false)))))
 
 (defn tick!
-  "予定の時刻で決める（12.1）。状態が無ければ次の予定を書くだけ。成功 true・失敗 false・何もしなければ nil。"
+  "予定の時刻で決める（12.1）。状態ファイルが無ければ次の予定を書くだけ。成功 true・失敗 false・何もしなければ nil。
+  ファイルはあるのに読めない・予定が読めないときは初回と見なさず、すぐ確認する（当日の確認を黙って飛ばさない）。"
   [{:keys [dir syn?] :as ctx}]
   (when (= "true" (some-> (System/getenv "ALERT_REVIEW_ENABLED") str/trim))
     (let [file (state-file dir syn?) state (read-state file) now (now-inst)
           due (some-> (get state "next_run_at") parse-time)]
-      (cond (nil? due) (do (write-state! file (assoc state "next_run_at" (schedule-next now))) nil)
-            (.isBefore now due) nil
+      (cond (and (nil? due) (not (fs/exists? file))) (do (write-state! file {"next_run_at" (schedule-next now)}) nil)
+            (and due (.isBefore now due)) nil
             (quiet-hour? now) nil
             :else (run! ctx)))))
 
