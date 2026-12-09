@@ -610,6 +610,95 @@ class IncidentFollowupTest(IncidentMetricsTest):
         for text, want in cases:
             self.assertEqual(self.watch(drill=text)['lolice_incident_drill_active'], want, text)
 
+    # ---- BOXP-1161（仕様 12.5）: 日次のアラート確認の状態 ----
+
+    def review(self, text, now=NOW):
+        f = self.root / 'daily-review.json'
+        if text is None:
+            f.unlink(missing_ok=True)
+        else:
+            f.write_text(text)
+        old = server.ALERT_REVIEW_STATUS_FILE
+        server.ALERT_REVIEW_STATUS_FILE = str(f)
+        try:
+            out = server.watch_metrics(now).decode()
+        finally:
+            server.ALERT_REVIEW_STATUS_FILE = old
+        for line in out.splitlines():
+            if not line.startswith('#'):
+                self.assertRegex(line, SAMPLE)
+        return out, {l.rsplit(' ', 1)[0]: float(l.rsplit(' ', 1)[1]) for l in out.splitlines() if not l.startswith('#')}
+
+    REVIEW = ('{"next_run_at":"2026-11-29T00:30:00Z","ok":true,"attempts":0,"error":"secret-body","run_at":"%s",'
+              '"items":[{"key":"alert/KubeJobFailed/longhorn-system","kind":"persistent","level":20},'
+              '{"key":"alert/A/b","kind":"persistent","level":20},{"key":"x","kind":"new_incident","level":50}],'
+              '"attention":[{"key":"alert/KubeJobFailed/longhorn-system","kind":"persistent","severity":"warning",'
+              '"subject":"KubeJobFailed","namespace":"longhorn-system","incident":"","first":"secret-first"},'
+              '{"key":"codex-task-board-runner/down","kind":"new_incident","severity":"critical",'
+              '"subject":"codex-task-board-runner/down","namespace":"-","incident":"INC-12"}]}')
+
+    def test_alert_review_status(self):
+        out, m = self.review(self.REVIEW % '2026-11-28T00:30:00Z')   # 確認から 23.5 時間
+        self.assertEqual(m['lolice_alert_review_status_present'], 1)
+        self.assertEqual(m['lolice_alert_review_next_run_timestamp_seconds'], NOW + 1800)
+        self.assertEqual(m['lolice_alert_review_last_run_timestamp_seconds'], NOW - 84600)
+        self.assertEqual(m['lolice_alert_review_ok'], 1)
+        self.assertEqual(m['lolice_alert_review_items{kind="persistent"}'], 2)
+        self.assertEqual(m['lolice_alert_review_items{kind="new_incident"}'], 1)
+        self.assertEqual(m['lolice_alert_review_items{kind="repeating"}'], 0)
+        self.assertNotIn('lolice_alert_review_attention_info', out.replace('# HELP lolice_alert_review_attention_info', '').replace('# TYPE lolice_alert_review_attention_info', ''),
+                         '確認から 23 時間を過ぎた項目は出さない（翌日の確認と重ねない）')
+        for leaked in ('secret-body', 'secret-first'):
+            self.assertNotIn(leaked, out)
+
+    def test_alert_review_attention_is_exported_for_23_hours(self):
+        out, m = self.review(self.REVIEW % '2026-11-28T01:00:01Z')   # 確認から 23 時間弱
+        self.assertEqual(m['lolice_alert_review_attention_info{kind="persistent",subject="KubeJobFailed",'
+                           'subject_namespace="longhorn-system",subject_severity="warning",incident=""}'], 1)
+        self.assertEqual(m['lolice_alert_review_attention_info{kind="new_incident",subject="codex-task-board-runner/down",'
+                           'subject_namespace="-",subject_severity="critical",incident="INC-12"}'], 1)
+        _, m = self.review(self.REVIEW % '2026-11-28T01:00:00Z')     # ちょうど 23 時間
+        self.assertFalse([k for k in m if k.startswith('lolice_alert_review_attention_info')])
+
+    def test_alert_review_quiet_day_exports_no_attention(self):
+        _, m = self.review('{"next_run_at":"2026-11-29T00:30:00Z","ok":true,"run_at":"2026-11-28T23:30:00Z","items":[],"attention":[]}')
+        self.assertEqual(m['lolice_alert_review_status_present'], 1)
+        self.assertEqual(m['lolice_alert_review_ok'], 1)
+        self.assertFalse([k for k in m if k.startswith('lolice_alert_review_attention_info')])
+        self.assertEqual(m['lolice_alert_review_items{kind="persistent"}'], 0)
+
+    def test_alert_review_failed_keeps_previous_attention(self):
+        # 仕様 12.1: 失敗した回は前回の通知内容を変えない。成否は 0（欠測のアラートがこれを見る）
+        text = (self.REVIEW % '2026-11-28T12:00:00Z').replace('"ok":true', '"ok":false')
+        _, m = self.review(text)
+        self.assertEqual(m['lolice_alert_review_ok'], 0)
+        self.assertEqual(len([k for k in m if k.startswith('lolice_alert_review_attention_info')]), 2)
+
+    def test_alert_review_missing_or_broken(self):
+        for text in (None, '{not json', '[1]', '{}', '{"ok":true}', '{"next_run_at":"あした","ok":true}'):
+            _, m = self.review(text)
+            self.assertEqual(m['lolice_alert_review_status_present'], 0, text)
+            self.assertNotIn('lolice_alert_review_next_run_timestamp_seconds', m)
+        # まだ 1 回も確認していない（予定だけある）: 成否も項目も出さない
+        _, m = self.review('{"next_run_at":"2026-11-29T00:30:00Z"}')
+        self.assertEqual(m['lolice_alert_review_status_present'], 1)
+        self.assertNotIn('lolice_alert_review_ok', m)
+        self.assertNotIn('lolice_alert_review_last_run_timestamp_seconds', m)
+        self.assertFalse([k for k in m if k.startswith('lolice_alert_review_items')])
+
+    def test_alert_review_labels_are_checked(self):
+        # 形の違う値は ? に置き換え、種類が違う項目は出さない。20 件まで
+        bad = ('{"next_run_at":"2026-11-29T00:30:00Z","ok":true,"run_at":"2026-11-28T23:30:00Z","items":[],"attention":['
+               '{"kind":"persistent","subject":"a\\"b\\nc","namespace":"n s","severity":"sev9","incident":"INC-x"},'
+               '{"kind":"other","subject":"X","namespace":"-"},"text"]}')
+        out, m = self.review(bad)
+        self.assertEqual(m['lolice_alert_review_attention_info{kind="persistent",subject="?",subject_namespace="?",'
+                           'subject_severity="warning",incident=""}'], 1)
+        self.assertEqual(len([k for k in m if k.startswith('lolice_alert_review_attention_info')]), 1)
+        many = ','.join('{"kind":"repeating","subject":"A%d","namespace":"-","severity":"warning"}' % i for i in range(30))
+        _, m = self.review('{"next_run_at":"2026-11-29T00:30:00Z","ok":true,"run_at":"2026-11-28T23:30:00Z","items":[],"attention":[%s]}' % many)
+        self.assertEqual(len([k for k in m if k.startswith('lolice_alert_review_attention_info')]), 20)
+
 
 if __name__ == '__main__':
     unittest.main()

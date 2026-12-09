@@ -210,3 +210,45 @@ spec:
               {{ $labels.incident }} の再発防止策に、期限を {{ $value | humanizeDuration }} 過ぎて実施検証まで済んでいないものがある。
               実施: incident.bb action done、効果の確認: action verify、やめる: action drop --reason。期限の見直しは担当と Owner で決める。
             runbook_next_actions: 許可 = 進み具合の確認と記録、Owner への報告。禁止 = 根拠のない done・verify、Owner の判断なしの drop。
+    # BOXP-1161（仕様 12.5）: 日次のアラート確認。
+    - name: lolice-alert-review.rules
+      rules:
+        # 確認で「新規・悪化」だった項目。指標は確認の時刻から 23 時間だけ出るので、1 日 1 通で自分で消える。
+        # component="alert-review" は Alertmanager の専用 route（解除を送らない・メールに乗せない）に乗せる印。
+        # notify_hermes は付けない（通常の route と二重に送らない）。
+        - alert: LoliceAlertReviewAttention
+          expr: |
+            max by (kind, subject, subject_namespace, subject_severity, incident) (
+              lolice_alert_review_attention_info{job="codex-workspace-ai-ops-metrics"}
+            ) == 1
+          for: 1m
+          labels:
+            severity: warning
+            component: alert-review
+            definition_version: incident/v1
+          annotations:
+            summary: '日次アラート確認: {{ if eq $labels.kind "new_incident" }}未起票の機能停止を起票した{{ else if eq $labels.kind "recurred" }}復旧操作の後にまた発生した{{ else if eq $labels.kind "persistent" }}24 時間以上続いている{{ else if eq $labels.kind "repeating" }}繰り返し発生している{{ else }}監視の欠測{{ end }} - {{ $labels.subject }}{{ if ne $labels.subject_namespace "-" }} ({{ $labels.subject_namespace }}){{ end }}'
+            description: |
+              対象のアラートの重さ: {{ $labels.subject_severity }}。{{ if $labels.incident }}障害記録: {{ $labels.incident }}。{{ end }}
+              {{ if eq $labels.kind "new_incident" }}即時の経路で起票されていなかった機能停止を起票した。対応票は引継ぎの巡回が作る。{{ else if eq $labels.kind "recurred" }}記録に復旧操作があるのに、その後に同じアラートがまた出た。復旧が効いていない可能性がある。{{ else if eq $labels.kind "monitoring_gap" }}監視の判定・評価・通知のどれかが欠けている。この間のアラートは信用できない。{{ else }}起票の対象ではないアラート。直すか、しきい値を見直すか、止めるかの判断が要る。{{ end }}
+              詳細: vault の Incidents/Reviews/alert-review-YYYY-MM-DD.md。新しく出たか悪くなったときだけ知らせる（続いているだけの日は知らせない）。
+            runbook_next_actions: 許可 = 要約ノートとアラートの確認、既存の障害記録・対応票での対応の続行、Owner への報告。禁止 = 承認のない本番操作・Pod 再起動、アラートの抑制、根拠のない confirm・close。
+        # 欠測を正常扱いしない: 確認が動いていない・読めていない・失敗のまま。
+        - alert: LoliceAlertReviewMissing
+          expr: |
+            (max(lolice_alert_review_status_present{job="codex-workspace-ai-ops-metrics"}) == 0)
+            or absent(lolice_alert_review_status_present{job="codex-workspace-ai-ops-metrics"})
+            or (max(lolice_alert_review_ok{job="codex-workspace-ai-ops-metrics"}) == 0)
+            or (time() - max(lolice_alert_review_next_run_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}) > 3600)
+          for: 30m
+          labels:
+            severity: warning
+            notify_hermes: "true"
+            definition_version: incident/v1
+          annotations:
+            summary: 日次のアラート確認が動いていない、または失敗している
+            description: |
+              日次のアラート確認（incident-watch サイドカーの alert_review.bb）の状態が無い・読めない、最後の確認が失敗のまま、または予定の時刻を 1 時間過ぎても動いていない。
+              この間、即時の経路が取りこぼした機能停止や、続いているアラート・監視の欠測は確認されていない（アラート無しと見なさないこと）。
+              確認: /home/boxp/.codex-task-board/incident-watch/daily-review.json の error と next_run_at、サイドカーのログ、Grafana 中継（127.0.0.1:13000）。
+            runbook_next_actions: 許可 = 状態ファイルとログの調査、Grafana でのアラートの目視確認、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
