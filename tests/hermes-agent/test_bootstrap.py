@@ -560,71 +560,81 @@ CREATE INDEX session_admissions_pending ON session_admissions(target_session_id,
         self.assertEqual(generated, [[f'plugins/kohako-hikae/{n}' for n in self.HIKAE_FILES]])
 
 
-    # --- BOXP-1158: upstream default plugins. Expected values come from the spec
-    # (vault Projects/kohako-home/toolset-check-spec.md rules 9-11 and examples), not from the script.
+    # --- BOXP-1158: official upstream default plugins are enabled (Owner policy 2026-12-09, CD-01).
+    # Expected values come from the spec (vault Projects/kohako-home/toolset-check-spec.md rules 9-11
+    # and examples), not from the script.
     MOBILE = 'hermes-mobile-app-connector'
 
-    def defaults_boot(self, text):
+    def defaults_boot(self, text, installed=True):
         (self.root / 'bootstrap/default_plugins.json').write_text(self.data['default_plugins.json'])
+        if installed:
+            (self.root / 'data/plugins' / self.MOBILE).mkdir(parents=True, exist_ok=True)
         path = self.root / 'data/config.yaml'
         path.write_text(text)
         path.chmod(0o664)
         out = self.run_block('PYDEFAULTS', "python3 - <<'PYDEFAULTS'\n")
         return path, out
 
-    def test_default_plugins_decisions(self):
-        """Rule 9: the managed table disables the mobile connector and accepts nothing yet."""
+    def test_default_plugins_accepted(self):
+        """Rule 9: the managed table accepts the official mobile connector with its toolset; nothing is disabled."""
         table = json.loads(self.data['default_plugins.json'])
-        self.assertEqual(set(table), {'disabled', 'accepted'})
-        self.assertIn(self.MOBILE, table['disabled'])
-        self.assertIn('BOXP-1158', table['disabled'][self.MOBILE])
-        self.assertEqual(table['accepted'], {})
+        self.assertEqual(set(table), {'accepted'})
+        self.assertEqual(table['accepted'][self.MOBILE]['toolsets'], ['mobile_device'])
+        self.assertIn('BOXP-1158', table['accepted'][self.MOBILE]['source'])
 
-    def test_default_plugin_moved_from_enabled_to_disabled(self):
-        """Example 1: the PVC as the upstream installer left it (enabled, no disabled list)."""
+    def test_default_plugin_restored_from_disabled(self):
+        """Example 1: the PVC as #1806 left it (in disabled, not in enabled, installed) is enabled again."""
         others = ['kohako-g2-context', 'boxp-notify']
         text = ('model:\n  default: x\n# note\nplugins:\n  enabled:\n'
-                + ''.join(f'    - {n}\n' for n in others[:1]) + f'    - {self.MOBILE}\n'
-                + ''.join(f'    - {n}\n' for n in others[1:])
-                + '_default_plugins_installed:\n- hermes-mobile-app-connector\nplatform_toolsets:\n  webhook:\n    - terminal\n')
+                + ''.join(f'    - {n}\n' for n in others) + f'  disabled:\n    - {self.MOBILE}\n'
+                + '_default_plugins_installed:\n  - hermes-mobile-app-connector\n  - weixin\nplatform_toolsets:\n  webhook:\n    - terminal\n')
         path, out = self.defaults_boot(text)
-        self.assertIn(f'[bootstrap] disabled default plugin {self.MOBILE}', out)
+        self.assertIn(f'[bootstrap] enabled default plugin {self.MOBILE}', out)
         cfg = yaml.safe_load(path.read_text())
-        self.assertEqual(cfg['plugins'], {'enabled': others, 'disabled': [self.MOBILE]})
+        self.assertEqual(cfg['plugins'], {'enabled': [self.MOBILE] + others, 'disabled': []})
         # The upstream install record and everything else stay as they were.
-        self.assertEqual(cfg['_default_plugins_installed'], [self.MOBILE])
+        self.assertEqual(cfg['_default_plugins_installed'], [self.MOBILE, 'weixin'])
         self.assertEqual(cfg['platform_toolsets'], {'webhook': ['terminal']})
         self.assertIn('# note\n', path.read_text())
         self.assertEqual(path.stat().st_mode & 0o777, 0o664)
         # Example 3: the next start writes nothing.
         before = path.read_text()
         out = self.run_block('PYDEFAULTS', "python3 - <<'PYDEFAULTS'\n")
-        self.assertIn(f'[bootstrap] default plugin {self.MOBILE} already disabled', out)
+        self.assertIn(f'[bootstrap] default plugin {self.MOBILE} already enabled', out)
         self.assertEqual(path.read_text(), before)
 
-    def test_default_plugin_disabled_on_fresh_config(self):
-        """Example 2: no disabled list and the plugin not installed yet: it is listed before any install."""
-        path, out = self.defaults_boot('plugins:\n  enabled:\n    - boxp-notify\n')
-        self.assertIn(f'[bootstrap] disabled default plugin {self.MOBILE}', out)
-        self.assertEqual(yaml.safe_load(path.read_text())['plugins'], {'enabled': ['boxp-notify'], 'disabled': [self.MOBILE]})
-
-    def test_default_plugin_upstream_writer_shape(self):
-        """Indentless lists and an empty disabled list, as a YAML dumper writes them."""
-        path, out = self.defaults_boot(f'plugins:\n  disabled: []\n  enabled:\n  - boxp-notify\n  - {self.MOBILE}\nother: 1\n')
-        self.assertIn(f'[bootstrap] disabled default plugin {self.MOBILE}', out)
+    def test_default_plugin_other_disabled_kept(self):
+        """Example 2: other disabled names stay; indentless lists as a YAML dumper writes them."""
+        path, out = self.defaults_boot(f'plugins:\n  disabled:\n  - something\n  - {self.MOBILE}\n  enabled:\n  - boxp-notify\nother: 1\n')
+        self.assertIn(f'[bootstrap] enabled default plugin {self.MOBILE}', out)
         cfg = yaml.safe_load(path.read_text())
-        self.assertEqual(cfg, {'plugins': {'disabled': [self.MOBILE], 'enabled': ['boxp-notify']}, 'other': 1})
+        self.assertEqual(cfg, {'plugins': {'disabled': ['something'], 'enabled': [self.MOBILE, 'boxp-notify']}, 'other': 1})
 
-    def test_default_plugin_existing_disabled_list(self):
-        path, out = self.defaults_boot('plugins:\n  enabled:\n    - boxp-notify\n  disabled:\n    - something\n')
-        self.assertEqual(yaml.safe_load(path.read_text())['plugins'], {'enabled': ['boxp-notify'], 'disabled': ['something', self.MOBILE]})
+    def test_default_plugin_already_enabled(self):
+        text = f'plugins:\n  enabled:\n    - {self.MOBILE}\n    - boxp-notify\n'
+        path, out = self.defaults_boot(text)
+        self.assertIn(f'[bootstrap] default plugin {self.MOBILE} already enabled', out)
+        self.assertEqual(path.read_text(), text)
+
+    def test_default_plugin_not_installed(self):
+        """Example 4: no plugin directory: not added to enabled (the upstream installer installs and enables it),
+        but a disabled entry is still removed so the installer is not blocked."""
+        path, out = self.defaults_boot(f'plugins:\n  enabled:\n    - boxp-notify\n  disabled:\n    - {self.MOBILE}\n', installed=False)
+        self.assertIn(f'[bootstrap] default plugin {self.MOBILE} not installed', out)
+        self.assertEqual(yaml.safe_load(path.read_text())['plugins'], {'enabled': ['boxp-notify'], 'disabled': []})
 
     def test_default_plugin_unsupported_shape(self):
         """Rule 11: a shape the line edit cannot prove is left untouched with a WARNING."""
-        text = f'plugins: {{enabled: [boxp-notify, {self.MOBILE}]}}\n'
-        path, out = self.defaults_boot(text)
-        self.assertIn(f'[bootstrap] WARNING plugins has an unsupported shape; {self.MOBILE} not disabled', out)
-        self.assertEqual(path.read_text(), text)
+        for text in (f'plugins: {{enabled: [boxp-notify], disabled: [{self.MOBILE}]}}\n',
+                     f'plugins:\n  enabled: [boxp-notify]\n  disabled:\n    - {self.MOBILE}\n'):
+            path, out = self.defaults_boot(text)
+            self.assertIn(f'[bootstrap] WARNING plugins has an unsupported shape; {self.MOBILE} not enabled', out, text)
+            self.assertEqual(path.read_text(), text)
+
+    def test_default_plugin_no_plugins_block(self):
+        path, out = self.defaults_boot('model: x\n')
+        self.assertIn(f'[bootstrap] enabled default plugin {self.MOBILE}', out)
+        self.assertEqual(yaml.safe_load(path.read_text()), {'model': 'x', 'plugins': {'enabled': [self.MOBILE]}})
 
 
 if __name__ == '__main__':
