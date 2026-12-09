@@ -23,6 +23,7 @@ resources:
   - codex-pack.yaml
   # spec §5-6c 段階3b: 復元 volume の読取検査（3c で外す）。
   - verify-1-fsck.yaml
+  - diag-clone-1-fsck.yaml
 
 configMapGenerator:
   - name: codex-drive-backup-consent-script
