@@ -65,7 +65,7 @@ spec:
       containers:
         - name: fsck
           # e2fsprogs 1.47.0 を含み、Longhorn の各ノードに既にあるイメージ（instance-manager と同じ digest）。
-          image: docker.io/longhornio/longhorn-instance-manager:v1.12.2@sha256:3ca065d7fd50bb163d1e9d0133dd7d72688e188f95b8c5c991e66dc746fde6bf
+          image: docker.io/longhornio/longhorn-instance-manager:v1.13.0@sha256:399e06a93e3cf6754aab6642fe5a2afa2e1b10bb7975a0e4a412c6e36085bc6e
           command: ["sh", "/scripts/verify-fsck.sh"]
           securityContext:
             runAsUser: 0
