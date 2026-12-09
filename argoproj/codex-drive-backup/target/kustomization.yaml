@@ -10,3 +10,4 @@ resources:
   - backup-target.yaml
   - volume-codex-workspace-home.yaml
   - verify-1-volume.yaml
+  - diag-clone-1-volume.yaml
