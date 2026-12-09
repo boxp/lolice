@@ -68,6 +68,7 @@
       "matchFileNames": [
         "argoproj/codex-drive-backup/verify-1-fsck.yaml",
         "argoproj/codex-drive-backup/diag-clone-1-fsck.yaml",
+        "argoproj/codex-drive-backup/verify-2-fsck.yaml",
         "argoproj/codex-drive-backup/job-repo-setup-1.yaml",
         "argoproj/codex-workspace/drive-backup/job-run-1.yaml",
         "argoproj/codex-workspace/drive-backup/job-verify-1.yaml"
