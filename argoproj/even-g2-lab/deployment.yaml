@@ -100,7 +100,7 @@ spec:
             # BOXP-503: exact /v1/toolsets match; the kohako-g2-context gate
             # still restricts G2 to its existing allowlist and approval rules.
             - name: KOHAKO_HERMES_TOOLSETS
-              value: browser,code_execution,connections,cronjob,delegation,file,kohako-hikae,memory,session_search,skills,terminal,todo,vision,web
+              value: browser,code_execution,connections,cronjob,delegation,file,kohako-hikae,memory,mobile_device,session_search,skills,terminal,todo,vision,web
             # BOXP-387: opt-in realtime voice pilot. The BFF mints a short-lived OpenAI
             # Realtime client secret through the Hermes kohako-g2-realtime plugin
             # (openai-codex subscription sign-in, no API key) and relays G2 audio to

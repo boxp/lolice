@@ -1,9 +1,13 @@
 name: Hermes default plugins check
 # BOXP-1158: upstream Hermes installs and enables every catalog `default: true` plugin once per home at
-# the next start. Fail while the live catalog has a default plugin that argoproj/hermes-agent/configmap.yaml
-# (default_plugins.json) has not decided, so a new upstream default is seen before it changes the toolsets
-# the Kohako BFFs expect. The daily run catches catalog changes that come without a lolice PR.
-# Spec: vault Projects/kohako-home/toolset-check-spec.md rule 12b.
+# the next start. Owner policy (2026-12-09): official defaults are taken in, and the Kohako home/G2 BFFs'
+# KOHAKO_HERMES_TOOLSETS follow them.
+# - check: fail while the live catalog has a default plugin that argoproj/hermes-agent/configmap.yaml
+#   (default_plugins.json) has not accepted (PRs touching the config, daily, manual).
+# - take-in (daily, manual): for new official defaults, `--write` adds them with the toolsets their source
+#   registers and opens (or updates) the PR from branch hermes-default-plugins/update. A non-official
+#   default or an unreadable source fails instead (the Owner decides).
+# Spec: vault Projects/kohako-home/toolset-check-spec.md rules 12b and 13.
 on:
   pull_request:
     paths:
@@ -29,3 +33,62 @@ jobs:
         with:
           bb: 1.13.229
       - run: bb scripts/hermes-default-plugins-check.bb
+  take-in:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      BRANCH: hermes-default-plugins/update
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - uses: DeLaGuardo/setup-clojure@13.7.0
+        with:
+          bb: 1.13.229
+      - name: Take in new official default plugins
+        run: |
+          if bb scripts/hermes-default-plugins-check.bb; then
+            echo "nothing to take in"
+            exit 0
+          fi
+          bb scripts/hermes-default-plugins-check.bb --write | tee /tmp/take-in.txt
+          if git diff --quiet; then
+            echo "--write changed nothing" >&2
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git commit -qam "feat(hermes-agent): Hermes の新しい公式既定 plugin を取り込み、家・G2 の道具構成を揃える (BOXP-1158)"
+          if git fetch -q origin "$BRANCH" 2>/dev/null && git diff --quiet FETCH_HEAD HEAD; then
+            echo "branch $BRANCH already has this take-in"
+          else
+            git push -f origin "$BRANCH"
+          fi
+          if [ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            {
+              echo "上流 Hermes の公開カタログに新しい公式（tier official）既定 plugin が載ったため、BOXP-1158 の方針（公式既定は有効にして Hermes と家・G2 の道具構成を揃える）で取り込みます。"
+              echo
+              echo '```'
+              cat /tmp/take-in.txt
+              echo '```'
+              echo
+              echo "- argoproj/hermes-agent/configmap.yaml の default_plugins.json に追加（道具集はカタログの固定 commit のソースの toolset= から読んだもの）"
+              echo "- 家・G2 の KOHAKO_HERMES_TOOLSETS に同じ道具集を追加"
+              echo "- 既存の認証・操作承認、端末ペアリングや外部送信の設定は変えません"
+              echo
+              echo "GITHUB_TOKEN で作った PR には必須チェックが自動で走りません。レビュー担当は head を更新（空 commit の push など）して CI を走らせてから merge してください。"
+              echo "仕様: vault Projects/kohako-home/toolset-check-spec.md 決まり 13"
+            } > /tmp/body.md
+            # The repository may not let GITHUB_TOKEN open PRs; then the pushed branch is opened by hand
+            # (no file is edited by hand) and this job fails so the daily run stays visible.
+            if ! gh pr create --base main --head "$BRANCH" --title "feat(hermes-agent): Hermes の新しい公式既定 plugin を取り込む (BOXP-1158)" --body-file /tmp/body.md; then
+              echo "::error::branch $BRANCH is pushed but the PR could not be opened; open https://github.com/$GITHUB_REPOSITORY/compare/main...$BRANCH"
+              exit 1
+            fi
+          fi

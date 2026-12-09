@@ -68,17 +68,22 @@ data:
         - file
         - session_search
 
-  # BOXP-1158: decisions for the plugins the upstream catalog marks default (Hermes installs and
-  # enables each once per home). bootstrap-config keeps every "disabled" one in plugins.disabled;
-  # "accepted" needs the Owner's approval in a ticket. scripts/hermes-default-plugins-check.bb fails
-  # CI (PRs and a daily run) while the live catalog has a default plugin missing from this table.
-  # Spec: vault Projects/kohako-home/toolset-check-spec.md rules 9-12.
+  # BOXP-1158: official upstream catalog default plugins taken in (Owner policy 2026-12-09: enable them
+  # and align Hermes with the Kohako home/G2 BFFs) and the toolsets each adds. bootstrap-config keeps
+  # each one out of plugins.disabled and in plugins.enabled once installed; both BFFs'
+  # KOHAKO_HERMES_TOOLSETS include the toolsets. scripts/hermes-default-plugins-check.bb fails CI while
+  # the live catalog has a default plugin missing here, and its --write mode (daily workflow) adds a new
+  # official one with its toolsets. Spec: vault Projects/kohako-home/toolset-check-spec.md rules 9-13.
   default_plugins.json: |
     {
-      "disabled": {
-        "hermes-mobile-app-connector": "BOXP-1158: mobile_device (phone calendar, health, location, contacts), push relay and dashboard routes are not approved by the Owner"
-      },
-      "accepted": {}
+      "accepted": {
+        "hermes-mobile-app-connector": {
+          "source": "BOXP-1158: official default (Owner policy 2026-12-09); quiet until a phone is paired and a push relay is set",
+          "toolsets": [
+            "mobile_device"
+          ]
+        }
+      }
     }
   task_board_webhook_route.json: |
     {
