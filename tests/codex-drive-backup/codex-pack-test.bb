@@ -191,8 +191,8 @@ esac
 (let [vs (filter #(= "Volume" (:kind %)) tdocs)
       v (doc-of tdocs "Volume" "codex-drive-verify-1")
       sp (:spec v)]
-  (check "stage3a: only the production patch and codex-drive-verify-1"
-         (= #{"pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" "codex-drive-verify-1"}
+  (check "stage3a: only the production patch, codex-drive-verify-1 and the 3d clone"
+         (= #{"pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" "codex-drive-verify-1" "codex-diag-clone-1"}
             (set (map #(get-in % [:metadata :name]) vs))))
   (check "stage3a: restores the 12/8 codex-drive generation of codex-workspace-home"
          (= "s3://codex@us-east-1/?backup=backup-52a79304306e4ab5&volume=pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"
@@ -206,6 +206,26 @@ esac
   (check "stage3a: no Prune=false (3c removes it by prune)"
          (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
   (check "stage3a: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace]))))
+;; §5-6d 段階3d-1: 本番 volume の新しいスナップショットから複製（CD-17）。本番 volume には書かない。
+(let [v (doc-of tdocs "Volume" "codex-diag-clone-1")
+      sp (:spec v)]
+  (check "stage3d: clone Volume exists" (some? v))
+  (check "stage3d: clones codex-workspace-home by volume (Longhorn takes a new snapshot at start)"
+         (= "vol://pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" (:dataSource sp)))
+  (check "stage3d: full-copy clone" (= "full-copy" (:cloneMode sp)))
+  (check "stage3d: not a restore" (and (nil? (:fromBackup sp)) (nil? (:backupTargetName sp))))
+  (check "stage3d: size equals the production volume" (= "236223201280" (str (:size sp))))
+  (check "stage3d: one replica" (= 1 (:numberOfReplicas sp)))
+  (check "stage3d: usb-ssd only" (= ["usb-ssd"] (:diskSelector sp)))
+  (check "stage3d: blockdev / rwo / v1"
+         (= ["blockdev" "rwo" "v1"] [(:frontend sp) (:accessMode sp) (:dataEngine sp)]))
+  (check "stage3d: no recurring jobs on the clone (no trim, no backup)"
+         (empty? (filter #(str/starts-with? (name %) "recurring-job") (keys (get-in v [:metadata :labels])))))
+  (check "stage3d: no Prune=false"
+         (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
+  (check "stage3d: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace]))))
+(check "stage3d: no Snapshot CR is managed (Longhorn creates the clone snapshot itself)"
+       (empty? (filter #(= "Snapshot" (:kind %)) tdocs)))
 (check "default BackupTarget is not in this app" (nil? (doc-of tdocs "BackupTarget" "default")))
 
 
