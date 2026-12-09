@@ -5,7 +5,7 @@
 # ラベルを1つも持たないボリュームだけ（longhorn-manager v1.9.1 datastore の
 # labelRecurringJobDefault）。StorageClass の recurringJobSelector 付きで作られたボリュームや、
 # default ラベルを外したボリュームは trim の対象から漏れる。
-# そのため trim（02:00 UTC）の直前に、job 単位のラベルを全ボリュームへ付け直す。
+# そのため trim（00:00 UTC、BOXP-1171 で 02:00 から移動）の直前に、job 単位のラベルを全ボリュームへ付け直す。
 #
 #
 # ラベルは PVC → Volume の順に付ける（initContainers → containers の順に直列）:
@@ -19,7 +19,7 @@
 # PVC は全 namespace にあるため、PVC の権限だけ ClusterRole にしている（get / list / patch）。
 #
 # 対象外:
-# - 02:00 UTC に detached のボリューム。ラベルは付くが trim は走らない（理由は recurring-jobs.yaml）。
+# - 00:00 UTC に detached のボリューム。ラベルは付くが trim は走らない（理由は recurring-jobs.yaml）。
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -80,8 +80,8 @@ metadata:
   labels:
     app.kubernetes.io/name: filesystem-trim-label-sync
 spec:
-  # RecurringJob `filesystem-trim`（02:00 UTC）の 10 分前。
-  schedule: "50 1 * * *"
+  # RecurringJob `filesystem-trim`（00:00 UTC）の 10 分前（前日 23:50 UTC）。
+  schedule: "50 23 * * *"
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 300

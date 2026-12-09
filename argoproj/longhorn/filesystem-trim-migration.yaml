@@ -2,7 +2,7 @@
 #
 # これらは backup job（00:00 UTC）と同時刻に走る。settings.yaml の
 # remove-snapshots-during-filesystem-trim=true が効いた状態で同時に走ると、trim が backup 実行中の
-# snapshot を removed 扱いにし得る。trim は recurring-jobs.yaml の `filesystem-trim`（02:00 UTC）に一本化する。
+# snapshot を removed 扱いにし得る。trim は recurring-jobs.yaml の `filesystem-trim`（当時 02:00 UTC、BOXP-1171 で 00:00 UTC・backup は 02:00 UTC）に一本化する。
 #
 # 実行順は sync wave で決めている:
 # - wave 0: Longhorn chart（CRD を含む）と、この hook 用の ServiceAccount / Role / RoleBinding

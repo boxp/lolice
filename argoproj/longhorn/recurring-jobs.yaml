@@ -14,12 +14,13 @@ spec:
   labels: {}
   parameters: {}
 ---
-# 対象は実行時刻（02:00 UTC）に attached のボリュームだけ。
+# BOXP-1171: 日次 backup（下の c-* 9 件）と開始枠を入れ替え、trim は 00:00 UTC（09:00 JST）、backup は 02:00 UTC（11:00 JST）。
+# 対象は実行時刻（00:00 UTC）に attached のボリュームだけ。
 # allow-recurring-job-while-volume-detached は既定の false のままにしている（true にすると backup を含む
 # 全 recurring job が detached ボリュームを自動 attach するようになる）。trim はマウント済みの
 # filesystem が前提で、detached の間は書き込みが無く実サイズも増えないため、再 attach 後の回で回収される。
 # ボリュームへの紐付けは default グループに加え、filesystem-trim-label-sync.yaml が job 単位のラベルを付ける。
-# trim の RecurringJob はこの 1 件だけにする。UI 作成の trim job（00:00 UTC、backup と同時刻）は
+# trim の RecurringJob はこの 1 件だけにする。UI 作成の trim job（00:00 UTC、当時の backup と同時刻）は
 # filesystem-trim-migration.yaml が Setting の適用前に削除する。
 apiVersion: longhorn.io/v1beta2
 kind: RecurringJob
@@ -29,10 +30,168 @@ metadata:
 spec:
   name: filesystem-trim
   task: filesystem-trim
-  cron: "0 2 * * *"
+  cron: "0 0 * * *"
   groups:
     - default
   retain: 0
+  concurrency: 1
+  labels: {}
+  parameters: {}
+---
+# 日次 backup（BOXP-1171 で Git 管理へ取り込み）。
+# もとは Longhorn UI で作成した RecurringJob 9 件（すべて 00:00 UTC）。cron だけを 02:00 UTC（11:00 JST）へ移し、
+# filesystem-trim（00:00 UTC、実行は数分）の後に走らせる。名前・retain・concurrency・groups（空＝ボリュームの
+# job 単位ラベルで紐付け）・labels・parameters は取り込み前の本番値のまま。保存先はボリュームの backupTargetName で決まり、ここでは変えない。
+# RecurringJob を消すと Longhorn がボリュームの紐付けラベルを外すため、Argo の prune / 削除では消さない。
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: c-08g9xo
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: c-08g9xo
+  task: backup
+  cron: "0 2 * * *"
+  groups: []
+  retain: 5
+  concurrency: 1
+  labels: {}
+  parameters: {}
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: c-23g44s
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: c-23g44s
+  task: backup
+  cron: "0 2 * * *"
+  groups: []
+  retain: 30
+  concurrency: 1
+  labels: {}
+  parameters: {}
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: c-6f1lrg
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: c-6f1lrg
+  task: backup
+  cron: "0 2 * * *"
+  groups: []
+  retain: 3
+  concurrency: 1
+  labels: {}
+  parameters: {}
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: c-m5t8nb
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: c-m5t8nb
+  task: backup
+  cron: "0 2 * * *"
+  groups: []
+  retain: 10
+  concurrency: 3
+  labels: {}
+  parameters: {}
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: c-qli558
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: c-qli558
+  task: backup
+  cron: "0 2 * * *"
+  groups: []
+  retain: 5
+  concurrency: 1
+  labels: {}
+  parameters: {}
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: c-sony3u
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: c-sony3u
+  task: backup
+  cron: "0 2 * * *"
+  groups: []
+  retain: 3
+  concurrency: 1
+  labels: {}
+  parameters: {}
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: c-u66405
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: c-u66405
+  task: backup
+  cron: "0 2 * * *"
+  groups: []
+  retain: 3
+  concurrency: 1
+  labels: {}
+  parameters: {}
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: c-wn61bh
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: c-wn61bh
+  task: backup
+  cron: "0 2 * * *"
+  groups: []
+  retain: 3
+  concurrency: 1
+  labels: {}
+  parameters: {}
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: c-xru6q2
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: c-xru6q2
+  task: backup
+  cron: "0 2 * * *"
+  groups: []
+  retain: 5
   concurrency: 1
   labels: {}
   parameters: {}
