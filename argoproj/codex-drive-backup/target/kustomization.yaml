@@ -11,3 +11,4 @@ resources:
   - volume-codex-workspace-home.yaml
   - verify-1-volume.yaml
   - diag-clone-1-volume.yaml
+  - verify-2-volume.yaml

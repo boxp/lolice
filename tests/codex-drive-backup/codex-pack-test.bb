@@ -191,8 +191,8 @@ esac
 (let [vs (filter #(= "Volume" (:kind %)) tdocs)
       v (doc-of tdocs "Volume" "codex-drive-verify-1")
       sp (:spec v)]
-  (check "stage3a: only the production patch, codex-drive-verify-1 and the 3d clone"
-         (= #{"pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" "codex-drive-verify-1" "codex-diag-clone-1"}
+  (check "stage3a: only the production patch, codex-drive-verify-1, the 3d clone and the 3e restore"
+         (= #{"pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" "codex-drive-verify-1" "codex-diag-clone-1" "codex-drive-verify-2"}
             (set (map #(get-in % [:metadata :name]) vs))))
   (check "stage3a: restores the 12/8 codex-drive generation of codex-workspace-home"
          (= "s3://codex@us-east-1/?backup=backup-52a79304306e4ab5&volume=pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"
@@ -226,6 +226,28 @@ esac
   (check "stage3d: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace]))))
 (check "stage3d: no Snapshot CR is managed (Longhorn creates the clone snapshot itself)"
        (empty? (filter #(= "Snapshot" (:kind %)) tdocs)))
+;; §5-6e 段階3e-1: trim と重ならなかった 12/9 の Drive 世代を別名 volume へ復元（CD-18）。本番 volume には触れない。
+(let [v (doc-of tdocs "Volume" "codex-drive-verify-2")
+      sp (:spec v)]
+  (check "stage3e: restore Volume exists" (some? v))
+  (check "stage3e: restores the 12/9 codex-drive generation of codex-workspace-home"
+         (= "s3://codex@us-east-1/?backup=backup-72d6994209bf47a4&volume=pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"
+            (:fromBackup sp)))
+  (check "stage3e: from the codex-drive target" (= "codex-drive" (:backupTargetName sp)))
+  (check "stage3e: not a clone" (nil? (:dataSource sp)))
+  (check "stage3e: size equals the backup volumeSize" (= "236223201280" (str (:size sp))))
+  (check "stage3e: one replica" (= 1 (:numberOfReplicas sp)))
+  (check "stage3e: usb-ssd only" (= ["usb-ssd"] (:diskSelector sp)))
+  (check "stage3e: blockdev / rwo / v1"
+         (= ["blockdev" "rwo" "v1"] [(:frontend sp) (:accessMode sp) (:dataEngine sp)]))
+  (check "stage3e: no recurring jobs on the restore"
+         (empty? (filter #(str/starts-with? (name %) "recurring-job") (keys (get-in v [:metadata :labels])))))
+  (check "stage3e: no Prune=false"
+         (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
+  (check "stage3e: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace]))))
+;; CD-16: 既存の検証 volume は残す（3e で消さない）。
+(check "stage3e: existing verify-1 and diag-clone-1 are kept"
+       (and (doc-of tdocs "Volume" "codex-drive-verify-1") (doc-of tdocs "Volume" "codex-diag-clone-1")))
 (check "default BackupTarget is not in this app" (nil? (doc-of tdocs "BackupTarget" "default")))
 
 
