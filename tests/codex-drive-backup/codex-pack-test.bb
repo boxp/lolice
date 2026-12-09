@@ -352,6 +352,57 @@ esac
                  "argoproj/codex-workspace/drive-backup/job-verify-1.yaml"]]
     (check (str "renovate does not update one-shot job " fname) (contains? off fname))))
 
+;; §5-6e-2 段階3e-2: 12/9 Drive 世代の復元 volume を §5-6d-2 と同じ形で読取検査（CD-18）。期待値は仕様 §5-6e-2。
+(let [pv (doc-of docs "PersistentVolume" "codex-drive-verify-2")
+      pvc (doc-of docs "PersistentVolumeClaim" "codex-drive-verify-2")
+      job (doc-of docs "Job" "codex-drive-verify-2-fsck")
+      np (doc-of docs "NetworkPolicy" "codex-drive-verify-2-fsck")
+      ps (get-in job [:spec :template :spec])
+      c (first (:containers ps))]
+  (check "stage3e-2: PV is a Longhorn CSI handle of the restore volume"
+         (and (= "driver.longhorn.io" (get-in pv [:spec :csi :driver]))
+              (= "codex-drive-verify-2" (get-in pv [:spec :csi :volumeHandle]))))
+  (check "stage3e-2: PV Block / RWO / Retain / longhorn-static / production size"
+         (and (= "Block" (get-in pv [:spec :volumeMode])) (= ["ReadWriteOnce"] (get-in pv [:spec :accessModes]))
+              (= "Retain" (get-in pv [:spec :persistentVolumeReclaimPolicy]))
+              (= "longhorn-static" (get-in pv [:spec :storageClassName]))
+              (= "236223201280" (str (get-in pv [:spec :capacity :storage])))))
+  (check "stage3e-2: PV bound only to the verify-2 PVC"
+         (= {:namespace "codex-drive-backup" :name "codex-drive-verify-2"}
+            (select-keys (get-in pv [:spec :claimRef]) [:namespace :name])))
+  (check "stage3e-2: PVC names the PV, Block, longhorn-static, in codex-drive-backup"
+         (and (= "codex-drive-verify-2" (get-in pvc [:spec :volumeName])) (= "Block" (get-in pvc [:spec :volumeMode]))
+              (= "longhorn-static" (get-in pvc [:spec :storageClassName]))
+              (= "codex-drive-backup" (get-in pvc [:metadata :namespace]))))
+  (check "stage3e-2: one-shot job" (and job (= 0 (get-in job [:spec :backoffLimit])) (= "Never" (:restartPolicy ps))))
+  (check "stage3e-2: no SA token / no secrets / no env"
+         (and job (false? (:automountServiceAccountToken ps)) (nil? (:envFrom c)) (nil? (:env c))
+              (not-any? :secret (:volumes ps))))
+  (check "stage3e-2: same instance-manager image as fsck-2 (same e2fsck version)" (= im-1122 (:image c)))
+  (check "stage3e-2: block device from the verify-2 PVC only"
+         (and (= [{:name "verify" :devicePath "/dev/codex-drive-verify"}] (:volumeDevices c))
+              (= #{"codex-drive-verify-2"} (set (keep #(get-in % [:persistentVolumeClaim :claimName]) (:volumes ps))))))
+  (check "stage3e-2: not privileged, drop ALL, read-only root"
+         (let [sc (:securityContext c)]
+           (and job (not (:privileged sc)) (false? (:allowPrivilegeEscalation sc))
+                (= ["ALL"] (get-in sc [:capabilities :drop])) (true? (:readOnlyRootFilesystem sc)))))
+  (check "stage3e-2: low priority, prefers a node without codex-workspace"
+         (and (= "drive-backup-low" (:priorityClassName ps))
+              (seq (get-in ps [:affinity :podAntiAffinity :preferredDuringSchedulingIgnoredDuringExecution]))))
+  (check "stage3e-2: NetworkPolicy denies all ingress and egress"
+         (and np (= "app == 'codex-drive-verify-2-fsck'" (get-in np [:spec :selector]))
+              (= "codex-drive-verify-2-fsck" (get-in job [:spec :template :metadata :labels :app]))
+              (= ["Ingress" "Egress"] (get-in np [:spec :types]))
+              (empty? (get-in np [:spec :ingress])) (empty? (get-in np [:spec :egress]))))
+  (check "stage3e-2: runs the same verify-fsck.sh from the same ConfigMap as fsck-2"
+         (let [j2 (doc-of docs "Job" "codex-drive-verify-1-fsck-2")
+               cm (fn [j] (some #(get-in % [:configMap :name]) (get-in j [:spec :template :spec :volumes])))]
+           (and (str/includes? (str/join " " (:command c)) "verify-fsck.sh") (some? (cm job)) (= (cm j2) (cm job))))))
+(let [rv (json/parse-string (slurp "renovate.json") true)
+      off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules rv))))]
+  (check "renovate does not update one-shot job verify-2-fsck.yaml"
+         (contains? off "argoproj/codex-drive-backup/verify-2-fsck.yaml")))
+
 ;; verify-fsck.sh の分岐（スタブ e2fsck/dumpe2fs、期待値は §5-6c の表）
 (def fsck-path "argoproj/codex-drive-backup/scripts/verify-fsck.sh")
 (defn run-fsck [env dev?]
