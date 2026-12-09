@@ -1089,6 +1089,9 @@ spec:
             # BOXP-800: 対応票への引継ぎの巡回の状態（数だけ）
             - name: INCIDENT_HANDOFF_STATUS_FILE
               value: /home/boxp/.codex-task-board/incident-watch/handoff.json
+            # BOXP-1161: 日次のアラート確認の状態（予定・成否・通知する項目の識別子だけ）
+            - name: ALERT_REVIEW_STATUS_FILE
+              value: /home/boxp/.codex-task-board/incident-watch/daily-review.json
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
@@ -1161,6 +1164,22 @@ spec:
               value: "3"
             - name: INCIDENT_TASK_BOARD_CLI
               value: /home/boxp/.claude/skills/obsidian-task-board/bin/task-board.bb
+            # BOXP-1161（仕様 12 章）: 1 日 1 回（09:30 JST）、監視アラートと障害記録を照らし合わせる。
+            # 即時の経路が取りこぼした機能停止を auto-open --source daily で起票・合流し、続いている・繰り返している
+            # アラートと監視の欠測は「新規・悪化」だけを状態ファイルに書く（通知は指標 → LoliceAlertReviewAttention →
+            # Alertmanager の専用 route）。Prometheus は同じ Pod の Grafana 中継（鍵は中継が付ける）から読むだけ。
+            # 復旧操作・本番の変更・権限の追加はしない。LLM も起動しない。
+            # 止めるには ALERT_REVIEW_ENABLED を "false" にする（即時の起票と引継ぎは別に動く）。
+            - name: ALERT_REVIEW_ENABLED
+              value: "true"
+            - name: ALERT_REVIEW_CLI
+              value: /app/alert_review.bb
+            - name: ALERT_REVIEW_TIME
+              value: "09:30"
+            - name: ALERT_REVIEW_TZ
+              value: Asia/Tokyo
+            - name: ALERT_REVIEW_GRAFANA_URL
+              value: http://127.0.0.1:13000
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000

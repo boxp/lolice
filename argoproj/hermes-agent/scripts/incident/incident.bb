@@ -13,7 +13,7 @@
 ;;   bb incident.bb correct ID FIELD VALUE --reason R
 ;;   bb incident.bb duplicate ID --of INC-M --reason R
 ;; BOXP-785（仕様 7・8 章）:
-;;   bb incident.bb auto-open --source runner|hermes --detector D --key K --service S --title T --evidence E
+;;   bb incident.bb auto-open --source runner|hermes|daily --detector D --key K --service S --title T --evidence E
 ;;                            [--detected-at T] [--writer workspace|hermes] [--synthetic]
 ;;       → `created ID` / `merged ID` / `known ID`（同じ key の未解消の記録は 1 件にまとめる）
 ;;   bb incident.bb ack ID --owner O --note N
@@ -399,7 +399,8 @@
 
 ;; ---- BOXP-785: 自動起票（仕様 7.2） ----
 
-(def sources #{"runner" "hermes"})
+;; daily = 日次のアラート確認（BOXP-1161、仕様 12 章）。
+(def sources #{"runner" "hermes" "daily"})
 
 (defn open-records
   "母集団（本番／合成事例）の中で、同じ dedupe_key の未解消の v1 記録（重複として閉じたものは除く）。"
@@ -517,7 +518,7 @@
   (let [source (need opts :source "入口") detector (need opts :detector "検知器") key (need opts :key "dedupe_key")
         evidence (need opts :evidence "検知の根拠") syn? (boolean (:synthetic opts))]
     (need opts :service "service") (need opts :title "題") (writer-of opts)
-    (when-not (sources source) (die "入口が違う（runner / hermes）:" source))
+    (when-not (sources source) (die "入口が違う（runner / hermes / daily）:" source))
     (reconcile! vault syn? key)
     (if-let [c (first (open-records vault syn? key))]
       (let [have (by-set ((:fm c) "detected_by"))]

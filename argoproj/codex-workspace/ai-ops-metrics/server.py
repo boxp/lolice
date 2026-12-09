@@ -283,6 +283,13 @@ INCIDENT_DRILL_FILE = os.environ.get("INCIDENT_DRILL_FILE", "")
 INCIDENT_HANDOFF_STATUS_FILE = os.environ.get("INCIDENT_HANDOFF_STATUS_FILE", "")
 INCIDENT_HANDOFF_STATES = ("active", "waiting_human", "stalled", "error")
 INCIDENT_DRILL_MAX_SECONDS = 7200
+# BOXP-1161 (spec 12.5): daily alert review state. Identifiers and enums only; no titles or evidence text.
+ALERT_REVIEW_STATUS_FILE = os.environ.get("ALERT_REVIEW_STATUS_FILE", "")
+ALERT_REVIEW_KINDS = ("repeating", "persistent", "monitoring_gap", "recurred", "new_incident")
+ALERT_REVIEW_ATTENTION_SECONDS = 23 * 3600
+ALERT_REVIEW_ATTENTION_LIMIT = 20
+ALERT_REVIEW_LABEL = re.compile(r"[A-Za-z0-9_.:/-]{1,80}")
+ALERT_REVIEW_INCIDENT = re.compile(r"(?:INC|SYN)-\d{1,9}")
 INCIDENT_KEY = re.compile(r"[A-Za-z0-9_.:/-]{1,80}")
 FOLLOWUP_TIME_FIELDS = ("acknowledged", "postmortem_at", "closed")
 
@@ -526,6 +533,52 @@ def watch_metrics(now):
             n = hs_.get("errors" if state == "error" else state)
             if isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 10**6:
                 lines.append('lolice_incident_handoff_records{state="%s"} %d' % (state, n))
+    if ALERT_REVIEW_STATUS_FILE:
+        # BOXP-1161（spec 12.5）: 日次のアラート確認の状態。通知する項目は確認の時刻から 23 時間だけ出す
+        # （Alertmanager の専用 route が 1 日 1 通にまとめる。翌日の確認と重ならない）。
+        try:
+            with open(ALERT_REVIEW_STATUS_FILE, "rb") as fh:
+                rs = json.loads(fh.read(1024 * 1024).decode("utf-8", "replace"))
+            if not isinstance(rs, dict):
+                rs = None
+        except (OSError, ValueError):
+            rs = None
+        rs_ = rs or {}
+        rts = lambda v: parse_incident_time(v) if isinstance(v, str) else None
+        next_run, last_run, rok = rts(rs_.get("next_run_at")), rts(rs_.get("run_at")), rs_.get("ok")
+        # 予定（next_run_at）が読めない状態は「読めていない」。present が 1 のまま予定が消えると欠測の警告が出ない。
+        metric("lolice_alert_review_status_present",
+               "1 when the daily alert review state file could be read and carries the next scheduled run.",
+               int(rs is not None and next_run is not None))
+        metric("lolice_alert_review_next_run_timestamp_seconds", "Next scheduled daily alert review (or retry).", next_run)
+        metric("lolice_alert_review_last_run_timestamp_seconds", "Last successful daily alert review.", last_run)
+        metric("lolice_alert_review_ok", "1 when the last daily alert review attempt succeeded, 0 when it failed.",
+               int(rok) if isinstance(rok, bool) else None)
+        lines.append("# HELP lolice_alert_review_items Items found by the last successful daily alert review, by kind.")
+        lines.append("# TYPE lolice_alert_review_items gauge")
+        lines.append("# HELP lolice_alert_review_attention_info New or worsened items of the last successful daily alert review (exported for 23h).")
+        lines.append("# TYPE lolice_alert_review_attention_info gauge")
+        if last_run is not None:
+            items = rs_.get("items")
+            items = [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+            for kind in ALERT_REVIEW_KINDS:
+                lines.append('lolice_alert_review_items{kind="%s"} %d' % (kind, sum(1 for i in items if i.get("kind") == kind)))
+            attention = rs_.get("attention")
+            if isinstance(attention, list) and 0 <= now - last_run < ALERT_REVIEW_ATTENTION_SECONDS:
+                safe = lambda v: v if isinstance(v, str) and ALERT_REVIEW_LABEL.fullmatch(v) else "?"
+                seen = set()
+                for a in attention:
+                    if not isinstance(a, dict) or a.get("kind") not in ALERT_REVIEW_KINDS:
+                        continue
+                    inc = a.get("incident")
+                    labels = (a["kind"], safe(a.get("subject")), safe(a.get("namespace")),
+                              a.get("severity") if a.get("severity") in ("warning", "critical") else "warning",
+                              inc if isinstance(inc, str) and ALERT_REVIEW_INCIDENT.fullmatch(inc) else "")
+                    if labels in seen or len(seen) >= ALERT_REVIEW_ATTENTION_LIMIT:
+                        continue
+                    seen.add(labels)
+                    lines.append('lolice_alert_review_attention_info{kind="%s",subject="%s",subject_namespace="%s",'
+                                 'subject_severity="%s",incident="%s"} 1' % labels)
     if INCIDENT_DRILL_FILE:
         # 訓練（spec 10 章）: Owner 側の人・票が置くファイルで、期限つき（最長 2 時間）。読めない・期限切れは 0。
         active = 0

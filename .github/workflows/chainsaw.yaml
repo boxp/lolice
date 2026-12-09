@@ -265,9 +265,12 @@ jobs:
           bb tests/hermes-agent/alertmanager-relay-incident-test.bb
           # BOXP-800: 対応票への引継ぎ。Lean モデルが出した 1 手の表（handoff-steps.txt）と仕様 11.3 の例を実装に流す。
           bb tests/incident/incident-handoff-test.bb
+          # BOXP-1161: 日次のアラート確認。Lean モデルが出した表（alert-review-steps.txt）と仕様 12 章の例を実装に流す。
+          bb tests/incident/alert-review-test.bb
           # 配備用の写し（kustomize は app の外のファイルを読めない）が正本と同じであること。
           diff -u scripts/incident/incident.bb argoproj/codex-workspace/incident/incident.bb
           diff -u scripts/incident/incident_watch.bb argoproj/codex-workspace/incident/incident_watch.bb
+          diff -u scripts/incident/alert_review.bb argoproj/codex-workspace/incident/alert_review.bb
           diff -u scripts/incident/incident.bb argoproj/hermes-agent/scripts/incident/incident.bb
           bb argoproj/prometheus-operator/lolice-dora/dashboard.bb | diff -u argoproj/prometheus-operator/dashboards/lolice-dora.json -
 
@@ -281,6 +284,9 @@ jobs:
           /tmp/elan-init -y --no-modify-path --default-toolchain leanprover/lean4:v4.35.0
           "$HOME/.elan/bin/lean" tests/incident/lean/Handoff.lean
           "$HOME/.elan/bin/lean" --run tests/incident/lean/Handoff.lean | diff -u tests/incident/handoff-steps.txt -
+          # BOXP-1161: 日次のアラート確認のモデル（判定表と「新規・悪化だけ通知」の定理）と照合の表。
+          "$HOME/.elan/bin/lean" tests/incident/lean/AlertReview.lean
+          "$HOME/.elan/bin/lean" --run tests/incident/lean/AlertReview.lean | diff -u tests/incident/alert-review-steps.txt -
           # BOXP-1149: 監視 cron の登録票照合のモデル（取りこぼし・重複・古い ack の定理）と照合の表。
           "$HOME/.elan/bin/lean" tests/hermes-agent/lean/Reconcile.lean
           "$HOME/.elan/bin/lean" --run tests/hermes-agent/lean/Reconcile.lean | diff -u tests/hermes-agent/reconcile-steps.txt -

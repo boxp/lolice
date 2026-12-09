@@ -12,7 +12,9 @@
 ;;      INCIDENT_WATCH_REFILE_SECONDS（600）、INCIDENT_WATCH_INTERVAL_SECONDS（60）、INCIDENT_CLI、
 ;;      INCIDENT_HANDOFF_ENABLED（true で測定のたびに incident.bb handoff を起動する。終わるのは待たず、
 ;;      前の巡回が動いている間は重ねない。BOXP-800、仕様 11 章）、INCIDENT_HANDOFF_TIMEOUT_MS（180000。超えたら止める）、
-;;      INCIDENT_HANDOFF_YIELD_MS（20000。起票が要るとき、動いている巡回をここまで待ち、終わらなければ止めてから起票する）
+;;      INCIDENT_HANDOFF_YIELD_MS（20000。起票が要るとき、動いている巡回をここまで待ち、終わらなければ止めてから起票する）、
+;;      ALERT_REVIEW_ENABLED（true で測定のたびに alert_review.bb tick を起動する。日次のアラート確認、BOXP-1161、仕様 12 章。
+;;      終わるのは待たず、前の確認が動いている間は重ねない）、ALERT_REVIEW_CLI、ALERT_REVIEW_TIMEOUT_MS（300000。超えたら止める）
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -29,6 +31,7 @@
 (def file-timeout-ms (env-long "INCIDENT_WATCH_FILE_TIMEOUT_MS" 60000))
 (def handoff-timeout-ms (env-long "INCIDENT_HANDOFF_TIMEOUT_MS" 180000))
 (def handoff-yield-ms (env-long "INCIDENT_HANDOFF_YIELD_MS" 20000))
+(def review-timeout-ms (env-long "ALERT_REVIEW_TIMEOUT_MS" 300000))
 (def dedupe-key "codex-task-board-runner/new-work-blocked")
 
 (defn now [] (or (some-> (System/getenv "INCIDENT_NOW") java.time.Instant/parse)
@@ -141,6 +144,39 @@
       (handoff-log why))
     (handoff-reap!)))
 
+;; BOXP-1161（仕様 12 章）: 日次のアラート確認。予定の時刻かどうかは alert_review.bb tick が状態ファイルで決める。
+;; ここでは起動するだけ（待たない・重ねない・時間切れで止める）。成否は tick が daily-review.json に書く。
+(defonce review-run (atom nil)) ; 動いている確認 {:proc :started（nanoTime）}。1 つだけ。
+
+(defn review-reap!
+  "動いている確認の片付け。終わっていれば空にし、時間切れなら止めて空にする。まだ動いていれば true。"
+  []
+  (when-let [{:keys [proc started]} @review-run]
+    (cond (not (p/alive? proc))
+          (do (reset! review-run nil)
+              (let [r (try @proc (catch Exception e {:exit 1 :err (str (.getMessage e))}))]
+                (when-not (zero? (:exit r)) (binding [*out* *err*] (println "alert-review:" (str/trim (str (:err r) " " (:out r)))))))
+              false)
+          (>= (- (System/nanoTime) started) (* 1000000 review-timeout-ms))
+          (do (p/destroy-tree proc) (reset! review-run nil) (binding [*out* *err*] (println "alert-review: 時間切れ")) false)
+          :else true)))
+
+(defn review-start! [vault dir]
+  (when (and (= "true" (some-> (System/getenv "ALERT_REVIEW_ENABLED") str/trim))
+             (not (review-reap!)))
+    (let [cli (or (System/getenv "ALERT_REVIEW_CLI") (str (fs/path (fs/parent *file*) "alert_review.bb")))]
+      (try (reset! review-run {:proc (p/process ["bb" cli "tick" "--vault" vault "--state-dir" dir] {:out :string :err :string})
+                               :started (System/nanoTime)})
+           (catch Exception e (binding [*out* *err*] (println "alert-review:" (.getMessage e))))))))
+
+(defn review-wait!
+  "動いている確認が終わるのを ms まで待つ。終わらなければ止める。"
+  [ms]
+  (when-let [{:keys [proc]} @review-run]
+    (when (= ::timeout (deref proc ms ::timeout))
+      (p/destroy-tree proc))
+    (review-reap!)))
+
 (defn once! [opts]
   (let [vault (or (:vault opts) (System/getenv "CODEX_TASK_BOARD_VAULT")
                   (str (fs/path (System/getProperty "user.home") "Documents/obsidian-headless/BOXP")))
@@ -166,7 +202,7 @@
     (fs/create-dirs dir)
     (spit (str tmp) (json/generate-string state))
     (fs/move tmp file {:replace-existing true :atomic-move true})
-    (when-not (:synthetic opts) (handoff-start! vault (str dir)))
+    (when-not (:synthetic opts) (handoff-start! vault (str dir)) (review-start! vault (str dir)))
     state))
 
 (let [[cmd & args] *command-line-args* opts (parse-args args)]
@@ -174,6 +210,7 @@
     "once" (let [s (once! opts)]
              ;; 1 回だけの実行は巡回が終わるまで待つ（loop は待たない）。
              (handoff-wait! handoff-timeout-ms "時間切れ")
+             (review-wait! review-timeout-ms)
              (println (json/generate-string s)))
     "loop" (loop []
              (try (let [s (once! opts)]

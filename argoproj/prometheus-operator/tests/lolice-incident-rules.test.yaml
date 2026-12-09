@@ -498,3 +498,143 @@ tests:
               summary: INC-12 の再発防止策が期限を過ぎている
               description: "INC-12 の再発防止策に、期限を 1h 0m 0s 過ぎて実施検証まで済んでいないものがある。\n実施: incident.bb action done、効果の確認: action verify、やめる: action drop --reason。期限の見直しは担当と Owner で決める。\n"
               runbook_next_actions: 許可 = 進み具合の確認と記録、Owner への報告。禁止 = 根拠のない done・verify、Owner の判断なしの drop。
+  # 12.5（BOXP-1161）: 日次のアラート確認。通知する項目がある間だけ鳴り、項目が消えると止まる。
+  - name: 日次確認 - 通知する項目が出ている間だけ鳴る（項目ごとに 1 件）
+    interval: 1m
+    input_series:
+      # 0-9 分 なし、10-39 分 2 件、40 分以降 なし（23 時間で指標が消えるのと同じ）
+      - series: 'lolice_alert_review_attention_info{job="codex-workspace-ai-ops-metrics",namespace="codex-workspace",kind="persistent",subject="KubeJobFailed",subject_namespace="longhorn-system",subject_severity="warning",incident=""}'
+        values: '_x9 1x29 _x60'
+      - series: 'lolice_alert_review_attention_info{job="codex-workspace-ai-ops-metrics",namespace="codex-workspace",kind="new_incident",subject="codex-task-board-runner/down",subject_namespace="-",subject_severity="warning",incident="INC-12"}'
+        values: '_x9 1x29 _x60'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LoliceAlertReviewAttention
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LoliceAlertReviewAttention
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: alert-review
+              definition_version: incident/v1
+              kind: persistent
+              subject: KubeJobFailed
+              subject_namespace: longhorn-system
+              subject_severity: warning
+            exp_annotations:
+              summary: '日次アラート確認: 24 時間以上続いている - KubeJobFailed (longhorn-system)'
+              description: "対象のアラートの重さ: warning。\n起票の対象ではないアラート。直すか、しきい値を見直すか、止めるかの判断が要る。\n詳細: vault の Incidents/Reviews/alert-review-YYYY-MM-DD.md。新しく出たか悪くなったときだけ知らせる（続いているだけの日は知らせない）。\n"
+              runbook_next_actions: 許可 = 要約ノートとアラートの確認、既存の障害記録・対応票での対応の続行、Owner への報告。禁止 = 承認のない本番操作・Pod 再起動、アラートの抑制、根拠のない confirm・close。
+          - exp_labels:
+              severity: warning
+              component: alert-review
+              definition_version: incident/v1
+              kind: new_incident
+              subject: codex-task-board-runner/down
+              subject_namespace: "-"
+              subject_severity: warning
+              incident: INC-12
+            exp_annotations:
+              summary: '日次アラート確認: 未起票の機能停止を起票した - codex-task-board-runner/down'
+              description: "対象のアラートの重さ: warning。障害記録: INC-12。\n即時の経路で起票されていなかった機能停止を起票した。対応票は引継ぎの巡回が作る。\n詳細: vault の Incidents/Reviews/alert-review-YYYY-MM-DD.md。新しく出たか悪くなったときだけ知らせる（続いているだけの日は知らせない）。\n"
+              runbook_next_actions: 許可 = 要約ノートとアラートの確認、既存の障害記録・対応票での対応の続行、Owner への報告。禁止 = 承認のない本番操作・Pod 再起動、アラートの抑制、根拠のない confirm・close。
+      - eval_time: 45m
+        alertname: LoliceAlertReviewAttention
+        exp_alerts: []
+  - name: 日次確認 - 平常（項目なし・予定どおり・成功）では何も鳴らない
+    interval: 1m
+    input_series:
+      - series: 'lolice_alert_review_status_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x120'
+      - series: 'lolice_alert_review_ok{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x120'
+      # 次の予定は 20 時間先
+      - series: 'lolice_alert_review_next_run_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '72000x120'
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: LoliceAlertReviewAttention
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: LoliceAlertReviewMissing
+        exp_alerts: []
+  - name: 日次確認 - 失敗のまま 30 分で鳴り、成功すると止まる。再試行中の短い失敗では鳴らない
+    interval: 1m
+    input_series:
+      - series: 'lolice_alert_review_status_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x200'
+      # 0-9 分 成功、10-29 分 失敗（再試行で直る）、30-59 分 成功、60-119 分 失敗、120 分以降 成功
+      - series: 'lolice_alert_review_ok{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x9 0x19 1x29 0x59 1x80'
+      - series: 'lolice_alert_review_next_run_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '72000x200'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: LoliceAlertReviewMissing
+        exp_alerts: []
+      - eval_time: 85m
+        alertname: LoliceAlertReviewMissing
+        exp_alerts: []
+      - eval_time: 95m
+        alertname: LoliceAlertReviewMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 日次のアラート確認が動いていない、または失敗している
+              description: "日次のアラート確認（incident-watch サイドカーの alert_review.bb）の状態が無い・読めない、最後の確認が失敗のまま、または予定の時刻を 1 時間過ぎても動いていない。\nこの間、即時の経路が取りこぼした機能停止や、続いているアラート・監視の欠測は確認されていない（アラート無しと見なさないこと）。\n確認: /home/boxp/.codex-task-board/incident-watch/daily-review.json の error と next_run_at、サイドカーのログ、Grafana 中継（127.0.0.1:13000）。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、Grafana でのアラートの目視確認、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
+      - eval_time: 125m
+        alertname: LoliceAlertReviewMissing
+        exp_alerts: []
+  - name: 日次確認 - 予定を 1 時間過ぎても動かない、状態が読めない、指標が無い、のどれでも鳴る
+    interval: 1m
+    input_series:
+      # 予定は 10 分の時点。70 分を過ぎると「1 時間過ぎ」、さらに 30 分続くと鳴る（100 分過ぎ）
+      - series: 'lolice_alert_review_status_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x130 0x60 _x60'
+      - series: 'lolice_alert_review_next_run_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '600x130 999999x120'
+    alert_rule_test:
+      - eval_time: 95m
+        alertname: LoliceAlertReviewMissing
+        exp_alerts: []
+      - eval_time: 105m
+        alertname: LoliceAlertReviewMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 日次のアラート確認が動いていない、または失敗している
+              description: "日次のアラート確認（incident-watch サイドカーの alert_review.bb）の状態が無い・読めない、最後の確認が失敗のまま、または予定の時刻を 1 時間過ぎても動いていない。\nこの間、即時の経路が取りこぼした機能停止や、続いているアラート・監視の欠測は確認されていない（アラート無しと見なさないこと）。\n確認: /home/boxp/.codex-task-board/incident-watch/daily-review.json の error と next_run_at、サイドカーのログ、Grafana 中継（127.0.0.1:13000）。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、Grafana でのアラートの目視確認、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
+      # 131 分から present=0 に変わる（予定は先に戻る）。式の枝が替わっても鳴り続けるとは限らないので、30 分後で確かめる
+      - eval_time: 165m
+        alertname: LoliceAlertReviewMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 日次のアラート確認が動いていない、または失敗している
+              description: "日次のアラート確認（incident-watch サイドカーの alert_review.bb）の状態が無い・読めない、最後の確認が失敗のまま、または予定の時刻を 1 時間過ぎても動いていない。\nこの間、即時の経路が取りこぼした機能停止や、続いているアラート・監視の欠測は確認されていない（アラート無しと見なさないこと）。\n確認: /home/boxp/.codex-task-board/incident-watch/daily-review.json の error と next_run_at、サイドカーのログ、Grafana 中継（127.0.0.1:13000）。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、Grafana でのアラートの目視確認、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
+      # 191 分から指標そのものが無い（absent）。job の label が付く
+      - eval_time: 235m
+        alertname: LoliceAlertReviewMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+              job: codex-workspace-ai-ops-metrics
+            exp_annotations:
+              summary: 日次のアラート確認が動いていない、または失敗している
+              description: "日次のアラート確認（incident-watch サイドカーの alert_review.bb）の状態が無い・読めない、最後の確認が失敗のまま、または予定の時刻を 1 時間過ぎても動いていない。\nこの間、即時の経路が取りこぼした機能停止や、続いているアラート・監視の欠測は確認されていない（アラート無しと見なさないこと）。\n確認: /home/boxp/.codex-task-board/incident-watch/daily-review.json の error と next_run_at、サイドカーのログ、Grafana 中継（127.0.0.1:13000）。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、Grafana でのアラートの目視確認、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
