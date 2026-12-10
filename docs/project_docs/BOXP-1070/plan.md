@@ -36,3 +36,13 @@
 ## Spec / Lean / TLA+
 
 image digest ピン 1 行の設定変更と運用手順のみで、状態規則を持つ実装がないため spec-first の Lean / TLA+ は適用しない。
+
+## 通常版への復帰（2026-12-10, 本人選択B / CD-02）
+
+- 上流 llama.cpp #33385 は 2026-12-07 MERGED（309dc3403, b13071）。
+- Renovate の通常経路では llama.cpp git-refs が minimumReleaseAge により承認候補に上がらないため、本人選択Bにより BOXP-1174 で LLAMA_REF を手動更新（boxp/arch#16551 → main 64b7e944）。
+- 照合: `docker/llama-sycl/Dockerfile@64b7e944` の `LLAMA_REF=309dc3403…`、GHCR `latest` = `sha-64b7e94` = `sha256:8d7718ae…`、amd64 config label revision = 64b7e944。
+- 本 PR で暫定ピン `pr-16296@sha256:3ac98026` を `latest@sha256:8d7718ae` に戻す（1 行）。
+- 配備: 開始ゲート → 受付 drain → merge → Argo Synced・imageID 確認 → Pod 内 gemma 確認 → 受付 open → Service 経由 gemma / qwen4 実推論。異常時は drain → 暫定版 `pr-16296@sha256:3ac98026` へ戻す。
+- Renovate 設定は変更しない。通常の自動検出・反映は未解決のまま（今回の Done 条件から分離、復帰したとは扱わない）。
+- arch#16296 は配備確認後に Close する。
