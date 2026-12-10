@@ -175,22 +175,56 @@ esac
            (= "Prune=false,Delete=false" (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
     (check "volume patch: only spec.backupTargetName"
            (= [:backupTargetName] (keys (:spec v))))))
-;; §5-5 段階2: 本番 volume（codex-workspace-home）1 つだけを codex-drive へ向ける。
+;; §5-5 段階2: 本番 volume（codex-workspace-home）を codex-drive へ向ける。
 (let [vs (filter #(and (= "Volume" (:kind %))
-                       (= "Prune=false,Delete=false" (get-in % [:metadata :annotations :argocd.argoproj.io/sync-options])))
+                       (= "pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" (get-in % [:metadata :name])))
                  tdocs)
       v (first vs)]
-  (check "stage2: exactly one Volume patch" (= 1 (count vs)))
-  (check "stage2: the codex-workspace-home volume"
-         (= "pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" (get-in v [:metadata :name])))
+  (check "stage2: exactly one codex-workspace-home Volume patch" (= 1 (count vs)))
   (check "stage2: apiVersion longhorn.io/v1beta2" (= "longhorn.io/v1beta2" (:apiVersion v)))
   (check "stage2: backupTargetName codex-drive" (= "codex-drive" (get-in v [:spec :backupTargetName])))
   (check "stage2: no labels or other metadata"
          (= #{:name :namespace :annotations} (set (keys (:metadata v))))))
 ;; §5-6f 段階3c（CD-19）: 検証用の 3 巻は Git から外し prune で消す。本番 volume の部分マニフェストだけが残る。
-(let [vs (filter #(= "Volume" (:kind %)) tdocs)]
-  (check "stage3c: only the production volume patch remains in the target app"
-         (= ["pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"] (mapv #(get-in % [:metadata :name]) vs)))
+;; §6（BOXP-1173 案A）: 残り 3 巻は ark → etcd-snapshots → hermes の順に 1 巻 1 PR で codex-drive へ向ける。
+;; 期待値は仕様 §6-1 の表（volume 名）と §6-2 の順番。`switched` は今 Drive へ向けてよい巻（戻すときは値を default にしファイルは残す）。
+(def rest-volumes
+  [["ark-server-data-claim" "pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43"]
+   ["etcd-snapshots" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"]
+   ["hermes-agent-data" "pvc-6178bf56-e149-46d5-8c34-277953d78167"]])
+(def switched #{"ark-server-data-claim"})
+(let [vs (filter #(= "Volume" (:kind %)) tdocs)
+      by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
+      present (filterv #(contains? by-name (second %)) rest-volumes)]
+  (check "s6: Volume objects are the codex volume plus the switched ones only"
+         (= (into #{"pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"} (map second (filter #(switched (first %)) rest-volumes)))
+            (set (keys by-name)))
+         (keys by-name))
+  (check "s6: one manifest per volume (no duplicates)" (= (count vs) (count by-name)))
+  (check "s6: order ark -> etcd -> hermes (a later volume is never present without the earlier ones)"
+         (= present (vec (take (count present) rest-volumes))))
+  (doseq [[pvc vol] rest-volumes :when (switched pvc)]
+    (let [v (by-name vol)]
+      (check (str "s6: " pvc " patch exists") (some? v))
+      (check (str "s6: " pvc " apiVersion longhorn.io/v1beta2") (= "longhorn.io/v1beta2" (:apiVersion v)))
+      (check (str "s6: " pvc " in longhorn-system") (= "longhorn-system" (get-in v [:metadata :namespace])))
+      (check (str "s6: " pvc " Prune=false,Delete=false")
+             (= "Prune=false,Delete=false" (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
+      (check (str "s6: " pvc " only spec.backupTargetName") (= [:backupTargetName] (keys (:spec v))))
+      (check (str "s6: " pvc " target is codex-drive or default (revert keeps the file)")
+             (contains? #{"codex-drive" "default"} (get-in v [:spec :backupTargetName])))
+      (check (str "s6: " pvc " no labels or other metadata")
+             (= #{:name :namespace :annotations} (set (keys (:metadata v)))))
+      (check (str "s6: " pvc " manifest file")
+             (fs/exists? (str "argoproj/codex-drive-backup/target/volume-" pvc ".yaml")))))
+  (check "s6: every Volume in the target app is a partial patch (Prune=false,Delete=false, only backupTargetName)"
+         (every? #(and (= "Prune=false,Delete=false" (get-in % [:metadata :annotations :argocd.argoproj.io/sync-options]))
+                       (= [:backupTargetName] (keys (:spec %)))) vs))
+  ;; §6-1 変えないもの: 新しい BackupTarget は作らない。StorageClass・RecurringJob はこの Application に無い。
+  (check "s6: the only BackupTarget is codex-drive"
+         (= ["codex-drive"] (mapv #(get-in % [:metadata :name]) (filter #(= "BackupTarget" (:kind %)) tdocs))))
+  (check "s6: no StorageClass/RecurringJob/Setting in the target app"
+         (empty? (filter #(#{"StorageClass" "RecurringJob" "Setting"} (:kind %)) tdocs)))
   (doseq [n ["codex-drive-verify-1" "codex-diag-clone-1" "codex-drive-verify-2"]]
     (check (str "stage3c: verification volume removed " n) (nil? (doc-of tdocs "Volume" n)))))
 (check "stage3c: BackupTarget codex-drive is kept" (some? (doc-of tdocs "BackupTarget" "codex-drive")))

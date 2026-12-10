@@ -1,0 +1,16 @@
+# BOXP-1173 案A 1 巻目（Obsidian Projects/codex-drive-backup/spec.md §6）:
+# ark-server-data-claim（ns ark-survival-ascended）の日次（Longhorn RecurringJob c-6f1lrg、02:00 UTC・保持 3）の宛先を
+# S3（default）から既存の暗号化 Drive（codex-drive、アダプタ codex-pack を共用）へ移す。
+# ServerSideApply で spec.backupTargetName だけを持つ部分マニフェスト。ほかの項目には触れない。
+# Prune=false,Delete=false: このファイルを外しても Application を消しても本番 volume を消さない。
+# S3 へ戻すときはファイルを消さず、値を default に書き換える（spec §6-2 の不合格時）。
+# 既存 S3 の世代は Longhorn の世代整理の対象外になり残る（世代整理はその時点の宛先の中だけ）。
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive
