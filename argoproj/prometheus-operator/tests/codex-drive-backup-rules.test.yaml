@@ -54,3 +54,37 @@ tests:
       - eval_time: 150m
         alertname: CodexDrivePackUnavailable
         exp_alerts: []
+
+  # spec §6-7（BOXP-1173）: codex-drive へ向けた残りの巻（いまは ark だけ）の backup が Error のまま 5 分で鳴る。
+  # まだ S3 宛ての巻（etcd-snapshots・hermes）と無関係の巻は鳴らない。codex-workspace-home は従来の警告のまま。
+  - name: backup error of a volume moved to codex-drive (ark) is warned
+    interval: 1m
+    input_series:
+      - series: 'longhorn_backup_state{backup="backup-ark-err",volume="pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43",pod="longhorn-manager-a",recurring_job="c-6f1lrg"}'
+        values: '2+0x3 4+0x10'
+      - series: 'longhorn_backup_state{backup="backup-ark-err",volume="pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43",pod="longhorn-manager-b",recurring_job="c-6f1lrg"}'
+        values: '2+0x3 4+0x10'
+      - series: 'longhorn_backup_state{backup="backup-ark-ok",volume="pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43",pod="longhorn-manager-a",recurring_job="c-6f1lrg"}'
+        values: '3+0x13'
+      - series: 'longhorn_backup_state{backup="backup-etcd-err",volume="pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c",pod="longhorn-manager-a",recurring_job="c-wn61bh"}'
+        values: '4+0x13'
+      - series: 'longhorn_backup_state{backup="backup-hermes-err",volume="pvc-6178bf56-e149-46d5-8c34-277953d78167",pod="longhorn-manager-a",recurring_job="c-sony3u"}'
+        values: '4+0x13'
+      - series: 'longhorn_backup_state{backup="backup-codex-err",volume="pvc-f81b80fe-11e7-4539-b36a-dbe28416f524",pod="longhorn-manager-a",recurring_job="c-u66405"}'
+        values: '4+0x13'
+      - series: 'longhorn_backup_state{backup="backup-other",volume="pvc-other",pod="longhorn-manager-a",recurring_job="c-x"}'
+        values: '4+0x13'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CodexDriveVolumeBackupError
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CodexDriveVolumeBackupError
+        exp_alerts:
+          - exp_labels:
+              backup: backup-ark-err
+              volume: pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43
+              severity: warning
+            exp_annotations:
+              summary: daily backup of a volume moved to the encrypted Drive target failed
+              description: Longhorn backup backup-ark-err of volume pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43 is in Error. Since BOXP-1173 this volume's daily goes to the encrypted Drive target codex-drive (adapter codex-pack in ns codex-drive-backup, shared with codex-workspace-home); there is no S3 copy for that day. Check the adapter logs (PACK-EVENT / CODEX-PACK-INIT) and the BackupTarget; if it fails again the next day, revert this volume's backupTargetName to default (spec §6-2).
