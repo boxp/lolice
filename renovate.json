@@ -66,9 +66,6 @@
     {
       "description": "BOXP-1078: 完了済みの1回限りの Job はテンプレートを変えられず、版を上げると Argo CD の差分計算が失敗する（lolice#1808 で codex-drive-backup が ComparisonError）。実際に動いた版のまま固定する",
       "matchFileNames": [
-        "argoproj/codex-drive-backup/verify-1-fsck.yaml",
-        "argoproj/codex-drive-backup/diag-clone-1-fsck.yaml",
-        "argoproj/codex-drive-backup/verify-2-fsck.yaml",
         "argoproj/codex-drive-backup/job-repo-setup-1.yaml",
         "argoproj/codex-workspace/drive-backup/job-run-1.yaml",
         "argoproj/codex-workspace/drive-backup/job-verify-1.yaml"

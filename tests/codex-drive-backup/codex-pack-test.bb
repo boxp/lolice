@@ -187,221 +187,44 @@ esac
   (check "stage2: backupTargetName codex-drive" (= "codex-drive" (get-in v [:spec :backupTargetName])))
   (check "stage2: no labels or other metadata"
          (= #{:name :namespace :annotations} (set (keys (:metadata v))))))
-;; §5-6 段階3a: Drive の世代 backup-52a79304306e4ab5 を別名 volume へ復元（本番 volume には触れない）。
-(let [vs (filter #(= "Volume" (:kind %)) tdocs)
-      v (doc-of tdocs "Volume" "codex-drive-verify-1")
-      sp (:spec v)]
-  (check "stage3a: only the production patch, codex-drive-verify-1, the 3d clone and the 3e restore"
-         (= #{"pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" "codex-drive-verify-1" "codex-diag-clone-1" "codex-drive-verify-2"}
-            (set (map #(get-in % [:metadata :name]) vs))))
-  (check "stage3a: restores the 12/8 codex-drive generation of codex-workspace-home"
-         (= "s3://codex@us-east-1/?backup=backup-52a79304306e4ab5&volume=pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"
-            (:fromBackup sp)))
-  (check "stage3a: from the codex-drive target" (= "codex-drive" (:backupTargetName sp)))
-  (check "stage3a: size equals the backup volumeSize" (= "236223201280" (str (:size sp))))
-  (check "stage3a: one replica" (= 1 (:numberOfReplicas sp)))
-  (check "stage3a: usb-ssd only (not the bulk disk of the codex-workspace node)" (= ["usb-ssd"] (:diskSelector sp)))
-  (check "stage3a: blockdev / rwo / v1"
-         (= ["blockdev" "rwo" "v1"] [(:frontend sp) (:accessMode sp) (:dataEngine sp)]))
-  (check "stage3a: no Prune=false (3c removes it by prune)"
-         (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
-  (check "stage3a: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace]))))
-;; §5-6d 段階3d-1: 本番 volume の新しいスナップショットから複製（CD-17）。本番 volume には書かない。
-(let [v (doc-of tdocs "Volume" "codex-diag-clone-1")
-      sp (:spec v)]
-  (check "stage3d: clone Volume exists" (some? v))
-  (check "stage3d: clones codex-workspace-home by volume (Longhorn takes a new snapshot at start)"
-         (= "vol://pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" (:dataSource sp)))
-  (check "stage3d: full-copy clone" (= "full-copy" (:cloneMode sp)))
-  (check "stage3d: not a restore" (and (nil? (:fromBackup sp)) (nil? (:backupTargetName sp))))
-  (check "stage3d: size equals the production volume" (= "236223201280" (str (:size sp))))
-  (check "stage3d: one replica" (= 1 (:numberOfReplicas sp)))
-  (check "stage3d: usb-ssd only" (= ["usb-ssd"] (:diskSelector sp)))
-  (check "stage3d: blockdev / rwo / v1"
-         (= ["blockdev" "rwo" "v1"] [(:frontend sp) (:accessMode sp) (:dataEngine sp)]))
-  (check "stage3d: no recurring jobs on the clone (no trim, no backup)"
-         (empty? (filter #(str/starts-with? (name %) "recurring-job") (keys (get-in v [:metadata :labels])))))
-  (check "stage3d: no Prune=false"
-         (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
-  (check "stage3d: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace]))))
-(check "stage3d: no Snapshot CR is managed (Longhorn creates the clone snapshot itself)"
-       (empty? (filter #(= "Snapshot" (:kind %)) tdocs)))
-;; §5-6e 段階3e-1: trim と重ならなかった 12/9 の Drive 世代を別名 volume へ復元（CD-18）。本番 volume には触れない。
-(let [v (doc-of tdocs "Volume" "codex-drive-verify-2")
-      sp (:spec v)]
-  (check "stage3e: restore Volume exists" (some? v))
-  (check "stage3e: restores the 12/9 codex-drive generation of codex-workspace-home"
-         (= "s3://codex@us-east-1/?backup=backup-72d6994209bf47a4&volume=pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"
-            (:fromBackup sp)))
-  (check "stage3e: from the codex-drive target" (= "codex-drive" (:backupTargetName sp)))
-  (check "stage3e: not a clone" (nil? (:dataSource sp)))
-  (check "stage3e: size equals the backup volumeSize" (= "236223201280" (str (:size sp))))
-  (check "stage3e: one replica" (= 1 (:numberOfReplicas sp)))
-  (check "stage3e: usb-ssd only" (= ["usb-ssd"] (:diskSelector sp)))
-  (check "stage3e: blockdev / rwo / v1"
-         (= ["blockdev" "rwo" "v1"] [(:frontend sp) (:accessMode sp) (:dataEngine sp)]))
-  (check "stage3e: no recurring jobs on the restore"
-         (empty? (filter #(str/starts-with? (name %) "recurring-job") (keys (get-in v [:metadata :labels])))))
-  (check "stage3e: no Prune=false"
-         (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
-  (check "stage3e: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace]))))
-;; CD-16: 既存の検証 volume は残す（3e で消さない）。
-(check "stage3e: existing verify-1 and diag-clone-1 are kept"
-       (and (doc-of tdocs "Volume" "codex-drive-verify-1") (doc-of tdocs "Volume" "codex-diag-clone-1")))
+;; §5-6f 段階3c（CD-19）: 検証用の 3 巻は Git から外し prune で消す。本番 volume の部分マニフェストだけが残る。
+(let [vs (filter #(= "Volume" (:kind %)) tdocs)]
+  (check "stage3c: only the production volume patch remains in the target app"
+         (= ["pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"] (mapv #(get-in % [:metadata :name]) vs)))
+  (doseq [n ["codex-drive-verify-1" "codex-diag-clone-1" "codex-drive-verify-2"]]
+    (check (str "stage3c: verification volume removed " n) (nil? (doc-of tdocs "Volume" n)))))
+(check "stage3c: BackupTarget codex-drive is kept" (some? (doc-of tdocs "BackupTarget" "codex-drive")))
+(check "stage3c: no Snapshot CR is managed" (empty? (filter #(= "Snapshot" (:kind %)) tdocs)))
 (check "default BackupTarget is not in this app" (nil? (doc-of tdocs "BackupTarget" "default")))
 
 
-;; --- §5-6c 段階3b: 読取検査 Job（静的 PV/PVC・e2fsck） ---------------------------------
-(let [pv (doc-of docs "PersistentVolume" "codex-drive-verify-1")
-      pvc (doc-of docs "PersistentVolumeClaim" "codex-drive-verify-1")
-      job (doc-of docs "Job" "codex-drive-verify-1-fsck-2")
-      np (doc-of docs "NetworkPolicy" "codex-drive-verify-1-fsck")
-      ps (get-in job [:spec :template :spec])
-      c (first (:containers ps))]
-  (check "stage3b: PV is a Longhorn CSI handle of the 3a volume"
-         (and (= "driver.longhorn.io" (get-in pv [:spec :csi :driver]))
-              (= "codex-drive-verify-1" (get-in pv [:spec :csi :volumeHandle]))))
-  (check "stage3b: PV Block / RWO / Retain / longhorn-static / size of the generation"
-         (and (= "Block" (get-in pv [:spec :volumeMode])) (= ["ReadWriteOnce"] (get-in pv [:spec :accessModes]))
-              (= "Retain" (get-in pv [:spec :persistentVolumeReclaimPolicy]))
-              (= "longhorn-static" (get-in pv [:spec :storageClassName]))
-              (= "236223201280" (str (get-in pv [:spec :capacity :storage])))))
-  (check "stage3b: PV bound only to the verify PVC"
-         (= {:namespace "codex-drive-backup" :name "codex-drive-verify-1"}
-            (select-keys (get-in pv [:spec :claimRef]) [:namespace :name])))
-  (check "stage3b: PVC names the PV, Block, RWO"
-         (and (= "codex-drive-verify-1" (get-in pvc [:spec :volumeName])) (= "Block" (get-in pvc [:spec :volumeMode]))
-              (= "longhorn-static" (get-in pvc [:spec :storageClassName]))
-              (= "codex-drive-backup" (get-in pvc [:metadata :namespace]))))
-  (check "stage3b: one-shot job" (and job (= 0 (get-in job [:spec :backoffLimit])) (= "Never" (:restartPolicy ps))))
-  (check "stage3b: no SA token / no secrets / no envFrom"
-         (and (false? (:automountServiceAccountToken ps)) (nil? (:envFrom c))
-              (not-any? :secret (:volumes ps)) (not-any? :valueFrom (:env c))))
-  (check "stage3b: instance-manager image pinned by digest (e2fsprogs already on every node)"
-         (= "docker.io/longhornio/longhorn-instance-manager:v1.12.2@sha256:3ca065d7fd50bb163d1e9d0133dd7d72688e188f95b8c5c991e66dc746fde6bf" (:image c)))
-  (check "stage3b: block device from the PVC"
-         (and (= [{:name "verify" :devicePath "/dev/codex-drive-verify"}] (:volumeDevices c))
-              (some #(= "codex-drive-verify-1" (get-in % [:persistentVolumeClaim :claimName])) (:volumes ps))))
-  (check "stage3b: not privileged, drop ALL, read-only root"
-         (let [sc (:securityContext c)]
-           (and (not (:privileged sc)) (false? (:allowPrivilegeEscalation sc))
-                (= ["ALL"] (get-in sc [:capabilities :drop])) (true? (:readOnlyRootFilesystem sc)))))
-  (check "stage3b: low priority (never evicts codex-workspace)" (= "drive-backup-low" (:priorityClassName ps)))
-  (check "stage3b: prefers a node without codex-workspace"
-         (seq (get-in ps [:affinity :podAntiAffinity :preferredDuringSchedulingIgnoredDuringExecution])))
-  (check "stage3b: NetworkPolicy denies all ingress and egress for the job"
-         (and np (= "app == 'codex-drive-verify-1-fsck'" (get-in np [:spec :selector]))
-              (= ["Ingress" "Egress"] (get-in np [:spec :types]))
-              (empty? (get-in np [:spec :ingress])) (empty? (get-in np [:spec :egress]))))
-  (check "stage3b: job runs verify-fsck.sh from the ConfigMap"
-         (str/includes? (str/join " " (concat (:command c) (:args c))) "verify-fsck.sh")))
-
-;; §5-6d-2 段階3d-2: 本番 volume の複製を §5-6c と同じ形で読取検査（CD-17）。期待値は仕様 §5-6d-2。
-(def im-1122 "docker.io/longhornio/longhorn-instance-manager:v1.12.2@sha256:3ca065d7fd50bb163d1e9d0133dd7d72688e188f95b8c5c991e66dc746fde6bf")
-(let [pv (doc-of docs "PersistentVolume" "codex-diag-clone-1")
-      pvc (doc-of docs "PersistentVolumeClaim" "codex-diag-clone-1")
-      job (doc-of docs "Job" "codex-diag-clone-1-fsck")
-      np (doc-of docs "NetworkPolicy" "codex-diag-clone-1-fsck")
-      ps (get-in job [:spec :template :spec])
-      c (first (:containers ps))]
-  (check "stage3d-2: PV is a Longhorn CSI handle of the clone volume"
-         (and (= "driver.longhorn.io" (get-in pv [:spec :csi :driver]))
-              (= "codex-diag-clone-1" (get-in pv [:spec :csi :volumeHandle]))))
-  (check "stage3d-2: PV Block / RWO / Retain / longhorn-static / production size"
-         (and (= "Block" (get-in pv [:spec :volumeMode])) (= ["ReadWriteOnce"] (get-in pv [:spec :accessModes]))
-              (= "Retain" (get-in pv [:spec :persistentVolumeReclaimPolicy]))
-              (= "longhorn-static" (get-in pv [:spec :storageClassName]))
-              (= "236223201280" (str (get-in pv [:spec :capacity :storage])))))
-  (check "stage3d-2: PV bound only to the clone PVC"
-         (= {:namespace "codex-drive-backup" :name "codex-diag-clone-1"}
-            (select-keys (get-in pv [:spec :claimRef]) [:namespace :name])))
-  (check "stage3d-2: PVC names the PV, Block, longhorn-static, in codex-drive-backup"
-         (and (= "codex-diag-clone-1" (get-in pvc [:spec :volumeName])) (= "Block" (get-in pvc [:spec :volumeMode]))
-              (= "longhorn-static" (get-in pvc [:spec :storageClassName]))
-              (= "codex-drive-backup" (get-in pvc [:metadata :namespace]))))
-  (check "stage3d-2: one-shot job" (and job (= 0 (get-in job [:spec :backoffLimit])) (= "Never" (:restartPolicy ps))))
-  (check "stage3d-2: no SA token / no secrets / no env"
-         (and (false? (:automountServiceAccountToken ps)) (nil? (:envFrom c)) (nil? (:env c))
-              (not-any? :secret (:volumes ps))))
-  (check "stage3d-2: same instance-manager image as the first fsck-2 run (same e2fsck version)"
-         (= im-1122 (:image c)))
-  (check "stage3d-2: block device from the clone PVC only"
-         (and (= [{:name "verify" :devicePath "/dev/codex-drive-verify"}] (:volumeDevices c))
-              (= #{"codex-diag-clone-1"} (set (keep #(get-in % [:persistentVolumeClaim :claimName]) (:volumes ps))))))
-  (check "stage3d-2: not privileged, drop ALL, read-only root"
-         (let [sc (:securityContext c)]
-           (and (not (:privileged sc)) (false? (:allowPrivilegeEscalation sc))
-                (= ["ALL"] (get-in sc [:capabilities :drop])) (true? (:readOnlyRootFilesystem sc)))))
-  (check "stage3d-2: low priority, prefers a node without codex-workspace"
-         (and (= "drive-backup-low" (:priorityClassName ps))
-              (seq (get-in ps [:affinity :podAntiAffinity :preferredDuringSchedulingIgnoredDuringExecution]))))
-  (check "stage3d-2: NetworkPolicy denies all ingress and egress"
-         (and np (= "app == 'codex-diag-clone-1-fsck'" (get-in np [:spec :selector]))
-              (= "codex-diag-clone-1-fsck" (get-in job [:spec :template :metadata :labels :app]))
-              (= ["Ingress" "Egress"] (get-in np [:spec :types]))
-              (empty? (get-in np [:spec :ingress])) (empty? (get-in np [:spec :egress]))))
-  (check "stage3d-2: runs the same verify-fsck.sh from the same ConfigMap as fsck-2"
-         (let [j2 (doc-of docs "Job" "codex-drive-verify-1-fsck-2")
-               cm (fn [j] (some #(get-in % [:configMap :name]) (get-in j [:spec :template :spec :volumes])))]
-           (and (str/includes? (str/join " " (:command c)) "verify-fsck.sh") (some? (cm job)) (= (cm j2) (cm job))))))
-;; §5-6d-2: 完了済みの 1 回限りの Job はテンプレートを変えられない。Renovate は触らない。
+;; --- §5-6f 段階3c: 検査用の PV/PVC・Job・NetworkPolicy・ConfigMap は外す（スクリプト本体は Git に残す） ---
+(doseq [[kind n] [["PersistentVolume" "codex-drive-verify-1"] ["PersistentVolumeClaim" "codex-drive-verify-1"]
+                  ["Job" "codex-drive-verify-1-fsck-2"] ["NetworkPolicy" "codex-drive-verify-1-fsck"]
+                  ["PersistentVolume" "codex-diag-clone-1"] ["PersistentVolumeClaim" "codex-diag-clone-1"]
+                  ["Job" "codex-diag-clone-1-fsck"] ["NetworkPolicy" "codex-diag-clone-1-fsck"]
+                  ["PersistentVolume" "codex-drive-verify-2"] ["PersistentVolumeClaim" "codex-drive-verify-2"]
+                  ["Job" "codex-drive-verify-2-fsck"] ["NetworkPolicy" "codex-drive-verify-2-fsck"]]]
+  (check (str "stage3c: removed " kind "/" n) (nil? (doc-of docs kind n))))
+(check "stage3c: no PV/PVC left in codex-drive-backup"
+       (empty? (filter #(#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) docs)))
+(check "stage3c: verify-fsck ConfigMap removed"
+       (empty? (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs)))
+(check "stage3c: verify-fsck.sh stays in Git for the next isolated restore"
+       (fs/exists? "argoproj/codex-drive-backup/scripts/verify-fsck.sh"))
+;; 保全対象（CD-19）: 中継・アダプタ・準備 Job・同意ページは残る。
+(doseq [[kind n] [["Deployment" "codex-pack"] ["Job" "codex-workspace-repo-setup-1"]]]
+  (check (str "stage3c: kept " kind "/" n) (some? (doc-of docs kind n))))
+;; renovate: 無くなった 3 ファイルは除外から外し、残る 1 回限りの Job は除外のまま。
 (let [rv (json/parse-string (slurp "renovate.json") true)
       off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules rv))))]
-  (doseq [fname ["argoproj/codex-drive-backup/verify-1-fsck.yaml" "argoproj/codex-drive-backup/diag-clone-1-fsck.yaml"
-                 "argoproj/codex-drive-backup/job-repo-setup-1.yaml" "argoproj/codex-workspace/drive-backup/job-run-1.yaml"
+  (doseq [fname ["argoproj/codex-drive-backup/job-repo-setup-1.yaml" "argoproj/codex-workspace/drive-backup/job-run-1.yaml"
                  "argoproj/codex-workspace/drive-backup/job-verify-1.yaml"]]
-    (check (str "renovate does not update one-shot job " fname) (contains? off fname))))
-
-;; §5-6e-2 段階3e-2: 12/9 Drive 世代の復元 volume を §5-6d-2 と同じ形で読取検査（CD-18）。期待値は仕様 §5-6e-2。
-(let [pv (doc-of docs "PersistentVolume" "codex-drive-verify-2")
-      pvc (doc-of docs "PersistentVolumeClaim" "codex-drive-verify-2")
-      job (doc-of docs "Job" "codex-drive-verify-2-fsck")
-      np (doc-of docs "NetworkPolicy" "codex-drive-verify-2-fsck")
-      ps (get-in job [:spec :template :spec])
-      c (first (:containers ps))]
-  (check "stage3e-2: PV is a Longhorn CSI handle of the restore volume"
-         (and (= "driver.longhorn.io" (get-in pv [:spec :csi :driver]))
-              (= "codex-drive-verify-2" (get-in pv [:spec :csi :volumeHandle]))))
-  (check "stage3e-2: PV Block / RWO / Retain / longhorn-static / production size"
-         (and (= "Block" (get-in pv [:spec :volumeMode])) (= ["ReadWriteOnce"] (get-in pv [:spec :accessModes]))
-              (= "Retain" (get-in pv [:spec :persistentVolumeReclaimPolicy]))
-              (= "longhorn-static" (get-in pv [:spec :storageClassName]))
-              (= "236223201280" (str (get-in pv [:spec :capacity :storage])))))
-  (check "stage3e-2: PV bound only to the verify-2 PVC"
-         (= {:namespace "codex-drive-backup" :name "codex-drive-verify-2"}
-            (select-keys (get-in pv [:spec :claimRef]) [:namespace :name])))
-  (check "stage3e-2: PVC names the PV, Block, longhorn-static, in codex-drive-backup"
-         (and (= "codex-drive-verify-2" (get-in pvc [:spec :volumeName])) (= "Block" (get-in pvc [:spec :volumeMode]))
-              (= "longhorn-static" (get-in pvc [:spec :storageClassName]))
-              (= "codex-drive-backup" (get-in pvc [:metadata :namespace]))))
-  (check "stage3e-2: one-shot job" (and job (= 0 (get-in job [:spec :backoffLimit])) (= "Never" (:restartPolicy ps))))
-  (check "stage3e-2: no SA token / no secrets / no env"
-         (and job (false? (:automountServiceAccountToken ps)) (nil? (:envFrom c)) (nil? (:env c))
-              (not-any? :secret (:volumes ps))))
-  (check "stage3e-2: same instance-manager image as fsck-2 (same e2fsck version)" (= im-1122 (:image c)))
-  (check "stage3e-2: block device from the verify-2 PVC only"
-         (and (= [{:name "verify" :devicePath "/dev/codex-drive-verify"}] (:volumeDevices c))
-              (= #{"codex-drive-verify-2"} (set (keep #(get-in % [:persistentVolumeClaim :claimName]) (:volumes ps))))))
-  (check "stage3e-2: not privileged, drop ALL, read-only root"
-         (let [sc (:securityContext c)]
-           (and job (not (:privileged sc)) (false? (:allowPrivilegeEscalation sc))
-                (= ["ALL"] (get-in sc [:capabilities :drop])) (true? (:readOnlyRootFilesystem sc)))))
-  (check "stage3e-2: low priority, prefers a node without codex-workspace"
-         (and (= "drive-backup-low" (:priorityClassName ps))
-              (seq (get-in ps [:affinity :podAntiAffinity :preferredDuringSchedulingIgnoredDuringExecution]))))
-  (check "stage3e-2: NetworkPolicy denies all ingress and egress"
-         (and np (= "app == 'codex-drive-verify-2-fsck'" (get-in np [:spec :selector]))
-              (= "codex-drive-verify-2-fsck" (get-in job [:spec :template :metadata :labels :app]))
-              (= ["Ingress" "Egress"] (get-in np [:spec :types]))
-              (empty? (get-in np [:spec :ingress])) (empty? (get-in np [:spec :egress]))))
-  (check "stage3e-2: runs the same verify-fsck.sh from the same ConfigMap as fsck-2"
-         (let [j2 (doc-of docs "Job" "codex-drive-verify-1-fsck-2")
-               cm (fn [j] (some #(get-in % [:configMap :name]) (get-in j [:spec :template :spec :volumes])))]
-           (and (str/includes? (str/join " " (:command c)) "verify-fsck.sh") (some? (cm job)) (= (cm j2) (cm job))))))
-(let [rv (json/parse-string (slurp "renovate.json") true)
-      off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules rv))))]
-  (check "renovate does not update one-shot job verify-2-fsck.yaml"
-         (contains? off "argoproj/codex-drive-backup/verify-2-fsck.yaml")))
+    (check (str "renovate does not update one-shot job " fname) (contains? off fname)))
+  (doseq [fname ["argoproj/codex-drive-backup/verify-1-fsck.yaml" "argoproj/codex-drive-backup/diag-clone-1-fsck.yaml"
+                 "argoproj/codex-drive-backup/verify-2-fsck.yaml"]]
+    (check (str "stage3c: renovate rule no longer lists removed " fname) (not (contains? off fname)))
+    (check (str "stage3c: file removed " fname) (not (fs/exists? fname)))))
 
 ;; verify-fsck.sh の分岐（スタブ e2fsck/dumpe2fs、期待値は §5-6c の表）
 (def fsck-path "argoproj/codex-drive-backup/scripts/verify-fsck.sh")
