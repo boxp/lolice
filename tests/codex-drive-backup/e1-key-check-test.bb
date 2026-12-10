@@ -60,7 +60,7 @@ fi
 
 (defn fixture
   "Drive 上の置き場（復号後の見え方）を作る。opts で壊す。"
-  [{:keys [skip-vol-b cfg-name-b no-idx sha idx-only-del block]}]
+  [{:keys [skip-vol-b cfg-name-b no-idx sha idx-only-del block gone-pack-newest only-gone]}]
   (let [root (str (fs/create-temp-dir))
         pack-bytes "0123456789ABCDEF"
         blk (subs pack-bytes 2 7)]
@@ -86,7 +86,12 @@ fi
                        ["backupstore/volumes/aa/bb/x/blocks/ab/cd/y.blk" 7 5 "ffff"]]})))
       ;; 新しい方に add の無い索引（削除だけ）が挟まっても、次に新しい add つきを使う。
       (when-not idx-only-del
-        (spit (str root "/idx/0000000003.json") (json/generate-string {"v" 1 "seq" 3 "del" ["k"]}))))
+        (spit (str root "/idx/0000000003.json") (json/generate-string {"v" 1 "seq" 3 "del" ["k"]})))
+      ;; compaction で消えた pack を指す add が新しい方に残っていても、pack が現存する索引まで下がる。
+      (when (or gone-pack-newest only-gone)
+        (spit (str root "/idx/0000000004.json")
+              (json/generate-string {"v" 1 "seq" 4 "pack" "p9" "size" 16 "add" [["k9" 0 4 "00"]]})))
+      (when only-gone (fs/delete (str root "/packs/p1.pack")) (spit (str root "/packs/other.pack") "x")))
     root))
 
 (defn run [{:keys [k volumes fx env] :or {k k-good volumes (str vol-a "," vol-b)}}]
@@ -159,6 +164,11 @@ fi
     (expect "no volumes given" (run {:volumes ""}) 31 "cfg_missing")
     ;; 索引
     (expect "no idx" (run {:fx {:no-idx true}}) 32 "idx_unreadable")
+    (expect "add segments only without a block" (run {:fx {:idx-only-del true}}) 32 "idx_unreadable")
+    (let [r (run {:fx {:gone-pack-newest true}})]
+      (expect "newest add points to a compacted (gone) pack: falls back to a live pack" r 0 "done")
+      (check "gone pack: idx_segments=4" (= 4 (get-in r [:json :idx_segments])) (:out r)))
+    (expect "every recent add points to a gone pack" (run {:fx {:only-gone true}}) 32 "idx_unreadable")
     ;; ブロック
     (expect "block sha mismatch" (run {:fx {:sha (apply str (repeat 64 "0"))}}) 33 "block_mismatch")
     (expect "pack shorter than the block range" (run {:fx {:block "01"}}) 33 "block_mismatch")))

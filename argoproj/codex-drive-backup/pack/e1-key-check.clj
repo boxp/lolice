@@ -19,7 +19,8 @@
 (def crypt-conf codex-pack-init/crypt-conf)
 (def longhorn-folder codex-pack-init/longhorn-folder)
 
-(def max-idx-tries 5)
+;; 日次の世代整理は削除だけの索引を続けて書くので、新しい方から多めに見る（1 つ読むのは小さな JSON 1 個）。
+(def max-idx-tries 50)
 
 (defn conf-path [] (or (System/getenv "CONF_PATH") "/conf/rclone.conf"))
 (defn rclone-bin [] (or (System/getenv "RCLONE") "/rbin/rclone"))
@@ -60,13 +61,14 @@
 (defn seg-seq [path] (some-> (re-matches #"^(\d{10})\.json$" path) second parse-long))
 
 (defn first-block
-  "新しい索引から順に max-idx-tries 個まで見て、add のある最初の索引の先頭ブロック {:pack :off :len :sha}。"
-  [idx-paths]
+  "新しい索引から順に max-idx-tries 個まで見て、add があり、その pack が現存する（packs にある）最初の索引の
+  先頭ブロック {:pack :off :len :sha}。compaction で消えた pack を指す古い add は飛ばす。"
+  [idx-paths packs]
   (some (fn [path]
           (let [seg (some-> (cat-bytes (str "idx/" path)) (String. "UTF-8") parse-json)
                 [_ off len sha] (first (get seg "add"))
                 pack (get seg "pack")]
-            (when (and (string? pack) (integer? off) (integer? len) (pos? len) (string? sha))
+            (when (and (string? pack) (contains? packs (str pack ".pack")) (integer? off) (integer? len) (pos? len) (string? sha))
               {:pack pack :off off :len len :sha sha})))
         (take max-idx-tries (sort-by seg-seq > (filter seg-seq idx-paths)))))
 
@@ -93,7 +95,7 @@
             (when-not (= v (get cfg "Name")) (fail! 31 {:code "cfg_mismatch" :volume v})))))
       ;; 3. 索引とブロック 1 個
       (let [idx (filter seg-seq (or (ls "idx") []))
-            blk (when (seq idx) (first-block idx))]
+            blk (when (seq idx) (first-block idx (set (or (ls "packs") []))))]
         (when-not blk (fail! 32 {:code "idx_unreadable" :idx_segments (count idx)}))
         (let [bs (cat-bytes (str "packs/" (:pack blk) ".pack") (:off blk) (:len blk))]
           (when-not bs (fail! 33 {:code "block_unreadable"}))
