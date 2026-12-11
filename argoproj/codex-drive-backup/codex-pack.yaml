@@ -70,7 +70,7 @@ spec:
               mountPath: /rbin
         # spec §5-3 容量確認 → §5-2 鍵の導出 → crypt 設定をメモリ上にだけ書く。NG なら起動しない。
         - name: codex-pack-init
-          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          image: docker.io/babashka/babashka:1.13.231@sha256:e7e45a54672518b28fddc2334f3565d39739a3c20f7e6eb4f7ef5ec81a991278
           command: ["bb", "/app/codex-pack-init.clj"]
           env:
             - name: HOME
@@ -124,7 +124,7 @@ spec:
               mountPath: /tmp
       containers:
         - name: adapter
-          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          image: docker.io/babashka/babashka:1.13.231@sha256:e7e45a54672518b28fddc2334f3565d39739a3c20f7e6eb4f7ef5ec81a991278
           command: ["bb", "/app/pack-s3.clj"]
           env:
             - name: HOME
