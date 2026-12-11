@@ -11,3 +11,5 @@ resources:
   - backup-target.yaml
   - volume-codex-workspace-home.yaml
   - volume-ark-server-data-claim.yaml
+  # spec §6-4a（BOXP-1173）: ark の Drive 世代の隔離復元（合格を記録したら外す）。
+  - ark-verify-1-volume.yaml
