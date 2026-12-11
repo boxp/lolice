@@ -4,12 +4,15 @@
 # Longhorn は全ブロックの sha256 を照合しながら書き、合わなければ復元が失敗する。
 # 本番の ark volume（volume-ark-server-data-claim.yaml）・本体には触れない。本番 PVC には結び付けない。
 # 副本 1・usb-ssd のみ。定期ジョブ（trim・backup）は付けない。
-# merge は 03:45〜22:00 UTC、Longhorn backup に InProgress が無いことを確かめてから。
+# §6-4b: 1 回目の ark-drive-verify-1 は、復元開始と同時にアダプタ codex-pack が作り直され（Renovate の image 更新）、
+# connection refused で RestoreFailure。世代の中身の問題ではないので、同じ世代を別名で作り直す（-1 は prune で消える）。
+# merge は 03:45〜22:00 UTC、Longhorn backup に InProgress が無く、codex-pack が 1/1・BackupTarget codex-drive が available・
+# Application codex-drive-backup が main の先頭で Synced であることを確かめてから。
 # Prune=false は付けない: 合格を記録した後の片付けでこのファイルを外すと Argo CD の prune で消える。
 apiVersion: longhorn.io/v1beta2
 kind: Volume
 metadata:
-  name: ark-drive-verify-1
+  name: ark-drive-verify-2
   namespace: longhorn-system
 spec:
   fromBackup: "s3://codex@us-east-1/?backup=backup-77bc2605c3b24e39&volume=pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43"

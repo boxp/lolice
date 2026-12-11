@@ -194,7 +194,8 @@ esac
    ["hermes-agent-data" "pvc-6178bf56-e149-46d5-8c34-277953d78167"]])
 (def switched #{"ark-server-data-claim"})
 ;; §6-4 の隔離復元 volume（別名・本番 PVC に結び付けない）は部分マニフェストの決まりの外。期待値は §6-4a。
-(def isolated-restores #{"ark-drive-verify-1"})
+;; §6-4b: 1 回目（ark-drive-verify-1）はアダプタ再起動と重なり失敗。同じ世代を別名で作り直す。
+(def isolated-restores #{"ark-drive-verify-2"})
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
@@ -233,8 +234,10 @@ esac
          (empty? (filter #(#{"StorageClass" "RecurringJob" "Setting"} (:kind %)) tdocs)))
   (doseq [n ["codex-drive-verify-1" "codex-diag-clone-1" "codex-drive-verify-2"]]
     (check (str "stage3c: verification volume removed " n) (nil? (doc-of tdocs "Volume" n)))))
-;; §6-4a 手順 1: ark の Drive 世代（12/11 日次）を別名 volume へ復元。本番の ark volume には触れない。
-(let [v (doc-of tdocs "Volume" "ark-drive-verify-1")
+;; §6-4a 手順 1・§6-4b: ark の Drive 世代（12/11 日次）を別名 volume へ復元（やり直しは -2）。本番の ark volume には触れない。
+(check "s6-4b: the failed restore volume ark-drive-verify-1 is removed" (nil? (doc-of tdocs "Volume" "ark-drive-verify-1")))
+(check "s6-4b: its manifest file is removed" (not (fs/exists? "argoproj/codex-drive-backup/target/ark-verify-1-volume.yaml")))
+(let [v (doc-of tdocs "Volume" "ark-drive-verify-2")
       sp (:spec v)]
   (check "s6-4a: restore Volume exists" (some? v))
   (check "s6-4a: restores the 12/11 codex-drive generation of ark-server-data-claim"
