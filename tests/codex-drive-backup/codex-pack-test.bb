@@ -193,7 +193,10 @@ esac
    ["etcd-snapshots" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"]
    ["hermes-agent-data" "pvc-6178bf56-e149-46d5-8c34-277953d78167"]])
 (def switched #{"ark-server-data-claim"})
-(let [vs (filter #(= "Volume" (:kind %)) tdocs)
+;; §6-4 の隔離復元 volume（別名・本番 PVC に結び付けない）は部分マニフェストの決まりの外。期待値は §6-4a。
+(def isolated-restores #{"ark-drive-verify-1"})
+(let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
+      vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
       present (filterv #(contains? by-name (second %)) rest-volumes)]
   (check "s6: Volume objects are the codex volume plus the switched ones only"
@@ -201,6 +204,9 @@ esac
             (set (keys by-name)))
          (keys by-name))
   (check "s6: one manifest per volume (no duplicates)" (= (count vs) (count by-name)))
+  (check "s6-4: besides the patches, the only Volumes are the isolated restores of the spec"
+         (= isolated-restores (set (map #(get-in % [:metadata :name]) (filter #(isolated-restores (get-in % [:metadata :name])) all-vs))))
+         (map #(get-in % [:metadata :name]) all-vs))
   (check "s6: order ark -> etcd -> hermes (a later volume is never present without the earlier ones)"
          (= present (vec (take (count present) rest-volumes))))
   (doseq [[pvc vol] rest-volumes :when (switched pvc)]
@@ -227,6 +233,27 @@ esac
          (empty? (filter #(#{"StorageClass" "RecurringJob" "Setting"} (:kind %)) tdocs)))
   (doseq [n ["codex-drive-verify-1" "codex-diag-clone-1" "codex-drive-verify-2"]]
     (check (str "stage3c: verification volume removed " n) (nil? (doc-of tdocs "Volume" n)))))
+;; §6-4a 手順 1: ark の Drive 世代（12/11 日次）を別名 volume へ復元。本番の ark volume には触れない。
+(let [v (doc-of tdocs "Volume" "ark-drive-verify-1")
+      sp (:spec v)]
+  (check "s6-4a: restore Volume exists" (some? v))
+  (check "s6-4a: restores the 12/11 codex-drive generation of ark-server-data-claim"
+         (= "s3://codex@us-east-1/?backup=backup-77bc2605c3b24e39&volume=pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43"
+            (:fromBackup sp)))
+  (check "s6-4a: from the codex-drive target" (= "codex-drive" (:backupTargetName sp)))
+  (check "s6-4a: not a clone" (nil? (:dataSource sp)))
+  (check "s6-4a: size equals the backup volumeSize" (= "53687091200" (str (:size sp))))
+  (check "s6-4a: one replica" (= 1 (:numberOfReplicas sp)))
+  (check "s6-4a: usb-ssd only" (= ["usb-ssd"] (:diskSelector sp)))
+  (check "s6-4a: blockdev / rwo / v1"
+         (= ["blockdev" "rwo" "v1"] [(:frontend sp) (:accessMode sp) (:dataEngine sp)]))
+  (check "s6-4a: no recurring jobs on the restore"
+         (empty? (filter #(str/starts-with? (name %) "recurring-job") (keys (get-in v [:metadata :labels])))))
+  (check "s6-4a: no Prune=false"
+         (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
+  (check "s6-4a: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace])))
+  (check "s6-4a: the production ark patch is unchanged (still only backupTargetName codex-drive)"
+         (= {:backupTargetName "codex-drive"} (:spec (doc-of tdocs "Volume" "pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43")))))
 (check "stage3c: BackupTarget codex-drive is kept" (some? (doc-of tdocs "BackupTarget" "codex-drive")))
 (check "stage3c: no Snapshot CR is managed" (empty? (filter #(= "Snapshot" (:kind %)) tdocs)))
 (check "default BackupTarget is not in this app" (nil? (doc-of tdocs "BackupTarget" "default")))

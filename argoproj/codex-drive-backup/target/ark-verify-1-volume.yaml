@@ -1,0 +1,23 @@
+# BOXP-1173 案A（Obsidian Projects/codex-drive-backup/spec.md §6-4a 手順 1）:
+# ark-server-data-claim を codex-drive へ切り替えた後の 1 回目の日次（12/11 02:00 UTC、backup-77bc2605c3b24e39）を
+# 別名 volume へ復元し、Drive の世代から 1 巻まるごと戻せることを確かめる（合格条件 §6-2 の 3）。
+# Longhorn は全ブロックの sha256 を照合しながら書き、合わなければ復元が失敗する。
+# 本番の ark volume（volume-ark-server-data-claim.yaml）・本体には触れない。本番 PVC には結び付けない。
+# 副本 1・usb-ssd のみ。定期ジョブ（trim・backup）は付けない。
+# merge は 03:45〜22:00 UTC、Longhorn backup に InProgress が無いことを確かめてから。
+# Prune=false は付けない: 合格を記録した後の片付けでこのファイルを外すと Argo CD の prune で消える。
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: ark-drive-verify-1
+  namespace: longhorn-system
+spec:
+  fromBackup: "s3://codex@us-east-1/?backup=backup-77bc2605c3b24e39&volume=pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43"
+  backupTargetName: codex-drive
+  size: "53687091200"
+  numberOfReplicas: 1
+  diskSelector:
+    - usb-ssd
+  frontend: blockdev
+  accessMode: rwo
+  dataEngine: v1
