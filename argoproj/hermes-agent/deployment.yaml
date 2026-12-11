@@ -430,6 +430,97 @@ spec:
               except Exception as exc:
                   print(f"[bootstrap] WARNING default model migration failed validation; not rewriting config.yaml: {exc}")
               PYMODEL
+              # BOXP-706 TD-04 (Owner choice H1): 7-day trial of Hermes' standard history compression
+              # firing at 120K tokens instead of the 0.75 x 500K = 375K ratio floor. Spec: vault
+              # Projects/kohako-opus-migration/compression-trial-spec. Only compression.threshold_tokens
+              # is touched (summary model, other compression keys and the default model stay). A
+              # revision acts once (marker file), so a value the Owner sets later by hand survives
+              # restarts. Roll back by giving REVISION a new name with FROM = 120000 and TO = None
+              # (writes null = ratio only). An unexpected shape or value only logs a warning.
+              python3 - <<'PYCOMPRESSION'
+              import os, re
+              try:
+                  import yaml
+                  safe_load = yaml.safe_load
+              except ImportError:
+                  from ruamel.yaml import YAML
+                  safe_load = YAML(typ="safe", pure=True).load
+              REVISION = "BOXP-706-h1-20261211"
+              KEY = "threshold_tokens"
+              FROM = None
+              TO = 120000
+              path = "/opt/data/config.yaml"
+              marker = "/opt/data/.boxp-compression-trial-revision"
+
+              def scalar(value):
+                  return "null" if value is None else str(value)
+
+              def replace_file(target, content):
+                  tmp = target + ".tmp"
+                  with open(tmp, "w") as fh:
+                      fh.write(content)
+                  st = os.stat(path)
+                  os.chown(tmp, st.st_uid, st.st_gid)
+                  os.chmod(tmp, st.st_mode & 0o7777)
+                  os.replace(tmp, target)
+
+              try:
+                  try:
+                      with open(marker) as fh:
+                          applied = fh.read().strip()
+                  except FileNotFoundError:
+                      applied = ""
+                  with open(path) as fh:
+                      text = fh.read()
+                  cfg = safe_load(text)
+                  section = cfg.get("compression") if isinstance(cfg, dict) else None
+                  current = section.get(KEY) if isinstance(section, dict) else None
+                  lines = text.splitlines(keepends=True)
+                  starts = [i for i, line in enumerate(lines) if re.match(r"compression\s*:", line)]
+                  headers = [i for i in starts if re.fullmatch(r"compression:\s*(?:#.*)?\n?", lines[i])]
+                  if applied == REVISION:
+                      print(f"[bootstrap] compression revision {REVISION} already applied; leaving {KEY}={current!r}")
+                  elif (not isinstance(cfg, dict) or not (section is None or isinstance(section, dict))
+                        or len(starts) > 1 or (starts and starts != headers)):
+                      # Checked before the marker is written: a flow mapping, a scalar or a repeated
+                      # section is never recorded as applied, even when its value already equals TO.
+                      print(f"[bootstrap] WARNING compression not migrated: unsupported config shape ({type(section).__name__}, {len(starts)} section lines)")
+                  elif current == TO:
+                      replace_file(marker, REVISION + "\n")
+                      print(f"[bootstrap] compression.{KEY} already {TO!r} (revision {REVISION})")
+                  elif current == FROM:
+                      value = scalar(TO)
+                      if not starts:
+                          new = (text + ("" if text.endswith("\n") or not text else "\n")
+                                 + f"# {REVISION}: compress history from {value} tokens (spec: compression-trial-spec)\n"
+                                 + f"compression:\n  {KEY}: {value}\n")
+                      else:
+                          at = headers[0]
+                          end = next((i for i in range(at + 1, len(lines)) if re.match(r"[^\s#]", lines[i])), len(lines))
+                          body = [i for i in range(at + 1, end) if lines[i].strip() and not lines[i].lstrip().startswith("#")]
+                          indent = lines[body[0]][:len(lines[body[0]]) - len(lines[body[0]].lstrip())] if body else "  "
+                          if not isinstance(section, dict) or KEY not in section:
+                              if not lines[at].endswith("\n"):
+                                  lines[at] += "\n"
+                              lines.insert(at + 1, f"{indent}{KEY}: {value}\n")
+                          else:
+                              old = r"(?:null|~|Null|NULL)?" if FROM is None else re.escape(scalar(FROM))
+                              pattern = re.compile(rf"({re.escape(indent)}{KEY}:)([ \t]*){old}([ \t]*(?:#.*)?\n?)")
+                              hits = [i for i in body if pattern.fullmatch(lines[i])]
+                              if len(hits) != 1:
+                                  raise ValueError(f"compression.{KEY} line has an unsupported shape")
+                              lines[hits[0]] = pattern.sub(lambda m: m[1] + (m[2] or " ") + value + m[3], lines[hits[0]])
+                          new = "".join(lines)
+                      result = safe_load(new)
+                      assert result == {**cfg, "compression": {**(section or {}), KEY: TO}}
+                      replace_file(path, new)
+                      replace_file(marker, REVISION + "\n")
+                      print(f"[bootstrap] compression.{KEY} {FROM!r} -> {TO!r} (revision {REVISION})")
+                  else:
+                      print(f"[bootstrap] WARNING compression not migrated: expected {KEY}={FROM!r}, found {current!r}")
+              except Exception as exc:
+                  print(f"[bootstrap] WARNING compression migration failed validation; not rewriting config.yaml: {exc}")
+              PYCOMPRESSION
               # BOXP-1099: let the Owner pick the local Qwen4 explicitly with
               # `/model qwen4-35b-a3b --provider local-llm` (session only unless --global).
               # The default model is not touched. Spec: vault Projects/hermes-local-llm-provider/spec.
