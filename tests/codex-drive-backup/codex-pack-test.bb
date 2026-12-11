@@ -270,10 +270,10 @@ esac
                   ["PersistentVolume" "codex-drive-verify-2"] ["PersistentVolumeClaim" "codex-drive-verify-2"]
                   ["Job" "codex-drive-verify-2-fsck"] ["NetworkPolicy" "codex-drive-verify-2-fsck"]]]
   (check (str "stage3c: removed " kind "/" n) (nil? (doc-of docs kind n))))
-(check "stage3c: no PV/PVC left in codex-drive-backup"
-       (empty? (filter #(#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) docs)))
-(check "stage3c: verify-fsck ConfigMap removed"
-       (empty? (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs)))
+(check "stage3c: the only PV/PVC in codex-drive-backup are those of the current isolated restore (s6-4a)"
+       (= #{["PersistentVolume" "ark-drive-verify-2"] ["PersistentVolumeClaim" "ark-drive-verify-2"]}
+          (set (map (juxt :kind #(get-in % [:metadata :name]))
+                    (filter #(#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) docs)))))
 (check "stage3c: verify-fsck.sh stays in Git for the next isolated restore"
        (fs/exists? "argoproj/codex-drive-backup/scripts/verify-fsck.sh"))
 ;; 保全対象（CD-19）: 中継・アダプタ・準備 Job・同意ページは残る。
@@ -289,6 +289,60 @@ esac
                  "argoproj/codex-drive-backup/verify-2-fsck.yaml"]]
     (check (str "stage3c: renovate rule no longer lists removed " fname) (not (contains? off fname)))
     (check (str "stage3c: file removed " fname) (not (fs/exists? fname)))))
+
+;; §6-4a 手順 2: ark の復元 volume を §5-6e-2 と同じ形で読取検査。期待値は仕様 §6-4a と §5-6e-2。
+(def im-1122 "docker.io/longhornio/longhorn-instance-manager:v1.12.2@sha256:3ca065d7fd50bb163d1e9d0133dd7d72688e188f95b8c5c991e66dc746fde6bf")
+(let [pv (doc-of docs "PersistentVolume" "ark-drive-verify-2")
+      pvc (doc-of docs "PersistentVolumeClaim" "ark-drive-verify-2")
+      job (doc-of docs "Job" "ark-drive-verify-2-fsck")
+      np (doc-of docs "NetworkPolicy" "ark-drive-verify-2-fsck")
+      ps (get-in job [:spec :template :spec])
+      c (first (:containers ps))
+      cm-name (some #(get-in % [:configMap :name]) (:volumes ps))
+      cm (doc-of docs "ConfigMap" cm-name)]
+  (check "s6-4a-2: PV is a Longhorn CSI handle of the restore volume"
+         (and (= "driver.longhorn.io" (get-in pv [:spec :csi :driver]))
+              (= "ark-drive-verify-2" (get-in pv [:spec :csi :volumeHandle]))))
+  (check "s6-4a-2: PV Block / RWO / Retain / longhorn-static / ark volume size"
+         (and (= "Block" (get-in pv [:spec :volumeMode])) (= ["ReadWriteOnce"] (get-in pv [:spec :accessModes]))
+              (= "Retain" (get-in pv [:spec :persistentVolumeReclaimPolicy]))
+              (= "longhorn-static" (get-in pv [:spec :storageClassName]))
+              (= "53687091200" (str (get-in pv [:spec :capacity :storage])))))
+  (check "s6-4a-2: PV bound only to the ark-drive-verify-2 PVC"
+         (= {:namespace "codex-drive-backup" :name "ark-drive-verify-2"}
+            (select-keys (get-in pv [:spec :claimRef]) [:namespace :name])))
+  (check "s6-4a-2: PVC names the PV, Block, longhorn-static, in codex-drive-backup"
+         (and (= "ark-drive-verify-2" (get-in pvc [:spec :volumeName])) (= "Block" (get-in pvc [:spec :volumeMode]))
+              (= "longhorn-static" (get-in pvc [:spec :storageClassName]))
+              (= "codex-drive-backup" (get-in pvc [:metadata :namespace]))))
+  (check "s6-4a-2: one-shot job in codex-drive-backup"
+         (and job (= 0 (get-in job [:spec :backoffLimit])) (= "Never" (:restartPolicy ps))
+              (= "codex-drive-backup" (get-in job [:metadata :namespace]))))
+  (check "s6-4a-2: no SA token / no secrets / no env"
+         (and job (false? (:automountServiceAccountToken ps)) (nil? (:envFrom c)) (nil? (:env c))
+              (not-any? :secret (:volumes ps))))
+  (check "s6-4a-2: same instance-manager image as the codex checks (same e2fsck version)" (= im-1122 (:image c)))
+  (check "s6-4a-2: block device from the ark-drive-verify-2 PVC only"
+         (and (= [{:name "verify" :devicePath "/dev/codex-drive-verify"}] (:volumeDevices c))
+              (= #{"ark-drive-verify-2"} (set (keep #(get-in % [:persistentVolumeClaim :claimName]) (:volumes ps))))))
+  (check "s6-4a-2: not privileged, drop ALL, read-only root"
+         (let [sc (:securityContext c)]
+           (and job (not (:privileged sc)) (false? (:allowPrivilegeEscalation sc))
+                (= ["ALL"] (get-in sc [:capabilities :drop])) (true? (:readOnlyRootFilesystem sc)))))
+  (check "s6-4a-2: low priority" (= "drive-backup-low" (:priorityClassName ps)))
+  (check "s6-4a-2: NetworkPolicy denies all ingress and egress"
+         (and np (= "app == 'ark-drive-verify-2-fsck'" (get-in np [:spec :selector]))
+              (= "ark-drive-verify-2-fsck" (get-in job [:spec :template :metadata :labels :app]))
+              (= ["Ingress" "Egress"] (get-in np [:spec :types]))
+              (empty? (get-in np [:spec :ingress])) (empty? (get-in np [:spec :egress]))))
+  (check "s6-4a-2: runs verify-fsck.sh from the codex-drive-verify-fsck-script ConfigMap, same bytes as the file in Git"
+         (and (str/includes? (str/join " " (:command c)) "verify-fsck.sh")
+              (some? cm-name) (str/starts-with? cm-name "codex-drive-verify-fsck-script")
+              (= (slurp "argoproj/codex-drive-backup/scripts/verify-fsck.sh") (get-in cm [:data :verify-fsck.sh])))))
+(let [rv (json/parse-string (slurp "renovate.json") true)
+      off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules rv))))]
+  (check "renovate does not update one-shot job ark-verify-2-fsck.yaml"
+         (contains? off "argoproj/codex-drive-backup/ark-verify-2-fsck.yaml")))
 
 ;; verify-fsck.sh の分岐（スタブ e2fsck/dumpe2fs、期待値は §5-6c の表）
 (def fsck-path "argoproj/codex-drive-backup/scripts/verify-fsck.sh")
