@@ -580,6 +580,13 @@ spec:
             # Hermes は <票>-<run>-waiting を本人通知しない（lolice#1608）。切戻しは off に戻すだけ。
             - name: CODEX_TASK_BOARD_BLOCKED_OWNER_ONLY
               value: "on"
+            # BOXP-1200: 自動継続の判定方針（正本 Obsidian Projects/task-board-continuation-policy/spec.md 11 章）。
+            # count（既定）→ observe → progress の順に切り替える。observe は止める判定を現行の 8 回のまま、
+            # 新しい数え（無進展・仮説検証・外の確認なし）を continuation-state.edn と summary.edn に記録するだけ。
+            # progress へは 3 日かつ継続 run 30 件以上で 11 章の (a)〜(d) を満たしてから別 PR で切り替える。
+            # 切戻しは count に戻すだけ（continuation-budget.edn は切替前の値のまま、state は消さない）。
+            - name: CODEX_TASK_BOARD_CONTINUATION_POLICY
+              value: "observe"
             # BOXP-637: Antigravity の subscription 利用枠を公式 CLI の `agy -p /usage --output-format json`
             # (agent turn なし・quota 消費なし) で 10 分ごとに取得し subscription-usage.prom へ載せる。
             # runner が公式バイナリを直接起動し、資格情報は読まず、API 鍵等の env は除去、AI Credits は無効。
