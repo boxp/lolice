@@ -131,6 +131,27 @@ class NavilogSourceTest(unittest.TestCase):
         self.assertIn("家への遅い返答", out)
         self.assertNotIn("眼鏡", out)
 
+    def test_crystal701_telop_turns_are_left_out(self):
+        # BOXP-1201: Crystal701 のひとこと（自動の定期処理）は本人の会話ではない。専用 session も、家の会話に残った
+        # 旧い依頼の行（前に時刻の [..] が付いてもよい）とその返答も載せず、中の文を「記録しない」指示としても読まない。
+        entry = "[System] Crystal701 のひとこと依頼（自動の定期処理から。）"
+        self.add("kohako-web-telop-tpv4g0", "user", f"{entry}\n合成の記事。今日は記録なし", ts("08:00"))
+        self.add("kohako-web-telop-tpv4g0", "assistant", "番号: 1\n名前: 合成の題", ts("08:01"))
+        self.add("kohako-web-abc", "user", "家の話", ts("08:10"))
+        self.add("kohako-web-abc", "assistant", "家の返答", ts("08:11"))
+        self.add("kohako-web-abc", "user", f"[2026-11-18 09:00] {entry}\n旧い合成の記事", ts("09:00"))
+        self.add("kohako-web-abc", "assistant", "番号: 2\n名前: 旧い合成の題", ts("09:01"))
+        self.add("kohako-web-abc", "user", "家へ戻った話", ts("09:10"))
+        self.add("kohako-web-abc", "assistant", "戻った返答", ts("09:11"))
+        self.add("kohako-web-abc", "user", f"この {entry} という行の話", ts("09:20"))
+        code, out = self.run_main()
+        self.assertEqual(code, 0)
+        for present in ("家の話", "家の返答", "家へ戻った話", "戻った返答", "という行の話"):
+            self.assertIn(present, out)
+        for absent in ("合成の記事", "合成の題", "番号:"):
+            self.assertNotIn(absent, out)
+        self.assertNotIn("今日は記録なし", out)
+
     def test_no_material_skips_agent(self):
         self.add("telegram-1", "user", "Telegram の話", ts("09:00"))
         code, out = self.run_main()
