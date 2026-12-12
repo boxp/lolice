@@ -24,6 +24,8 @@ resources:
   - networkpolicy.yaml
   - service-ai-ops-metrics.yaml
   - servicemonitor-ai-ops-metrics.yaml
+  # BOXP-1205 一時: 圧縮の位置ずれ警告の通知経路の訓練（確認後に削除）
+  - job-boxp-1205-reply-anchor-drill.yaml
 
 configMapGenerator:
   - name: hermes-agent-kohako-g2-context-plugin
