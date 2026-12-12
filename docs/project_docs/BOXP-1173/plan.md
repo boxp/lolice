@@ -25,3 +25,12 @@
 ## merge の条件
 
 03:45〜22:00 UTC、かつ対象巻の backup に InProgress が無いことを kubectl で確かめてから。
+
+## E1: 鍵の入れ直し手順と検査 Job（2026-12-10 追記）
+
+仕様の正本は Obsidian `Projects/codex-drive-backup/spec.md` §6-5a。
+
+- 本人の操作は 2 つだけ: 控えの K を別名の Secret `drive-backup-restic-e1`（ns `codex-drive-backup`）に入れる／結果のあとで消す。K の値は担当に渡らない。
+- 検査 Job `codex-drive-e1-check-1` は、その Secret だけから §5-2 の規則で鍵を導出し、Drive 上の Longhorn の置き場を読むだけで確かめる（名前の復号 → codex と ark の `volume.cfg` → 索引とブロック 1 個の sha256）。クラスタ内の `drive-backup-restic` もアダプタも使わない。
+- merge は本人が Secret を作ったと知らせてから、03:45〜22:00 UTC、ark の初回 Drive 日次（12/11 02:00 UTC）のあと。
+- Lean・TLA+ は使わない（1 回きりの読むだけの入出力。スタブ rclone の直接テストと、実 rclone crypt をローカルのディレクトリに向けた確認）。
