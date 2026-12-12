@@ -323,10 +323,78 @@
     :fieldConfig {:defaults {:unit "s" :custom {:drawStyle "line" :lineWidth 1 :fillOpacity 0}} :overrides []}
     :options {:legend {:displayMode "table" :placement "right" :calcs ["lastNotNull"]} :tooltip {:mode "multi"}}}])
 
+;; ---- BOXP-1211: PR の必須チェックの完了時間（数値は delivery_metrics.bb collect が書く。診断で DORA ではない） ----
+
+(def text-pr
+  (str/join "\n"
+   ["**PR の必須チェックの完了時間（BOXP-1211）**。仕様: Obsidian `Projects/lolice-dora-metrics/delivery-spec.md` の 7。**診断で DORA ではなく、SLO・アラートでもありません**。"
+    ""
+    "- 1 件 = PR の head commit 1 つ（push ごと）。始め = その commit の最初の PR 実行の作成、終わり = ruleset の必須チェック（arch: `status-check` / lolice: `gitleaks`・`status-check`・`argocd-prune-guard`）の job が全部終わった時刻。attempt 1 だけ（手動の再実行は使わない）。skipped は合格（arch の `status-check` は成功時 skipped）。"
+    "- **時間は「合格」だけ**。取り消し（次の push など）・失敗・欠測（必須チェックが起動しない）・対象外（main 向けでない）は件数だけで、0 秒にも正常完了にも数えません。"
+    "- キュー = なくせば全体が縮む runner 待ち、実行 = 必須 job への道筋の実行、job なし = job の作成待ち（上の CI と同じ規則）。期間内に未読（読めなかった commit）があると、その repo の値は出しません。収集を始める前を含む期間（はじめの 28d など）も値なしです。"
+    "- 推移の線は 1 日・7 日の窓の中央値を毎時記録したものです。"]))
+
+(def psel "repo=~\"$pr_repo\"")
+(def pr-names [{:type "value" :options {"passed" {:text "合格"} "failed" {:text "失敗"} "cancelled" {:text "取り消し"}
+                                        "missing" {:text "欠測（必須チェックなし）"} "excluded" {:text "対象外（main 向けでない）"}
+                                        "queue" {:text "キュー（runner 待ち）"} "run" {:text "実行"} "gap" {:text "job なし（作成待ち）"} "total" {:text "全体"}
+                                        "all" {:text "全員"} "user" {:text "人・agent"} "bot" {:text "bot"}}}])
+
+(def pr-panels
+  [{:id 80 :type "text" :title "PR の必須チェックの完了時間の読み方" :gridPos {:h 8 :w 16 :x 0 :y 107} :options {:mode "markdown" :content text-pr}}
+   {:id 81 :type "stat" :title "PR の収集の最終成功からの経過" :gridPos {:h 4 :w 4 :x 16 :y 107} :datasource ds
+    :targets [(q "A" "time() - max(delivery_diag_pr_check_last_success_timestamp_seconds)" :format "time_series")]
+    :fieldConfig {:defaults {:unit "s" :noValue "未取得（値を信じない）"
+                             :thresholds {:mode "absolute" :steps [{:color "green" :value nil} {:color "red" :value 10800}]}} :overrides []}
+    :options {:reduceOptions {:calcs ["lastNotNull"]} :colorMode "background"}}
+   {:id 82 :type "stat" :title "PR の直近の収集" :gridPos {:h 4 :w 4 :x 20 :y 107} :datasource ds
+    :targets [(q "A" "max(delivery_diag_pr_check_collect_ok)" :format "time_series")]
+    :fieldConfig {:defaults {:noValue "収集なし"
+                             :mappings [{:type "value" :options {"1" {:text "成功" :color "green"} "0" {:text "失敗" :color "red"}}}]} :overrides []}
+    :options {:reduceOptions {:calcs ["lastNotNull"]} :colorMode "background"}}
+   {:id 83 :type "stat" :title "期間内の未読の commit（あるとその repo の値なし）" :gridPos {:h 4 :w 8 :x 16 :y 111} :datasource ds
+    :targets [(q "A" (str "max by (repo) (delivery_diag_pr_check_unread_heads{" psel ",window=\"$pr_window\"})") :format "time_series" :legendFormat "{{repo}}")]
+    :fieldConfig {:defaults {:noValue "値なし（収集前、または観測が期間の一部）"
+                             :thresholds {:mode "absolute" :steps [{:color "green" :value nil} {:color "red" :value 1}]}} :overrides []}
+    :options {:reduceOptions {:calcs ["lastNotNull"]} :colorMode "background"}}
+   {:id 84 :type "table" :title "PR の必須チェック: 結果別の件数（期間 $pr_window）" :gridPos {:h 9 :w 8 :x 0 :y 115} :datasource ds
+    :targets [(q "A" (str "max by (repo, actor, outcome) (delivery_diag_pr_check_heads{" psel ",window=\"$pr_window\",actor=~\"$pr_actor\"})"))]
+    :transformations [{:id "organize" :options {:excludeByName {"Time" true}
+                                                :renameByName {"Value" "件数" "repo" "repo" "actor" "起こした人" "outcome" "結果"}}}]
+    :fieldConfig {:defaults {:mappings pr-names :noValue "値なし（対象なし、未読あり、または観測が期間の一部）"}
+                  :overrides [{:matcher {:id "byName" :options "件数"} :properties [{:id "mappings" :value []}]}]}
+    :options {:showHeader true}}
+   {:id 85 :type "table" :title "PR の必須チェック: 合格した commit の時間（期間 $pr_window、キューと実行を分ける）" :gridPos {:h 9 :w 16 :x 8 :y 115} :datasource ds
+    :targets [(q "A" (str "max by (repo, actor, phase) (delivery_diag_pr_check_seconds{" psel ",window=\"$pr_window\",actor=~\"$pr_actor\",quantile=\"0.5\"})"))
+              (q "B" (str "max by (repo, actor, phase) (delivery_diag_pr_check_seconds{" psel ",window=\"$pr_window\",actor=~\"$pr_actor\",quantile=\"0.9\"})"))
+              (q "C" (str "max by (repo, actor) (delivery_diag_pr_check_heads{" psel ",window=\"$pr_window\",actor=~\"$pr_actor\",outcome=\"passed\"})"))]
+    :transformations [{:id "merge" :options {}}
+                      {:id "organize" :options {:excludeByName {"Time" true}
+                                                :renameByName {"Value #A" "中央値" "Value #B" "p90" "Value #C" "合格の件数" "repo" "repo" "actor" "起こした人" "phase" "区分"}}}]
+    :fieldConfig {:defaults {:mappings pr-names :noValue "値なし（合格 0 件、未読あり、または観測が期間の一部）"}
+                  :overrides (concat (for [c ["中央値" "p90"]] {:matcher {:id "byName" :options c} :properties [{:id "unit" :value "s"} {:id "mappings" :value []}]})
+                                     [{:matcher {:id "byName" :options "合格の件数"} :properties [{:id "mappings" :value []}]}])}
+    :options {:showHeader true}}
+   {:id 86 :type "timeseries" :title "PR の必須チェック: 完了時間の中央値の推移（合格のみ、1 日窓と 7 日窓）" :gridPos {:h 9 :w 12 :x 0 :y 124} :datasource ds
+    :targets [{:refId "A" :datasource ds :legendFormat "{{repo}} {{window}}"
+               :expr (str "max by (repo, window) (delivery_diag_pr_check_seconds{" psel ",window=~\"1d|7d\",actor=\"$pr_actor\",phase=\"total\",quantile=\"0.5\"})")}]
+    :fieldConfig {:defaults {:unit "s" :custom {:drawStyle "line" :lineWidth 1 :fillOpacity 0 :spanNulls false}} :overrides []}
+    :options {:legend {:displayMode "table" :placement "bottom" :calcs ["lastNotNull" "max"]} :tooltip {:mode "multi"}}}
+   {:id 87 :type "timeseries" :title "PR の必須チェック: キューと実行の中央値の推移（7 日窓）" :gridPos {:h 9 :w 12 :x 12 :y 124} :datasource ds
+    :targets [{:refId "A" :datasource ds :legendFormat "{{repo}} {{phase}}"
+               :expr (str "max by (repo, phase) (delivery_diag_pr_check_seconds{" psel ",window=\"7d\",actor=\"$pr_actor\",phase=~\"queue|run|gap\",quantile=\"0.5\"})")}]
+    :fieldConfig {:defaults {:unit "s" :custom {:drawStyle "line" :lineWidth 1 :fillOpacity 0 :spanNulls false}} :overrides []}
+    :options {:legend {:displayMode "table" :placement "bottom" :calcs ["lastNotNull"]} :tooltip {:mode "multi"}}}
+   {:id 88 :type "timeseries" :title "PR の必須チェック: 結果別の件数の推移（7 日窓）" :gridPos {:h 9 :w 24 :x 0 :y 133} :datasource ds
+    :targets [{:refId "A" :datasource ds :legendFormat "{{repo}} {{outcome}}"
+               :expr (str "max by (repo, outcome) (delivery_diag_pr_check_heads{" psel ",window=\"7d\",actor=\"$pr_actor\"})")}]
+    :fieldConfig {:defaults {:custom {:drawStyle "line" :lineWidth 1 :fillOpacity 0 :spanNulls false}} :overrides []}
+    :options {:legend {:displayMode "table" :placement "right" :calcs ["lastNotNull"]} :tooltip {:mode "multi"}}}])
+
 (def dashboard
   {:uid "lolice-dora"
    :title "配信の DORA 指標（lolice 本番・Kubernetes 外の試遊）"
-   :tags ["dora" "lolice" "boxp-762" "boxp-769" "boxp-924"]
+   :tags ["dora" "lolice" "boxp-762" "boxp-769" "boxp-924" "boxp-1211"]
    :timezone "browser"
    :editable false
    :schemaVersion 39
@@ -346,7 +414,16 @@
                        {:name "synthetic" :label "障害記録" :type "custom" :query "false,true|false"
                         :current {:selected true :text "本番のみ" :value "false"}
                         :options [{:selected true :text "本番のみ" :value "false"}
-                                  {:selected false :text "合成事例を含む" :value "true|false"}]}]}
-   :panels (vec (concat panels incident-panels delivery-panels))})
+                                  {:selected false :text "合成事例を含む" :value "true|false"}]}
+                       {:name "pr_window" :label "PR の期間" :type "custom" :query "1d,7d,28d"
+                        :current {:selected true :text "7d" :value "7d"}
+                        :options [{:selected false :text "1d" :value "1d"} {:selected true :text "7d" :value "7d"} {:selected false :text "28d" :value "28d"}]}
+                       {:name "pr_repo" :label "PR の repo" :type "custom" :query "boxp/arch,boxp/lolice" :multi true :includeAll true :allValue ".*"
+                        :current {:selected true :text "All" :value "$__all"}
+                        :options [{:selected true :text "All" :value "$__all"} {:selected false :text "boxp/arch" :value "boxp/arch"} {:selected false :text "boxp/lolice" :value "boxp/lolice"}]}
+                       {:name "pr_actor" :label "PR を起こした人" :type "custom" :query "all,user,bot"
+                        :current {:selected true :text "all" :value "all"}
+                        :options [{:selected true :text "all" :value "all"} {:selected false :text "user" :value "user"} {:selected false :text "bot" :value "bot"}]}]}
+   :panels (vec (concat panels incident-panels delivery-panels pr-panels))})
 
 (println (json/generate-string dashboard {:pretty true}))

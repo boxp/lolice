@@ -233,6 +233,122 @@
                                :origin nil :windows (dl/windows [] [] {:now t :pending []})}]})
          (dl/render-rows rows))))
 
+;; ---- PR の必須チェックの完了時間（仕様 7。BOXP-1211。診断で DORA ではない） ----
+;; 既存の配信の収集とは別の台帳（pr-checks.edn / pr-state.edn）。失敗しても既存の行・review-input.edn は変えない。
+
+(def pr-repos ["boxp/arch" "boxp/lolice"])
+(def pr-max-reads 150)       ; 1 回の収集で読む jobs の上限（共有の REST 枠を守る）。repo ごとに等分する
+(def pr-min-remaining 1000)  ; REST の残りがこれ未満ならその回は読まない
+(def pr-backfill-s (* (parse-long (env "DELIVERY_PR_BACKFILL_DAYS" "7")) dora/day)) ; 初回はこれだけさかのぼる
+(def pr-stuck-s (* 3 dora/day))
+
+(defn rate-remaining [] (get-in (gh "rate_limit") [:resources :core :remaining]))
+
+(defn list-pr-runs [repo [from to]]
+  (loop [page 1 acc []]
+    (let [{:keys [total_count workflow_runs]} (gh (str "repos/" repo "/actions/runs?event=pull_request&per_page=100&page=" page "&created=" from ".." to))
+          acc (into acc workflow_runs)]
+      (cond (> total_count 1000) (throw (ex-info "too many PR runs in one day" {:repo repo :from from :total total_count}))
+            (< (count workflow_runs) 100) acc
+            :else (recur (inc page) acc)))))
+
+(defn day-ranges [from to]
+  (for [a (range from (inc to) dora/day)]
+    (mapv #(str (java.time.Instant/ofEpochSecond %)) [a (min to (+ a dora/day -1))])))
+
+(defn ->pr-run [r]
+  {:id (:id r) :sha (:head_sha r) :path (:path r) :status (:status r) :attempt (:run_attempt r) :conclusion (:conclusion r)
+   :created (epoch (:created_at r)) :updated (epoch (:updated_at r)) :actor (get-in r [:actor :login])})
+
+(defn- first-run [runs] (first (sort-by (juxt :created :id) runs)))
+
+(defn read-pr-head
+  "commit 1 つの必須チェックを判定する。必須 job を含んだことがある workflow（wf）だけ jobs を読み、
+  見つからなければ残りの実行も読み、それでもなければ main 向けの PR かを見る。返り値は [台帳の値 必須を含んだ workflow]。"
+  [repo sha runs required wf budget]
+  (let [call! (fn [f] (swap! budget dec) (f))
+        live (remove #(= "skipped" (:conclusion %)) runs)
+        read (fn [rs] (vec (for [r rs]
+                             {:id (:id r) :path (:path r)
+                              :conclusion (if (= 1 (:attempt r)) (:conclusion r)
+                                              (:conclusion (call! #(gh (str "repos/" repo "/actions/runs/" (:id r) "/attempts/1")))))
+                              :jobs (->jobs (call! #(raw-jobs repo (:id r) 1)))})))
+        has? (fn [got] (every? (set (for [r got j (:jobs r)] (:name j))) required))
+        first-pass (if (seq wf) (filter (comp wf :path) live) live)
+        got (read first-pass)
+        got (if (has? got) got (into got (read (remove (set first-pass) live))))
+        base-main? (when-not (has? got)
+                     (boolean (some #(= "main" (get-in % [:base :ref])) (call! #(gh (str "repos/" repo "/commits/" sha "/pulls"))))))
+        actor (:actor (first-run runs))]
+    [(merge (dl/pr-check {:start (apply min (map :created runs)) :required required :runs got
+                          :base-main? base-main? :updated (apply max (map :updated runs))})
+            {:repo repo :actor (if (str/ends-with? (str actor) "[bot]") "bot" "user")})
+     (set (for [r got :when (some (comp required :name) (:jobs r))] (:path r)))]))
+
+(defn sync-pr-repo!
+  "repo の PR の head commit を判定して台帳に足す。返り値は {:entries 判定済み :unread 未読}。"
+  [repo {:keys [budget]}]
+  (let [t (now)
+        state (read-edn "pr-state.edn" {})
+        st (get state repo {})
+        since (or (:since st) (- t pr-backfill-s))
+        required (dl/required-checks (gh (str "repos/" repo "/rules/branches/main")))
+        _ (when (empty? required) (throw (ex-info "no required checks" {:repo repo})))
+        ledger (read-edn "pr-checks.edn" {})
+        from (max since (apply min (- (or (:listed-until st) since) 7200) (map :created (vals (:open st)))))
+        listed (->> (day-ranges from t) (mapcat #(list-pr-runs repo %)) (map ->pr-run)
+                    (reduce #(assoc %1 (:id %2) %2) {}) vals)
+        heads (merge (update-vals (:unread st) :runs) (group-by :sha listed))
+        heads (into {} (remove #(contains? ledger [repo (key %)])) heads)
+        {ready true waiting false} (group-by #(dl/pr-ready? (val %) t) heads)
+        {stuck true open false} (group-by #(< (:created (first-run (val %))) (- t pr-stuck-s)) waiting)
+        low? (< (or (rate-remaining) 0) pr-min-remaining)
+        wf (atom (:wf st #{}))
+        res (doall
+             (for [[sha runs] (sort-by #(- (:created (first-run (val %)))) ready)]
+               (if (or low? (<= @budget 0))
+                 [:unread sha runs]
+                 (try (let [[e learned] (read-pr-head repo sha runs required @wf budget)]
+                        (swap! wf into learned)
+                        [:ok sha e])
+                      (catch Exception e
+                        (binding [*out* *err*] (println "pr read failed:" repo (ex-message e)))
+                        [:unread sha runs])))))
+        ledger (into ledger (concat
+                             (for [[k sha e] res :when (= :ok k)] [[repo sha] e])
+                             ;; 3 日たっても実行が終わらない commit は欠測
+                             (for [[sha runs] stuck] [[repo sha] {:repo repo :outcome :missing :t (apply max (map :updated runs))
+                                                                  :actor (if (str/ends-with? (str (:actor (first-run runs))) "[bot]") "bot" "user")}])))
+        unread (into {} (for [[k sha runs] res :when (= :unread k)] [sha {:runs runs :completed (apply max (map :updated runs))}]))]
+    (write-edn! "pr-checks.edn" ledger)
+    (write-edn! "pr-state.edn" (assoc state repo {:since since :listed-until t :wf @wf :unread unread
+                                                  :open (into {} (for [[sha runs] open] [sha {:created (:created (first-run runs))}]))}))
+    {:entries (vec (for [[[r _] e] ledger :when (= r repo)] e))
+     :unread (vec (for [[_ u] unread] (assoc (dissoc u :runs) :repo repo)))}))
+
+(defn pr-exposition
+  "PR の行。収集に失敗しても台帳の値を出し、collect_ok を 0 にする（例外は外に出さない）。"
+  [t]
+  (try
+    (let [ok (every? true? (doall (for [repo pr-repos]
+                                    (try (sync-pr-repo! repo {:budget (atom (quot pr-max-reads (count pr-repos)))}) true
+                                         (catch Exception e (binding [*out* *err*] (println "pr collect failed:" repo (ex-message e))) false)))))
+          _ (when ok (write-edn! "pr-meta.edn" {:last-success t}))
+          state (read-edn "pr-state.edn" {})
+          entries (vals (read-edn "pr-checks.edn" {}))
+          unread (for [[repo st] state [_ u] (:unread st)] {:repo repo :completed (:completed u)})
+          since (into {} (for [repo pr-repos :let [s (get-in state [repo :since])] :when s] [repo s]))
+          last-success (:last-success (read-edn "pr-meta.edn" {}))]
+      (dl/render-rows
+       (concat [{:n "pr_check_collect_ok" :labels [] :v (if ok 1 0)}]
+               (when last-success [{:n "pr_check_last_success_timestamp_seconds" :labels [] :v last-success}])
+               (for [[w s] (sort-by val dl/pr-window-seconds)
+                     row (dl/pr-check-rows entries {:now t :window-s s :unread unread :since since})]
+                 (update row :labels #(into [["window" w]] %))))))
+    (catch Exception e
+      (binding [*out* *err*] (println "pr exposition failed:" (ex-message e)))
+      (dl/render-rows [{:n "pr_check_collect_ok" :labels [] :v 0}]))))
+
 (defn collect! []
   (let [t (now)
         [deploy-runs pending] (sync-runs! "deploy-runs.edn" (:deploy-repo product) (:deploy-workflow product) read-deploy)
@@ -241,7 +357,8 @@
         sg (source-git (mirror! (:source-repo product) true))
         r (analyze t deploy-runs pending ci bundles sg)
         recent (fn [xs] (vec (filter #(> (:completed %) (- t (* 7 dora/day))) xs)))]
-    (atomic! prom-file (exposition (assoc r :t t :deploy-runs deploy-runs :pending pending :ci-pending ci-pending :last-success t)))
+    (atomic! prom-file (str (exposition (assoc r :t t :deploy-runs deploy-runs :pending pending :ci-pending ci-pending :last-success t))
+                          (pr-exposition t)))
     ;; review が読むのはこの 1 ファイルだけ（台帳は収集の途中で先に進む）。出力を保存できた収集の結果だけを公開する
     (write-edn! "review-input.edn" {:last-success t :steps (:steps r) :windows (:windows r) :ci-pending ci-pending
                                     :ci (recent ci) :deploy-runs (recent deploy-runs)})
