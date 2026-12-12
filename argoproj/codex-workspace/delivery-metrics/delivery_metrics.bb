@@ -244,17 +244,24 @@
 
 (defn rate-remaining [] (get-in (gh "rate_limit") [:resources :core :remaining]))
 
-(defn list-pr-runs [repo [from to]]
-  (loop [page 1 acc []]
-    (let [{:keys [total_count workflow_runs]} (gh (str "repos/" repo "/actions/runs?event=pull_request&per_page=100&page=" page "&created=" from ".." to))
-          acc (into acc workflow_runs)]
-      (cond (> total_count 1000) (throw (ex-info "too many PR runs in one day" {:repo repo :from from :total total_count}))
-            (< (count workflow_runs) 100) acc
-            :else (recur (inc page) acc)))))
+(defn list-pr-runs
+  "[from to]（epoch 秒、両端を含む）の PR 実行。GitHub の一覧は 1 つの絞り込みで 1000 件までなので、
+  超えたら区間を半分に分けて読み直す。60 秒以下でも超えたら失敗（欠けたまま成功にしない）。"
+  [repo [from to]]
+  (let [iso #(str (java.time.Instant/ofEpochSecond %))]
+    (loop [page 1 acc []]
+      (let [{:keys [total_count workflow_runs]} (gh (str "repos/" repo "/actions/runs?event=pull_request&per_page=100&page=" page "&created=" (iso from) ".." (iso to)))
+            acc (into acc workflow_runs)]
+        (cond (> total_count 1000)
+              (if (<= (- to from) 60)
+                (throw (ex-info "too many PR runs in one range" {:repo repo :from (iso from) :to (iso to) :total total_count}))
+                (let [mid (+ from (quot (- to from) 2))]
+                  (into (list-pr-runs repo [from mid]) (list-pr-runs repo [(inc mid) to]))))
+              (< (count workflow_runs) 100) acc
+              :else (recur (inc page) acc))))))
 
 (defn day-ranges [from to]
-  (for [a (range from (inc to) dora/day)]
-    (mapv #(str (java.time.Instant/ofEpochSecond %)) [a (min to (+ a dora/day -1))])))
+  (for [a (range from (inc to) dora/day)] [a (min to (+ a dora/day -1))]))
 
 (defn ->pr-run [r]
   {:id (:id r) :sha (:head_sha r) :path (:path r) :status (:status r) :attempt (:run_attempt r) :conclusion (:conclusion r)
