@@ -429,8 +429,8 @@ class WebGateTests(unittest.TestCase):
     def hook(self, sid, turn, message, parent=None):
         plugin._hook(session_id=sid, platform='api_server', turn_id=turn, user_message=message, parent_session_id=parent)
 
-    def gate(self, sid, turn=None, tool='terminal'):
-        return plugin._gate(session_id=sid, turn_id=turn, tool_name=tool, args={})
+    def gate(self, sid, turn=None, tool='terminal', args=None):
+        return plugin._gate(session_id=sid, turn_id=turn, tool_name=tool, args={} if args is None else args)
 
     def test_owner_touch_and_unknown_turns(self):
         self.assertTrue(self.TOUCH.startswith('（ご主人さまが画面のあなたの'))
@@ -567,6 +567,22 @@ class WebGateTests(unittest.TestCase):
             self.hook(other, 'one', 'hello')
             self.assertEqual(self.gate(other, 'one', 'kohako_location')['message'], plugin._BLOCK)
         self.assertEqual(self.gate('kohako-verify-note-abc123', 'one', 'kohako_location')['message'], plugin._NOTE_BLOCK)
+        # Hermes 1.0 hides plugin tools behind the tool-search bridge: the model finds kohako_location with
+        # tool_search / tool_describe and calls it through tool_call (the hook sees the wrapper first, then the
+        # underlying tool). The verifier conversation may use the bridge only to reach kohako_location.
+        for wrapper, args in (('tool_search', {'query': '位置'}), ('tool_describe', {'name': 'kohako_location'}),
+                              ('tool_call', {'name': 'kohako_location', 'arguments': {}}),
+                              ('tool_call', {'name': 'kohako_location'}),
+                              ('tool_call', {'calls': [{'name': 'kohako_location', 'arguments': {}}]})):
+            self.assertIsNone(self.gate(sid, 'one', wrapper, args), (wrapper, args))
+        for args in ({'name': 'web_search', 'arguments': {'query': 'x'}}, {'name': 'terminal'}, {},
+                     {'calls': [{'name': 'kohako_location'}, {'name': 'web_search'}]}, {'calls': []},
+                     {'name': ['kohako_location']}):
+            self.assertEqual(self.gate(sid, 'one', 'tool_call', args)['message'], plugin._BLOCK, args)
+        for other in ('kohako-verify-x', 'kohako-g2-cand-x', 'other-api'):
+            self.assertEqual(self.gate(other, 'one', 'tool_search', {'query': '位置'})['message'], plugin._BLOCK)
+            self.assertEqual(self.gate(other, 'one', 'tool_call', {'name': 'kohako_location'})['message'],
+                             plugin._BLOCK)
         self.hook(self.SID, 'home', 'ここはどこ？')
         self.assertIsNone(self.gate(self.SID, 'home', 'kohako_location'))
         self.hook('kohako-web-evenai-mj0abc12', 'even', '近くのカフェは？')
