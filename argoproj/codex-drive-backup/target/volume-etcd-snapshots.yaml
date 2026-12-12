@@ -1,0 +1,18 @@
+# BOXP-1173 案A 2 巻目（Obsidian Projects/codex-drive-backup/spec.md §6、切替と復元確認の方法は §6-4d）:
+# etcd-snapshots（ns etcd-snapshots）の日次（Longhorn RecurringJob c-wn61bh、02:00 UTC・保持 3）の宛先を
+# S3（default）から既存の暗号化 Drive（codex-drive、アダプタ codex-pack を共用）へ移す。
+# 前提: 1 巻目の ark が Drive確定、E1（本人の控えの鍵だけで Drive を読める）合格。E2（Longhorn と別経路の etcd の写し）は
+# 未確認のまま（2026-12-12 の本人判断で切替の条件にしない）。
+# ServerSideApply で spec.backupTargetName だけを持つ部分マニフェスト。ほかの項目には触れない。
+# Prune=false,Delete=false: このファイルを外しても Application を消しても本番 volume を消さない。
+# S3 へ戻すときはファイルを消さず、値を default に書き換える（spec §6-2 の不合格時）。
+# 既存 S3 の世代は Longhorn の世代整理の対象外になり残る（世代整理はその時点の宛先の中だけ）。
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive

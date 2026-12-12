@@ -812,7 +812,7 @@ spec:
         # Hermes sidecar (read-only). It holds no key: it reaches Grafana through
         # grafana-auth-proxy. Clients connect to http://127.0.0.1:13001/mcp.
         - name: grafana-mcp
-          image: docker.io/grafana/mcp-grafana:2.5.0@sha256:fcdba8b0cbab05b26699f4d22747d44616da3e5258fb4d8a47342d73fdd95ebd
+          image: docker.io/grafana/mcp-grafana:2.6.0@sha256:d7cf542e0c58f4b0a40404c7a122ae396f2ae20849158755bad3e33a7209abea
           imagePullPolicy: IfNotPresent
           command: ["/app/mcp-grafana"]
           args: ["-t", "streamable-http", "--address", "127.0.0.1:13001", "--usage-stats=disabled", "--disable-write", "--enabled-tools", "search,datasource,prometheus,loki,dashboard,folder,alerting,annotations"]

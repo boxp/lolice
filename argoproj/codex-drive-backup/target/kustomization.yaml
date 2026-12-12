@@ -11,3 +11,4 @@ resources:
   - backup-target.yaml
   - volume-codex-workspace-home.yaml
   - volume-ark-server-data-claim.yaml
+  - volume-etcd-snapshots.yaml
