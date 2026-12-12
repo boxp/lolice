@@ -584,7 +584,7 @@ spec:
             # count（既定）→ observe → progress の順に切り替える。observe は止める判定を現行の 8 回のまま、
             # 新しい数え（無進展・仮説検証・外の確認なし）を continuation-state.edn と summary.edn に記録するだけ。
             # progress へは 3 日かつ継続 run 30 件以上で 11 章の (a)〜(d) を満たしてから別 PR で切り替える。
-            # 切戻しは count に戻すだけ（continuation-budget.edn は切替前の値のまま、state は消さない）。
+            # 切戻しは count に戻すだけ（observe 中も continuation-budget.edn は従来どおり増えるので現行の 8 回がそのまま続く。progress 中は据え置かれ切替前の値から続く。state は消さない）。
             - name: CODEX_TASK_BOARD_CONTINUATION_POLICY
               value: "observe"
             # BOXP-637: Antigravity の subscription 利用枠を公式 CLI の `agy -p /usage --output-format json`
