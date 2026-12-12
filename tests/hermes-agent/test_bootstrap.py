@@ -244,6 +244,114 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(path.read_text(), text.replace('gpt-6.2-sol', 'gpt-6.1-sol'))
         self.assertEqual(marker.read_text().strip(), 'BOXP-706-u1-rollback')
 
+    # --- BOXP-706 TD-04 (Owner choice H1): expected results come from the vault spec
+    # Projects/kohako-opus-migration/compression-trial-spec (examples 1-12), not from the script.
+    COMPRESSION_PREFIX = "python3 - <<'PYCOMPRESSION'\n"
+    COMPRESSION_REVISION = 'BOXP-706-h1-20261211'
+
+    def compression_start(self, text, mark=None):
+        path = self.root / 'data/config.yaml'
+        marker = self.root / 'data/.boxp-compression-trial-revision'
+        path.write_text(text)
+        path.chmod(0o640)
+        if mark is None:
+            marker.unlink(missing_ok=True)
+        else:
+            marker.write_text(mark)
+        return self.run_block('PYCOMPRESSION', self.COMPRESSION_PREFIX)
+
+    def test_compression_trial(self):
+        path = self.root / 'data/config.yaml'
+        marker = self.root / 'data/.boxp-compression-trial-revision'
+        rev = self.COMPRESSION_REVISION
+        base = '# top\nmodel:\n  provider: openai-codex\n  default: gpt-6.2-sol\nauxiliary:\n  compression:\n    provider: auto\n'
+        # Example 1: no compression section -> appended at the end, nothing else changes, marker written.
+        out = self.compression_start(base)
+        self.assertNotIn('WARNING', out)
+        self.assertIn('[bootstrap] compression.threshold_tokens None -> 120000', out)
+        text = path.read_text()
+        self.assertTrue(text.startswith(base), text)
+        self.assertEqual(yaml.safe_load(text), {**yaml.safe_load(base), 'compression': {'threshold_tokens': 120000}})
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(marker.read_text().strip(), rev)
+        self.assertFalse((self.root / 'data/config.yaml.tmp').exists())
+        # Example 2: a second start changes nothing.
+        out = self.run_block('PYCOMPRESSION', self.COMPRESSION_PREFIX)
+        self.assertNotIn('WARNING', out)
+        self.assertEqual(path.read_text(), text)
+        # Example 3: a value the Owner set by hand after the migration is not overwritten.
+        by_hand = base + 'compression:\n  threshold_tokens: 150000\n'
+        out = self.compression_start(by_hand, mark=rev + '\n')
+        self.assertNotIn('->', out)
+        self.assertEqual(path.read_text(), by_hand)
+        # Example 3 (also): the Owner returned it to null by hand; it stays null.
+        by_hand = base + 'compression:\n  threshold_tokens: null\n'
+        out = self.compression_start(by_hand, mark=rev + '\n')
+        self.assertNotIn('WARNING', out)
+        self.assertEqual(path.read_text(), by_hand)
+        # Example 4: already the target; config untouched, marker written.
+        done = base + 'compression:\n  threshold_tokens: 120000\n'
+        out = self.compression_start(done)
+        self.assertNotIn('WARNING', out)
+        self.assertEqual(path.read_text(), done)
+        self.assertEqual(marker.read_text().strip(), rev)
+        # Example 5: section without the key -> one line right after the header, child indent.
+        out = self.compression_start(base + 'compression:\n  enabled: true\n  threshold: 0.5\ndisplay: {}\n')
+        self.assertEqual(path.read_text(), base + 'compression:\n  threshold_tokens: 120000\n  enabled: true\n  threshold: 0.5\ndisplay: {}\n')
+        self.assertEqual(marker.read_text().strip(), rev)
+        # Example 6: explicit null keeps its indent and trailing comment.
+        out = self.compression_start(base + 'compression:\n    # note\n    threshold_tokens: null  # memo\n    enabled: true\n')
+        self.assertEqual(path.read_text(), base + 'compression:\n    # note\n    threshold_tokens: 120000  # memo\n    enabled: true\n')
+        self.assertEqual(marker.read_text().strip(), rev)
+        # Example 10: an empty section gets the key with indent 2.
+        out = self.compression_start(base + 'compression:\ndisplay: {}\n')
+        self.assertEqual(path.read_text(), base + 'compression:\n  threshold_tokens: 120000\ndisplay: {}\n')
+        self.assertEqual(marker.read_text().strip(), rev)
+        # Example 9: the same names in other sections are not touched.
+        other = base.replace('    provider: auto\n', '    provider: auto\n    threshold_tokens: 5000\n') + 'cron:\n  compression:\n    threshold_tokens: 7\n'
+        out = self.compression_start(other)
+        self.assertNotIn('WARNING', out)
+        result = yaml.safe_load(path.read_text())
+        self.assertEqual(result, {**yaml.safe_load(other), 'compression': {'threshold_tokens': 120000}})
+        # Example 12: a marker of another revision does not stop this one.
+        out = self.compression_start(base, mark='BOXP-000-older\n')
+        self.assertEqual(yaml.safe_load(path.read_text())['compression'], {'threshold_tokens': 120000})
+        self.assertEqual(marker.read_text().strip(), rev)
+        # Examples 7, 8 and other unsupported shapes: warn, change neither config nor marker.
+        for kept in (base + 'compression:\n  threshold_tokens: 80000\n',
+                     base + 'compression: {enabled: true}\n',
+                     base + 'compression: {threshold_tokens: 120000}\n',
+                     base + 'compression:\n  enabled: true\ncompression:\n  enabled: false\n',
+                     base + 'compression: off\n',
+                     base + 'compression:\n  - a\n',
+                     base + 'compression:\n  threshold_tokens:\n    null\n',
+                     '- a\n- b\n',
+                     'model: [\n'):
+            out = self.compression_start(kept)
+            self.assertIn('[bootstrap] WARNING', out, kept)
+            self.assertEqual(path.read_text(), kept)
+            self.assertFalse(marker.exists(), kept)
+
+    def test_compression_trial_rollback(self):
+        """Spec example 11: a new REVISION with FROM 120000 / TO None writes null."""
+        path = self.root / 'data/config.yaml'
+        marker = self.root / 'data/.boxp-compression-trial-revision'
+        script = type(self).script
+        start = script.index(self.COMPRESSION_PREFIX)
+        for a, b in (('REVISION = "BOXP-706-h1-20261211"', 'REVISION = "BOXP-706-h1-rollback"'),
+                     ('FROM = None', 'FROM = 120000'), ('TO = 120000', 'TO = None')):
+            self.assertEqual(script.count(a, start), 1, a)
+            script = script[:start] + script[start:].replace(a, b)
+        self.script = script
+        text = 'model:\n  provider: openai-codex\ncompression:\n  threshold_tokens: 120000  # BOXP-706 H1\n'
+        path.write_text(text)
+        marker.write_text(self.COMPRESSION_REVISION + '\n')
+        out = self.run_block('PYCOMPRESSION', self.COMPRESSION_PREFIX)
+        self.assertIn('[bootstrap] compression.threshold_tokens 120000 -> None', out)
+        self.assertEqual(path.read_text(), text.replace('120000  #', 'null  #'))
+        self.assertIsNone(yaml.safe_load(path.read_text())['compression']['threshold_tokens'])
+        self.assertEqual(marker.read_text().strip(), 'BOXP-706-h1-rollback')
+
 
     # --- BOXP-786: kohako-hikae switch. Expected values come from the spec examples
     # (vault Projects/kohako-hikae/spec.md, "本番への導入", rules D1-D6), not from the script.
