@@ -246,8 +246,19 @@ class BootstrapTest(unittest.TestCase):
 
     # --- BOXP-706 TD-04 (Owner choice H1): expected results come from the vault spec
     # Projects/kohako-opus-migration/compression-trial-spec (examples 1-12), not from the script.
+    # The deployed block is the abort (2026-12-12: REVISION BOXP-706-h1-abort-20261212, FROM 120000,
+    # TO None). The trial-start examples run the same code with the start values put back.
     COMPRESSION_PREFIX = "python3 - <<'PYCOMPRESSION'\n"
     COMPRESSION_REVISION = 'BOXP-706-h1-20261211'
+    COMPRESSION_ABORT = 'BOXP-706-h1-abort-20261212'
+
+    def compression_values(self, pairs):
+        script = type(self).script
+        start = script.index(self.COMPRESSION_PREFIX)
+        for a, b in pairs:
+            self.assertEqual(script.count(a, start), 1, a)
+            script = script[:start] + script[start:].replace(a, b, 1)
+        self.script = script
 
     def compression_start(self, text, mark=None):
         path = self.root / 'data/config.yaml'
@@ -261,6 +272,8 @@ class BootstrapTest(unittest.TestCase):
         return self.run_block('PYCOMPRESSION', self.COMPRESSION_PREFIX)
 
     def test_compression_trial(self):
+        self.compression_values((('REVISION = "BOXP-706-h1-abort-20261212"', 'REVISION = "BOXP-706-h1-20261211"'),
+                                 ('FROM = 120000', 'FROM = None'), ('TO = None', 'TO = 120000')))
         path = self.root / 'data/config.yaml'
         marker = self.root / 'data/.boxp-compression-trial-revision'
         rev = self.COMPRESSION_REVISION
@@ -313,6 +326,10 @@ class BootstrapTest(unittest.TestCase):
         self.assertNotIn('WARNING', out)
         result = yaml.safe_load(path.read_text())
         self.assertEqual(result, {**yaml.safe_load(other), 'compression': {'threshold_tokens': 120000}})
+        # Rule 4b only applies when TO is None: a start that finds a null block of the marker's revision fills it in.
+        nulled = base + '# BOXP-000-older: compress history from null tokens (spec: compression-trial-spec)\ncompression:\n  threshold_tokens: null\n'
+        out = self.compression_start(nulled, mark='BOXP-000-older\n')
+        self.assertEqual(path.read_text(), nulled.replace('threshold_tokens: null', 'threshold_tokens: 120000'))
         # Example 12: a marker of another revision does not stop this one.
         out = self.compression_start(base, mark='BOXP-000-older\n')
         self.assertEqual(yaml.safe_load(path.read_text())['compression'], {'threshold_tokens': 120000})
@@ -333,24 +350,54 @@ class BootstrapTest(unittest.TestCase):
             self.assertFalse(marker.exists(), kept)
 
     def test_compression_trial_rollback(self):
-        """Spec example 11: a new REVISION with FROM 120000 / TO None writes null."""
+        """Spec examples 11, 13-15: the deployed abort block (FROM 120000 / TO None)."""
         path = self.root / 'data/config.yaml'
         marker = self.root / 'data/.boxp-compression-trial-revision'
-        script = type(self).script
-        start = script.index(self.COMPRESSION_PREFIX)
-        for a, b in (('REVISION = "BOXP-706-h1-20261211"', 'REVISION = "BOXP-706-h1-rollback"'),
-                     ('FROM = None', 'FROM = 120000'), ('TO = 120000', 'TO = None')):
-            self.assertEqual(script.count(a, start), 1, a)
-            script = script[:start] + script[start:].replace(a, b)
-        self.script = script
-        text = 'model:\n  provider: openai-codex\ncompression:\n  threshold_tokens: 120000  # BOXP-706 H1\n'
-        path.write_text(text)
-        marker.write_text(self.COMPRESSION_REVISION + '\n')
+        abort = self.COMPRESSION_ABORT
+        before = '# top\nmodel:\n  provider: openai-codex\n  default: gpt-6.2-sol\nauxiliary:\n  compression:\n    provider: auto\n'
+        added = ('# BOXP-706-h1-20261211: compress history from 120000 tokens (spec: compression-trial-spec)\n'
+                 'compression:\n  threshold_tokens: 120000\n')
+        # Example 13: the three lines example 1 appended are removed; the file equals the pre-trial text.
+        out = self.compression_start(before + added, mark=self.COMPRESSION_REVISION + '\n')
+        self.assertNotIn('WARNING', out)
+        self.assertIn('[bootstrap] compression.threshold_tokens 120000 -> None', out)
+        self.assertEqual(path.read_text(), before)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(marker.read_text().strip(), abort)
+        self.assertFalse((self.root / 'data/config.yaml.tmp').exists())
+        # Example 2 for the abort: a second start changes nothing.
         out = self.run_block('PYCOMPRESSION', self.COMPRESSION_PREFIX)
+        self.assertNotIn('WARNING', out)
+        self.assertEqual(path.read_text(), before)
+        # Example 11: an Owner-shaped section (comment kept) gets null instead of being removed.
+        text = 'model:\n  provider: openai-codex\ncompression:\n  threshold_tokens: 120000  # BOXP-706 H1\n'
+        out = self.compression_start(text, mark=self.COMPRESSION_REVISION + '\n')
         self.assertIn('[bootstrap] compression.threshold_tokens 120000 -> None', out)
         self.assertEqual(path.read_text(), text.replace('120000  #', 'null  #'))
         self.assertIsNone(yaml.safe_load(path.read_text())['compression']['threshold_tokens'])
-        self.assertEqual(marker.read_text().strip(), 'BOXP-706-h1-rollback')
+        self.assertEqual(marker.read_text().strip(), abort)
+        # Example 14: the appended block no longer matches exactly -> not removed, null written.
+        for changed, mark in ((before + added.replace('BOXP-706-h1-20261211:', 'BOXP-000-other:'), self.COMPRESSION_REVISION),
+                              (before + added + 'display: {}\n', self.COMPRESSION_REVISION),
+                              (before + added.replace('  threshold_tokens', '    threshold_tokens'), self.COMPRESSION_REVISION),
+                              (before + added, 'BOXP-000-older')):
+            out = self.compression_start(changed, mark=mark + '\n')
+            self.assertNotIn('WARNING', out, changed)
+            result = yaml.safe_load(path.read_text())
+            self.assertEqual(result, {**yaml.safe_load(changed), 'compression': {'threshold_tokens': None}}, changed)
+            self.assertIn('compression:', path.read_text(), changed)
+            self.assertEqual(marker.read_text().strip(), abort)
+        # Example 15: after the abort a value set by hand stays.
+        for by_hand in (before + 'compression:\n  threshold_tokens: 150000\n', before + added):
+            out = self.compression_start(by_hand, mark=abort + '\n')
+            self.assertNotIn('->', out)
+            self.assertEqual(path.read_text(), by_hand)
+        # Example 7 for the abort: a value other than 120000 is left with a warning.
+        kept = before + 'compression:\n  threshold_tokens: 80000\n'
+        out = self.compression_start(kept, mark=self.COMPRESSION_REVISION + '\n')
+        self.assertIn('[bootstrap] WARNING', out)
+        self.assertEqual(path.read_text(), kept)
+        self.assertEqual(marker.read_text().strip(), self.COMPRESSION_REVISION)
 
 
     # --- BOXP-786: kohako-hikae switch. Expected values come from the spec examples

@@ -437,6 +437,9 @@ spec:
               # revision acts once (marker file), so a value the Owner sets later by hand survives
               # restarts. Roll back by giving REVISION a new name with FROM = 120000 and TO = None
               # (writes null = ratio only). An unexpected shape or value only logs a warning.
+              # 2026-12-12: the Owner stopped the trial early; this block now carries the abort values
+              # (FROM 120000 / TO None). When the file still ends with the exact block rule 4 appended,
+              # that block is removed so config.yaml returns to its pre-trial text (spec rule 4b).
               python3 - <<'PYCOMPRESSION'
               import os, re
               try:
@@ -445,10 +448,10 @@ spec:
               except ImportError:
                   from ruamel.yaml import YAML
                   safe_load = YAML(typ="safe", pure=True).load
-              REVISION = "BOXP-706-h1-20261211"
+              REVISION = "BOXP-706-h1-abort-20261212"
               KEY = "threshold_tokens"
-              FROM = None
-              TO = 120000
+              FROM = 120000
+              TO = None
               path = "/opt/data/config.yaml"
               marker = "/opt/data/.boxp-compression-trial-revision"
 
@@ -490,32 +493,44 @@ spec:
                       print(f"[bootstrap] compression.{KEY} already {TO!r} (revision {REVISION})")
                   elif current == FROM:
                       value = scalar(TO)
-                      if not starts:
-                          new = (text + ("" if text.endswith("\n") or not text else "\n")
-                                 + f"# {REVISION}: compress history from {value} tokens (spec: compression-trial-spec)\n"
-                                 + f"compression:\n  {KEY}: {value}\n")
+                      # Rule 4b (abort): the exact three lines rule 4 appended under the applied revision
+                      # are removed, so the file returns to its pre-trial text.
+                      appended = (f"# {applied}: compress history from {scalar(FROM)} tokens (spec: compression-trial-spec)\n"
+                                  + f"compression:\n  {KEY}: {scalar(FROM)}\n")
+                      if TO is None and applied and text.endswith(appended):
+                          new = text[:-len(appended)]
+                          after = safe_load(new)
+                          assert after == {k: v for k, v in cfg.items() if k != "compression"} or (after is None and list(cfg) == ["compression"])
+                          replace_file(path, new)
+                          replace_file(marker, REVISION + "\n")
+                          print(f"[bootstrap] compression.{KEY} {FROM!r} -> {TO!r} (revision {REVISION}; removed the block of {applied})")
                       else:
-                          at = headers[0]
-                          end = next((i for i in range(at + 1, len(lines)) if re.match(r"[^\s#]", lines[i])), len(lines))
-                          body = [i for i in range(at + 1, end) if lines[i].strip() and not lines[i].lstrip().startswith("#")]
-                          indent = lines[body[0]][:len(lines[body[0]]) - len(lines[body[0]].lstrip())] if body else "  "
-                          if not isinstance(section, dict) or KEY not in section:
-                              if not lines[at].endswith("\n"):
-                                  lines[at] += "\n"
-                              lines.insert(at + 1, f"{indent}{KEY}: {value}\n")
+                          if not starts:
+                              new = (text + ("" if text.endswith("\n") or not text else "\n")
+                                     + f"# {REVISION}: compress history from {value} tokens (spec: compression-trial-spec)\n"
+                                     + f"compression:\n  {KEY}: {value}\n")
                           else:
-                              old = r"(?:null|~|Null|NULL)?" if FROM is None else re.escape(scalar(FROM))
-                              pattern = re.compile(rf"({re.escape(indent)}{KEY}:)([ \t]*){old}([ \t]*(?:#.*)?\n?)")
-                              hits = [i for i in body if pattern.fullmatch(lines[i])]
-                              if len(hits) != 1:
-                                  raise ValueError(f"compression.{KEY} line has an unsupported shape")
-                              lines[hits[0]] = pattern.sub(lambda m: m[1] + (m[2] or " ") + value + m[3], lines[hits[0]])
-                          new = "".join(lines)
-                      result = safe_load(new)
-                      assert result == {**cfg, "compression": {**(section or {}), KEY: TO}}
-                      replace_file(path, new)
-                      replace_file(marker, REVISION + "\n")
-                      print(f"[bootstrap] compression.{KEY} {FROM!r} -> {TO!r} (revision {REVISION})")
+                              at = headers[0]
+                              end = next((i for i in range(at + 1, len(lines)) if re.match(r"[^\s#]", lines[i])), len(lines))
+                              body = [i for i in range(at + 1, end) if lines[i].strip() and not lines[i].lstrip().startswith("#")]
+                              indent = lines[body[0]][:len(lines[body[0]]) - len(lines[body[0]].lstrip())] if body else "  "
+                              if not isinstance(section, dict) or KEY not in section:
+                                  if not lines[at].endswith("\n"):
+                                      lines[at] += "\n"
+                                  lines.insert(at + 1, f"{indent}{KEY}: {value}\n")
+                              else:
+                                  old = r"(?:null|~|Null|NULL)?" if FROM is None else re.escape(scalar(FROM))
+                                  pattern = re.compile(rf"({re.escape(indent)}{KEY}:)([ \t]*){old}([ \t]*(?:#.*)?\n?)")
+                                  hits = [i for i in body if pattern.fullmatch(lines[i])]
+                                  if len(hits) != 1:
+                                      raise ValueError(f"compression.{KEY} line has an unsupported shape")
+                                  lines[hits[0]] = pattern.sub(lambda m: m[1] + (m[2] or " ") + value + m[3], lines[hits[0]])
+                              new = "".join(lines)
+                          result = safe_load(new)
+                          assert result == {**cfg, "compression": {**(section or {}), KEY: TO}}
+                          replace_file(path, new)
+                          replace_file(marker, REVISION + "\n")
+                          print(f"[bootstrap] compression.{KEY} {FROM!r} -> {TO!r} (revision {REVISION})")
                   else:
                       print(f"[bootstrap] WARNING compression not migrated: expected {KEY}={FROM!r}, found {current!r}")
               except Exception as exc:
