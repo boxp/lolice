@@ -192,7 +192,7 @@ esac
   [["ark-server-data-claim" "pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43"]
    ["etcd-snapshots" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"]
    ["hermes-agent-data" "pvc-6178bf56-e149-46d5-8c34-277953d78167"]])
-(def switched #{"ark-server-data-claim"})
+(def switched #{"ark-server-data-claim" "etcd-snapshots"})
 ;; §6-4 の隔離復元 volume（別名・本番 PVC に結び付けない）は部分マニフェストの決まりの外。期待値は §6-4a。
 ;; §6-4c: ark の隔離復元は合格を記録して片付けた。次（etcd）の隔離復元を足すときにここへ名前を入れる。
 (def isolated-restores #{})
