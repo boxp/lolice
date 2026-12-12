@@ -625,5 +625,42 @@
           (is (= [["boxp/arch" 75] ["boxp/lolice" 75]] @seen)))
         (finally (fs/delete-tree tmp))))))
 
+(defn fake-run-list
+  "GitHub の一覧のまね: created=from..to（両端を含む）で絞り、total_count は全件、返すのは 1000 件まで。"
+  [times calls]
+  (fn [path]
+    (let [[_ a b] (re-find #"created=([^&.]+)\.\.([^&]+)" path)
+          page (parse-long (second (re-find #"&page=(\d+)" path)))
+          [a b] (map #(.getEpochSecond (java.time.Instant/parse %)) [a b])
+          hit (vec (filter #(<= a (second %) b) times))]
+      (swap! calls conj [a b page])
+      {:total_count (count hit)
+       :workflow_runs (if (> page 10) [] (vec (for [[id s] (take 100 (drop (* 100 (dec page)) (take 1000 hit)))]
+                                              {:id id :created_at (str (java.time.Instant/ofEpochSecond s))})))})))
+
+(deftest pr-run-list-splits-over-1000
+  (let [d0 (.getEpochSecond (java.time.Instant/parse "2026-12-11T00:00:00Z"))]
+    (testing "仕様 7: 1 区切りが 1000 件を超えたら半分に分けて読み直し、全件を欠けずに読む"
+      ;; 1 日 1500 件。前半 12 時間に 1100 件あるので、前半はさらに分ける
+      (let [times (vec (map-indexed (fn [i s] [i s])
+                                    (concat (for [i (range 1100)] (+ d0 (* i 30)))
+                                            (for [i (range 400)] (+ d0 (* 13 3600) (* i 60))))))
+            calls (atom [])]
+        (with-redefs [dm/gh (fake-run-list times calls)]
+          (let [got (dm/list-pr-runs "boxp/arch" [d0 (+ d0 dora/day -1)])]
+            (is (= 1500 (count got)))
+            (is (= (set (map first times)) (set (map :id got))))
+            (is (some (fn [[a b]] (and (= a d0) (< (- b a) (* 12 3600)))) @calls) "前半はさらに分けて読んだ")))))
+    (testing "60 秒以下の区切りでも 1000 件を超えたら失敗（欠けたまま成功にしない）"
+      (let [times (vec (for [i (range 1001)] [i (+ d0 100)]))]
+        (with-redefs [dm/gh (fake-run-list times (atom []))]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"too many PR runs"
+                                (dm/list-pr-runs "boxp/arch" [d0 (+ d0 dora/day -1)]))))))
+    (testing "1000 件以下なら区切らない"
+      (let [times (vec (for [i (range 250)] [i (+ d0 (* i 60))])) calls (atom [])]
+        (with-redefs [dm/gh (fake-run-list times calls)]
+          (is (= 250 (count (dm/list-pr-runs "boxp/lolice" [d0 (+ d0 dora/day -1)]))))
+          (is (= #{[d0 (+ d0 dora/day -1)]} (set (map (comp vec butlast) @calls)))))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
