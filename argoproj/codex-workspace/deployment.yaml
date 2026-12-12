@@ -72,7 +72,7 @@ spec:
       terminationGracePeriodSeconds: 60
       initContainers:
         - name: fetch-ssh-keys
-          image: docker.io/curlimages/curl:8.23.0
+          image: docker.io/curlimages/curl:8.24.0
           command:
             - /bin/sh
             - -ec
@@ -105,7 +105,7 @@ spec:
         # from writing there. Prepare the task-board-langfuse-exporter subPaths first;
         # only the directories themselves are changed, never their existing contents.
         - name: prepare-task-board-langfuse-dirs
-          image: docker.io/curlimages/curl:8.23.0
+          image: docker.io/curlimages/curl:8.24.0
           command:
             - /bin/sh
             - -ec
