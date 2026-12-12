@@ -21,6 +21,8 @@
   automatic telop run, not by the Owner) may only list skills, view the kohako-x-read skill and read (read_file;
   search_files is refused because Hermes splits paths) the public X digest (/opt/data/kohako-x-read/) and that skill's files (plus its own spill files); every other tool
   is blocked before execution. Its delegation children get no tools.
+- BOXP-1198: the verifier conversation (`kohako-verify-<id>`) may call only `kohako_location` (its own fictional
+  position, kohako-location plugin); G2, touch and telop turns of the home session keep refusing it.
 - BOXP-366 removed the BOXP-348/362 notification decision claim. Existing records under
   /opt/data/kohako-decisions remain untouched as audit history and are not read or written.
 """
@@ -65,6 +67,8 @@ _TELOP_ROOTS = ('/opt/data/kohako-x-read/', '/opt/data/skills/social-media/kohak
 _TELOP_SKILLS = {'kohako-x-read', 'social-media/kohako-x-read'}
 _TELOP_BLOCK = 'Crystal701 のひとこと: この依頼で使える道具は kohako-x-read の公開 X の控えを読むことだけです。道具を使わずに決まった形で答えてください。'
 _HOME_SESSION = re.compile(r'kohako-web-[0-9a-z]{6,12}')
+# BOXP-1198: the home BFF's verifier conversation (`kohako-verify-<id>`; note consults are `kohako-verify-note-*`).
+_VERIFY_SESSION = re.compile(r'kohako-verify-[0-9a-z]{6,12}')
 
 
 def register(ctx):
@@ -786,6 +790,10 @@ def _decide(tool_name, args, sid, tool_call_id, turn_id=None):
         if allowed != 'g2':
             return {'action': 'block', 'message': _WEB_BLOCK}
         # A G2 turn of the shared session: the `kohako-g2-*` table below.
+    elif tool_name == 'kohako_location' and _VERIFY_SESSION.fullmatch(sid):
+        # BOXP-1198: the verifier conversation reads its own fictional position (kohako-location plugin) and
+        # gets no other tool.
+        return None
     elif not sid.startswith('kohako-g2-'):
         with _lock:
             child = sid in _web_children

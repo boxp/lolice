@@ -46,6 +46,10 @@ configMapGenerator:
     files:
       - plugins/boxp-langfuse-observer/plugin.yaml
       - plugins/boxp-langfuse-observer/__init__.py
+  - name: hermes-agent-kohako-location-plugin
+    files:
+      - plugins/kohako-location/plugin.yaml
+      - plugins/kohako-location/__init__.py
   - name: hermes-agent-boxp-notify-plugin
     files:
       - plugins/boxp-notify/plugin.yaml

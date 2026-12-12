@@ -1,0 +1,16 @@
+impl	TypeOK	ok
+impl	TurnAfterOffReadsNothing	ok
+impl	OffIsBounded	ok
+impl	NeverReadable	violated
+bad-no-rev	TypeOK	ok
+bad-no-rev	TurnAfterOffReadsNothing	violated
+bad-no-rev	OffIsBounded	ok
+bad-no-rev	NeverReadable	violated
+bad-no-presync	TypeOK	ok
+bad-no-presync	TurnAfterOffReadsNothing	violated
+bad-no-presync	OffIsBounded	ok
+bad-no-presync	NeverReadable	violated
+bad-stale-resend	TypeOK	ok
+bad-stale-resend	TurnAfterOffReadsNothing	ok
+bad-stale-resend	OffIsBounded	violated
+bad-stale-resend	NeverReadable	violated

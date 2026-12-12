@@ -1217,6 +1217,28 @@ class ObserverTest(unittest.TestCase):
                 self.assertNotIn(unknown, body)
                 self.assertNotIn("reply next", body)
 
+    def test_location_tool_withholds_the_session(self):
+        # BOXP-1198 (vault Projects/kohako-home/location-spec.md rule 21). Fictional position.
+        result = "【kohako_location】現在地: 緯度35.123456 経度139.654321（精度 約25m、12/12 13:02 取得・3分前）"
+        run_turn(session="kohako-g2-loc", turn="t1", tool="kohako_location", args={}, result=result)
+        body = self._bodies()
+        self.assertNotIn("35.123456", body)
+        self.assertNotIn("139.654321", body)
+        self.assertIn("withheld_location", body)
+        drain()
+        run_turn(session="kohako-g2-loc", turn="t2", body="plainnextmessage")
+        self.assertNotIn("plainnextmessage", self._bodies())
+
+    def test_location_result_in_resumed_history_withholds(self):
+        history = [{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "kohako_location", "arguments": "{}"}}]},
+                   {"role": "tool", "tool_call_id": "c1", "content": "【kohako_location】最後に分かっている位置（現在地とは限らない）: 緯度35.123456 経度139.654321"}]
+        plugin._on_turn_start(session_id="kohako-g2-locr", turn_id="t", user_message="plainwordvalue")
+        plugin._on_api_request(session_id="kohako-g2-locr", turn_id="t", api_request_id="a", request_messages=history)
+        plugin._on_session_end(session_id="kohako-g2-locr", turn_id="t", completed=True)
+        body = self._bodies()
+        self.assertNotIn("plainwordvalue", body)
+        self.assertNotIn("35.123456", body)
+
     def test_user_message_after_sensitive_tool_is_withheld(self):
         # A credential the user pastes again matches no pattern, so only the withholding can keep it out.
         unknown = "plainwordvalue"
