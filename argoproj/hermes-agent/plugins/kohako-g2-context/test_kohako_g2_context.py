@@ -555,6 +555,29 @@ class WebGateTests(unittest.TestCase):
         plugin._hook(session_id='telegram-x', platform='telegram')
         self.assertIsNone(self.gate('telegram-x'))
 
+    def test_location_tool(self):
+        # BOXP-1198 (vault Projects/kohako-home/location-spec.md rule 16): the verifier conversation may read its
+        # own (fictional) position and nothing else; G2, touch and telop turns of the home session never get it.
+        sid = 'kohako-verify-mj0abc12'
+        self.hook(sid, 'one', 'hello')
+        self.assertIsNone(self.gate(sid, 'one', 'kohako_location'))
+        for tool in ('terminal', 'web_search', 'memory', 'read_file'):
+            self.assertEqual(self.gate(sid, 'one', tool)['message'], plugin._BLOCK)
+        for other in ('kohako-verify-x', 'kohako-verify-mj0abc12-x', 'kohako-g2-cand-x', 'other-api'):
+            self.hook(other, 'one', 'hello')
+            self.assertEqual(self.gate(other, 'one', 'kohako_location')['message'], plugin._BLOCK)
+        self.assertEqual(self.gate('kohako-verify-note-abc123', 'one', 'kohako_location')['message'], plugin._NOTE_BLOCK)
+        self.hook(self.SID, 'home', 'ここはどこ？')
+        self.assertIsNone(self.gate(self.SID, 'home', 'kohako_location'))
+        self.hook('kohako-web-evenai-mj0abc12', 'even', '近くのカフェは？')
+        self.assertIsNone(self.gate('kohako-web-evenai-mj0abc12', 'even', 'kohako_location'))
+        self.hook(self.SID, 'g2', plugin._G2_ENTRY + '\nここはどこ？')
+        self.assertEqual(self.gate(self.SID, 'g2', 'kohako_location')['message'], plugin._NO_APPROVAL)
+        self.hook(self.SID, 'touch', self.TOUCH)
+        self.assertEqual(self.gate(self.SID, 'touch', 'kohako_location')['message'], plugin._WEB_BLOCK)
+        self.hook(self.SID, 'telop', '[System] Crystal701 のひとこと依頼（今日）')
+        self.assertEqual(self.gate(self.SID, 'telop', 'kohako_location')['message'], plugin._TELOP_BLOCK)
+
     def test_delegation(self):
         self.hook(self.SID, 'one', 'hello')
         self.hook('child-owner', 'c', 'task', self.SID)
