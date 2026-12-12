@@ -34,3 +34,11 @@
 - 検査 Job `codex-drive-e1-check-1` は、その Secret だけから §5-2 の規則で鍵を導出し、Drive 上の Longhorn の置き場を読むだけで確かめる（名前の復号 → codex と ark の `volume.cfg` → 索引とブロック 1 個の sha256）。クラスタ内の `drive-backup-restic` もアダプタも使わない。
 - merge は本人が Secret を作ったと知らせてから、03:45〜22:00 UTC、ark の初回 Drive 日次（12/11 02:00 UTC）のあと。
 - Lean・TLA+ は使わない（1 回きりの読むだけの入出力。スタブ rclone の直接テストと、実 rclone crypt をローカルのディレクトリに向けた確認）。
+
+## 2 巻目 etcd-snapshots の切替（2026-12-12）
+
+- 前提: ark は Drive確定（12/11・12/12 の日次、12/11 世代の隔離復元と fsck）。E1 合格（lolice#1825 の検査 Job、`code=done`）。
+- E2（Longhorn と別経路の etcd の写し）は未確認のまま。2026-12-12 の本人判断で切替の条件にしない（合格とは扱わない）。
+- 変更: `target/volume-etcd-snapshots.yaml`（`spec.backupTargetName: codex-drive` だけ）と、警告 `CodexDriveVolumeBackupError` の対象に etcd の volume を追加。
+- 切戻しの基準: S3 の 12/12 世代 `backup-0d9fafd25e5d4c07`。
+- 復元確認: 隔離 volume `etcd-drive-verify-1` の fsck ＋ ファイル一覧と sha256 を本番 PVC と比較（仕様 §6-4d）。
