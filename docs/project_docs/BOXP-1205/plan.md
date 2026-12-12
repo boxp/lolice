@@ -39,3 +39,9 @@ BOXP-799（KohakoHermesToolsetsWarning）と同じ経路を使う。
 
 - Hermes の通知整形は静音時間（02:00–09:00 JST）に critical 以外を出さないので、その時間の警告はメールだけ届く。
 - 上流が警告の文言・書式を変えると検知できない。Loki・Alloy の欠測中も検知できない。
+
+## 訓練の結果（2026-12-12）
+
+- #1862 を merge（2cee1c82）。Loki ruler が KohakoHermesCompressionReplyAnchor を読み込み（health=ok）。
+- 14:42:33Z 訓練行 → 14:42:50Z 発火 {conversation=drill}、Alertmanager の receivers=[HermesNoResolved, Warning] → 14:43:20Z Hermes が家の受信箱へ【訓練】通知を配送（webhook 成功 1・失敗 0）。session 名・会話本文は通知に含まれない。
+- 確認が済んだので訓練 Job を削除する（本 PR）。
