@@ -369,7 +369,8 @@
         collect (fn [ci ci-pending at]
                   (with-redefs [dm/root (str tmp "/d") dm/prom-file (str tmp "/d.prom") dm/now (constantly at)
                                 dm/sync-runs! (fn [n & _] (if (= n "ci-runs.edn") [ci ci-pending] [[(run 1 (- at 100) :delivered A)] []]))
-                                dm/mirror! (constantly "x") dm/load-bundles (constantly {}) dm/source-git (constantly {})]
+                                dm/mirror! (constantly "x") dm/load-bundles (constantly {}) dm/source-git (constantly {})
+                                dm/pr-exposition (constantly "")]
                     (with-out-str (dm/collect!))))
         review (fn [] (let [r @(p/process ["bb" script "review" "--dry-run"]
                                           {:out :string :err :string :extra-env {"DELIVERY_ROOT" (str tmp "/d") "DELIVERY_PROM" (str tmp "/d.prom") "CODEX_TASK_BOARD_VAULT" (str tmp "/v")}})]
@@ -463,6 +464,166 @@
 (deftest exposition-has-no-private-text
   (let [text (dl/render-rows [{:n "ci_runs" :labels [["app" "hitohako-gbc"] ["event" "pr"]] :v 3}])]
     (is (str/includes? text "# TYPE delivery_diag_ci_runs gauge\ndelivery_diag_ci_runs{app=\"hitohako-gbc\",event=\"pr\"} 3\n"))))
+
+;; ---- BOXP-1211: PR の必須チェックの完了時間（仕様 7） ----
+
+(def M 60)
+(defn pj
+  "job: 名前・作成・開始・終了（分）・結果"
+  [n c s e & [concl]] {:name n :created (* c M) :started (* s M) :completed (* e M) :conclusion (or concl "success")})
+
+(deftest pr-required-checks
+  (testing "仕様 7 の 1: ruleset の required_status_checks を合わせる"
+    (is (= #{"gitleaks" "status-check" "argocd-prune-guard"}
+           (dl/required-checks [{:type "deletion"}
+                                {:type "required_status_checks" :parameters {:required_status_checks [{:context "gitleaks"} {:context "status-check"}]}}
+                                {:type "required_status_checks" :parameters {:required_status_checks [{:context "status-check"} {:context "argocd-prune-guard"}]}}])))
+    (is (= #{} (dl/required-checks [{:type "pull_request"}])))))
+
+(deftest pr-check-outcome
+  (let [req #{"gitleaks" "status-check"}
+        gl {:id 1 :conclusion "success" :jobs [(pj "gitleaks" 0 1 2)]}
+        cs {:id 2 :conclusion "success" :jobs [(pj "detect" 0 0 1) (pj "chainsaw" 1 6 10) (pj "status-check" 10 10 11)]}]
+    (testing "仕様 7 の 4 の例: total 11・queue 5・run 6・gap 0"
+      (is (= {:outcome :passed :t (* 11 M) :total (* 11 M) :queue (* 5 M) :run (* 6 M) :gap 0}
+             (dl/pr-check {:start 0 :required req :runs [gl cs] :base-main? true}))))
+    (testing "必須 job が skipped だけでも合格で、skipped になった時刻が完了"
+      (is (= {:outcome :passed :t (* 3 M) :total (* 3 M) :queue 0 :run (* 3 M) :gap 0}
+             (dl/pr-check {:start 0 :required #{"status-check"}
+                           :runs [{:id 1 :conclusion "success" :jobs [(pj "test" 0 0 3) (pj "status-check" 3 3 3 "skipped")]}]}))))
+    (testing "neutral も合格"
+      (is (= :passed (:outcome (dl/pr-check {:start 0 :required #{"gitleaks"} :runs [(assoc-in gl [:jobs 0 :conclusion] "neutral")]})))))
+    (testing "取り消しは失敗より先（次の push で取り消され、status-check が failure でも cancelled）"
+      (is (= :cancelled (:outcome (dl/pr-check {:start 0 :required req :runs [gl (-> cs (assoc :conclusion "cancelled") (assoc-in [:jobs 2 :conclusion] "failure"))]}))))
+      (is (= :cancelled (:outcome (dl/pr-check {:start 0 :required req :runs [gl (assoc-in cs [:jobs 2 :conclusion] "cancelled")]})))))
+    (testing "ほかは failed で、時間を出さない"
+      (doseq [c ["failure" "timed_out" "action_required" "startup_failure"]]
+        (is (= {:outcome :failed :t (* 11 M)} (dl/pr-check {:start 0 :required req :runs [gl (assoc-in cs [:jobs 2 :conclusion] c)]})))))
+    (testing "後から来た実行（edited など）の同じ名前の job は使わない"
+      (is (= :passed (:outcome (dl/pr-check {:start 0 :required req :runs [gl cs {:id 3 :conclusion "failure" :jobs [(pj "gitleaks" 30 30 31 "failure")]}]})))))
+    (testing "必須チェックがない: main 向けの PR なら missing、そうでなければ excluded。時刻は実行の最後"
+      (is (= {:outcome :missing :t (* 2 M)} (dl/pr-check {:start 0 :required req :runs [gl] :base-main? true :updated (* 2 M)})))
+      (is (= {:outcome :excluded :t (* 2 M)} (dl/pr-check {:start 0 :required req :runs [gl] :base-main? false :updated (* 2 M)}))))
+    (testing "必須 job を含む実行の job だけで分ける（別の workflow の job は道筋に入れない）"
+      (is (= {:outcome :passed :t (* 10 M) :total (* 10 M) :queue (* 9 M) :run M :gap 0}
+             (dl/pr-check {:start 0 :required #{"status-check"}
+                           :runs [{:id 1 :conclusion "success" :jobs [(pj "lint" 0 0 9)]}
+                                  {:id 2 :conclusion "success" :jobs [(pj "status-check" 0 9 10)]}]}))))))
+
+(deftest pr-check-readiness
+  (let [now (* 100 M) r {:status "completed" :attempt 1 :created (* 80 M)}]
+    (testing "仕様 7 の 3: 実行が attempt 1 を終え、最初の実行から 10 分たってから判定"
+      (is (dl/pr-ready? [r (assoc r :created (* 85 M))] now))
+      (is (not (dl/pr-ready? [r (assoc r :status "in_progress")] now)))
+      (is (dl/pr-ready? [r (assoc r :status "in_progress" :attempt 2)] now))
+      (is (not (dl/pr-ready? [(assoc r :created (* 95 M))] now))))))
+
+(deftest pr-check-rows
+  (let [now (* 30 D)
+        e (fn [o t & [total actor]] (cond-> {:repo "boxp/lolice" :actor (or actor "user") :outcome o :t t}
+                                      total (assoc :total total :queue 0 :run total :gap 0)))
+        rows (fn [es & [o]] (set (map (juxt :n :labels :v) (dl/pr-check-rows es (merge {:now now :window-s (* 7 D) :unread [] :since {"boxp/lolice" 0}} o)))))
+        es [(e :passed (- now 10) (* 10 M)) (e :passed (- now 20) (* 20 M) "bot") (e :passed (- now 30) (* 30 M))
+            (e :cancelled (- now 40)) (e :cancelled (- now 50)) (e :missing (- now 60)) (e :passed (- now (* 8 D)) (* 99 M))]
+        r (rows es)]
+    (testing "仕様 7 の 6 の例: 件数は結果別、時間は passed だけ（期間外は入れない）"
+      (is (contains? r ["pr_check_heads" [["repo" "boxp/lolice"] ["actor" "all"] ["outcome" "passed"]] 3]))
+      (is (contains? r ["pr_check_heads" [["repo" "boxp/lolice"] ["actor" "all"] ["outcome" "cancelled"]] 2]))
+      (is (contains? r ["pr_check_heads" [["repo" "boxp/lolice"] ["actor" "all"] ["outcome" "missing"]] 1]))
+      (is (contains? r ["pr_check_seconds" [["repo" "boxp/lolice"] ["actor" "all"] ["phase" "total"] ["quantile" "0.5"]] (* 20 M)]))
+      (is (contains? r ["pr_check_seconds" [["repo" "boxp/lolice"] ["actor" "all"] ["phase" "total"] ["quantile" "0.9"]] (* 30 M)]))
+      (is (contains? r ["pr_check_heads" [["repo" "boxp/lolice"] ["actor" "bot"] ["outcome" "passed"]] 1]))
+      (is (contains? r ["pr_check_heads" [["repo" "boxp/lolice"] ["actor" "user"] ["outcome" "passed"]] 2]))
+      (is (contains? r ["pr_check_unread_heads" [["repo" "boxp/lolice"]] 0])))
+    (testing "passed 0 件なら時間は出さない（0 秒にしない）"
+      (let [r (rows [(e :cancelled (- now 40)) (e :cancelled (- now 50))])]
+        (is (contains? r ["pr_check_heads" [["repo" "boxp/lolice"] ["actor" "all"] ["outcome" "cancelled"]] 2]))
+        (is (not-any? #(= "pr_check_seconds" (first %)) r))))
+    (testing "仕様 7 の 5: 期間内に未読があれば件数・時間を出さず、未読の件数だけ"
+      (is (= #{["pr_check_unread_heads" [["repo" "boxp/lolice"]] 1]}
+             (rows es {:unread [{:repo "boxp/lolice" :completed (- now 5)}]})))
+      (is (contains? (rows es {:unread [{:repo "boxp/lolice" :completed (- now (* 8 D))}]})
+                     ["pr_check_heads" [["repo" "boxp/lolice"] ["actor" "all"] ["outcome" "passed"]] 3])))
+    (testing "仕様 7 の 6: 収集を始める前を含む期間は出さない"
+      (is (= #{} (rows es {:since {"boxp/lolice" (- now D)}}))))
+    (testing "対象の repo は記録 0 件でも未読 0 を出す"
+      (is (= #{["pr_check_unread_heads" [["repo" "boxp/arch"]] 0]} (rows [] {:since {"boxp/arch" 0}}))))))
+
+(defn pr-run [id sha path created & [o]]
+  (merge {:id id :head_sha sha :path path :status "completed" :conclusion "success" :run_attempt 1
+          :created_at created :updated_at created :actor {:login "boxp"}} o))
+
+(deftest pr-collect
+  (let [tmp (str (fs/create-temp-dir))
+        t (.getEpochSecond (java.time.Instant/parse "2026-12-12T12:00:00Z"))
+        calls (atom [])
+        jobs {1 [{:name "gitleaks" :conclusion "success" :created_at "2026-12-12T10:00:00Z" :started_at "2026-12-12T10:00:10Z" :completed_at "2026-12-12T10:01:00Z"}]
+              2 [{:name "lint" :conclusion "success" :created_at "2026-12-12T10:00:00Z" :started_at "2026-12-12T10:00:10Z" :completed_at "2026-12-12T10:05:00Z"}]
+              3 [{:name "gitleaks" :conclusion "success" :created_at "2026-12-12T11:00:00Z" :started_at "2026-12-12T11:00:10Z" :completed_at "2026-12-12T11:01:00Z"}]
+              4 [{:name "lint" :conclusion "success" :created_at "2026-12-12T11:00:00Z" :started_at "2026-12-12T11:00:10Z" :completed_at "2026-12-12T11:05:00Z"}]
+              5 [{:name "lint" :conclusion "success" :created_at "2026-12-12T11:00:00Z" :started_at "2026-12-12T11:00:10Z" :completed_at "2026-12-12T11:05:00Z"}]}
+        runs [(pr-run 1 "s1" "gl.yml" "2026-12-12T10:00:00Z") (pr-run 2 "s1" "lint.yml" "2026-12-12T10:00:00Z")
+              (pr-run 3 "s2" "gl.yml" "2026-12-12T11:00:00Z" {:actor {:login "renovate[bot]"}}) (pr-run 4 "s2" "lint.yml" "2026-12-12T11:00:00Z" {:actor {:login "renovate[bot]"}})
+              (pr-run 5 "s3" "lint.yml" "2026-12-12T10:30:00Z")
+              (pr-run 6 "s4" "gl.yml" "2026-12-12T11:55:00Z" {:status "in_progress"})]
+        go (fn [budget & [{:keys [base remaining] :or {base "main" remaining 5000}}]]
+             (reset! calls [])
+             (with-redefs [dm/root tmp
+                           dm/now (constantly t)
+                           dm/list-pr-runs (fn [& _] runs)
+                           dm/rate-remaining (constantly remaining)
+                           dm/raw-jobs (fn [_ id _] (swap! calls conj id) (get jobs id))
+                           dm/gh (fn [path] (cond (str/includes? path "/rules/") [{:type "required_status_checks" :parameters {:required_status_checks [{:context "gitleaks"}]}}]
+                                                  (str/includes? path "/pulls") (do (swap! calls conj :pulls) [{:base {:ref base}}])
+                                                  :else (throw (ex-info "unexpected" {:path path}))))]
+               (binding [*err* (java.io.StringWriter.)]
+                 (dm/sync-pr-repo! "boxp/lolice" {:budget (atom budget)}))))]
+    (try
+      (testing "読み上限で読まなかった commit は未読、進行中は数えない"
+        (let [{:keys [entries unread]} (go 1)]
+          (is (= 1 (count entries)))
+          (is (= 2 (count unread)))))
+      (testing "残りを読む。必須 job を含んだ workflow だけ jobs を読み、見つからない commit だけ残りも読む"
+        (let [{:keys [entries unread]} (go 10)]
+          (is (= 0 (count unread)))
+          (is (= {"user" :passed "bot" :passed} (into {} (for [e entries :when (= :passed (:outcome e))] [(:actor e) (:outcome e)]))))
+          (is (= [:missing] (map :outcome (filter #(= :missing (:outcome %)) entries))))
+          (is (not (some #{4} @calls)) "s2 の lint.yml は読まない")
+          (is (some #{5} @calls) "s3 は必須がないので残りも読む")
+          (is (some #{:pulls} @calls))))
+      (testing "判定済みの commit は読み直さない"
+        (go 10)
+        (is (= [] @calls)))
+      (finally (fs/delete-tree tmp)))
+    (let [tmp (str (fs/create-temp-dir))]
+      (try
+        (testing "REST の残りが 1000 未満なら読まず、全部未読"
+          (with-redefs [dm/root tmp dm/now (constantly t) dm/list-pr-runs (fn [& _] runs) dm/rate-remaining (constantly 999)
+                        dm/raw-jobs (fn [& _] (throw (ex-info "should not read" {})))
+                        dm/gh (fn [_] [{:type "required_status_checks" :parameters {:required_status_checks [{:context "gitleaks"}]}}])]
+            (is (= 3 (count (:unread (dm/sync-pr-repo! "boxp/lolice" {:budget (atom 150)})))))))
+        (finally (fs/delete-tree tmp))))))
+
+(deftest pr-collect-failure-keeps-existing
+  (testing "仕様 7 の 8: PR の収集が失敗しても、PR の行は collect_ok 0 で出し、ほかは止めない"
+    (let [tmp (str (fs/create-temp-dir))]
+      (try
+        (with-redefs [dm/root tmp dm/now (constantly (* 40 D))
+                      dm/sync-pr-repo! (fn [& _] (throw (ex-info "rate limited" {})))]
+          (binding [*err* (java.io.StringWriter.)]
+            (let [text (dm/pr-exposition (* 40 D))]
+              (is (str/includes? text "delivery_diag_pr_check_collect_ok 0\n")))))
+        (finally (fs/delete-tree tmp))))))
+
+(deftest pr-budget-per-repo
+  (testing "仕様 7 の 7: 読み上限 150 は repo ごとに 75 ずつ（先の repo が使い切っても後の repo は読める）"
+    (let [tmp (str (fs/create-temp-dir)) seen (atom [])]
+      (try
+        (with-redefs [dm/root tmp dm/now (constantly (* 40 D))
+                      dm/sync-pr-repo! (fn [repo {:keys [budget]}] (swap! seen conj [repo @budget]) (reset! budget 0) {:entries [] :unread []})]
+          (dm/pr-exposition (* 40 D))
+          (is (= [["boxp/arch" 75] ["boxp/lolice" 75]] @seen)))
+        (finally (fs/delete-tree tmp))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

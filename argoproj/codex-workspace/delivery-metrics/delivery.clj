@@ -313,3 +313,64 @@
      :state kept
      :acked (into kept (for [{:keys [key value disposition]} items :when (= :notify disposition)]
                          [key {:value value :active true}]))}))
+
+;; ---- PR の必須チェックの完了時間（仕様 7。BOXP-1211。診断で DORA ではない） ----
+
+(def pr-window-seconds {"1d" dora/day "7d" (* 7 dora/day) "28d" (* 28 dora/day)})
+(def ^:private pass? #{"success" "skipped" "neutral"})
+(def ^:private settle-s 600) ; 同じ push の実行がそろうのを待つ
+
+(defn required-checks
+  "ruleset（rules/branches/main）の required_status_checks の context を合わせる。"
+  [rules]
+  (set (for [r rules :when (= "required_status_checks" (:type r)) c (get-in r [:parameters :required_status_checks])] (:context c))))
+
+(defn pr-ready?
+  "その commit の実行がどれも attempt 1 を終え（completed か attempt>1）、最初の実行の作成から 10 分たったか。"
+  [runs now]
+  (boolean (and (seq runs)
+                (every? #(or (= "completed" (:status %)) (> (:attempt %) 1)) runs)
+                (<= (+ (apply min (map :created runs)) settle-s) now))))
+
+(defn pr-check
+  "runs は commit の実行の attempt 1（{:id :conclusion :jobs}）。必須チェックごとに作成が最も早い job を使う。
+  passed だけ道筋の規則（仕様 3）で total・queue・run・gap を出す。"
+  [{:keys [start required runs base-main? updated]}]
+  (let [owned (for [r runs j (:jobs r)] (assoc j ::run r))
+        chosen (for [n (sort required)]
+                 (first (sort-by (juxt :created :completed (comp :id ::run)) (filter #(= n (:name %)) owned))))]
+    (if (some nil? chosen)
+      {:outcome (if (false? base-main?) :excluded :missing) :t (or updated start)}
+      (let [t (or (some->> (seq (keep :completed chosen)) (apply max)) updated start)
+            outcome (cond (some #(or (= "cancelled" (:conclusion %)) (= "cancelled" (:conclusion (::run %)))) chosen) :cancelled
+                          (every? (comp pass? :conclusion) chosen) :passed
+                          :else :failed)]
+        (if (not= :passed outcome)
+          {:outcome outcome :t t}
+          (let [ids (set (map (comp :id ::run) chosen))
+                ends (map #(dissoc % ::run) chosen)
+                r {:created start :jobs (vec (for [x runs :when (ids (:id x)) j (:jobs x)] j))}
+                js (distinct (concat (ran r) ends))]
+            (merge {:outcome :passed :t t} (select-keys (path-times r ends js t) [:total :queue :run :gap]))))))))
+
+(defn pr-check-rows
+  "entries は判定済みの commit（{:repo :actor :outcome :t …}）、unread は未読（{:repo :completed}）、since は repo ごとの収集の始め。
+  始めより前を含む期間は出さない。期間内に未読がある repo は未読の件数だけ。"
+  [entries {:keys [now window-s unread since]}]
+  (for [[repo from] (sort-by key since)
+        :when (<= from (- now window-s))
+        :let [in? #(and (= repo (:repo %)) (> (:t %) (- now window-s)) (<= (:t %) now))
+              u (count (filter #(and (= repo (:repo %)) (> (:completed %) (- now window-s)) (<= (:completed %) now)) unread))
+              es (when (zero? u) (filter in? entries))]
+        row (concat
+             [{:n "pr_check_unread_heads" :labels [["repo" repo]] :v u}]
+             (for [[a xs] (when (seq es) (sort-by key (assoc (group-by :actor es) "all" es)))
+                   row (concat
+                        (for [[o ys] (sort-by key (group-by :outcome xs))]
+                          {:n "pr_check_heads" :labels [["repo" repo] ["actor" a] ["outcome" (name o)]] :v (count ys)})
+                        (for [p [:total :queue :run :gap]
+                              row (quantiles "pr_check_seconds" [["repo" repo] ["actor" a] ["phase" (name p)]]
+                                             (keep p (filter #(= :passed (:outcome %)) xs)))]
+                          row))]
+               row))]
+    row))
