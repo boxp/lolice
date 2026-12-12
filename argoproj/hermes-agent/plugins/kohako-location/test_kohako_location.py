@@ -61,6 +61,7 @@ def post(body, token="good", now=NOW):
 class Base(unittest.TestCase):
     def setUp(self):
         plugin._slots.clear()
+        plugin._time = lambda: NOW
 
     def read(self, sid, now=NOW):
         return plugin.read_tool({}, session_id=sid, now=lambda: now)
@@ -222,6 +223,12 @@ class GateTest(Base):
                 self.assertIsNone(self.gate(EVEN, "web_search", args))
         # the home conversation keeps the existing rule (no refusal by this plugin)
         self.assertIsNone(self.gate(HOME, "web_search", blocked[0]))
+
+    def test_expired_slot_is_forgotten_and_not_used_by_the_gate(self):
+        post(push(fix=FIX))
+        plugin._time = lambda: NOW + 301
+        self.assertIsNone(self.gate(EVEN, "web_search", {"query": "35.6812,139.7671"}))
+        self.assertNotIn("owner", plugin._slots)
 
     def test_even_without_stored_fix_passes(self):
         self.assertIsNone(self.gate(EVEN, "web_search", {"query": "35.6812,139.7671"}))

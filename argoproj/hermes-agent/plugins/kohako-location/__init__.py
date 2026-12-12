@@ -33,6 +33,7 @@ TOOLSET = "kohako-location"
 TOOL = "kohako_location"
 MARK = "【kohako_location】"
 KEEP_SECONDS = 300
+_time = time.time  # the gate's clock (tests replace it)
 FRESH_MS = 10 * 60_000
 COARSE_M = 1000
 REASONS = {"denied": "ブラウザの許可なし", "unavailable": "取得できず", "timeout": "時間切れ", "unsupported": "端末が非対応"}
@@ -146,10 +147,10 @@ def put(pushed, at):
 
 def _held(slot, at):
     with _lock:
+        for name in [k for k, v in _slots.items() if at - v["received"] > KEEP_SECONDS]:
+            del _slots[name]
         held = _slots.get(slot)
-        if held is None or at - held["received"] > KEEP_SECONDS:
-            return None
-        return dict(held)
+        return None if held is None else dict(held)
 
 
 def _clock(ms):
@@ -223,9 +224,8 @@ def _gate(*, tool_name=None, args=None, session_id=None, **_kw):
             return None if found is not None else {"action": "block", "message": _TOOL_BLOCK}
         if found is None or not found[1]:
             return None
-        with _lock:
-            held = _slots.get("owner")
-            fix = held["fix"] if held is not None and held["state"] == "on" else None
+        held = _held("owner", _time())
+        fix = held["fix"] if held is not None and held["state"] == "on" else None
         if fix is None:
             return None
         text = json.dumps(args if args is not None else {}, ensure_ascii=False, default=str)
