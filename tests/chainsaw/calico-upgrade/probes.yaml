@@ -1,6 +1,7 @@
 # BOXP-619: 更新中の Pod 間疎通 (ノード跨ぎ) と DNS を連続観測するための probe。
 # image は Docker Hub の匿名 pull 制限を避けて quay.io の busybox (digest 固定) を使う。
 # 上流は latest を再 push すると旧 digest を消すため、pull できなくなったら現行 latest の digest へ更新する（BOXP-1149: 2026-12-07 22:03Z の再 push で旧 digest が 404）。
+# BOXP-459: 2026-12-09 19:14Z の再 push でも旧 digest が manifest unknown になった。tag を併記して Renovate (kubernetes manager) が latest の digest 更新 PR を出せるようにし、手で直さなくても追従できるようにする。
 # probe-server は全ノードに 1 つずつ置き、probe-client は全ノードから 1 秒ごとに
 # headless Service で引いた全 server Pod IP へ HTTP を送り、結果を 1 行ずつ log に出す。
 apiVersion: v1
@@ -26,7 +27,7 @@ spec:
         - operator: Exists
       containers:
         - name: httpd
-          image: quay.io/prometheus/busybox@sha256:77cb5ce2b059b97b574c6b2e861be24b45b0d50c5787f2ccf5e609dd964ed1dc
+          image: quay.io/prometheus/busybox:latest@sha256:0925585e262ddf091472e8c6b16463d9e551e8b6419a7e233328ebeecd235430
           command:
             - sh
             - -c
@@ -70,7 +71,7 @@ spec:
       terminationGracePeriodSeconds: 1
       containers:
         - name: busybox
-          image: quay.io/prometheus/busybox@sha256:77cb5ce2b059b97b574c6b2e861be24b45b0d50c5787f2ccf5e609dd964ed1dc
+          image: quay.io/prometheus/busybox:latest@sha256:0925585e262ddf091472e8c6b16463d9e551e8b6419a7e233328ebeecd235430
           command:
             - sh
             - -c
