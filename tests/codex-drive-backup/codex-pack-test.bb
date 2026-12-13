@@ -278,8 +278,9 @@ esac
                   ["PersistentVolume" "codex-drive-verify-2"] ["PersistentVolumeClaim" "codex-drive-verify-2"]
                   ["Job" "codex-drive-verify-2-fsck"] ["NetworkPolicy" "codex-drive-verify-2-fsck"]]]
   (check (str "stage3c: removed " kind "/" n) (nil? (doc-of docs kind n))))
-(check "stage3c/s6-4c: no PV/PVC in codex-drive-backup (no isolated restore is under check now)"
-       (= #{}
+;; §6-4d 手順 2: いま検査中の隔離復元は etcd-drive-verify-1 だけ（詳細は etcd-files-test.bb）。
+(check "stage3c/s6-4c/s6-4d: the only PV/PVC in codex-drive-backup are those of the etcd restore under check"
+       (= #{["PersistentVolume" "etcd-drive-verify-1"] ["PersistentVolumeClaim" "etcd-drive-verify-1"]}
           (set (map (juxt :kind #(get-in % [:metadata :name]))
                     (filter #(#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) docs)))))
 (check "stage3c: verify-fsck.sh stays in Git for the next isolated restore"
@@ -302,8 +303,8 @@ esac
 (doseq [[kind n] [["PersistentVolume" "ark-drive-verify-2"] ["PersistentVolumeClaim" "ark-drive-verify-2"]
                   ["Job" "ark-drive-verify-2-fsck"] ["NetworkPolicy" "ark-drive-verify-2-fsck"]]]
   (check (str "s6-4c: removed " kind "/" n) (nil? (doc-of docs kind n))))
-(check "s6-4c: the verify-fsck ConfigMap is not generated"
-       (empty? (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs)))
+(check "s6-4d: the verify-fsck ConfigMap is generated once, for the etcd check"
+       (= 1 (count (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs))))
 (check "s6-4c: file removed ark-verify-2-fsck.yaml" (not (fs/exists? "argoproj/codex-drive-backup/ark-verify-2-fsck.yaml")))
 (let [rv (json/parse-string (slurp "renovate.json") true)
       off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules rv))))]
