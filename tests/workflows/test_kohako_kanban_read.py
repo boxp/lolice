@@ -266,5 +266,42 @@ class KohakoNoteReadTest(KohakoKanbanReadTest):
         self.assertNotIn('設計', out.getvalue())
 
 
+
+
+class KohakoFilesTest(KohakoKanbanReadTest):
+    def test_listing_filters_and_follows_safe_folders(self):
+        (self.vault / 'a.MD').write_text('a')
+        (self.vault / 'b.pdf').write_bytes(b'pdf')
+        (self.vault / 'c.png').write_bytes(b'\x89PNG\r\n\x1a\n')
+        (self.vault / 'wrong.png').write_bytes(b'missing signature')
+        (self.vault / 'alias.png').symlink_to(self.vault / 'c.png')
+        (self.vault / 'images').mkdir()
+        (self.vault / 'images' / 'linked.png').symlink_to(self.vault / 'c.png')
+        (self.vault / '.hidden.md').write_text('hidden')
+        (self.vault / 'other.txt').write_text('x')
+        (self.vault / 'D').mkdir()
+        (self.vault / 'D' / 'd.md').write_text('d')
+        (self.vault / 'empty').mkdir()
+        (self.vault / 'escape.md').symlink_to(self.vault.parent / 'secret.md')
+        (self.vault / 'loop').symlink_to(self.vault)
+        status, body = self.request('/folders?path=')
+        self.assertEqual(status, 200)
+        entries = json.loads(body)['entries']
+        self.assertEqual(self.request('/folders?path=c.png')[0], 404)
+        self.assertEqual(self.request('/folders?path=&path=')[0], 404)
+        self.assertEqual(self.request('/folders?path=', 'POST')[0], 405)
+        self.assertEqual({(x['name'], x['kind']) for x in entries}, {('Boards', 'folder'), ('Tickets', 'folder'), ('a.MD', 'markdown'), ('b.pdf', 'pdf'), ('c.png', 'image'), ('D', 'folder')})
+        self.assertEqual(self.request('/folders?path=..%2Fsecret')[0], 404)
+        self.assertEqual(self.request('/folders?path=missing')[0], 404)
+
+    def test_too_many_entries_are_not_truncated(self):
+        (self.vault / 'many').mkdir()
+        for i in range(2001):
+            (self.vault / 'many' / f'{i}.md').touch()
+        status, body = self.request('/folders?path=many')
+        self.assertEqual(status, 413)
+        self.assertNotIn(b'entries', body)
+
+
 if __name__ == '__main__':
     unittest.main()
