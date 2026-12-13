@@ -195,7 +195,8 @@ esac
 (def switched #{"ark-server-data-claim" "etcd-snapshots"})
 ;; §6-4 の隔離復元 volume（別名・本番 PVC に結び付けない）は部分マニフェストの決まりの外。期待値は §6-4a。
 ;; §6-4c: ark の隔離復元は合格を記録して片付けた。次（etcd）の隔離復元を足すときにここへ名前を入れる。
-(def isolated-restores #{})
+;; §6-4d 手順 1: etcd の 1 回目の Drive 世代（12/13 日次）の隔離復元。
+(def isolated-restores #{"etcd-drive-verify-1"})
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
@@ -235,6 +236,27 @@ esac
   (doseq [n ["codex-drive-verify-1" "codex-diag-clone-1" "codex-drive-verify-2"]]
     (check (str "stage3c: verification volume removed " n) (nil? (doc-of tdocs "Volume" n)))))
 ;; §6-4c: ark は Drive確定（§6-8 12/12）。隔離復元 volume は Git から外し prune で消す。本番の ark の部分マニフェストは残る。
+;; §6-4d 手順 1: etcd-snapshots の Drive 世代（12/13 日次 backup-4302d50c3ff5494d）を別名 volume へ復元。本番の etcd volume には触れない。
+(let [v (doc-of tdocs "Volume" "etcd-drive-verify-1")
+      sp (:spec v)]
+  (check "s6-4d: restore Volume exists" (some? v))
+  (check "s6-4d: restores the 12/13 codex-drive generation of etcd-snapshots"
+         (= "s3://codex@us-east-1/?backup=backup-4302d50c3ff5494d&volume=pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"
+            (:fromBackup sp)))
+  (check "s6-4d: from the codex-drive target" (= "codex-drive" (:backupTargetName sp)))
+  (check "s6-4d: not a clone" (nil? (:dataSource sp)))
+  (check "s6-4d: size equals the backup volumeSize" (= "10737418240" (str (:size sp))))
+  (check "s6-4d: one replica" (= 1 (:numberOfReplicas sp)))
+  (check "s6-4d: usb-ssd only" (= ["usb-ssd"] (:diskSelector sp)))
+  (check "s6-4d: blockdev / rwo / v1"
+         (= ["blockdev" "rwo" "v1"] [(:frontend sp) (:accessMode sp) (:dataEngine sp)]))
+  (check "s6-4d: no recurring jobs on the restore"
+         (empty? (filter #(str/starts-with? (name %) "recurring-job") (keys (get-in v [:metadata :labels])))))
+  (check "s6-4d: no Prune=false"
+         (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
+  (check "s6-4d: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace])))
+  (check "s6-4d: the production etcd patch is unchanged (still only backupTargetName codex-drive)"
+         (= {:backupTargetName "codex-drive"} (:spec (doc-of tdocs "Volume" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c")))))
 (doseq [n ["ark-drive-verify-1" "ark-drive-verify-2"]]
   (check (str "s6-4c: isolated restore volume removed " n) (nil? (doc-of tdocs "Volume" n))))
 (doseq [f ["argoproj/codex-drive-backup/target/ark-verify-1-volume.yaml" "argoproj/codex-drive-backup/target/ark-verify-2-volume.yaml"]]
