@@ -54,3 +54,19 @@
 
 設定（GitOps マニフェスト）の撤去だけで、新しい振る舞いや状態機械の規則を足さないため、Lean / TLA+ /
 新規テストは作らない。検証は prune-guard を含む既存 CI と、反映後の本番読み戻しで行う。
+
+## PR1（#1877）反映後の読み戻し（2026-12-13 02:03 UTC）
+
+- 両 Application: finalizer なし、status.resources 0 件、Synced / Healthy（revision 903232e9）。
+- 名前空間 `longhorn-gdrive-test`: 不在。
+- 試験 BackupTarget 3 件、BackupVolume `boxp891-c1-src-27d8c37d`、Backup CR `backup-3ba3fd6b60ae433a`: 消滅。
+  longhorn-manager のログ（Loki、01:50–02:05 UTC）は BackupTarget の finalizer 処理と BackupVolume の更新競合の
+  再試行だけで、b1 のリモート削除を示す行はない。
+- `default` / `codex-drive` の BackupTarget: AVAILABLE=true。
+- CD-01 の条件を満たしたので PR2（親から外す）へ進む。
+
+## PR2
+
+- 親 `argoproj/kustomization.yaml` から 2 行を外し、`application.yaml` / `target-application.yaml` /
+  `retired/` / `target-retired/` を消す。親の prune 対象は finalizer なしの Application 2 件だけ（形 2）。
+- テストが読む他のマニフェスト・スクリプトは残す（範囲外参照）。

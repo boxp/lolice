@@ -1,9 +1,0 @@
-# BOXP-1223: longhorn-gdrive-test の段階撤去（argocd-prune-guard 仕様 9.1 の「中身を先に空にする」段）。
-# Application の参照先をこの空の kustomization に替え、子の自動 prune（allowEmpty）で
-# 名前空間 longhorn-gdrive-test と中の試験専用資源（同意ページ・中継・pack-s3 アダプタ・試験 Job・
-# 試験 OAuth / 中継鍵 / 試験暗号鍵の Secret）を消す。管理資源 0 件を確認した後の PR で
-# Application（finalizer なし）を親から外し、このディレクトリも消す。
-# 元のマニフェスト・スクリプトは CI のテスト（chainsaw.yaml, tests/codex-drive-backup）が読むので残す。
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources: []
