@@ -1,9 +1,0 @@
-# BOXP-1223: longhorn-gdrive-test-target の段階撤去（argocd-prune-guard 仕様 9.1 の「中身を先に空にする」段）。
-# 参照先をこの空の kustomization に替え、子の自動 prune（allowEmpty）で longhorn-system の試験専用
-# BackupTarget gdrive-test-891 / gdrive-pack-1091 / gdrive-pack-1102 と、その ExternalSecret・
-# SecretStore・ServiceAccount を消す。default と codex-drive の BackupTarget には触れない。
-# Longhorn v1.12.2 は BackupTarget 削除時に BackupVolume / Backup の CR だけを消し
-# （delete-custom-resource-only）、Drive 上の b1 の実体は消さない。
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources: []
