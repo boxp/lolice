@@ -357,6 +357,10 @@ spec:
               # `/model ... --global` survives Pod restarts. Roll back by giving REVISION a new
               # name and swapping FROM and TO. Anything else in config.yaml is left alone, and an
               # unexpected shape or model only logs a warning.
+              # BOXP-1218: 6.2 Sol -> 6.3 Astra on the owner's approval (2026-12-13; quota parity is
+              # watched in normal use, not a precondition). Same spec, examples 13-17. Roll back
+              # with REVISION BOXP-1218-astra-rollback and
+              # FROM/TO swapped, or by `/model gpt-6.2-sol --global`.
               python3 - <<'PYMODEL'
               import os, re
               try:
@@ -365,10 +369,10 @@ spec:
               except ImportError:
                   from ruamel.yaml import YAML
                   safe_load = YAML(typ="safe", pure=True).load
-              REVISION = "BOXP-706-u1-20261127"
+              REVISION = "BOXP-1218-astra-20261213"
               PROVIDER = "openai-codex"
-              FROM = "gpt-6.1-sol"
-              TO = "gpt-6.2-sol"
+              FROM = "gpt-6.2-sol"
+              TO = "gpt-6.3-astra"
               path = "/opt/data/config.yaml"
               marker = "/opt/data/.boxp-default-model-revision"
 

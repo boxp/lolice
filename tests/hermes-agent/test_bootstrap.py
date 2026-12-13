@@ -143,9 +143,22 @@ class BootstrapTest(unittest.TestCase):
             self.assertIn('already configured', self.run_block('PYWATCHDOG', prefix))
             self.assertEqual(path.read_text(), after)
 
+    # BOXP-1218: the deployed values (vault spec "BOXP-1218: 6.3 Astra への切り替え", examples 13-17).
+    MODEL_DEPLOYED = (('REVISION = "BOXP-1218-astra-20261213"', 'FROM = "gpt-6.2-sol"', 'TO = "gpt-6.3-astra"'))
+    MODEL_U1 = (('REVISION = "BOXP-706-u1-20261127"', 'FROM = "gpt-6.1-sol"', 'TO = "gpt-6.2-sol"'))
+
+    def model_values(self, values):
+        script = type(self).script
+        for a, b in zip(self.MODEL_DEPLOYED, values):
+            self.assertEqual(script.count(a), 1, a)
+            script = script.replace(a, b)
+        self.script = script
+
     def test_default_model_migration(self):
         """BOXP-706 TD-08: expected results come from the vault spec
-        Projects/kohako-opus-migration/default-model-spec (examples 1-12)."""
+        Projects/kohako-opus-migration/default-model-spec (examples 1-12). BOXP-1218 keeps them on the same
+        code with the 6.1 -> 6.2 values put back."""
+        self.model_values(self.MODEL_U1)
         path = self.root / 'data/config.yaml'
         marker = self.root / 'data/.boxp-default-model-revision'
         prefix = "python3 - <<'PYMODEL'\n"
@@ -230,7 +243,8 @@ class BootstrapTest(unittest.TestCase):
         path = self.root / 'data/config.yaml'
         marker = self.root / 'data/.boxp-default-model-revision'
         prefix = "python3 - <<'PYMODEL'\n"
-        script = type(self).script
+        self.model_values(self.MODEL_U1)
+        script = self.script
         for a, b in (('REVISION = "BOXP-706-u1-20261127"', 'REVISION = "BOXP-706-u1-rollback"'),
                      ('FROM = "gpt-6.1-sol"', 'FROM = "gpt-6.2-sol"'), ('TO = "gpt-6.2-sol"', 'TO = "gpt-6.1-sol"')):
             self.assertEqual(script.count(a), 1, a)
@@ -243,6 +257,52 @@ class BootstrapTest(unittest.TestCase):
         self.assertIn('[bootstrap] default model gpt-6.2-sol -> gpt-6.1-sol', out)
         self.assertEqual(path.read_text(), text.replace('gpt-6.2-sol', 'gpt-6.1-sol'))
         self.assertEqual(marker.read_text().strip(), 'BOXP-706-u1-rollback')
+
+    def test_default_model_astra(self):
+        """BOXP-1218: examples 13-17 of the vault spec (6.2 Sol -> 6.3 Astra), written before the values changed."""
+        path = self.root / 'data/config.yaml'
+        marker = self.root / 'data/.boxp-default-model-revision'
+        prefix = "python3 - <<'PYMODEL'\n"
+        revision = 'BOXP-1218-astra-20261213'
+        prod = 'model:\n  provider: openai-codex\n  default: {}\n  base_url: \'\'\n  supports_vision: true\ndisplay:\n  tool_progress: new\n'
+
+        def start(text, mark):
+            path.write_text(text)
+            path.chmod(0o640)
+            marker.write_text(mark)
+            return self.run_block('PYMODEL', prefix)
+
+        # Example 13: the production shape moves to 6.3 Astra; nothing else changes; the marker is renamed.
+        out = start(prod.format('gpt-6.2-sol'), 'BOXP-706-u1-20261127\n')
+        self.assertIn('[bootstrap] default model gpt-6.2-sol -> gpt-6.3-astra', out)
+        self.assertNotIn('WARNING', out)
+        self.assertEqual(path.read_text(), prod.format('gpt-6.3-astra'))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(marker.read_text().strip(), revision)
+        # Example 14: a second start, or the Owner's later choice of 6.2 Sol, is left alone.
+        out = self.run_block('PYMODEL', prefix)
+        self.assertNotIn('->', out)
+        self.assertEqual(path.read_text(), prod.format('gpt-6.3-astra'))
+        out = start(prod.format('gpt-6.2-sol'), revision + '\n')
+        self.assertNotIn('->', out)
+        self.assertEqual(path.read_text(), prod.format('gpt-6.2-sol'))
+        self.assertEqual(marker.read_text().strip(), revision)
+        # Example 15: already on 6.3 Astra; only the marker changes.
+        out = start(prod.format('gpt-6.3-astra'), 'BOXP-706-u1-20261127\n')
+        self.assertNotIn('WARNING', out)
+        self.assertEqual(path.read_text(), prod.format('gpt-6.3-astra'))
+        self.assertEqual(marker.read_text().strip(), revision)
+        # Example 16: another model chosen by hand: warn, change neither config nor marker.
+        out = start(prod.format('gpt-6.1-sol'), 'BOXP-706-u1-20261127\n')
+        self.assertIn('[bootstrap] WARNING', out)
+        self.assertEqual(path.read_text(), prod.format('gpt-6.1-sol'))
+        self.assertEqual(marker.read_text().strip(), 'BOXP-706-u1-20261127')
+        # Example 17: the rollback PR (new REVISION, FROM/TO swapped) returns the default to 6.2 Sol.
+        self.model_values(('REVISION = "BOXP-1218-astra-rollback"', 'FROM = "gpt-6.3-astra"', 'TO = "gpt-6.2-sol"'))
+        out = start(prod.format('gpt-6.3-astra'), revision + '\n')
+        self.assertIn('[bootstrap] default model gpt-6.3-astra -> gpt-6.2-sol', out)
+        self.assertEqual(path.read_text(), prod.format('gpt-6.2-sol'))
+        self.assertEqual(marker.read_text().strip(), 'BOXP-1218-astra-rollback')
 
     # --- BOXP-706 TD-04 (Owner choice H1): expected results come from the vault spec
     # Projects/kohako-opus-migration/compression-trial-spec (examples 1-12), not from the script.
