@@ -429,8 +429,8 @@ class WebGateTests(unittest.TestCase):
     def hook(self, sid, turn, message, parent=None):
         plugin._hook(session_id=sid, platform='api_server', turn_id=turn, user_message=message, parent_session_id=parent)
 
-    def gate(self, sid, turn=None, tool='terminal'):
-        return plugin._gate(session_id=sid, turn_id=turn, tool_name=tool, args={})
+    def gate(self, sid, turn=None, tool='terminal', args=None):
+        return plugin._gate(session_id=sid, turn_id=turn, tool_name=tool, args={} if args is None else args)
 
     def test_owner_touch_and_unknown_turns(self):
         self.assertTrue(self.TOUCH.startswith('（ご主人さまが画面のあなたの'))
@@ -554,6 +554,45 @@ class WebGateTests(unittest.TestCase):
             self.assertEqual(self.gate('kohako-g2-main', 'one', tool)['message'], plugin._NO_APPROVAL)
         plugin._hook(session_id='telegram-x', platform='telegram')
         self.assertIsNone(self.gate('telegram-x'))
+
+    def test_location_tool(self):
+        # BOXP-1198 (vault Projects/kohako-home/location-spec.md rule 16): the verifier conversation may read its
+        # own (fictional) position and nothing else; G2, touch and telop turns of the home session never get it.
+        sid = 'kohako-verify-mj0abc12'
+        self.hook(sid, 'one', 'hello')
+        self.assertIsNone(self.gate(sid, 'one', 'kohako_location'))
+        for tool in ('terminal', 'web_search', 'memory', 'read_file'):
+            self.assertEqual(self.gate(sid, 'one', tool)['message'], plugin._BLOCK)
+        for other in ('kohako-verify-x', 'kohako-verify-mj0abc12-x', 'kohako-g2-cand-x', 'other-api'):
+            self.hook(other, 'one', 'hello')
+            self.assertEqual(self.gate(other, 'one', 'kohako_location')['message'], plugin._BLOCK)
+        self.assertEqual(self.gate('kohako-verify-note-abc123', 'one', 'kohako_location')['message'], plugin._NOTE_BLOCK)
+        # Hermes 1.0 hides plugin tools behind the tool-search bridge: the model finds kohako_location with
+        # tool_search / tool_describe and calls it through tool_call (the hook sees the wrapper first, then the
+        # underlying tool). The verifier conversation may use the bridge only to reach kohako_location.
+        for wrapper, args in (('tool_search', {'query': '位置'}), ('tool_describe', {'name': 'kohako_location'}),
+                              ('tool_call', {'name': 'kohako_location', 'arguments': {}}),
+                              ('tool_call', {'name': 'kohako_location'}),
+                              ('tool_call', {'calls': [{'name': 'kohako_location', 'arguments': {}}]})):
+            self.assertIsNone(self.gate(sid, 'one', wrapper, args), (wrapper, args))
+        for args in ({'name': 'web_search', 'arguments': {'query': 'x'}}, {'name': 'terminal'}, {},
+                     {'calls': [{'name': 'kohako_location'}, {'name': 'web_search'}]}, {'calls': []},
+                     {'name': ['kohako_location']}):
+            self.assertEqual(self.gate(sid, 'one', 'tool_call', args)['message'], plugin._BLOCK, args)
+        for other in ('kohako-verify-x', 'kohako-g2-cand-x', 'other-api'):
+            self.assertEqual(self.gate(other, 'one', 'tool_search', {'query': '位置'})['message'], plugin._BLOCK)
+            self.assertEqual(self.gate(other, 'one', 'tool_call', {'name': 'kohako_location'})['message'],
+                             plugin._BLOCK)
+        self.hook(self.SID, 'home', 'ここはどこ？')
+        self.assertIsNone(self.gate(self.SID, 'home', 'kohako_location'))
+        self.hook('kohako-web-evenai-mj0abc12', 'even', '近くのカフェは？')
+        self.assertIsNone(self.gate('kohako-web-evenai-mj0abc12', 'even', 'kohako_location'))
+        self.hook(self.SID, 'g2', plugin._G2_ENTRY + '\nここはどこ？')
+        self.assertEqual(self.gate(self.SID, 'g2', 'kohako_location')['message'], plugin._NO_APPROVAL)
+        self.hook(self.SID, 'touch', self.TOUCH)
+        self.assertEqual(self.gate(self.SID, 'touch', 'kohako_location')['message'], plugin._WEB_BLOCK)
+        self.hook(self.SID, 'telop', '[System] Crystal701 のひとこと依頼（今日）')
+        self.assertEqual(self.gate(self.SID, 'telop', 'kohako_location')['message'], plugin._TELOP_BLOCK)
 
     def test_delegation(self):
         self.hook(self.SID, 'one', 'hello')

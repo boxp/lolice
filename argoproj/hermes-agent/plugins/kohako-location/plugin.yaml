@@ -1,0 +1,8 @@
+name: kohako-location
+version: 0.1.0
+description: The Owner's last known position for the Kohako home and Even AI conversations (BOXP-1198). The home BFF pushes the latest state over the API server; the read-only tool kohako_location reads it; Even AI tool calls carrying the stored coordinates are refused. Memory only, no coordinates in logs.
+author: boxp
+provides_tools:
+  - kohako_location
+provides_hooks:
+  - pre_tool_call

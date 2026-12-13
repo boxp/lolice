@@ -143,9 +143,22 @@ class BootstrapTest(unittest.TestCase):
             self.assertIn('already configured', self.run_block('PYWATCHDOG', prefix))
             self.assertEqual(path.read_text(), after)
 
+    # BOXP-1218: the deployed values (vault spec "BOXP-1218: 6.3 Astra への切り替え", examples 13-17).
+    MODEL_DEPLOYED = (('REVISION = "BOXP-1218-astra-20261213"', 'FROM = "gpt-6.2-sol"', 'TO = "gpt-6.3-astra"'))
+    MODEL_U1 = (('REVISION = "BOXP-706-u1-20261127"', 'FROM = "gpt-6.1-sol"', 'TO = "gpt-6.2-sol"'))
+
+    def model_values(self, values):
+        script = type(self).script
+        for a, b in zip(self.MODEL_DEPLOYED, values):
+            self.assertEqual(script.count(a), 1, a)
+            script = script.replace(a, b)
+        self.script = script
+
     def test_default_model_migration(self):
         """BOXP-706 TD-08: expected results come from the vault spec
-        Projects/kohako-opus-migration/default-model-spec (examples 1-12)."""
+        Projects/kohako-opus-migration/default-model-spec (examples 1-12). BOXP-1218 keeps them on the same
+        code with the 6.1 -> 6.2 values put back."""
+        self.model_values(self.MODEL_U1)
         path = self.root / 'data/config.yaml'
         marker = self.root / 'data/.boxp-default-model-revision'
         prefix = "python3 - <<'PYMODEL'\n"
@@ -230,7 +243,8 @@ class BootstrapTest(unittest.TestCase):
         path = self.root / 'data/config.yaml'
         marker = self.root / 'data/.boxp-default-model-revision'
         prefix = "python3 - <<'PYMODEL'\n"
-        script = type(self).script
+        self.model_values(self.MODEL_U1)
+        script = self.script
         for a, b in (('REVISION = "BOXP-706-u1-20261127"', 'REVISION = "BOXP-706-u1-rollback"'),
                      ('FROM = "gpt-6.1-sol"', 'FROM = "gpt-6.2-sol"'), ('TO = "gpt-6.2-sol"', 'TO = "gpt-6.1-sol"')):
             self.assertEqual(script.count(a), 1, a)
@@ -244,10 +258,67 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(path.read_text(), text.replace('gpt-6.2-sol', 'gpt-6.1-sol'))
         self.assertEqual(marker.read_text().strip(), 'BOXP-706-u1-rollback')
 
+    def test_default_model_astra(self):
+        """BOXP-1218: examples 13-17 of the vault spec (6.2 Sol -> 6.3 Astra), written before the values changed."""
+        path = self.root / 'data/config.yaml'
+        marker = self.root / 'data/.boxp-default-model-revision'
+        prefix = "python3 - <<'PYMODEL'\n"
+        revision = 'BOXP-1218-astra-20261213'
+        prod = 'model:\n  provider: openai-codex\n  default: {}\n  base_url: \'\'\n  supports_vision: true\ndisplay:\n  tool_progress: new\n'
+
+        def start(text, mark):
+            path.write_text(text)
+            path.chmod(0o640)
+            marker.write_text(mark)
+            return self.run_block('PYMODEL', prefix)
+
+        # Example 13: the production shape moves to 6.3 Astra; nothing else changes; the marker is renamed.
+        out = start(prod.format('gpt-6.2-sol'), 'BOXP-706-u1-20261127\n')
+        self.assertIn('[bootstrap] default model gpt-6.2-sol -> gpt-6.3-astra', out)
+        self.assertNotIn('WARNING', out)
+        self.assertEqual(path.read_text(), prod.format('gpt-6.3-astra'))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(marker.read_text().strip(), revision)
+        # Example 14: a second start, or the Owner's later choice of 6.2 Sol, is left alone.
+        out = self.run_block('PYMODEL', prefix)
+        self.assertNotIn('->', out)
+        self.assertEqual(path.read_text(), prod.format('gpt-6.3-astra'))
+        out = start(prod.format('gpt-6.2-sol'), revision + '\n')
+        self.assertNotIn('->', out)
+        self.assertEqual(path.read_text(), prod.format('gpt-6.2-sol'))
+        self.assertEqual(marker.read_text().strip(), revision)
+        # Example 15: already on 6.3 Astra; only the marker changes.
+        out = start(prod.format('gpt-6.3-astra'), 'BOXP-706-u1-20261127\n')
+        self.assertNotIn('WARNING', out)
+        self.assertEqual(path.read_text(), prod.format('gpt-6.3-astra'))
+        self.assertEqual(marker.read_text().strip(), revision)
+        # Example 16: another model chosen by hand: warn, change neither config nor marker.
+        out = start(prod.format('gpt-6.1-sol'), 'BOXP-706-u1-20261127\n')
+        self.assertIn('[bootstrap] WARNING', out)
+        self.assertEqual(path.read_text(), prod.format('gpt-6.1-sol'))
+        self.assertEqual(marker.read_text().strip(), 'BOXP-706-u1-20261127')
+        # Example 17: the rollback PR (new REVISION, FROM/TO swapped) returns the default to 6.2 Sol.
+        self.model_values(('REVISION = "BOXP-1218-astra-rollback"', 'FROM = "gpt-6.3-astra"', 'TO = "gpt-6.2-sol"'))
+        out = start(prod.format('gpt-6.3-astra'), revision + '\n')
+        self.assertIn('[bootstrap] default model gpt-6.3-astra -> gpt-6.2-sol', out)
+        self.assertEqual(path.read_text(), prod.format('gpt-6.2-sol'))
+        self.assertEqual(marker.read_text().strip(), 'BOXP-1218-astra-rollback')
+
     # --- BOXP-706 TD-04 (Owner choice H1): expected results come from the vault spec
     # Projects/kohako-opus-migration/compression-trial-spec (examples 1-12), not from the script.
+    # The deployed block is the abort (2026-12-12: REVISION BOXP-706-h1-abort-20261212, FROM 120000,
+    # TO None). The trial-start examples run the same code with the start values put back.
     COMPRESSION_PREFIX = "python3 - <<'PYCOMPRESSION'\n"
     COMPRESSION_REVISION = 'BOXP-706-h1-20261211'
+    COMPRESSION_ABORT = 'BOXP-706-h1-abort-20261212'
+
+    def compression_values(self, pairs):
+        script = type(self).script
+        start = script.index(self.COMPRESSION_PREFIX)
+        for a, b in pairs:
+            self.assertEqual(script.count(a, start), 1, a)
+            script = script[:start] + script[start:].replace(a, b, 1)
+        self.script = script
 
     def compression_start(self, text, mark=None):
         path = self.root / 'data/config.yaml'
@@ -261,6 +332,8 @@ class BootstrapTest(unittest.TestCase):
         return self.run_block('PYCOMPRESSION', self.COMPRESSION_PREFIX)
 
     def test_compression_trial(self):
+        self.compression_values((('REVISION = "BOXP-706-h1-abort-20261212"', 'REVISION = "BOXP-706-h1-20261211"'),
+                                 ('FROM = 120000', 'FROM = None'), ('TO = None', 'TO = 120000')))
         path = self.root / 'data/config.yaml'
         marker = self.root / 'data/.boxp-compression-trial-revision'
         rev = self.COMPRESSION_REVISION
@@ -313,6 +386,10 @@ class BootstrapTest(unittest.TestCase):
         self.assertNotIn('WARNING', out)
         result = yaml.safe_load(path.read_text())
         self.assertEqual(result, {**yaml.safe_load(other), 'compression': {'threshold_tokens': 120000}})
+        # Rule 4b only applies when TO is None: a start that finds a null block of the marker's revision fills it in.
+        nulled = base + '# BOXP-000-older: compress history from null tokens (spec: compression-trial-spec)\ncompression:\n  threshold_tokens: null\n'
+        out = self.compression_start(nulled, mark='BOXP-000-older\n')
+        self.assertEqual(path.read_text(), nulled.replace('threshold_tokens: null', 'threshold_tokens: 120000'))
         # Example 12: a marker of another revision does not stop this one.
         out = self.compression_start(base, mark='BOXP-000-older\n')
         self.assertEqual(yaml.safe_load(path.read_text())['compression'], {'threshold_tokens': 120000})
@@ -333,24 +410,54 @@ class BootstrapTest(unittest.TestCase):
             self.assertFalse(marker.exists(), kept)
 
     def test_compression_trial_rollback(self):
-        """Spec example 11: a new REVISION with FROM 120000 / TO None writes null."""
+        """Spec examples 11, 13-15: the deployed abort block (FROM 120000 / TO None)."""
         path = self.root / 'data/config.yaml'
         marker = self.root / 'data/.boxp-compression-trial-revision'
-        script = type(self).script
-        start = script.index(self.COMPRESSION_PREFIX)
-        for a, b in (('REVISION = "BOXP-706-h1-20261211"', 'REVISION = "BOXP-706-h1-rollback"'),
-                     ('FROM = None', 'FROM = 120000'), ('TO = 120000', 'TO = None')):
-            self.assertEqual(script.count(a, start), 1, a)
-            script = script[:start] + script[start:].replace(a, b)
-        self.script = script
-        text = 'model:\n  provider: openai-codex\ncompression:\n  threshold_tokens: 120000  # BOXP-706 H1\n'
-        path.write_text(text)
-        marker.write_text(self.COMPRESSION_REVISION + '\n')
+        abort = self.COMPRESSION_ABORT
+        before = '# top\nmodel:\n  provider: openai-codex\n  default: gpt-6.2-sol\nauxiliary:\n  compression:\n    provider: auto\n'
+        added = ('# BOXP-706-h1-20261211: compress history from 120000 tokens (spec: compression-trial-spec)\n'
+                 'compression:\n  threshold_tokens: 120000\n')
+        # Example 13: the three lines example 1 appended are removed; the file equals the pre-trial text.
+        out = self.compression_start(before + added, mark=self.COMPRESSION_REVISION + '\n')
+        self.assertNotIn('WARNING', out)
+        self.assertIn('[bootstrap] compression.threshold_tokens 120000 -> None', out)
+        self.assertEqual(path.read_text(), before)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(marker.read_text().strip(), abort)
+        self.assertFalse((self.root / 'data/config.yaml.tmp').exists())
+        # Example 2 for the abort: a second start changes nothing.
         out = self.run_block('PYCOMPRESSION', self.COMPRESSION_PREFIX)
+        self.assertNotIn('WARNING', out)
+        self.assertEqual(path.read_text(), before)
+        # Example 11: an Owner-shaped section (comment kept) gets null instead of being removed.
+        text = 'model:\n  provider: openai-codex\ncompression:\n  threshold_tokens: 120000  # BOXP-706 H1\n'
+        out = self.compression_start(text, mark=self.COMPRESSION_REVISION + '\n')
         self.assertIn('[bootstrap] compression.threshold_tokens 120000 -> None', out)
         self.assertEqual(path.read_text(), text.replace('120000  #', 'null  #'))
         self.assertIsNone(yaml.safe_load(path.read_text())['compression']['threshold_tokens'])
-        self.assertEqual(marker.read_text().strip(), 'BOXP-706-h1-rollback')
+        self.assertEqual(marker.read_text().strip(), abort)
+        # Example 14: the appended block no longer matches exactly -> not removed, null written.
+        for changed, mark in ((before + added.replace('BOXP-706-h1-20261211:', 'BOXP-000-other:'), self.COMPRESSION_REVISION),
+                              (before + added + 'display: {}\n', self.COMPRESSION_REVISION),
+                              (before + added.replace('  threshold_tokens', '    threshold_tokens'), self.COMPRESSION_REVISION),
+                              (before + added, 'BOXP-000-older')):
+            out = self.compression_start(changed, mark=mark + '\n')
+            self.assertNotIn('WARNING', out, changed)
+            result = yaml.safe_load(path.read_text())
+            self.assertEqual(result, {**yaml.safe_load(changed), 'compression': {'threshold_tokens': None}}, changed)
+            self.assertIn('compression:', path.read_text(), changed)
+            self.assertEqual(marker.read_text().strip(), abort)
+        # Example 15: after the abort a value set by hand stays.
+        for by_hand in (before + 'compression:\n  threshold_tokens: 150000\n', before + added):
+            out = self.compression_start(by_hand, mark=abort + '\n')
+            self.assertNotIn('->', out)
+            self.assertEqual(path.read_text(), by_hand)
+        # Example 7 for the abort: a value other than 120000 is left with a warning.
+        kept = before + 'compression:\n  threshold_tokens: 80000\n'
+        out = self.compression_start(kept, mark=self.COMPRESSION_REVISION + '\n')
+        self.assertIn('[bootstrap] WARNING', out)
+        self.assertEqual(path.read_text(), kept)
+        self.assertEqual(marker.read_text().strip(), self.COMPRESSION_REVISION)
 
 
     # --- BOXP-786: kohako-hikae switch. Expected values come from the spec examples
@@ -373,7 +480,7 @@ class BootstrapTest(unittest.TestCase):
         keep.mkdir(parents=True)
         (keep / 'hikae.db').write_bytes(b'kept')
         (keep / 'hikae.db.guard').write_bytes(b'guard')
-        others = ['kohako-g2-context', 'boxp-ai-ops-observer', 'kohako-vault-image', 'kohako-g2-realtime', 'boxp-langfuse-observer', 'boxp-notify']
+        others = ['kohako-g2-context', 'boxp-ai-ops-observer', 'kohako-vault-image', 'kohako-g2-realtime', 'boxp-langfuse-observer', 'boxp-notify', 'kohako-location']
         path = self.root / 'data/config.yaml'
         path.write_text('model:\n  default: x\n# note\nplugins:\n' + enabled_block + 'platform_toolsets:\n  webhook:\n    - terminal\n')
         path.chmod(0o664)
@@ -440,9 +547,9 @@ class BootstrapTest(unittest.TestCase):
 
     def test_hikae_disable_unsupported_shape(self):
         """D5 and example 6: an unexpected list shape is left alone with a warning; the directory is still removed."""
-        for body in ('  enabled: [kohako-hikae, boxp-notify, kohako-g2-context, boxp-ai-ops-observer, kohako-vault-image, kohako-g2-realtime, boxp-langfuse-observer]\n',
-                     '  enabled:\n    - kohako-hikae\n    - kohako-hikae\n    - boxp-notify\n    - kohako-g2-context\n    - boxp-ai-ops-observer\n    - kohako-vault-image\n    - kohako-g2-realtime\n    - boxp-langfuse-observer\n',
-                     '  enabled:\n      - kohako-hikae\n      - boxp-notify\n      - kohako-g2-context\n      - boxp-ai-ops-observer\n      - kohako-vault-image\n      - kohako-g2-realtime\n      - boxp-langfuse-observer\n'):
+        for body in ('  enabled: [kohako-hikae, boxp-notify, kohako-g2-context, boxp-ai-ops-observer, kohako-vault-image, kohako-g2-realtime, boxp-langfuse-observer, kohako-location]\n',
+                     '  enabled:\n    - kohako-hikae\n    - kohako-hikae\n    - boxp-notify\n    - kohako-g2-context\n    - boxp-ai-ops-observer\n    - kohako-vault-image\n    - kohako-g2-realtime\n    - boxp-langfuse-observer\n    - kohako-location\n',
+                     '  enabled:\n      - kohako-hikae\n      - boxp-notify\n      - kohako-g2-context\n      - boxp-ai-ops-observer\n      - kohako-vault-image\n      - kohako-g2-realtime\n      - boxp-langfuse-observer\n      - kohako-location\n'):
             with self.subTest(body=body[:30]):
                 self.tmp.cleanup()
                 self.setUp()

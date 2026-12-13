@@ -179,62 +179,23 @@ fi
 (def docs (build "argoproj/codex-drive-backup"))
 (defn doc-of [kind name] (first (filter #(and (= kind (:kind %)) (= name (get-in % [:metadata :name]))) docs)))
 
-(let [job (doc-of "Job" "codex-drive-e1-check-1")
-      pod (get-in job [:spec :template :spec])
-      cs (concat (:initContainers pod) (:containers pod))
-      c (first (filter #(= "e1-check" (:name %)) (:containers pod)))
-      env (into {} (map (juxt :name identity) (:env c)))
-      secret-refs (set (concat (keep #(get-in % [:valueFrom :secretKeyRef :name]) (mapcat :env cs))
-                               (keep #(get-in % [:secret :secretName]) (:volumes pod))
-                               (keep #(get-in % [:secretRef :name]) (mapcat :envFrom cs))))]
-  (check "job: exists in ns codex-drive-backup" (= "codex-drive-backup" (get-in job [:metadata :namespace])))
-  (check "job: one shot (backoffLimit 0, restartPolicy Never, deadline set)"
-         (and (= 0 (get-in job [:spec :backoffLimit])) (= "Never" (:restartPolicy pod))
-              (pos? (or (get-in job [:spec :activeDeadlineSeconds]) 0))))
-  (check "job: K comes only from drive-backup-restic-e1 (key password)"
-         (= {:name "drive-backup-restic-e1" :key "password"} (get-in env ["E1_K" :valueFrom :secretKeyRef])))
-  (check "job: the in-cluster K Secret drive-backup-restic is not referenced; only Drive auth and the re-entered K"
-         (= #{"drive-backup-restic-e1" "drive-backup-client" "drive-backup-token"} secret-refs) secret-refs)
-  (check "job: no Secret is optional (a missing Secret must not run a check with an empty key)"
-         (not-any? #(true? (get-in % [:valueFrom :secretKeyRef :optional])) (mapcat :env cs)))
-  (check "job: volumes are codex-workspace-home and ark (§6-1)"
-         (= "pvc-f81b80fe-11e7-4539-b36a-dbe28416f524,pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43"
-            (get-in env ["E1_VOLUMES" :value])))
-  (check "job: drive.file scope, same as the adapter" (= "drive.file" (get-in env ["RCLONE_CONFIG_GD_SCOPE" :value])))
-  (check "job: no service account token" (false? (:automountServiceAccountToken pod)))
-  (check "job: not on the codex-workspace node (same placement as the adapter)"
-         (= [{:topologyKey "kubernetes.io/hostname" :namespaces ["codex-workspace"]
-              :labelSelector {:matchLabels {:app "codex-workspace"}}}]
-            (get-in pod [:affinity :podAntiAffinity :requiredDuringSchedulingIgnoredDuringExecution])))
-  (check "job: every container is non-root, read-only root, no capabilities"
-         (and (seq cs) (true? (get-in pod [:securityContext :runAsNonRoot]))
-              (every? #(and (true? (get-in % [:securityContext :readOnlyRootFilesystem]))
-                            (false? (get-in % [:securityContext :allowPrivilegeEscalation]))
-                            (= ["ALL"] (get-in % [:securityContext :capabilities :drop]))) cs)))
-  (check "job: crypt conf lives in memory" (some #(and (= "conf" (:name %)) (= "Memory" (get-in % [:emptyDir :medium]))) (:volumes pod)))
-  (check "job: no PVC, no hostPath" (not-any? #(or (:persistentVolumeClaim %) (:hostPath %)) (:volumes pod)))
-  (check "job: images are pinned by digest" (every? #(re-find #"@sha256:[0-9a-f]{64}$" (:image %)) cs))
-  (let [np (doc-of "NetworkPolicy" "codex-drive-e1-check")
-        label (get-in job [:spec :template :metadata :labels :app])]
-    (check "netpol: selects the job pod only" (and (some? label) (= (str "app == '" label "'") (get-in np [:spec :selector]))))
-    (check "netpol: label is not shared with the adapter, relay, setup or consent"
-           (not (contains? #{"codex-pack" "relay" "codex-drive-backup-setup" "codex-drive-backup-consent"} label)))
-    (check "netpol: no ingress, egress only DNS and public 443"
-           (and (= ["Ingress" "Egress"] (get-in np [:spec :types])) (nil? (get-in np [:spec :ingress]))
-                (= [[53] [53] [443]] (mapv #(get-in % [:destination :ports]) (get-in np [:spec :egress])))
-                (= ["10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "192.178.0.0/16"]
-                   (get-in (last (get-in np [:spec :egress])) [:destination :notNets]))))))
-;; アダプタを巻き添えで再起動しない: 検査のスクリプトは別の ConfigMap に入れ、codex-pack-script の中身は変えない。
-(let [cm (first (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-pack-script")) docs))
-      e1 (first (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-e1-check-script")) docs))]
+;; §6-5b（2026-12-12）: E1 は合格し、1 回きりの検査の資源は片付けた。スクリプトとこのテストは残す（やり直すときは番号を上げた Job）。
+(check "cleanup: the one-shot Job is gone" (empty? (filter #(and (= "Job" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-e1-check")) docs)))
+(check "cleanup: its NetworkPolicy is gone" (nil? (doc-of "NetworkPolicy" "codex-drive-e1-check")))
+(check "cleanup: the check ConfigMap is gone"
+       (empty? (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-e1-check-script")) docs)))
+(check "cleanup: nothing references the temporary Secret drive-backup-restic-e1"
+       (not (str/includes? (pr-str docs) "drive-backup-restic-e1")))
+(check "cleanup: job manifest file removed" (not (fs/exists? "argoproj/codex-drive-backup/job-e1-check-1.yaml")))
+(check "cleanup: the check script stays in Git" (fs/exists? "argoproj/codex-drive-backup/pack/e1-key-check.clj"))
+;; アダプタを巻き添えで再起動しない: codex-pack-script の中身は変えない。
+(let [cm (first (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-pack-script")) docs))]
   (check "adapter ConfigMap still holds exactly the adapter and its init"
-         (= #{:pack-s3.clj :codex-pack-init.clj} (set (keys (:data cm)))) (keys (:data cm)))
-  (check "e1 ConfigMap holds the check and the shared derivation code"
-         (= #{:e1-key-check.clj :codex-pack-init.clj} (set (keys (:data e1)))) (keys (:data e1))))
+         (= #{:pack-s3.clj :codex-pack-init.clj} (set (keys (:data cm)))) (keys (:data cm))))
 (let [rv (json/parse-string (slurp "renovate.json") true)
       off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules rv))))]
-  (check "renovate does not update the one-shot job"
-         (contains? off "argoproj/codex-drive-backup/job-e1-check-1.yaml")))
+  (check "cleanup: renovate no longer lists the removed job file"
+         (not (contains? off "argoproj/codex-drive-backup/job-e1-check-1.yaml"))))
 
 (println (if (zero? @failures) "ALL OK" (str @failures " FAILED")))
 (System/exit (if (zero? @failures) 0 1))

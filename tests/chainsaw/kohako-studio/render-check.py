@@ -40,6 +40,8 @@ bff = next(c for c in deploy['containers'] if c['name'] == 'bff')
 env = {x['name']: x.get('value') for x in bff['env']}
 assert env['KOHAKO_ACCESS_AUD'] == 'bd491ea940b2fe8ced4ff62699c58a02bce6919da7986a513189fc44e9caec85'
 assert env['KOHAKO_VERIFIER_ENABLED'] == 'true'
+# BOXP-1218 TD-01: verifier-only model comparison (6.2 Sol vs 6.3 Astra); the Hermes default stays as is.
+assert env['KOHAKO_VERIFY_MODELS'] == 'openai-codex:gpt-6.2-sol,openai-codex:gpt-6.3-astra'
 # BOXP-524: voice input reuses only the in-cluster whisper.cpp (even-g2-lab/kohako-stt); no external STT.
 assert env['KOHAKO_STT_URL'] == 'http://kohako-stt.even-g2-lab.svc.cluster.local:8080'
 bff_policy = get(studio, 'NetworkPolicy', 'kohako-studio-bff')['spec']

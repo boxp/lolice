@@ -34,3 +34,34 @@ data:
               summary: "コハコの BFF（{{ $labels.surface }}）が Hermes の toolset の違いを検知しました（会話は止めていません）"
               # Hermes の通知整形は _ | ~ などの記号を落とすので、説明には LogQL や環境変数名を書かない。
               description: "surface={{ $labels.surface }} の BFF が、Hermes の道具構成（/v1/toolsets）と BFF の許可リストの違い、または読めない応答を警告しました。会話は送信を続けています。中身は Grafana の Loki で kohako-studio と even-g2-lab 名前空間の警告ログを確認し、意図した変更なら lolice の両 BFF の許可リストを揃えてください（BOXP-799）。"
+  kohako-reply-anchor.yaml: |
+    groups:
+      - name: kohako-hermes-reply-anchor
+        interval: 1m
+        rules:
+          # BOXP-1205（INC-16 AI-2）: Hermes が家の会話（session kohako-web-*）を文脈圧縮した直後に
+          # 「直前の返答」の位置が合わないと WARNING agent.conversation_compression_reply_anchor を出す。
+          # INC-16 ではこの時に圧縮後の「進行中の依頼」の再掲が本人の依頼と違い、別の依頼向けの返答が返った。
+          # 警告が出たら本人に返答を確かめるよう知らせる（自動の会話切替・再送はしない）。
+          # 仕様: Obsidian BOXP vault Projects/kohako-home/compression-anchor-alert-spec.md
+          # 種類（conversation）は session 名の先頭で決め、session 名そのものはラベル・通知に載せない。
+          # kohako-web-drill-* は配備後の訓練用（実際の会話ではない）。
+          - alert: KohakoHermesCompressionReplyAnchor
+            expr: |
+              sum by (conversation) (
+                count_over_time(
+                  {namespace="hermes-agent", container="hermes-agent"}
+                    |= "agent.conversation_compression_reply_anchor"
+                    | regexp `\(session=(?P<session>kohako-web-[A-Za-z0-9_-]+)\)`
+                    | session =~ "kohako-web-.+"
+                    | label_format conversation=`{{ if hasPrefix "kohako-web-drill-" .session }}drill{{ else if hasPrefix "kohako-web-telop-" .session }}telop{{ else if hasPrefix "kohako-web-evenai-" .session }}evenai{{ else if hasPrefix "kohako-web-reply-" .session }}reply{{ else }}home{{ end }}`
+                  [15m]
+                )
+              ) > 0
+            labels:
+              severity: warning
+              component: kohako-reply-anchor
+            annotations:
+              # Hermes の通知整形は _ | ~ などの記号を落とすので、説明には LogQL・session 名・logger 名を書かない。
+              summary: '{{ if eq $labels.conversation "drill" }}【訓練】実際の会話ではありません。{{ end }}コハコの{{ if eq $labels.conversation "home" }}家の会話{{ else if eq $labels.conversation "evenai" }}Even の会話{{ else if eq $labels.conversation "telop" }}時計のひとこと{{ else if eq $labels.conversation "reply" }}通知への返信{{ else if eq $labels.conversation "drill" }}訓練{{ else }}会話{{ end }}で、直前の返答が別の依頼に向いた可能性があります'
+              description: "Hermes が会話の履歴を圧縮した直後に、直前の返答の位置が合わないと警告しました。圧縮のあとに古い依頼を進行中として扱い、返答がそちらに向いたことがあります（INC-16）。最新の返答が依頼に合っているか確かめ、違っていたら依頼を言い直してください。会話の切り替えや再送は自動ではしていません（BOXP-1205）。"

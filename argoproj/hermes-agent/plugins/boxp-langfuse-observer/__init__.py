@@ -1967,8 +1967,16 @@ def _tool_results(message):
             yield _text(block)
 
 
+# BOXP-1198: the Owner's position read by the kohako-location tool (vault Projects/kohako-home/location-spec.md
+# rule 21). Its result always starts with this mark, so a history rescanned after a restart is caught as well.
+_LOCATION_MARK = "【kohako_location】"
+_LOCATION_TOOL = "kohako_location"
+
+
 def _evidence(args_text, result_text):
     """K0 or K1 evidence in one tool call: the reason to withhold, or None."""
+    if _LOCATION_MARK in result_text:
+        return "location"
     if _withhold(args_text):
         return "known_source"
     if len(result_text.encode("utf-8", "ignore")) > _MAX_SCAN_BYTES:
@@ -2133,7 +2141,7 @@ def _on_tool(session_id=None, turn_id=None, tool_call_id=None, tool_name=None, a
     _pin_body(turn["session"], turn["parent"], args)
     _pin_body(turn["session"], turn["parent"], result)
     already = _withheld(turn)
-    reason = _evidence(args_text, result_text)
+    reason = "location" if tool_name == _LOCATION_TOOL else _evidence(args_text, result_text)
     if reason == "known_format_in_tool_output":
         _withhold_open_turns(reason, turn["session"], turn["parent"])
     elif reason:

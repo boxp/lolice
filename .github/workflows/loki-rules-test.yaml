@@ -1,0 +1,24 @@
+name: loki rules test
+# BOXP-1205: Loki ruler のルールを本番と同じ版の Loki（docker）で発火させ、Alertmanager の経路を amtool で確かめる。
+on:
+  pull_request:
+    paths:
+      - 'argoproj/loki/resources/rules-configmap.yaml'
+      - 'argoproj/prometheus-operator/external-secret-alertmanager.yaml'
+      - 'tests/loki-rules/**'
+      - '.github/workflows/loki-rules-test.yaml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Babashka
+        uses: DeLaGuardo/setup-clojure@13.7.0
+        with:
+          bb: 1.13.229
+      - run: bb tests/loki-rules/kohako-reply-anchor-test.bb
