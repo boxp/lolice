@@ -1,0 +1,16 @@
+# BOXP-1173 案A（Obsidian Projects/codex-drive-backup/spec.md §6-4d 手順 3・§6-4d-2）:
+# 本番の etcd-snapshots PVC を読取専用で付け、復元側と同じ形式のファイル一覧（パスの sha256・サイズ・中身の sha256）を出す
+# 1 回限りの Job。Application etcd-snapshot-store は prune しない設定なので、そこには置かず専用の Application
+# （codex-drive-backup-etcd-list、prune あり）に置く。合格を記録したら Application ごと外す。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: etcd-snapshots
+
+resources:
+  - job.yaml
+
+configMapGenerator:
+  # 復元側（codex-drive-verify-fsck-script）も同じファイルを使う（kustomize は上の階層を読めないのでここに置く）。
+  - name: etcd-snapshots-list-script
+    files:
+      - etcd-files.sh

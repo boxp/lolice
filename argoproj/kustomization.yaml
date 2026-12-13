@@ -17,6 +17,7 @@ resources:
 - drive-broker/application.yaml
 - codex-drive-backup/application.yaml
 - codex-drive-backup/target-application.yaml
+- codex-drive-backup/etcd-list-application.yaml
 - descheduler/application.yaml
 - external-secrets-operator/application.yaml
 - etcd-defrag/application.yaml
