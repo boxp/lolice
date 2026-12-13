@@ -180,6 +180,19 @@ esac
 (let [r (run "dir" "/nonexistent-root")]
   (check "dir: no directory -> no_source exit 50"
          (and (= 50 (:exit r)) (str/includes? (:out r) "ETCD-FILES code=no_source")) (str (:exit r) " " (:out r))))
+;; 列挙のあとで開けなくなったファイル（消えた・権限なし）: シェルの「cannot open <パス>」を出さず read_failed だけ（§6-4d-2 ファイル名はログに出さない）。
+(let [root (mk-tree files1)
+      _ (fs/set-posix-file-permissions (str root "/a.db") "---------")
+      r (run "dir" root)]
+  (if (zero? (:exit (p/shell {:continue true :out :string :err :string} "cat" (str root "/a.db"))))
+    (println "skip dir: unreadable file (running as a user that can read it)")
+    (do (check "dir: unreadable file -> read_failed exit 53 with p only"
+               (and (= 53 (:exit r)) (str/includes? (:out r) (str "ETCD-FILES code=read_failed side=prod p=" (sha-str "a.db")))
+                    (not (str/includes? (:out r) "code=done")))
+               (str (:exit r) " " (:out r)))
+        (check "dir: unreadable file -> no file name or path on stdout/stderr"
+               (not (re-find #"a\.db|cannot open|Permission" (str (:out r) (:err r)))) (str (:out r) (:err r)))))
+  (fs/set-posix-file-permissions (str root "/a.db") "rw-------"))
 (let [r (run "bogus" (mk-tree files1))]
   (check "bad LIST_MODE -> no_source exit 50" (= 50 (:exit r)) (str (:exit r) " " (:out r))))
 

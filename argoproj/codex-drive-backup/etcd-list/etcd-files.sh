@@ -58,7 +58,7 @@ else
     elif [ -d "$ROOT/$rel" ]; then printf 'd\t%s\t0\n' "$rel"
     elif [ -f "$ROOT/$rel" ]; then printf 'f\t%s\t%s\n' "$rel" "$(wc -c < "$ROOT/$rel" | tr -d ' ')"
     else printf 'o\t%s\t0\n' "$rel"; fi
-  done < "$W/find" >> "$W/entries"
+  done < "$W/find" >> "$W/entries" 2>/dev/null   # 開けないファイルのシェルのエラー（パス入り）は出さない
 fi
 
 # --- 名前の文字（debugfs の引数を安全に組めるものだけ。改行入りの名前は行が割れてここで止まる） ----
@@ -75,8 +75,8 @@ while IFS="$TAB" read -r t rel size; do
     got=$(debugfs -R "cat /$rel" "$DEV" 2>/dev/null | wc -c | tr -d ' ')
     h=$(debugfs -R "cat /$rel" "$DEV" 2>/dev/null | sha_of)
   else
-    got=$(wc -c < "$ROOT/$rel" 2>/dev/null | tr -d ' ')
-    h=$(sha_of < "$ROOT/$rel" 2>/dev/null)
+    got=$({ wc -c < "$ROOT/$rel"; } 2>/dev/null | tr -d ' ')
+    h=$({ sha_of < "$ROOT/$rel"; } 2>/dev/null)
   fi
   if [ "${got:-x}" != "$size" ] || [ "${#h}" -ne 64 ]; then log "code=read_failed side=$SIDE p=$p"; exit 53; fi
   echo "ETCD-FILE p=$p size=$size sha256=$h" >> "$W/lines"
