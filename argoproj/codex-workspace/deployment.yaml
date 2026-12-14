@@ -527,6 +527,67 @@ spec:
             - name: kohako-bff-telop
               mountPath: /var/run/secrets/kohako-bff-telop
               readOnly: true
+        # BOXP-1254: Pi Web trial (pi-web.b0xp.io, BOXP-714). It used to be started by hand in a
+        # tmux session of an agent container and was gone after every Pod re-creation (502 at
+        # cloudflared: connection refused on :4319). This container runs the launcher's supervisor
+        # (boxp/arch scripts/pi-web-trial, installed on the home volume), which starts the gate
+        # (127.0.0.1:4317, Access port 4319, unchanged checks) and pi-web-ui (127.0.0.1:4320) and
+        # restarts them. An explicit "pi-web-trial stop" leaves ~/.local/share/pi-web-trial/stopped
+        # and the supervisor keeps it stopped, also across Pod restarts. No secrets are mounted and
+        # the children run with env -i. No readinessProbe on purpose: this container must never take
+        # the Pod out of its Services; the loop below never exits on its own (missing install = wait).
+        - name: pi-web-trial
+          image: ghcr.io/boxp/arch/codex-workspace:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/bin/tini
+            - --
+            - bash
+            - -c
+            - |
+              launcher=/home/boxp/.local/share/pi-web-trial/bin/pi-web-trial
+              child=
+              trap '[ -n "$child" ] && kill -TERM "$child" 2>/dev/null; [ -n "$child" ] && wait "$child"; exit 0' TERM INT
+              while :; do
+                if [ -x "$launcher" ] && grep -q '^  supervise)' "$launcher"; then
+                  "$launcher" supervise &
+                  child=$!
+                  wait "$child" || true
+                  echo "pi-web-trial: supervisor exited; retrying in 30s"
+                else
+                  echo "pi-web-trial: $launcher (with supervise) is not installed; waiting"
+                fi
+                sleep 30 &
+                child=$!
+                wait "$child" || true
+              done
+          env:
+            - name: HOME
+              value: /home/boxp
+            - name: USER
+              value: boxp
+            - name: LANG
+              value: C.UTF-8
+            - name: TZ
+              value: Asia/Tokyo
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: false
+          resources:
+            requests:
+              cpu: "20m"
+              memory: "384Mi"
+            limits:
+              cpu: "1"
+              memory: "1536Mi"
+          volumeMounts:
+            - name: home
+              mountPath: /home/boxp
         - name: task-board-runner
           image: ghcr.io/boxp/arch/codex-workspace:latest
           imagePullPolicy: IfNotPresent
