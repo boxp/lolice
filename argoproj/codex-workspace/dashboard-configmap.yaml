@@ -501,7 +501,9 @@ data:
     short masked excerpts of the latest Notes. Never returns Notes in full, ticket
     bodies, attachments or vault paths, and never writes to the vault.
     """
+    import os
     import re
+    import stat
     from datetime import datetime, timedelta, timezone
     from pathlib import Path
 
@@ -663,6 +665,26 @@ data:
           ".webp": header[:4] == b"RIFF" and header[8:12] == b"WEBP",
         }
         return category if valid.get(suffix) else None
+      def file_mtime_ms(value):
+        # Open every directory relative to a trusted fd, refusing symlinks at each step.
+        fd = None
+        try:
+          fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+          parts = value.split("/")
+          for part in parts[:-1]:
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+          info = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+          milliseconds = info.st_mtime_ns // 1_000_000
+          if stat.S_ISREG(info.st_mode) and 0 <= milliseconds <= 9007199254740991:
+            return milliseconds
+        except (OSError, ValueError, OverflowError):
+          pass
+        finally:
+          if fd is not None:
+            os.close(fd)
+        return None
       def has_file(value, ancestors):
         target = resolve(value)
         if target is None or not target.is_dir() or target in ancestors:
@@ -694,7 +716,12 @@ data:
           if not category and actual.is_dir() and has_file(value, {target}):
             category = "folder"
           if category:
-            entries.append({"name": child.name, "kind": category})
+            entry = {"name": child.name, "kind": category}
+            if category != "folder":
+              mtime = file_mtime_ms(value)
+              if mtime is not None:
+                entry["mtimeMs"] = mtime
+            entries.append(entry)
             if len(entries) > 2000:
               raise NoteTooLarge()
       except OSError:

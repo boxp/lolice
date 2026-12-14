@@ -272,6 +272,8 @@ class KohakoFilesTest(KohakoKanbanReadTest):
     def test_listing_filters_and_follows_safe_folders(self):
         (self.vault / 'a.MD').write_text('a')
         (self.vault / 'b.pdf').write_bytes(b'pdf')
+        (self.vault / 'alias.md').symlink_to(self.vault / 'a.MD')
+        (self.vault / 'alias-dir').symlink_to(self.vault / 'D')
         (self.vault / 'c.png').write_bytes(b'\x89PNG\r\n\x1a\n')
         (self.vault / 'wrong.png').write_bytes(b'missing signature')
         (self.vault / 'alias.png').symlink_to(self.vault / 'c.png')
@@ -287,12 +289,32 @@ class KohakoFilesTest(KohakoKanbanReadTest):
         status, body = self.request('/folders?path=')
         self.assertEqual(status, 200)
         entries = json.loads(body)['entries']
+        by_name = {x['name']: x for x in entries}
+        self.assertEqual(by_name['a.MD']['mtimeMs'], (self.vault / 'a.MD').stat().st_mtime_ns // 1_000_000)
+        self.assertNotIn('mtimeMs', by_name['D'])
+        self.assertNotIn('mtimeMs', by_name['alias.md'])
+        nested = json.loads(self.request('/folders?path=alias-dir')[1])['entries']
+        self.assertNotIn('mtimeMs', nested[0])
         self.assertEqual(self.request('/folders?path=c.png')[0], 404)
         self.assertEqual(self.request('/folders?path=&path=')[0], 404)
         self.assertEqual(self.request('/folders?path=', 'POST')[0], 405)
-        self.assertEqual({(x['name'], x['kind']) for x in entries}, {('Boards', 'folder'), ('Tickets', 'folder'), ('a.MD', 'markdown'), ('b.pdf', 'pdf'), ('c.png', 'image'), ('D', 'folder')})
+        self.assertEqual({(x['name'], x['kind']) for x in entries}, {('Boards', 'folder'), ('Tickets', 'folder'), ('a.MD', 'markdown'), ('alias.md', 'markdown'), ('alias-dir', 'folder'), ('b.pdf', 'pdf'), ('c.png', 'image'), ('D', 'folder')})
         self.assertEqual(self.request('/folders?path=..%2Fsecret')[0], 404)
         self.assertEqual(self.request('/folders?path=missing')[0], 404)
+
+    def test_mtime_failure_does_not_hide_allowed_file(self):
+        from unittest.mock import patch
+        (self.vault / 'a.md').write_text('a')
+        real_stat = os.stat
+        def failing_stat(path, *args, **kwargs):
+            if path == 'a.md' and kwargs.get('dir_fd') is not None:
+                raise OSError('unavailable')
+            return real_stat(path, *args, **kwargs)
+        with patch.object(os, 'stat', side_effect=failing_stat):
+            status, body = self.request('/folders?path=')
+        self.assertEqual(status, 200)
+        self.assertEqual(next(x for x in json.loads(body)['entries'] if x['name'] == 'a.md'),
+                         {'name': 'a.md', 'kind': 'markdown'})
 
     def test_too_many_entries_are_not_truncated(self):
         (self.vault / 'many').mkdir()
