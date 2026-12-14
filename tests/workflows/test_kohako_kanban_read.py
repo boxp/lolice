@@ -111,7 +111,56 @@ class KohakoKanbanReadTest(unittest.TestCase):
 
 
 class KohakoNoteReadTest(KohakoKanbanReadTest):
-    """BOXP-1017 stage 2: GET /notes?path= (spec section "通常ノートを 1 件読む")."""
+    """Vault Markdown and PDF preview on the private read port."""
+
+    def test_pdf_bytes_headers_read_only_and_log(self):
+        import contextlib
+        import io
+        data = b'%PDF-1.7\n\xff\x00private-content'
+        original = self.vault / 'Projects/a/owner.PDF'
+        original.write_bytes(data)
+        (self.vault / 'alias.pdf').symlink_to(original)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            conn = http.client.HTTPConnection('127.0.0.1', self.httpd.server_port, timeout=5)
+            self.addCleanup(conn.close)
+            conn.request('GET', '/files?path=Projects%2Fa%2Fowner.PDF')
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader('Content-Type'), 'application/pdf')
+            self.assertEqual(response.getheader('Cache-Control'), 'private, no-store')
+            self.assertEqual(response.read(), data)
+            self.assertEqual(self.request('/files?path=alias.pdf'), (200, data))
+            for method in ('POST', 'PUT', 'DELETE', 'PATCH'):
+                self.assertEqual(self.request('/files?path=alias.pdf', method)[0], 405)
+        self.assertEqual(original.read_bytes(), data)
+        for marker in ('owner', 'alias', 'private-content'):
+            self.assertNotIn(marker, out.getvalue())
+
+    def test_pdf_limit(self):
+        path = self.vault / 'large.pdf'
+        limit = 30 * 1024 * 1024
+        with path.open('wb') as f:
+            f.truncate(limit)
+        status, data = self.request('/files?path=large.pdf')
+        self.assertEqual((status, len(data)), (200, limit))
+        with path.open('ab') as f:
+            f.write(b'x')
+        self.assertEqual(self.request('/files?path=large.pdf')[0], 413)
+
+    def test_pdf_requires_single_visible_vault_pdf_and_real_target(self):
+        for name in ('../outside.pdf', '.obsidian/hidden.pdf', 'good.pdf'):
+            (self.vault / name).write_bytes(b'private-content')
+        for alias, target in [('external', '../outside.pdf'), ('hidden', '.obsidian/hidden.pdf'),
+                              ('markdown', 'Projects/a/design.md')]:
+            (self.vault / (alias + '.pdf')).symlink_to(self.vault / target)
+        for name in ('external.pdf', 'hidden.pdf', 'markdown.pdf', '../outside.pdf', '.obsidian/hidden.pdf',
+                     'Projects/a/design.md', 'good.pdf&path=good.pdf', '', 'missing.pdf', './good.pdf'):
+            status, body = self.request('/files?path=' + name)
+            self.assertEqual(status, 404, name)
+            self.assertNotIn(b'private-content', body)
+        self.assertEqual(self.note('?path=good.pdf')[0], 404)
+
 
     def setUp(self):
         super().setUp()
@@ -215,6 +264,43 @@ class KohakoNoteReadTest(KohakoKanbanReadTest):
         self.assertNotIn('design', out.getvalue())
         self.assertNotIn('Projects', out.getvalue())
         self.assertNotIn('設計', out.getvalue())
+
+
+
+
+class KohakoFilesTest(KohakoKanbanReadTest):
+    def test_listing_filters_and_follows_safe_folders(self):
+        (self.vault / 'a.MD').write_text('a')
+        (self.vault / 'b.pdf').write_bytes(b'pdf')
+        (self.vault / 'c.png').write_bytes(b'\x89PNG\r\n\x1a\n')
+        (self.vault / 'wrong.png').write_bytes(b'missing signature')
+        (self.vault / 'alias.png').symlink_to(self.vault / 'c.png')
+        (self.vault / 'images').mkdir()
+        (self.vault / 'images' / 'linked.png').symlink_to(self.vault / 'c.png')
+        (self.vault / '.hidden.md').write_text('hidden')
+        (self.vault / 'other.txt').write_text('x')
+        (self.vault / 'D').mkdir()
+        (self.vault / 'D' / 'd.md').write_text('d')
+        (self.vault / 'empty').mkdir()
+        (self.vault / 'escape.md').symlink_to(self.vault.parent / 'secret.md')
+        (self.vault / 'loop').symlink_to(self.vault)
+        status, body = self.request('/folders?path=')
+        self.assertEqual(status, 200)
+        entries = json.loads(body)['entries']
+        self.assertEqual(self.request('/folders?path=c.png')[0], 404)
+        self.assertEqual(self.request('/folders?path=&path=')[0], 404)
+        self.assertEqual(self.request('/folders?path=', 'POST')[0], 405)
+        self.assertEqual({(x['name'], x['kind']) for x in entries}, {('Boards', 'folder'), ('Tickets', 'folder'), ('a.MD', 'markdown'), ('b.pdf', 'pdf'), ('c.png', 'image'), ('D', 'folder')})
+        self.assertEqual(self.request('/folders?path=..%2Fsecret')[0], 404)
+        self.assertEqual(self.request('/folders?path=missing')[0], 404)
+
+    def test_too_many_entries_are_not_truncated(self):
+        (self.vault / 'many').mkdir()
+        for i in range(2001):
+            (self.vault / 'many' / f'{i}.md').touch()
+        status, body = self.request('/folders?path=many')
+        self.assertEqual(status, 413)
+        self.assertNotIn(b'entries', body)
 
 
 if __name__ == '__main__':

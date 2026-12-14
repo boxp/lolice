@@ -1,0 +1,80 @@
+# spec §6-4d-2 本番側。書込・削除はしない（PVC は readOnly）。SA トークンなし・通信なし。
+# RWO なので etcd-snapshot-store と同じノードで動かす。Deployment etcd-snapshot-store・PVC は変えない。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: etcd-snapshots-list-1
+  namespace: etcd-snapshots
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: etcd-snapshots-list-1
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: etcd-snapshot-store
+      containers:
+        - name: list
+          # etcd-snapshot-store と同じイメージ（ノードに既に在る）。完了済み Job は変えられないので固定（Renovate 対象外）。
+          image: busybox:1.38.0
+          command: ["sh", "/scripts/etcd-files.sh"]
+          env:
+            - name: LIST_MODE
+              value: dir
+            - name: LIST_SIDE
+              value: prod
+            - name: LIST_ROOT
+              value: /snapshots
+          securityContext:
+            runAsUser: 0
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              # 所有者が違うファイルも読むためだけ（書込はできない）。
+              add: ["DAC_READ_SEARCH"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: snapshots
+              mountPath: /snapshots
+              readOnly: true
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: snapshots
+          persistentVolumeClaim:
+            claimName: etcd-snapshots
+            readOnly: true
+        - name: scripts
+          configMap:
+            name: etcd-snapshots-list-script
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: etcd-snapshots-list-1
+  namespace: etcd-snapshots
+spec:
+  selector: app == 'etcd-snapshots-list-1'
+  types:
+    - Ingress
+    - Egress

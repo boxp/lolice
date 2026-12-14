@@ -391,6 +391,10 @@ data:
         try:
           if path == "/healthz":
             self.send_json({"ok": True})
+          elif path == "/files":
+            self.send_pdf(url.query)
+          elif path == "/folders":
+            self.send_files(url.query)
           elif path == "/notes":
             self.send_note(url.query)
           elif path == "/board":
@@ -404,6 +408,35 @@ data:
               self.send_json({"id": match.group(1), "text": text})
         except Exception:
           self.send_json({"error": "read failed"}, 500)
+
+      def send_files(self, query):
+        values = parse_qs(query, keep_blank_values=True).get("path", [])
+        rel = values[0] if len(values) == 1 else None
+        try:
+          entries = kohako_board.vault_files(KOHAKO_VAULT_ROOT, rel)
+        except kohako_board.NoteTooLarge:
+          return self.send_json({"error": "too large"}, 413)
+        if entries is None:
+          return self.send_json({"error": "not found"}, 404)
+        return self.send_json({"entries": entries})
+
+      def send_pdf(self, query):
+        values = parse_qs(query, keep_blank_values=True).get("path", [])
+        rel = values[0] if len(values) == 1 else None
+        try:
+          data = kohako_board.vault_file_bytes(KOHAKO_VAULT_ROOT, rel, ".pdf", 30 * 1024 * 1024)
+        except kohako_board.NoteTooLarge:
+          self.send_json({"error": "too large"}, 413)
+          return
+        if data is None:
+          self.send_json({"error": "not found"}, 404)
+          return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Cache-Control", "private, no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
       def send_note(self, query):
         """BOXP-1017 stage 2: GET /notes?path=<vault-relative .md>; 404 without a reason, 413 above 2 MiB."""
@@ -552,14 +585,14 @@ data:
       pass
 
 
-    def note_path_ok(rel):
-      """Spec rules 1-2: vault-relative, no empty or dot-leading part, no backslash/control, ends with .md."""
+    def note_path_ok(rel, extension=".md"):
+      """Spec rules 1-2: vault-relative, no empty or dot-leading part, no backslash/control, ends with the required extension."""
       if not isinstance(rel, str) or not 0 < len(rel) <= NOTE_PATH_MAX or rel.startswith("/") or NOTE_BAD_CHAR.search(rel):
         return False
       parts = rel.split("/")
       if any(part == "" or part.startswith(".") for part in parts):
         return False
-      return parts[-1].lower().endswith(".md")
+      return parts[-1].lower().endswith(extension)
 
 
     def kanban_note_text(vault_root, rel):
@@ -567,21 +600,106 @@ data:
 
       Raises NoteTooLarge above KANBAN_MAX_BYTES (never truncates).
       """
-      if not note_path_ok(rel):
+      data = vault_file_bytes(vault_root, rel, ".md", KANBAN_MAX_BYTES)
+      return data.decode("utf-8", errors="replace") if data is not None else None
+
+
+    def vault_file_bytes(vault_root, rel, extension, limit):
+      """Check both the requested and resolved paths. Never return a truncated file."""
+      if not note_path_ok(rel, extension):
         return None
       root = Path(vault_root).resolve()
-      target = (root / rel).resolve()
       try:
+        target = (root / rel).resolve(strict=True)
         real_rel = target.relative_to(root).as_posix()
-      except ValueError:
+      except (ValueError, OSError, RuntimeError):
         return None
-      if not note_path_ok(real_rel) or not target.is_file():
+      if not note_path_ok(real_rel, extension) or not target.is_file():
         return None
       with target.open("rb") as f:
-        data = f.read(KANBAN_MAX_BYTES + 1)
-      if len(data) > KANBAN_MAX_BYTES:
+        data = f.read(limit + 1)
+      if len(data) > limit:
         raise NoteTooLarge()
-      return data.decode("utf-8", errors="replace")
+      return data
+
+
+    def vault_files(vault_root, rel):
+      """List accessible immediate children, without following cycles or escaping the vault."""
+      root = Path(vault_root).resolve()
+      def path_ok(value):
+        return value == "" or note_path_ok(value, "")
+      def resolve(value):
+        if not isinstance(value, str) or not path_ok(value):
+          return None
+        try:
+          target = (root / value).resolve(strict=True)
+          actual = target.relative_to(root).as_posix() if target != root else ""
+          return target if path_ok(actual) else None
+        except (ValueError, OSError, RuntimeError):
+          return None
+      def kind(value):
+        suffix = Path(value).suffix.lower()
+        return {".md": "markdown", ".pdf": "pdf", ".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image", ".webp": "image"}.get(suffix)
+      def visible_file(value, target):
+        category = kind(value)
+        if not category or not target.is_file() or Path(value).suffix.lower() != target.suffix.lower():
+          return None
+        if category != "image":
+          return category
+        # Hermes vault-image rejects symlinks at every level and checks the image signature.
+        if root / value != target:
+          return None
+        try:
+          with target.open("rb") as stream:
+            header = stream.read(12)
+        except OSError:
+          return None
+        suffix = target.suffix.lower()
+        valid = {
+          ".png": header.startswith(b"\x89PNG\r\n\x1a\n"),
+          ".jpg": header.startswith(b"\xff\xd8\xff"),
+          ".jpeg": header.startswith(b"\xff\xd8\xff"),
+          ".gif": header[:6] in (b"GIF87a", b"GIF89a"),
+          ".webp": header[:4] == b"RIFF" and header[8:12] == b"WEBP",
+        }
+        return category if valid.get(suffix) else None
+      def has_file(value, ancestors):
+        target = resolve(value)
+        if target is None or not target.is_dir() or target in ancestors:
+          return False
+        ancestors = ancestors | {target}
+        try:
+          for child in target.iterdir():
+            name = child.name
+            sub = f"{value}/{name}" if value else name
+            actual = resolve(sub)
+            if actual is None:
+              continue
+            if visible_file(sub, actual) or (actual.is_dir() and has_file(sub, ancestors)):
+              return True
+        except OSError:
+          return False
+        return False
+      target = resolve(rel)
+      if target is None or not target.is_dir():
+        return None
+      entries = []
+      try:
+        for child in target.iterdir():
+          value = f"{rel}/{child.name}" if rel else child.name
+          actual = resolve(value)
+          if actual is None:
+            continue
+          category = visible_file(value, actual)
+          if not category and actual.is_dir() and has_file(value, {target}):
+            category = "folder"
+          if category:
+            entries.append({"name": child.name, "kind": category})
+            if len(entries) > 2000:
+              raise NoteTooLarge()
+      except OSError:
+        return None
+      return entries
 
 
     def mask(text):
