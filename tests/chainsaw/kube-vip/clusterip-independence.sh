@@ -105,6 +105,8 @@ echo "--- $mode: holder='${holder}' pod=${pod}"
 
 case "$mode" in
   expect-acquire)
+    # DS は hostNetwork: true なので Pod の hostname = ノード名。vip_nodename 未設定時の
+    # kube-vip は hostname を holderIdentity に使うため、ノード名との一致で判定できる。
     if [ "$holder" != "$node" ]; then
       echo "FAIL: kube-vip did not acquire $lease without ClusterIP (holder='$holder')" >&2
       exit 1
