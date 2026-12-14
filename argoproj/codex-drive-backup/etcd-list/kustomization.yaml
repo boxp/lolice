@@ -1,9 +1,0 @@
-# BOXP-1173 案A（Obsidian Projects/codex-drive-backup/spec.md §6-4e 段 1）:
-# etcd-snapshots は Drive確定（2026-12-14）。本番側のファイル一覧 Job・NetworkPolicy・ConfigMap を外し、
-# Application codex-drive-backup-etcd-list（prune あり・allowEmpty）に消させる。
-# 管理資源が 0 件になったのを確かめてから、段 2 で Application とこのディレクトリを外す。
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-namespace: etcd-snapshots
-
-resources: []

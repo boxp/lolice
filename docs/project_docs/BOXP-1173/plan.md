@@ -26,7 +26,7 @@
 
 - 前提: etcd-snapshots は Drive確定（仕様 §6-8 12/14）。
 - 段 1（この PR）: 隔離復元 Volume `etcd-drive-verify-1`、静的 PV/PVC、Job `etcd-drive-verify-1-check`、NetworkPolicy、検査 ConfigMap、本番側 Job `etcd-snapshots-list-1` と NetworkPolicy・ConfigMap を Git から外す（Argo CD の prune で消える）。`etcd-list/` は空の kustomization にし、Application `codex-drive-backup-etcd-list` は残す。`etcd-files.sh` は `scripts/` へ移してテストと一緒に残す。
-- 段 2（次の PR）: 管理資源 0 件を確かめてから Application と `etcd-list/` を外す（`argocd-prune-allow: Application/argocd/codex-drive-backup-etcd-list`）。
+- 段 2（この PR、2026-12-14）: 段 1 の反映後に Application `codex-drive-backup-etcd-list` の管理資源が 0 件・ns etcd-snapshots に Job/NetworkPolicy/検査 ConfigMap が無いのを kubectl で確かめたうえで、Application と `etcd-list/` を外す（`argocd-prune-allow: Application/argocd/codex-drive-backup-etcd-list`）。
 - 触らない: 本番の etcd volume と部分マニフェスト、Deployment `etcd-snapshot-store`・PVC、Drive と S3 の世代、復元鍵、アダプタ `codex-pack`（生成マニフェストの Deployment は main と同一）。
 - Lean・TLA+ は使わない（ファイルを外すだけ。順序は prune-guard と merge 条件で守る）。
 

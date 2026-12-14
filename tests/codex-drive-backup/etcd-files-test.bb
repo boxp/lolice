@@ -226,25 +226,21 @@ esac
 (check "cleanup: codex-pack Deployment and its script ConfigMap are still there"
        (and (some? (doc-of docs "Deployment" "codex-pack"))
             (some #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-pack-script")) docs)))
-(check "cleanup: etcd-list/ still builds and is empty (stage 1: the Application prunes its Job, NetworkPolicy and ConfigMap)"
-       (and (fs/exists? "argoproj/codex-drive-backup/etcd-list/kustomization.yaml") (empty? ldocs)) (map :kind ldocs))
+(check "cleanup stage 2: etcd-list/ is gone (nothing left to build)"
+       (and (not (fs/exists? "argoproj/codex-drive-backup/etcd-list")) (empty? ldocs)) (map :kind ldocs))
 (doseq [f ["argoproj/codex-drive-backup/etcd-verify-1-check.yaml" "argoproj/codex-drive-backup/etcd-list/job.yaml"
            "argoproj/codex-drive-backup/etcd-list/etcd-files.sh" "argoproj/codex-drive-backup/target/etcd-verify-1-volume.yaml"]]
   (check (str "cleanup: file removed " f) (not (fs/exists? f))))
 (check "cleanup: both scripts stay in Git for the next check"
        (and (fs/exists? script) (fs/exists? "argoproj/codex-drive-backup/scripts/verify-fsck.sh")))
-;; 段 1 では Application は残す（中身が空になってから段 2 で外す。argocd-prune-guard の決まり）。
+;; 段 2（§6-4e）: 管理資源 0 件を確かめたあと Application と etcd-list/ を外す（argocd-prune-allow 付き）。
 (let [f "argoproj/codex-drive-backup/etcd-list-application.yaml"
-      app (when (fs/exists? f) (yaml/parse-string (slurp f)))
       root (yaml/parse-string (slurp "argoproj/kustomization.yaml"))]
-  (check "cleanup stage 1: Application codex-drive-backup-etcd-list is kept with prune and allowEmpty, no finalizer"
-         (and (= "codex-drive-backup-etcd-list" (get-in app [:metadata :name]))
-              (= "argoproj/codex-drive-backup/etcd-list" (get-in app [:spec :source :path]))
-              (true? (get-in app [:spec :syncPolicy :automated :prune]))
-              (true? (get-in app [:spec :syncPolicy :automated :allowEmpty]))
-              (empty? (get-in app [:metadata :finalizers]))))
-  (check "cleanup stage 1: still registered in the app-of-apps"
-         (some #{"codex-drive-backup/etcd-list-application.yaml"} (:resources root)))
+  (check "cleanup stage 2: Application file codex-drive-backup-etcd-list is removed" (not (fs/exists? f)))
+  (check "cleanup stage 2: no longer registered in the app-of-apps"
+         (not (some #{"codex-drive-backup/etcd-list-application.yaml"} (:resources root))))
+  (check "cleanup stage 2: the adapter and target Applications stay registered"
+         (every? (set (:resources root)) ["codex-drive-backup/application.yaml" "codex-drive-backup/target-application.yaml"]))
   (check "etcd-snapshot-store app is unchanged (3 resources, no Job)"
          (= ["namespace.yaml" "pvc.yaml" "deployment.yaml"]
             (:resources (yaml/parse-string (slurp "argoproj/etcd-snapshot-store/kustomization.yaml"))))))
