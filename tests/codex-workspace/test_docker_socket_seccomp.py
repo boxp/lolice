@@ -42,6 +42,7 @@ EXPECTED_CONTAINERS = {
     'auth-gateway', 'grafana-auth-proxy', 'grafana-mcp', 'task-board-langfuse-exporter',
     'novel-board-runner', 'task-board-event-dispatcher', 'ai-ops-metrics',
     'incident-watch', 'task-board-dashboard',
+    'pi-web-trial',  # BOXP-1254: Pi Web trial supervisor (no secrets, no socket, RuntimeDefault)
 }
 EXPECTED_INIT = {'fetch-ssh-keys', 'prepare-task-board-langfuse-dirs', 'install-docker-cli'}
 
