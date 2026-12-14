@@ -195,8 +195,8 @@ esac
 (def switched #{"ark-server-data-claim" "etcd-snapshots" "hermes-agent-data"})
 ;; §6-4 の隔離復元 volume（別名・本番 PVC に結び付けない）は部分マニフェストの決まりの外。期待値は §6-4a。
 ;; §6-4c: ark の隔離復元は合格を記録して片付けた。次（etcd）の隔離復元を足すときにここへ名前を入れる。
-;; §6-4d 手順 1: etcd の 1 回目の Drive 世代（12/13 日次）の隔離復元。
-(def isolated-restores #{"etcd-drive-verify-1"})
+;; §6-4e: etcd の隔離復元も合格を記録して片付けた。次（hermes）の隔離復元を足すときにここへ名前を入れる。
+(def isolated-restores #{})
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
@@ -236,27 +236,12 @@ esac
   (doseq [n ["codex-drive-verify-1" "codex-diag-clone-1" "codex-drive-verify-2"]]
     (check (str "stage3c: verification volume removed " n) (nil? (doc-of tdocs "Volume" n)))))
 ;; §6-4c: ark は Drive確定（§6-8 12/12）。隔離復元 volume は Git から外し prune で消す。本番の ark の部分マニフェストは残る。
-;; §6-4d 手順 1: etcd-snapshots の Drive 世代（12/13 日次 backup-4302d50c3ff5494d）を別名 volume へ復元。本番の etcd volume には触れない。
-(let [v (doc-of tdocs "Volume" "etcd-drive-verify-1")
-      sp (:spec v)]
-  (check "s6-4d: restore Volume exists" (some? v))
-  (check "s6-4d: restores the 12/13 codex-drive generation of etcd-snapshots"
-         (= "s3://codex@us-east-1/?backup=backup-4302d50c3ff5494d&volume=pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"
-            (:fromBackup sp)))
-  (check "s6-4d: from the codex-drive target" (= "codex-drive" (:backupTargetName sp)))
-  (check "s6-4d: not a clone" (nil? (:dataSource sp)))
-  (check "s6-4d: size equals the backup volumeSize" (= "10737418240" (str (:size sp))))
-  (check "s6-4d: one replica" (= 1 (:numberOfReplicas sp)))
-  (check "s6-4d: usb-ssd only" (= ["usb-ssd"] (:diskSelector sp)))
-  (check "s6-4d: blockdev / rwo / v1"
-         (= ["blockdev" "rwo" "v1"] [(:frontend sp) (:accessMode sp) (:dataEngine sp)]))
-  (check "s6-4d: no recurring jobs on the restore"
-         (empty? (filter #(str/starts-with? (name %) "recurring-job") (keys (get-in v [:metadata :labels])))))
-  (check "s6-4d: no Prune=false"
-         (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
-  (check "s6-4d: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace])))
-  (check "s6-4d: the production etcd patch is unchanged (still only backupTargetName codex-drive)"
-         (= {:backupTargetName "codex-drive"} (:spec (doc-of tdocs "Volume" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c")))))
+;; §6-4e: etcd は Drive確定（§6-8 12/14）。隔離復元 volume は Git から外し prune で消す。本番の etcd の部分マニフェストは残る。
+(check "s6-4e: isolated restore volume removed etcd-drive-verify-1" (nil? (doc-of tdocs "Volume" "etcd-drive-verify-1")))
+(check "s6-4e: file removed target/etcd-verify-1-volume.yaml"
+       (not (fs/exists? "argoproj/codex-drive-backup/target/etcd-verify-1-volume.yaml")))
+(check "s6-4e: the production etcd patch is kept (still only backupTargetName codex-drive)"
+       (= {:backupTargetName "codex-drive"} (:spec (doc-of tdocs "Volume" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"))))
 (doseq [n ["ark-drive-verify-1" "ark-drive-verify-2"]]
   (check (str "s6-4c: isolated restore volume removed " n) (nil? (doc-of tdocs "Volume" n))))
 (doseq [f ["argoproj/codex-drive-backup/target/ark-verify-1-volume.yaml" "argoproj/codex-drive-backup/target/ark-verify-2-volume.yaml"]]
@@ -278,9 +263,9 @@ esac
                   ["PersistentVolume" "codex-drive-verify-2"] ["PersistentVolumeClaim" "codex-drive-verify-2"]
                   ["Job" "codex-drive-verify-2-fsck"] ["NetworkPolicy" "codex-drive-verify-2-fsck"]]]
   (check (str "stage3c: removed " kind "/" n) (nil? (doc-of docs kind n))))
-;; §6-4d 手順 2: いま検査中の隔離復元は etcd-drive-verify-1 だけ（詳細は etcd-files-test.bb）。
-(check "stage3c/s6-4c/s6-4d: the only PV/PVC in codex-drive-backup are those of the etcd restore under check"
-       (= #{["PersistentVolume" "etcd-drive-verify-1"] ["PersistentVolumeClaim" "etcd-drive-verify-1"]}
+;; §6-4e: 検査中の隔離復元は無い（etcd の検査の資源は片付けた。詳細は etcd-files-test.bb）。
+(check "stage3c/s6-4c/s6-4e: no PV/PVC in codex-drive-backup"
+       (= #{}
           (set (map (juxt :kind #(get-in % [:metadata :name]))
                     (filter #(#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) docs)))))
 (check "stage3c: verify-fsck.sh stays in Git for the next isolated restore"
@@ -303,8 +288,8 @@ esac
 (doseq [[kind n] [["PersistentVolume" "ark-drive-verify-2"] ["PersistentVolumeClaim" "ark-drive-verify-2"]
                   ["Job" "ark-drive-verify-2-fsck"] ["NetworkPolicy" "ark-drive-verify-2-fsck"]]]
   (check (str "s6-4c: removed " kind "/" n) (nil? (doc-of docs kind n))))
-(check "s6-4d: the verify-fsck ConfigMap is generated once, for the etcd check"
-       (= 1 (count (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs))))
+(check "s6-4e: the verify-fsck ConfigMap is not generated (no check is running)"
+       (empty? (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs)))
 (check "s6-4c: file removed ark-verify-2-fsck.yaml" (not (fs/exists? "argoproj/codex-drive-backup/ark-verify-2-fsck.yaml")))
 (let [rv (json/parse-string (slurp "renovate.json") true)
       off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules rv))))]

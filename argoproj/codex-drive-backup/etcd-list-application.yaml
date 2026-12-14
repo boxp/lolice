@@ -1,5 +1,6 @@
 # BOXP-1173 spec §6-4d-2: 本番 etcd-snapshots のファイル一覧 Job（1 回限り）だけを持つ Application。
 # namespace etcd-snapshots は etcd-snapshot-store が持つので作らない。prune あり（片付けで資源を外せば消える）。
+# §6-4e 段 1（2026-12-14）: etcd は Drive確定。etcd-list/ を空にして Job・NetworkPolicy・ConfigMap を prune で消す。段 2 でこの Application を外す。
 # allowEmpty: 片付けの 1 段目で資源を空にして prune できるようにする。finalizer は付けない（argocd-prune-guard の決まり）。
 apiVersion: argoproj.io/v1alpha1
 kind: Application

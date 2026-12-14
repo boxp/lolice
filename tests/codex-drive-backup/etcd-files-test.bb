@@ -10,7 +10,7 @@
   (if ok? (println "ok  " label)
       (do (swap! failures inc) (println "FAIL" label (or detail "")))))
 
-(def script "argoproj/codex-drive-backup/etcd-list/etcd-files.sh")
+(def script "argoproj/codex-drive-backup/scripts/etcd-files.sh")
 
 (defn sha256 [^bytes b]
   (let [md (java.security.MessageDigest/getInstance "SHA-256")]
@@ -209,7 +209,7 @@ esac
            (= ["done" "3" "1" expected-digest] (mapv s [:code :files :dirs :digest])) (str (:out r) (:err r))))
   (println "skip real ext4 (mke2fs/debugfs not on PATH)"))
 
-;; --- マニフェスト（§6-4d 手順 2・3、§6-4d-2） ---------------------------------------------
+;; --- 片付け（§6-4e 段 1）: etcd は Drive確定。検査の資源は Git から外し prune で消す。スクリプトは残す ---
 (defn build [dir]
   (if (fs/exists? (str dir "/kustomization.yaml"))
     (->> (p/shell {:out :string} "kustomize" "build" dir) :out
@@ -218,110 +218,32 @@ esac
 (defn doc-of [ds kind name] (first (filter #(and (= kind (:kind %)) (= name (get-in % [:metadata :name]))) ds)))
 (def docs (build "argoproj/codex-drive-backup"))
 (def ldocs (build "argoproj/codex-drive-backup/etcd-list"))
-(def im-image "docker.io/longhornio/longhorn-instance-manager:v1.12.2@sha256:3ca065d7fd50bb163d1e9d0133dd7d72688e188f95b8c5c991e66dc746fde6bf")
-(defn cm-ref [ds c-name] (first (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) c-name)) ds)))
-
-;; 復元側
-(let [pv (doc-of docs "PersistentVolume" "etcd-drive-verify-1")
-      pvc (doc-of docs "PersistentVolumeClaim" "etcd-drive-verify-1")
-      job (doc-of docs "Job" "etcd-drive-verify-1-check")
-      np (doc-of docs "NetworkPolicy" "etcd-drive-verify-1-check")
-      ps (get-in job [:spec :template :spec])
-      c (first (:containers ps))
-      cm (cm-ref docs "codex-drive-verify-fsck-script")]
-  (check "restore: static PV binds the restored volume as Block, 10 GiB, Retain"
-         (and (= "etcd-drive-verify-1" (get-in pv [:spec :csi :volumeHandle])) (= "driver.longhorn.io" (get-in pv [:spec :csi :driver]))
-              (= "Block" (get-in pv [:spec :volumeMode])) (= "10737418240" (str (get-in pv [:spec :capacity :storage])))
-              (= "Retain" (get-in pv [:spec :persistentVolumeReclaimPolicy]))
-              (= ["codex-drive-backup" "etcd-drive-verify-1"] [(get-in pv [:spec :claimRef :namespace]) (get-in pv [:spec :claimRef :name])])))
-  (check "restore: PVC in codex-drive-backup, Block, bound by name"
-         (and (= "codex-drive-backup" (get-in pvc [:metadata :namespace])) (= "Block" (get-in pvc [:spec :volumeMode]))
-              (= "etcd-drive-verify-1" (get-in pvc [:spec :volumeName]))))
-  (check "restore: the production etcd volume is not referenced"
-         (not (str/includes? (str pv pvc job) "pvc-948d20d3")))
-  (check "restore: Job exists in codex-drive-backup, one shot" (and (= "codex-drive-backup" (get-in job [:metadata :namespace])) (= 0 (get-in job [:spec :backoffLimit])) (= "Never" (:restartPolicy ps))))
-  (check "restore: no SA token" (false? (:automountServiceAccountToken ps)))
-  (check "restore: same image as the fsck check (has debugfs 1.47.0)" (= im-image (:image c)))
-  (check "restore: runs verify-fsck.sh first and etcd-files.sh only after it succeeds"
-         (let [cmd (str/join " " (concat (:command c) (:args c)))]
-           (boolean (re-find #"verify-fsck\.sh\s*&&\s*.*etcd-files\.sh" cmd))) (str (:command c) (:args c)))
-  (check "restore: LIST_MODE=debugfs, side restore, same device for fsck and the listing"
-         (let [e (into {} (map (juxt :name :value) (:env c)))
-               dev (:devicePath (first (:volumeDevices c)))]
-           (and (= "debugfs" (e "LIST_MODE")) (= "restore" (e "LIST_SIDE")) (= dev (e "LIST_DEV")) (= dev (e "FSCK_DEV")))))
-  (check "restore: block device only (not mounted as a filesystem)"
-         (and (= 1 (count (:volumeDevices c)))
-              (= "etcd-drive-verify-1" (get-in (first (filter #(= (:name (first (:volumeDevices c))) (:name %)) (:volumes ps))) [:persistentVolumeClaim :claimName]))))
-  (check "restore: no privilege (not privileged, no escalation, all caps dropped, read-only root)"
-         (let [sc (:securityContext c)]
-           (and (false? (:privileged sc)) (false? (:allowPrivilegeEscalation sc)) (true? (:readOnlyRootFilesystem sc))
-                (= ["ALL"] (get-in sc [:capabilities :drop])) (nil? (get-in sc [:capabilities :add])))))
-  (check "restore: no secrets, no env from secrets"
-         (and (empty? (filter :secret (:volumes ps))) (empty? (filter :valueFrom (:env c))) (empty? (:envFrom c))))
-  (check "restore: NetworkPolicy denies all traffic of the Job pod"
-         (and (= "projectcalico.org/v3" (:apiVersion np)) (= (str "app == '" (get-in job [:spec :template :metadata :labels :app]) "'") (get-in np [:spec :selector]))
-              (= ["Ingress" "Egress"] (get-in np [:spec :types])) (nil? (get-in np [:spec :ingress])) (nil? (get-in np [:spec :egress]))))
-  (check "restore: script ConfigMap has both scripts, byte-identical to Git"
-         (and cm (= (slurp "argoproj/codex-drive-backup/scripts/verify-fsck.sh") (get-in cm [:data :verify-fsck.sh]))
-              (fs/exists? script) (= (slurp script) (get-in cm [:data :etcd-files.sh]))))
-  (check "restore: codex-pack Deployment is still there" (some? (doc-of docs "Deployment" "codex-pack"))))
-
-;; 本番側
-(let [job (doc-of ldocs "Job" "etcd-snapshots-list-1")
-      np (doc-of ldocs "NetworkPolicy" "etcd-snapshots-list-1")
-      ps (get-in job [:spec :template :spec])
-      c (first (:containers ps))
-      cm (cm-ref ldocs "etcd-snapshots-list-script")
-      store (yaml/parse-string (slurp "argoproj/etcd-snapshot-store/deployment.yaml"))
-      store-c (first (get-in store [:spec :template :spec :containers]))]
-  (check "prod: only Job, NetworkPolicy and the script ConfigMap in the app"
-         (= #{"Job" "NetworkPolicy" "ConfigMap"} (set (map :kind ldocs))) (map :kind ldocs))
-  (check "prod: everything is in ns etcd-snapshots"
-         (and (seq ldocs) (every? #(= "etcd-snapshots" (get-in % [:metadata :namespace])) ldocs)))
-  (check "prod: one shot" (and (= 0 (get-in job [:spec :backoffLimit])) (= "Never" (:restartPolicy ps))))
-  (check "prod: no SA token" (false? (:automountServiceAccountToken ps)))
-  (check "prod: same image as etcd-snapshot-store (already on the node)" (and (some? (:image c)) (= (:image store-c) (:image c))))
-  (check "prod: PVC etcd-snapshots mounted read-only (pod volume and mount)"
-         (let [v (first (filter :persistentVolumeClaim (:volumes ps)))
-               m (first (filter #(= (:name v) (:name %)) (:volumeMounts c)))]
-           (and (= "etcd-snapshots" (get-in v [:persistentVolumeClaim :claimName]))
-                (true? (get-in v [:persistentVolumeClaim :readOnly])) (true? (:readOnly m))
-                (= 1 (count (filter :persistentVolumeClaim (:volumes ps)))))))
-  (check "prod: required to run on the node of etcd-snapshot-store (RWO)"
-         (let [t (first (get-in ps [:affinity :podAffinity :requiredDuringSchedulingIgnoredDuringExecution]))]
-           (and (= "kubernetes.io/hostname" (:topologyKey t))
-                (= (get-in store [:spec :selector :matchLabels]) (get-in t [:labelSelector :matchLabels])))))
-  (check "prod: LIST_MODE=dir, side prod, root is the mount path"
-         (let [e (into {} (map (juxt :name :value) (:env c)))
-               v (first (filter :persistentVolumeClaim (:volumes ps)))
-               m (first (filter #(= (:name v) (:name %)) (:volumeMounts c)))]
-           (and (= "dir" (e "LIST_MODE")) (= "prod" (e "LIST_SIDE")) (some? (:mountPath m)) (= (:mountPath m) (e "LIST_ROOT")))))
-  (check "prod: all caps dropped except DAC_READ_SEARCH, no privilege, read-only root"
-         (let [sc (:securityContext c)]
-           (and (false? (:privileged sc)) (false? (:allowPrivilegeEscalation sc)) (true? (:readOnlyRootFilesystem sc))
-                (= ["ALL"] (get-in sc [:capabilities :drop])) (= ["DAC_READ_SEARCH"] (get-in sc [:capabilities :add])))))
-  (check "prod: no secrets" (and (empty? (filter :secret (:volumes ps))) (empty? (filter :valueFrom (:env c))) (empty? (:envFrom c))))
-  (check "prod: NetworkPolicy denies all traffic of the Job pod"
-         (and (= "projectcalico.org/v3" (:apiVersion np)) (= (str "app == '" (get-in job [:spec :template :metadata :labels :app]) "'") (get-in np [:spec :selector]))
-              (= ["Ingress" "Egress"] (get-in np [:spec :types])) (nil? (get-in np [:spec :ingress])) (nil? (get-in np [:spec :egress]))))
-  (check "prod: the Job pod label does not match the etcd-snapshot-store selector"
-         (not= (get-in store [:spec :selector :matchLabels])
-               (select-keys (get-in job [:spec :template :metadata :labels]) (keys (get-in store [:spec :selector :matchLabels])))))
-  (check "prod: script ConfigMap is byte-identical to Git"
-         (and cm (fs/exists? script) (= (slurp script) (get-in cm [:data :etcd-files.sh])))))
-
-;; Application（prune あり、app-of-apps に登録）と、変えないもの
+(doseq [[kind n] [["PersistentVolume" "etcd-drive-verify-1"] ["PersistentVolumeClaim" "etcd-drive-verify-1"]
+                  ["Job" "etcd-drive-verify-1-check"] ["NetworkPolicy" "etcd-drive-verify-1-check"]]]
+  (check (str "cleanup: removed " kind "/" n) (nil? (doc-of docs kind n))))
+(check "cleanup: the check script ConfigMap is no longer generated"
+       (empty? (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs)))
+(check "cleanup: codex-pack Deployment and its script ConfigMap are still there"
+       (and (some? (doc-of docs "Deployment" "codex-pack"))
+            (some #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-pack-script")) docs)))
+(check "cleanup: etcd-list/ still builds and is empty (stage 1: the Application prunes its Job, NetworkPolicy and ConfigMap)"
+       (and (fs/exists? "argoproj/codex-drive-backup/etcd-list/kustomization.yaml") (empty? ldocs)) (map :kind ldocs))
+(doseq [f ["argoproj/codex-drive-backup/etcd-verify-1-check.yaml" "argoproj/codex-drive-backup/etcd-list/job.yaml"
+           "argoproj/codex-drive-backup/etcd-list/etcd-files.sh" "argoproj/codex-drive-backup/target/etcd-verify-1-volume.yaml"]]
+  (check (str "cleanup: file removed " f) (not (fs/exists? f))))
+(check "cleanup: both scripts stay in Git for the next check"
+       (and (fs/exists? script) (fs/exists? "argoproj/codex-drive-backup/scripts/verify-fsck.sh")))
+;; 段 1 では Application は残す（中身が空になってから段 2 で外す。argocd-prune-guard の決まり）。
 (let [f "argoproj/codex-drive-backup/etcd-list-application.yaml"
       app (when (fs/exists? f) (yaml/parse-string (slurp f)))
       root (yaml/parse-string (slurp "argoproj/kustomization.yaml"))]
-  (check "app: codex-drive-backup-etcd-list points at etcd-list/ in ns etcd-snapshots with prune"
+  (check "cleanup stage 1: Application codex-drive-backup-etcd-list is kept with prune and allowEmpty, no finalizer"
          (and (= "codex-drive-backup-etcd-list" (get-in app [:metadata :name]))
               (= "argoproj/codex-drive-backup/etcd-list" (get-in app [:spec :source :path]))
-              (= "etcd-snapshots" (get-in app [:spec :destination :namespace]))
-              (true? (get-in app [:spec :syncPolicy :automated :prune]))))
-  (check "app: does not create the namespace (it exists; owned by etcd-snapshot-store)"
-         (not (some #{"CreateNamespace=true"} (get-in app [:spec :syncPolicy :syncOptions]))))
-  (check "app: registered in the app-of-apps"
+              (true? (get-in app [:spec :syncPolicy :automated :prune]))
+              (true? (get-in app [:spec :syncPolicy :automated :allowEmpty]))
+              (empty? (get-in app [:metadata :finalizers]))))
+  (check "cleanup stage 1: still registered in the app-of-apps"
          (some #{"codex-drive-backup/etcd-list-application.yaml"} (:resources root)))
   (check "etcd-snapshot-store app is unchanged (3 resources, no Job)"
          (= ["namespace.yaml" "pvc.yaml" "deployment.yaml"]
@@ -329,7 +251,7 @@ esac
 (let [rv (json/parse-string (slurp "renovate.json") true)
       off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules rv))))]
   (doseq [f ["argoproj/codex-drive-backup/etcd-verify-1-check.yaml" "argoproj/codex-drive-backup/etcd-list/job.yaml"]]
-    (check (str "renovate does not update one-shot job " f) (and (fs/exists? f) (contains? off f)))))
+    (check (str "cleanup: renovate rule no longer lists removed " f) (not (contains? off f)))))
 
 (println (if (zero? @failures) "ALL OK" (str @failures " FAILED")))
 (System/exit (if (zero? @failures) 0 1))

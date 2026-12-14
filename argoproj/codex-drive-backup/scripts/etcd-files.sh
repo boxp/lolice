@@ -1,5 +1,6 @@
 #!/bin/sh
 # BOXP-1173 spec §6-4d・§6-4d-2（Obsidian Projects/codex-drive-backup/spec.md）: etcd-snapshots の復元確認。
+# §6-4e: 2026-12-13 の照合に使った。検査の資源は片付けたが、同じ照合をやり直すとき用にスクリプトとテストは残す。
 # 通常ファイルごとに「相対パスの sha256・サイズ・中身の sha256」を出し、最後に件数と全行の digest を出す。
 # 復元側（LIST_MODE=debugfs）はブロックデバイスをマウントせず debugfs（読取専用で開く）の ls -p と cat だけで読む。
 # 本番側（LIST_MODE=dir）は読取専用で付けたディレクトリを find で読む。どちらも書かない。
