@@ -12,4 +12,3 @@ resources:
   - volume-codex-workspace-home.yaml
   - volume-ark-server-data-claim.yaml
   - volume-etcd-snapshots.yaml
-  - etcd-verify-1-volume.yaml
