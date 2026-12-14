@@ -35,6 +35,18 @@ spec:
           capabilities:
             add: ["NET_ADMIN", "NET_RAW", "SYS_TIME"]
         env:
+        # BOXP-1255: API 接続を VIP にも ClusterIP (10.96.0.1 = kube-proxy の規則) にも
+        # 依存させず、自ノードの kube-apiserver へ直接つなぐ。kube-proxy は VIP 経由で
+        # API を読むため、全 CP 同時起動時 (停電復帰) に「VIP 無し → ClusterIP 規則無し →
+        # Lease 取得不能 → VIP 無し」の循環になっていた。apiserver 証明書の SAN に各ノード
+        # IP が入っている。in-cluster config はこの 2 変数を読む (Pod の env が Service 由来の
+        # 自動注入より優先される)。
+        - name: KUBERNETES_SERVICE_HOST
+          valueFrom:
+            fieldRef:
+              fieldPath: status.hostIP
+        - name: KUBERNETES_SERVICE_PORT
+          value: "6443"
         - name: vip_arp
           value: "true"
         - name: port

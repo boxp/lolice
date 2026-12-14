@@ -26,6 +26,22 @@ spec:
             namespace: kube-system
           status:
             (desiredNumberScheduled > `0`): true
+  - name: clusterip-independence-control
+    description: |
+      BOXP-1255: ノードで ClusterIP (10.96.0.1) を落とし「kube-proxy の規則が無い」全 CP 同時
+      復帰の状態を作る。API 接続先の上書きを外した対照は Lease を取れないこと (落とし方が効く確認)。
+    try:
+    - script:
+        timeout: 120s
+        content: '"${REPO_ROOT}/tests/chainsaw/kube-vip/clusterip-independence.sh" expect-blocked'
+  - name: clusterip-independence
+    description: |
+      BOXP-1255: 同じ状態で repo の DaemonSet 設定 (自ノード API server へ直接接続) のまま
+      Lease を取り VIP を付けられること。
+    try:
+    - script:
+        timeout: 180s
+        content: '"${REPO_ROOT}/tests/chainsaw/kube-vip/clusterip-independence.sh" expect-acquire'
   - name: apply-application-yaml
     description: |
       native apply は Create/MergePatch で strict field validation がなく、test 後に削除も
