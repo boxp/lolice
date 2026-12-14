@@ -42,3 +42,11 @@
 - 変更: `target/volume-etcd-snapshots.yaml`（`spec.backupTargetName: codex-drive` だけ）と、警告 `CodexDriveVolumeBackupError` の対象に etcd の volume を追加。
 - 切戻しの基準: S3 の 12/12 世代 `backup-0d9fafd25e5d4c07`。
 - 復元確認: 隔離 volume `etcd-drive-verify-1` の fsck ＋ ファイル一覧と sha256 を本番 PVC と比較（仕様 §6-4d）。
+
+## 3 巻目 hermes-agent-data の切替（2026-12-14）
+
+- 前提: etcd-snapshots は Drive確定（12/13・12/14 の日次、12/13 世代の隔離復元・fsck・全 28 ファイルの sha256 が本番と一致）。E1 合格。E2 は未確認のまま（本人判断で条件にしない）。
+- 変更: `target/volume-hermes-agent-data.yaml`（`spec.backupTargetName: codex-drive` だけ）と、警告 `CodexDriveVolumeBackupError` の対象に hermes の volume を追加。
+- 切戻しの基準: S3 の 12/14 世代 `backup-6a1fe28cf66a48f7`。
+- 復元確認: 隔離 volume `hermes-drive-verify-1` の fsck ＋ 使用 inode 数・使用量の比較（稼働中の巻なのでファイル単位では比べない。仕様 §6-4e）。
+- Lean・TLA+ は使わない（ark・etcd と同じ形の部分マニフェストと規則の対象追加）。
