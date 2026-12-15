@@ -150,12 +150,16 @@
 (def mock (srv/run-server handler {:port 0 :legacy-return-value? false :max-body (* 64 1024 1024)}))
 (def mbase (str "http://127.0.0.1:" (srv/server-port mock)))
 
-(defn free-port [] (with-open [s (java.net.ServerSocket. 0)] (.getLocalPort s)))
-(def api-port (free-port))
+;; ServerSocket 0 は OS が自動で配る番号なので、2 回引くと同じ番号が返ったり、broker が開く前に別の socket へ配られたりして、
+;; broker が Address already in use で起動できないことがある。自動で配られない範囲から、API と管理で重ならないように選ぶ。
+(defn free-port [base]
+  (let [port (+ base (rand-int 5000))]
+    (if (try (with-open [_ (java.net.ServerSocket. port)] true) (catch java.net.BindException _ false)) port (recur base))))
+(def api-port (free-port 20000))
 (def log-file (io/file tmp "broker.log"))
 (defn start-broker []
   (let [pr (p/process {:out (str log-file) :err (str log-file)
-                       :extra-env {"PORT" (str api-port) "ADMIN_PORT" (str (free-port))
+                       :extra-env {"PORT" (str api-port) "ADMIN_PORT" (str (free-port 25000))
                                    "GOOGLE_API_BASE" mbase "GOOGLE_TOKEN_URL" (str mbase "/token")
                                    "GOOGLE_REVOKE_URL" (str mbase "/revoke") "K8S_API" mbase
                                    "K8S_TOKEN_FILE" (str sa-token-file) "POD_NAMESPACE" "drive-broker"
