@@ -39,3 +39,9 @@
 #1918 の反映後、親子とも fba59b88 で Synced / Healthy。実機の forgejo-trial に finalizer と削除時刻はなく、管理資源は 0 件、Namespace は NotFound。対象に残る `Prune=false` を外す。親の参照は残すため、この段階で Application は削除されない。
 
 同期後に注釈と finalizer の両方がなく、管理資源が引き続き 0 件であることを確認する。想定と違う場合は削除を止め、必要ならこの変更を戻して保護注釈を復旧する。
+
+## 第5段階　空の Application を撤去する
+
+第4段階の同期後、マージ前に実機の forgejo-trial の保護注釈と finalizer がなく、削除処理中でなく、管理資源が 0 件、Namespace が不在であることを再確認する。相違や確認不能があれば停止する。
+
+親の参照、Application 定義、空の kustomization を削除する。親の prune guard の形2として、PR のコミットメッセージに `argocd-prune-allow: Application/argocd/forgejo-trial` を記載し、最新の main と本番の照合を含む CI の合格を確認する。同期後に Application と Namespace が不在で再作成されないことを確認する。
