@@ -898,7 +898,7 @@ jobs:
     permissions:
       contents: read
     env:
-      BABASHKA_VERSION: 1.13.230
+      BABASHKA_VERSION: 1.13.231
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
