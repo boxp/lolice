@@ -62,9 +62,9 @@ class KohakoKanbanReadTest(unittest.TestCase):
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
 
-    def request(self, path, method='GET'):
+    def request(self, path, method='GET', headers=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.httpd.server_address[1], timeout=5)
-        conn.request(method, path)
+        conn.request(method, path, headers=headers or {})
         response = conn.getresponse()
         body = response.read()
         conn.close()
@@ -187,6 +187,18 @@ class KohakoNoteReadTest(KohakoKanbanReadTest):
     def note(self, query, method='GET'):
         status, body = self.request('/notes' + query, method)
         return status, body
+
+    def test_original_note_bytes_use_the_same_limits(self):
+        raw = b'a\xff\n'
+        entry = self.vault / 'raw.md'
+        entry.write_bytes(raw)
+        headers = {'Accept': 'application/octet-stream'}
+        self.assertEqual(self.request('/notes?path=raw.md', headers=headers), (200, raw))
+        self.assertEqual(json.loads(self.note('?path=raw.md')[1])['text'], 'a\ufffd\n')
+        for path in ['../secret.md', 'Projects/a/link.md', 'wrong.png', 'raw.md&path=raw.md']:
+            self.assertEqual(self.request('/notes?path=' + path, headers=headers)[0], 404)
+        entry.write_bytes(b'x' * (2 * 1024 * 1024 + 1))
+        self.assertEqual(self.request('/notes?path=raw.md', headers=headers)[0], 413)
 
     def test_note_returns_path_and_full_text(self):
         status, body = self.note('?path=Projects/a/design.md')
