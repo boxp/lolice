@@ -33,3 +33,9 @@
 親の参照と `Prune=false`、子の空の描画と同期設定を維持し、対象 Application の `resources-finalizer.argocd.argoproj.io` だけを Git 定義から外す。prune guard の規則 11 は実機の finalizer も見るため、保護注釈はこの段階で外せない。同期後に実機の finalizer が 0 件になり、保護注釈が残ることを確かめる。残った finalizer を強制解除しない。
 
 実機と定義の両方で finalizer がなくなったら、別 PR でこの Application の `Prune=false` だけを外して同期を確認する。実機に注釈が残る間は親が prune しない。次の削除 PR で親の参照と定義を外し、コミットメッセージに `argocd-prune-allow: Application/argocd/forgejo-trial` を明記する。各 PR のマージ前に管理資源 0 件、削除処理中でないこと、Namespace 不在を照合し、相違や確認不能があれば停止する。削除後は Application と Namespace が再作成されないことを確認する。
+
+## 第4段階　空の Application の保護注釈を外す
+
+#1918 の反映後、親子とも fba59b88 で Synced / Healthy。実機の forgejo-trial に finalizer と削除時刻はなく、管理資源は 0 件、Namespace は NotFound。対象に残る `Prune=false` を外す。親の参照は残すため、この段階で Application は削除されない。
+
+同期後に注釈と finalizer の両方がなく、管理資源が引き続き 0 件であることを確認する。想定と違う場合は削除を止め、必要ならこの変更を戻して保護注釈を復旧する。
