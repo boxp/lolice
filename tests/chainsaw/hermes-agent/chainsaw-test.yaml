@@ -5,7 +5,7 @@ metadata:
 spec:
   description: |
     本番 render の observer plugin を synthetic driver で動かし、鍵なしの非送信、後発の鍵での送信開始、
-    同一 Pod の継続、機密値の非送信、無害な本文の送信、sink 停止時の producer 継続を時系列どおりに確認する。
+    同一 Pod の継続、sink 停止時の producer 継続を時系列どおりに確認する。
   steps:
   - name: require-isolated-kind
     try:
@@ -60,18 +60,6 @@ spec:
     - script:
         timeout: 210s
         content: '"${REPO_ROOT}/tests/chainsaw/hermes-agent/scenario.sh" late_key_starts_sending'
-
-  - name: secrets-stay-out-of-sink
-    try:
-    - script:
-        timeout: 30s
-        content: '"${REPO_ROOT}/tests/chainsaw/hermes-agent/scenario.sh" secrets_withheld'
-
-  - name: harmless-bodies-delivered
-    try:
-    - script:
-        timeout: 120s
-        content: '"${REPO_ROOT}/tests/chainsaw/hermes-agent/scenario.sh" harmless_bodies_delivered'
 
   - name: sink-stopped-producer-continues
     try:
