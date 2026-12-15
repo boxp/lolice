@@ -642,12 +642,12 @@ spec:
             - name: CODEX_TASK_BOARD_BLOCKED_OWNER_ONLY
               value: "on"
             # BOXP-1200: 自動継続の判定方針（正本 Obsidian Projects/task-board-continuation-policy/spec.md 11 章）。
-            # count（既定）→ observe → progress の順に切り替える。observe は止める判定を現行の 8 回のまま、
-            # 新しい数え（無進展・仮説検証・外の確認なし）を continuation-state.edn と summary.edn に記録するだけ。
-            # progress へは 3 日かつ継続 run 30 件以上で 11 章の (a)〜(d) を満たしてから別 PR で切り替える。
+            # count（既定）→ observe → progress の順に切り替えた。progress は回数の上限をなくし、無進展・仮説検証・外の確認なしの
+            # 連続で停滞関門を開き、関門を 2 回続けて通れないときなどだけ Blocked（stagnation-stop）にする。
+            # observe の 3 日・継続 run 78 件で 11 章の (a)〜(d) を確かめて 2026-12-15 に切り替え。
             # 切戻しは count に戻すだけ（observe 中も continuation-budget.edn は従来どおり増えるので現行の 8 回がそのまま続く。progress 中は据え置かれ切替前の値から続く。state は消さない）。
             - name: CODEX_TASK_BOARD_CONTINUATION_POLICY
-              value: "observe"
+              value: "progress"
             # BOXP-637: Antigravity の subscription 利用枠を公式 CLI の `agy -p /usage --output-format json`
             # (agent turn なし・quota 消費なし) で 10 分ごとに取得し subscription-usage.prom へ載せる。
             # runner が公式バイナリを直接起動し、資格情報は読まず、API 鍵等の env は除去、AI Credits は無効。
