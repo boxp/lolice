@@ -195,7 +195,7 @@ jobs:
           tar -xzf kustomize.tar.gz kustomize
           sudo install -m 555 kustomize /usr/local/bin/kustomize
           rm kustomize kustomize.tar.gz
-          KUBECTL_VERSION=v1.37.1
+          KUBECTL_VERSION=v1.37.4
           KUBECTL_SHA256=65691ff77eb6fa44c908b77a1082c9f092c3b9733b5cefabec0d1104890e21a8
           curl --fail-with-body --location --silent --show-error -o kubectl \
             "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
