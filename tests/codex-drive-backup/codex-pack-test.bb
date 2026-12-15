@@ -196,7 +196,8 @@ esac
 ;; §6-4 の隔離復元 volume（別名・本番 PVC に結び付けない）は部分マニフェストの決まりの外。期待値は §6-4a。
 ;; §6-4c: ark の隔離復元は合格を記録して片付けた。次（etcd）の隔離復元を足すときにここへ名前を入れる。
 ;; §6-4e: etcd の隔離復元も合格を記録して片付けた。次（hermes）の隔離復元を足すときにここへ名前を入れる。
-(def isolated-restores #{})
+;; §6-4e-2 手順 1: hermes の 1 回目の Drive 世代（12/15 日次）の隔離復元。
+(def isolated-restores #{"hermes-drive-verify-1"})
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
@@ -235,6 +236,27 @@ esac
          (empty? (filter #(#{"StorageClass" "RecurringJob" "Setting"} (:kind %)) tdocs)))
   (doseq [n ["codex-drive-verify-1" "codex-diag-clone-1" "codex-drive-verify-2"]]
     (check (str "stage3c: verification volume removed " n) (nil? (doc-of tdocs "Volume" n)))))
+;; §6-4e-2 手順 1: hermes-agent-data の Drive 世代（12/15 日次 backup-ebbdfcf4f5144726）を別名 volume へ復元。本番の hermes volume には触れない。
+(let [v (doc-of tdocs "Volume" "hermes-drive-verify-1")
+      sp (:spec v)]
+  (check "s6-4e-2: restore Volume exists" (some? v))
+  (check "s6-4e-2: restores the 12/15 codex-drive generation of hermes-agent-data"
+         (= "s3://codex@us-east-1/?backup=backup-ebbdfcf4f5144726&volume=pvc-6178bf56-e149-46d5-8c34-277953d78167"
+            (:fromBackup sp)))
+  (check "s6-4e-2: from the codex-drive target" (= "codex-drive" (:backupTargetName sp)))
+  (check "s6-4e-2: not a clone" (nil? (:dataSource sp)))
+  (check "s6-4e-2: size equals the backup volumeSize" (= "32212254720" (str (:size sp))))
+  (check "s6-4e-2: one replica" (= 1 (:numberOfReplicas sp)))
+  (check "s6-4e-2: usb-ssd only" (= ["usb-ssd"] (:diskSelector sp)))
+  (check "s6-4e-2: blockdev / rwo / v1"
+         (= ["blockdev" "rwo" "v1"] [(:frontend sp) (:accessMode sp) (:dataEngine sp)]))
+  (check "s6-4e-2: no recurring jobs on the restore"
+         (empty? (filter #(str/starts-with? (name %) "recurring-job") (keys (get-in v [:metadata :labels])))))
+  (check "s6-4e-2: no Prune=false"
+         (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
+  (check "s6-4e-2: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace])))
+  (check "s6-4e-2: the production hermes patch is kept (still only backupTargetName codex-drive)"
+         (= {:backupTargetName "codex-drive"} (:spec (doc-of tdocs "Volume" "pvc-6178bf56-e149-46d5-8c34-277953d78167")))))
 ;; §6-4c: ark は Drive確定（§6-8 12/12）。隔離復元 volume は Git から外し prune で消す。本番の ark の部分マニフェストは残る。
 ;; §6-4e: etcd は Drive確定（§6-8 12/14）。隔離復元 volume は Git から外し prune で消す。本番の etcd の部分マニフェストは残る。
 (check "s6-4e: isolated restore volume removed etcd-drive-verify-1" (nil? (doc-of tdocs "Volume" "etcd-drive-verify-1")))
