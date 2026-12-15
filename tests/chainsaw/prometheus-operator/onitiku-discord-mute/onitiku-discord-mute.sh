@@ -383,6 +383,10 @@ diagnose() {
 
 guard() { "$REPO_ROOT/tests/workflows/require-isolated-kind.sh"; }
 
+if [ "${GRAFANA_TEST_RUNTIME:-}" = docker ]; then
+  source "$REPO_ROOT/tests/chainsaw/prometheus-operator/docker-adapter.sh"
+fi
+
 case "${1:-}" in
   static) static_check ;;
   prepare) guard; prepare ;;
