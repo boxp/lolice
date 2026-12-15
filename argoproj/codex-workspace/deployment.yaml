@@ -126,7 +126,7 @@ spec:
             - name: home
               mountPath: /home/boxp
         - name: install-docker-cli
-          image: docker.io/docker:29.10.1-cli
+          image: docker.io/docker:29.10.2-cli
           command:
             - /bin/sh
             - -ec

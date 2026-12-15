@@ -60,7 +60,7 @@ spec:
               cpu: 50m
               memory: 32Mi
         - name: docker-cli
-          image: docker.io/docker:29.10.1-cli
+          image: docker.io/docker:29.10.2-cli
           imagePullPolicy: IfNotPresent
           command: ["true"]
           securityContext: *nothing
