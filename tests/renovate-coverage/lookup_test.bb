@@ -18,17 +18,19 @@
 (defn days-ago [n] (str (.minus now (java.time.Duration/ofDays n))))
 
 (defn run-lookup
-  "deps: [{..dep..}] (packageFile は k8s/a.yaml)。ledger: 例外台帳 YAML 文字列 or nil。report false なら report を置かない。"
-  [deps ledger & {:keys [report] :or {report true}}]
+  "deps: [{..dep..}] (packageFile は k8s/a.yaml)。ledger: 例外台帳 YAML 文字列 or nil。report false なら report を置かない。config: Renovate 設定の文字列。"
+  [deps ledger & {:keys [report config] :or {report true config "{}"}}]
   (let [dir (fs/create-temp-dir {:prefix "rlookup-test"})
         rp (str (fs/path dir "report.json"))
-        lp (str (fs/path dir "exceptions.yaml"))]
+        lp (str (fs/path dir "exceptions.yaml"))
+        cp (str (fs/path dir "renovate.json5"))]
+    (spit cp config)
     (when report
       (spit rp (json/generate-string
                 {:repositories {:local {:packageFiles {:kubernetes [{:packageFile "k8s/a.yaml" :deps deps}]}}}})))
     (when ledger (spit lp ledger))
     (let [r (p/shell {:out :string :err :string :continue true}
-                     "bb" script "--report" rp "--exceptions" lp "--now" (str now) "--json")
+                     "bb" script "--report" rp "--exceptions" lp "--config" cp "--now" (str now) "--json")
           parsed (try (json/parse-string (:out r) true) (catch Exception _ nil))]
       (assoc parsed :exit (:exit r) :raw (:out r) :stderr (:err r)))))
 
@@ -84,6 +86,31 @@
   (check "L7 exit 1" (= 1 (:exit res)))
   (check "L7 undef だけ失敗" (= ["undef"] (map :depName (:failures res))))
   (check "L7 理由 updates undefined" (re-find #"updates undefined" (str (:message (first (:failures res)))))))
+
+;; 例 L8: 3 日待機で保留中 (pendingChecks) の更新に公開時刻が無い → 待っても解けないので一覧に出す (報告のみ, exit 0)
+(let [res (run-lookup [{:depName "norelease" :datasource "git-refs" :currentValue "main"
+                        :updates [{:updateType "digest" :newDigest "abc" :pendingChecks true}]}
+                       {:depName "aging" :currentValue "1.0.0"
+                        :updates [{:newVersion "1.1.0" :pendingChecks true :releaseTimestamp (days-ago 1)}]}
+                       {:depName "free" :currentValue "1.0.0" :updates [{:newDigest "sha256:x" :releaseTimestamp nil}]}
+                       {:depName "skip" :currentValue "1.0.0" :skipReason "disabled"
+                        :updates [{:newVersion "2.0.0" :pendingChecks true}]}]
+                      nil)]
+  (check "L8 exit 0" (= 0 (:exit res)))
+  (check "L8 公開時刻なしの保留は norelease だけ" (= ["norelease"] (map :depName (:unageable res))))
+  (check "L8 新しい値" (= ["abc"] (:newVersions (first (:unageable res))))))
+;; 例 L9: matchPackageNames に depName を書くと packageName (URL) に当たらず規則が黙って無効になる → 失敗
+(let [dep {:depName "o/r" :packageName "https://github.com/o/r" :datasource "git-refs" :currentValue "main" :updates []}
+      cfg #(str "{\n  // comment\n  packageRules: [\n    { matchPackageNames: [\n        \"" % "\",\n      ], automerge: false },\n  ],\n}\n")
+      bad (run-lookup [dep] nil :config (cfg "o/r"))
+      json-bad (run-lookup [dep] nil :config "{\"packageRules\":[{\"matchPackageNames\":[\"o/r\"]}]}")
+      good (run-lookup [dep] nil :config (cfg "https://github.com/o/r"))
+      both (run-lookup [dep {:depName "o/r" :packageName "o/r" :currentValue "1.0.0" :updates []}] nil :config (cfg "o/r"))]
+  (check "L9 depName 指定は exit 1" (= 1 (:exit bad)))
+  (check "L9 取り違えた名前と packageName" (= [{:name "o/r" :packageNames ["https://github.com/o/r"]}] (:dead-rule-names bad)))
+  (check "L9 JSON の設定でも exit 1" (= 1 (:exit json-bad)))
+  (check "L9 packageName 指定は exit 0" (and (= 0 (:exit good)) (= [] (:dead-rule-names good))))
+  (check "L9 packageName が一致する依存もあれば対象外" (= 0 (:exit both))))
 (println)
 (if (zero? @failures)
   (println "all passed")

@@ -7,7 +7,7 @@
 ;; 仕様: Obsidian Projects/renovate-coverage-audit/coverage-gate-spec.md 9 章
 ;; boxp/arch と boxp/lolice に同じ内容で置く (片方を直したらもう片方も直す)。
 ;;
-;; usage: bb lookup.bb --report REPORT.json [--exceptions FILE] [--stale-days 30] [--now ISO] [--json]
+;; usage: bb lookup.bb --report REPORT.json [--exceptions FILE] [--config RENOVATE_CONFIG] [--stale-days 30] [--now ISO] [--json]
 ;; exit: 0 = lookup 失敗なし (known は可), 1 = lookup 失敗・台帳エラー, 2 = 入力異常 (fail-closed)
 (ns renovate-coverage.lookup
   (:require [babashka.fs :as fs]
@@ -24,6 +24,7 @@
       nil m
       "--report" (recur (assoc m :report (first more)) (rest more))
       "--exceptions" (recur (assoc m :exceptions (first more)) (rest more))
+      "--config" (recur (assoc m :config (first more)) (rest more))
       "--stale-days" (recur (assoc m :stale-days (parse-long (first more))) (rest more))
       "--now" (recur (assoc m :now (first more)) (rest more))
       "--json" (recur (assoc m :json true) more)
@@ -57,7 +58,28 @@
          (catch Exception _
            (try (.toInstant (java.time.OffsetDateTime/parse (str ts))) (catch Exception _ nil))))))
 
-(defn run [{:keys [report exceptions stale-days now]}]
+(defn rule-package-names
+  "Renovate 設定 (JSON5 / JSON) の matchPackageNames に書かれた名前 (パターンを除く)。"
+  [config]
+  (let [path (or config (first (filter fs/exists? ["renovate.json5" "renovate.json"])))]
+    (when-not (and path (fs/exists? path))
+      (throw (ex-info (str "renovate config not found: " config) {:exit 2})))
+    (->> (re-seq #"(?s)\bmatchPackageNames[\"']?\s*:\s*\[(.*?)\]" (slurp (str path)))
+         (mapcat #(map second (re-seq #"[\"']([^\"'\n]+)[\"']" (second %))))
+         (remove #(re-find #"^[!/]|\*" %))
+         distinct)))
+
+(defn dead-rule-names
+  "matchPackageNames は packageName と照合する。depName を書いていて当たらない名前 (仕様 §9)。"
+  [config deps]
+  (let [pkg #(or (:packageName %) (:depName %))
+        pkgs (set (map pkg deps))
+        by-dep (group-by :depName deps)]
+    (vec (for [n (rule-package-names config)
+               :when (and (not (pkgs n)) (seq (by-dep n)))]
+           {:name n :packageNames (vec (distinct (map pkg (by-dep n))))}))))
+
+(defn run [{:keys [report exceptions config stale-days now]}]
   (let [deps (deps-of report)
         now (if now (java.time.Instant/parse now) (java.time.Instant/now))
         limit (.minus now (java.time.Duration/ofDays stale-days))
@@ -84,6 +106,14 @@
                          :currentValue (:currentValue d)
                          :newVersions (vec (distinct (keep :newVersion olds)))
                          :oldestRelease (str (first (sort (keep release-instant olds))))})
+        ;; 公開時刻の無い更新は minimumReleaseAge の保留が何日待っても解けない (仕様 §9)。停滞候補は時刻で見るので拾えない
+        unageable (for [d pending
+                        :let [us (filter #(and (:pendingChecks %) (nil? (release-instant %))) (:updates d))]
+                        :when (seq us)]
+                    {:packageFile (:packageFile d) :manager (:manager d) :depName (:depName d)
+                     :datasource (:datasource d) :currentValue (:currentValue d)
+                     :newVersions (vec (distinct (keep #(or (:newVersion %) (:newDigest %)) us)))})
+        dead-names (dead-rule-names config deps)
         failures (vec (remove :exception warned))
         errors (vec (concat errors stale))]
     {:failures failures
@@ -92,9 +122,11 @@
      :pending (count pending)
      :stale-days stale-days
      :stale-updates (vec stale-updates)
-     :exit (if (or (seq failures) (seq errors)) 1 0)}))
+     :unageable (vec unageable)
+     :dead-rule-names dead-names
+     :exit (if (or (seq failures) (seq errors) (seq dead-names)) 1 0)}))
 
-(defn markdown [{:keys [failures known errors pending stale-days stale-updates]}]
+(defn markdown [{:keys [failures known errors pending stale-days stale-updates unageable dead-rule-names]}]
   (str/join
    "\n"
    (concat
@@ -102,13 +134,20 @@
      (format "- lookup 失敗 (未登録): %d / known (lookup-exceptions): %d / 台帳エラー: %d"
              (count failures) (count known) (count errors))
      (format "- 更新待ち依存: %d / うち %d 日より古い更新を持つ停滞候補: %d (報告のみ)" pending stale-days (count stale-updates))
+     (format "- 公開時刻なしの保留 (minimumReleaseAge が解けず PR も承認候補も出ない): %d (報告のみ)" (count unageable))
      ""]
     (when (seq failures) (concat ["### lookup 失敗"] (for [f failures] (format "- `%s` %s: %s" (:packageFile f) (:depName f) (:message f))) [""]))
     (when (seq errors) (concat ["### 台帳エラー"] (for [e errors] (str "- " e)) [""]))
+    (when (seq dead-rule-names)
+      (concat ["### 規則名の取り違え (matchPackageNames は depName でなく packageName と照合する)"]
+              (for [n dead-rule-names] (format "- `%s` → `%s` と書く" (:name n) (str/join "`, `" (:packageNames n)))) [""]))
     (when (seq known) (concat ["### known"] (for [f known] (format "- `%s` %s (#%d): %s" (:packageFile f) (:depName f) (:exception f) (:message f))) [""]))
     (when (seq stale-updates)
       (concat ["### 停滞候補"] (for [s stale-updates] (format "- `%s` %s %s → %s (%s)" (:packageFile s) (:depName s)
-                                                        (:currentValue s) (str/join ", " (:newVersions s)) (:oldestRelease s))) [""])))))
+                                                        (:currentValue s) (str/join ", " (:newVersions s)) (:oldestRelease s))) [""]))
+    (when (seq unageable)
+      (concat ["### 公開時刻なしの保留"] (for [u unageable] (format "- `%s` %s (%s) %s → %s" (:packageFile u) (:depName u) (:datasource u)
+                                                                (:currentValue u) (str/join ", " (:newVersions u)))) [""])))))
 
 (defn -main [& args]
   (let [opts (try (parse-args args) (catch Exception e (binding [*out* *err*] (println (ex-message e))) (System/exit 2)))]
