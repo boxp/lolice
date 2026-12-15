@@ -431,8 +431,11 @@ data:
         if data is None:
           self.send_json({"error": "not found"}, 404)
           return
+        self.send_bytes(data, "application/pdf")
+
+      def send_bytes(self, data, content_type):
         self.send_response(200)
-        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "private, no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -443,14 +446,16 @@ data:
         values = parse_qs(query, keep_blank_values=True).get("path", [])
         rel = values[0] if len(values) == 1 else None
         try:
-          text = kohako_board.kanban_note_text(KOHAKO_VAULT_ROOT, rel) if rel is not None else None
+          data = kohako_board.vault_file_bytes(KOHAKO_VAULT_ROOT, rel, ".md", kohako_board.KANBAN_MAX_BYTES)
         except kohako_board.NoteTooLarge:
           self.send_json({"error": "too large"}, 413)
           return
-        if text is None:
+        if data is None:
           self.send_json({"error": "not found"}, 404)
+        elif self.headers.get("Accept") == "application/octet-stream":
+          self.send_bytes(data, "application/octet-stream")
         else:
-          self.send_json({"path": rel, "text": text})
+          self.send_json({"path": rel, "text": data.decode("utf-8", errors="replace")})
 
       def do_POST(self):
         self.send_error(405)
@@ -595,15 +600,6 @@ data:
       if any(part == "" or part.startswith(".") for part in parts):
         return False
       return parts[-1].lower().endswith(extension)
-
-
-    def kanban_note_text(vault_root, rel):
-      """Full note Markdown, or None when the path breaks the rules, leaves the vault or is not a regular file.
-
-      Raises NoteTooLarge above KANBAN_MAX_BYTES (never truncates).
-      """
-      data = vault_file_bytes(vault_root, rel, ".md", KANBAN_MAX_BYTES)
-      return data.decode("utf-8", errors="replace") if data is not None else None
 
 
     def vault_file_bytes(vault_root, rel, extension, limit):
