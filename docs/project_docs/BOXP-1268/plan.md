@@ -19,3 +19,9 @@
 ## 復旧限界
 
 同期でサービスは停止し、PVC 削除で PV と Longhorn volume も削除される。削除前の Git 定義を arch、lolice の順に戻せば環境は再構築できるが、SQLite やリポジトリの内容は戻らない。別途バックアップからの復元可否は不明。既存バックアップは操作しない。
+
+## 第2段階　専用 Namespace と通信制限
+
+#1916 の同期後、11件が Pruned、残りは Namespace と Calico NetworkPolicy 2件。Pod、PVC、ExternalSecret がなく、専用 PV、Longhorn volume、StorageClass が NotFound になったことを確認した。Secret のメタデータで残った regcred は ECR 更新ジョブが各対象 Namespace に作成するローカルコピー。配布元や他の Namespace は変更しない。
+
+子の resources を空にし、親から CreateNamespace を外して allowEmpty を有効にする。親の Prune=false と finalizer は維持する。親子の同期順によっては空の自動同期が一時保留になるため、親の設定反映と子の再照合を確認する。Namespace が消え、子の管理件数がゼロで再作成されないことを確認するまで Application の撤去に進まない。
