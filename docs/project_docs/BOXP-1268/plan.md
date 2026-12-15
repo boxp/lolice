@@ -25,3 +25,11 @@
 #1916 の同期後、11件が Pruned、残りは Namespace と Calico NetworkPolicy 2件。Pod、PVC、ExternalSecret がなく、専用 PV、Longhorn volume、StorageClass が NotFound になったことを確認した。Secret のメタデータで残った regcred は ECR 更新ジョブが各対象 Namespace に作成するローカルコピー。配布元や他の Namespace は変更しない。
 
 子の resources を空にし、親から CreateNamespace を外して allowEmpty を有効にする。親の Prune=false と finalizer は維持する。親子の同期順によっては空の自動同期が一時保留になるため、親の設定反映と子の再照合を確認する。Namespace が消え、子の管理件数がゼロで再作成されないことを確認するまで Application の撤去に進まない。
+
+## 第3段階　空の Application の finalizer を外す
+
+#1917 のマージ後、親子とも 53330cc3 で Synced / Healthy。子の管理資源は 3 件から 0 件になり、Namespace は Pruned、API でも NotFound になった。削除後の 60 秒間の watch で再作成はなく、専用 Calico ポリシーも残っていない。
+
+親の参照と `Prune=false`、子の空の描画と同期設定を維持し、対象 Application の `resources-finalizer.argocd.argoproj.io` だけを Git 定義から外す。prune guard の規則 11 は実機の finalizer も見るため、保護注釈はこの段階で外せない。同期後に実機の finalizer が 0 件になり、保護注釈が残ることを確かめる。残った finalizer を強制解除しない。
+
+実機と定義の両方で finalizer がなくなったら、別 PR でこの Application の `Prune=false` だけを外して同期を確認する。実機に注釈が残る間は親が prune しない。次の削除 PR で親の参照と定義を外し、コミットメッセージに `argocd-prune-allow: Application/argocd/forgejo-trial` を明記する。各 PR のマージ前に管理資源 0 件、削除処理中でないこと、Namespace 不在を照合し、相違や確認不能があれば停止する。削除後は Application と Namespace が再作成されないことを確認する。
