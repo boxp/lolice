@@ -1,0 +1,60 @@
+# BOXP-1173: Longhorn の残る 3 巻を既存の暗号化 Google Drive バックアップへ移す（案A）
+
+仕様の正本: Obsidian `Projects/codex-drive-backup/spec.md` §6（設計の元は `Projects/longhorn-gdrive-test/all-volumes-drive-migration-BOXP-1145.md`）。
+
+## 方針
+
+- 対象は S3（BackupTarget `default`）へ日次バックアップしている 3 巻だけ。稼働中の `codex-drive`（アダプタ `codex-pack`、既存の暗号鍵と Drive 保存先）を共用する。
+- 変えるのは各巻の `spec.backupTargetName` 1 項目（ServerSideApply の部分マニフェスト、`Prune=false,Delete=false`）。1 巻 1 PR。
+- 順番: ark-server-data-claim → etcd-snapshots → hermes-agent-data。
+- 各巻で「trim と重ならない日次 2 回成功 ＋ 隔離復元と fsck ＋ codex-workspace の日次に退行なし」を確かめてから次へ。
+- 不合格なら次へ進まず、その巻の値を `default` に戻して S3 日次の復帰を確かめる。
+- etcd・hermes の前に E1（鍵の入れ直し手順と実証）、etcd の前に E2（etcd の別経路の確認）。
+
+## 変えないもの
+
+アダプタ・鍵と導出規則・Drive の保存先・BackupTarget（`codex-drive`・`default`・試験用）・RecurringJob（時刻・保持数）・StorageClass・S3 の世代とバケットと資格情報・codex-workspace-home の設定・バックアップの無い 17 巻。
+
+## PR の刻み
+
+1. ark の切替（この PR）
+2. ark の隔離復元 → 読取検査 → 片付け
+3. etcd-snapshots の切替 → 復元確認
+4. hermes-agent-data の切替 → 復元確認
+
+## etcd の検証用資源の片付け（2026-12-14、2 段）
+
+- 前提: etcd-snapshots は Drive確定（仕様 §6-8 12/14）。
+- 段 1（この PR）: 隔離復元 Volume `etcd-drive-verify-1`、静的 PV/PVC、Job `etcd-drive-verify-1-check`、NetworkPolicy、検査 ConfigMap、本番側 Job `etcd-snapshots-list-1` と NetworkPolicy・ConfigMap を Git から外す（Argo CD の prune で消える）。`etcd-list/` は空の kustomization にし、Application `codex-drive-backup-etcd-list` は残す。`etcd-files.sh` は `scripts/` へ移してテストと一緒に残す。
+- 段 2（この PR、2026-12-14）: 段 1 の反映後に Application `codex-drive-backup-etcd-list` の管理資源が 0 件・ns etcd-snapshots に Job/NetworkPolicy/検査 ConfigMap が無いのを kubectl で確かめたうえで、Application と `etcd-list/` を外す（`argocd-prune-allow: Application/argocd/codex-drive-backup-etcd-list`）。
+- 触らない: 本番の etcd volume と部分マニフェスト、Deployment `etcd-snapshot-store`・PVC、Drive と S3 の世代、復元鍵、アダプタ `codex-pack`（生成マニフェストの Deployment は main と同一）。
+- Lean・TLA+ は使わない（ファイルを外すだけ。順序は prune-guard と merge 条件で守る）。
+
+## merge の条件
+
+03:45〜22:00 UTC、かつ対象巻の backup に InProgress が無いことを kubectl で確かめてから。
+
+## E1: 鍵の入れ直し手順と検査 Job（2026-12-10 追記）
+
+仕様の正本は Obsidian `Projects/codex-drive-backup/spec.md` §6-5a。
+
+- 本人の操作は 2 つだけ: 控えの K を別名の Secret `drive-backup-restic-e1`（ns `codex-drive-backup`）に入れる／結果のあとで消す。K の値は担当に渡らない。
+- 検査 Job `codex-drive-e1-check-1` は、その Secret だけから §5-2 の規則で鍵を導出し、Drive 上の Longhorn の置き場を読むだけで確かめる（名前の復号 → codex と ark の `volume.cfg` → 索引とブロック 1 個の sha256）。クラスタ内の `drive-backup-restic` もアダプタも使わない。
+- merge は本人が Secret を作ったと知らせてから、03:45〜22:00 UTC、ark の初回 Drive 日次（12/11 02:00 UTC）のあと。
+- Lean・TLA+ は使わない（1 回きりの読むだけの入出力。スタブ rclone の直接テストと、実 rclone crypt をローカルのディレクトリに向けた確認）。
+
+## 2 巻目 etcd-snapshots の切替（2026-12-12）
+
+- 前提: ark は Drive確定（12/11・12/12 の日次、12/11 世代の隔離復元と fsck）。E1 合格（lolice#1825 の検査 Job、`code=done`）。
+- E2（Longhorn と別経路の etcd の写し）は未確認のまま。2026-12-12 の本人判断で切替の条件にしない（合格とは扱わない）。
+- 変更: `target/volume-etcd-snapshots.yaml`（`spec.backupTargetName: codex-drive` だけ）と、警告 `CodexDriveVolumeBackupError` の対象に etcd の volume を追加。
+- 切戻しの基準: S3 の 12/12 世代 `backup-0d9fafd25e5d4c07`。
+- 復元確認: 隔離 volume `etcd-drive-verify-1` の fsck ＋ ファイル一覧と sha256 を本番 PVC と比較（仕様 §6-4d）。
+
+## 3 巻目 hermes-agent-data の切替（2026-12-14）
+
+- 前提: etcd-snapshots は Drive確定（12/13・12/14 の日次、12/13 世代の隔離復元・fsck・全 28 ファイルの sha256 が本番と一致）。E1 合格。E2 は未確認のまま（本人判断で条件にしない）。
+- 変更: `target/volume-hermes-agent-data.yaml`（`spec.backupTargetName: codex-drive` だけ）と、警告 `CodexDriveVolumeBackupError` の対象に hermes の volume を追加。
+- 切戻しの基準: S3 の 12/14 世代 `backup-6a1fe28cf66a48f7`。
+- 復元確認: 隔離 volume `hermes-drive-verify-1` の fsck ＋ 使用 inode 数・使用量の比較（稼働中の巻なのでファイル単位では比べない。仕様 §6-4e）。
+- Lean・TLA+ は使わない（ark・etcd と同じ形の部分マニフェストと規則の対象追加）。

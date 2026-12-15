@@ -1,0 +1,60 @@
+# BOXP-1156 (INC-14 AI-2): 必須レビューの安全判定停止（provider-refusal）をモデル別に数えて通知する。
+# 仕様: vault Projects/codex-review-refusal-monitoring/spec.md（定義 review-refusal/v1、しきい値は暫定）。
+# 入力は codex-workspace の ai-ops-metrics が runner の usage 記録から出す指標（label は model/result/window だけ）。
+# 通知だけで、モデルの自動切替・自動再送・gate の緩和はしない。
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: codex-review-refusal-rules
+  namespace: monitoring
+  labels:
+    prometheus: k8s
+    role: alert-rules
+    release: prometheus
+spec:
+  groups:
+    - name: codex-review-refusal.rules
+      rules:
+        # Pod が重なる間も 2 倍に数えないよう、pod/instance を落としてから比を取る。
+        - record: codex_review:attempts:stable
+          expr: max by (model, result, window) (codex_review_attempts{job="codex-workspace-ai-ops-metrics"})
+        - record: codex_review:provider_refusal_ratio
+          expr: |
+            codex_review:attempts:stable{result="provider_refusal"}
+            / ignoring(result) (sum without (result) (codex_review:attempts:stable) > 0)
+        - record: codex_review:failure_ratio
+          expr: |
+            sum without (result) (codex_review:attempts:stable{result!="ok"})
+            / (sum without (result) (codex_review:attempts:stable) > 0)
+        - alert: CodexReviewProviderRefusalSpread
+          expr: |
+            max by (model) (codex_review_provider_refusal_prs{job="codex-workspace-ai-ops-metrics",window="24h"}) >= 2
+          for: 5m
+          keep_firing_for: 10m
+          labels:
+            severity: warning
+            component: ai-ops
+            notify_hermes: "true"
+            definition_version: review-refusal/v1
+          annotations:
+            summary: 必須レビューの安全判定停止が複数の PR で発生
+            description: "24h 窓に、同じレビューモデルで provider-refusal（cyber_policy など）が 2 つ以上の別々の PR で起きた。暫定しきい値 2 PR。model label と Grafana の codex_review_attempts / codex_review:provider_refusal_ratio を参照。"
+            runbook: "vault Projects/codex-review-refusal-monitoring/spec.md の「モデル切替時の観察と戻しの基準」。新旧モデルの 7d の率を比べ、戻しは票で人が判断する。"
+            runbook_next_actions: 許可された次 action = 証拠保全（Notes への記録）・新旧モデルの率の比較・旧モデルへの戻しの提案（通常の PR・CI・必須レビューを通す）。禁止 = モデルの自動切替、同じ要求の自動再送・言い換え、gate/承認の緩和、retry budget の reset。
+        - alert: CodexReviewRefusalObservationUnavailable
+          expr: |
+            max(
+              min(codex_review_usage_scan_ok{job="codex-workspace-ai-ops-metrics"}) == 0
+            or time() - max(codex_review_usage_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}) > 900
+            or absent(codex_review_usage_scan_ok{job="codex-workspace-ai-ops-metrics"})
+            or absent(codex_review_usage_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics"})
+            )
+          for: 30m
+          labels:
+            severity: warning
+            component: ai-ops
+            definition_version: review-refusal/v1
+          annotations:
+            summary: 必須レビューの安全判定停止を数えられない
+            description: "ai-ops-metrics が runner の usage 記録を走査できない、または指標が無い・古い。安全判定停止の件数は不明で、0 件とは読まない。"
+            runbook: "vault Projects/codex-review-refusal-monitoring/spec.md"

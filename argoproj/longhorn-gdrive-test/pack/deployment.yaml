@@ -40,7 +40,7 @@ spec:
         # The rclone binary (static) goes to the adapter container; rclone rcd runs there
         # on 127.0.0.1 only.
         - name: rclone-bin
-          image: docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+          image: docker.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
           command: ["cp", "/usr/local/bin/rclone", "/rbin/rclone"]
           securityContext:
             allowPrivilegeEscalation: false
@@ -52,7 +52,7 @@ spec:
               mountPath: /rbin
       containers:
         - name: adapter
-          image: docker.io/babashka/babashka:1.13.230@sha256:bfeda7fe38b9477902df6eba47205334bd039d97dfa260b0c025a4fbf00db9ec
+          image: docker.io/babashka/babashka:1.13.231@sha256:e7e45a54672518b28fddc2334f3565d39739a3c20f7e6eb4f7ef5ec81a991278
           command: ["bb", "/app/pack-s3.clj"]
           env:
             - name: HOME

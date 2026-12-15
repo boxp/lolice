@@ -479,6 +479,17 @@
   (check "例37 先は covered" (contains? (statuses res) ["p/a.txt" 1 "covered"]))
   (check "例37 後は uncovered" (contains? (statuses res) ["p/a.txt" 2 "uncovered"])))
 (println)
+;; 例: 2,000 字を超える 1 行 (圧縮された JSON) の中の未監視の固定 → 行の長さで除外せず uncovered で失敗
+;; (2026-12-02 codex review P1: 長い行を検査から外していた)
+(let [filler (apply str (repeat 3000 "x"))
+      dir (make-repo {"config/min.json" (str "{\"pad\":\"" filler "\",\"fooVersion\":\"1.2.3\"}\n")
+                      "Dockerfile" "FROM scratch\n"}
+                     {:dockerfile [{:packageFile "Dockerfile" :deps []}]}
+                     nil)
+      res (run-check dir)]
+  (check "長い行 exit 1" (= 1 (:exit res)))
+  (check "長い行の fooVersion が uncovered" (contains? (statuses res) ["config/min.json" 1 "uncovered"])))
+
 (if (zero? @failures)
   (println "all passed")
   (do (println @failures "failure(s)") (System/exit 1)))

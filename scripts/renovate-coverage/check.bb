@@ -357,7 +357,7 @@
         :let [lines (str/split-lines content)
               blocks (if (re-find #"\.ya?ml$" rel) (block-candidates lines) {})]
         [i text] (map-indexed vector lines)
-        :when (and (< (count text) 2000) (not (re-find comment-line-re text)))
+        :when (not (re-find comment-line-re text))
         c (dedupe-by-position (concat (line-candidates (strip-trailing-comment text)) (get blocks i)))]
     (assoc c :file rel :line (inc i) :text text)))
 

@@ -12,6 +12,16 @@ kubectl port-forward svc/grafana -n monitoring 3000:3000
 
 テストは `argoproj/prometheus-operator/tests/run-promtool-tests.sh` で実行します。ホストの promtool、または Docker と `prom/prometheus:v3.9.1` を使用します。
 
+## 必須レビューの安全判定停止の監視（BOXP-1156、INC-14 AI-2）
+
+`codex-review-refusal-rules.yaml`（定義 `review-refusal/v1`）は、必須レビューが提供側の安全判定（`cyber_policy`・`bio_policy`・`misalignment_policy_violation`）で止まった件数をレビューモデル別に見ます。仕様と、モデル切替時の観察・戻しの基準（runbook）は vault `Projects/codex-review-refusal-monitoring/spec.md` です。
+
+- 入力: codex-workspace の ai-ops-metrics（`argoproj/codex-workspace/ai-ops-metrics/server.py`）が runner の usage 記録 `runs/BOXP-N/<run>/codex-review-*-usage.jsonl` を 60 秒ごとに走査して出す `codex_review_attempts{model,result,window}`（`result` = `ok`/`provider_refusal`/`other_failure`、`window` = `24h`/`7d`）と `codex_review_provider_refusal_prs{model,window}`（別々の PR の数）。PR の URL・票番号・本文は label に出しません。`model` と `review_failure_code` は BOXP-1155（AI-1）が記録に足す項目で、それより前の記録は `model="unknown"`・失敗は `other_failure` です（不明を安全判定 0 件とは読みません）。
+- `CodexReviewProviderRefusalSpread`（warning、`notify_hermes`）: 同じモデルで 24h に 2 つ以上の PR が安全判定で止まった状態が 5 分続く。しきい値は INC-14 の実例（2 件目の 12-04 03:46 で 1 日以内に気づけた、terra 30 日 1,718 件で 0 件）からの暫定値です。
+- `CodexReviewRefusalObservationUnavailable`（warning、メールのみ）: 走査の失敗、指標の欠落、生成時刻が 15 分より古い状態が 30 分続く。
+- 記録規則 `codex_review:provider_refusal_ratio`・`codex_review:failure_ratio` を新旧モデルの比較に使います。
+- 通知だけで、モデルの自動切替・自動再送・gate の緩和はしません。
+
 ## provider 利用枠の監視
 
 `ai-provider-quota-rules.yaml` は Claude の利用枠の不足を `AiProviderQuotaExhausted`（`scope=shared` または `scope=model`）で、観測の不足を `AiProviderQuotaObservationStale`（`reason=window_stale`、`window_expired`、`source_unavailable`）で示します。成果 SLO の burn rate とは別の入力です。severity は `info` で、Alertmanager からメールを送りません。エージェントは run の開始時に読みます。定義は `quota/v1-draft` で、観測の古さの閾値 24 時間は暫定です。

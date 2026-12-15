@@ -151,17 +151,32 @@ def is_g2(content):
     return as_text(content).startswith(G2_ENTRY + "\n")
 
 
+# BOXP-1201: Crystal701 のひとこと（自動の定期処理）の依頼の行頭。boxp/arch apps/kohako-studio/bff/src/telop.ts の TELOP_ENTRY、
+# plugin kohako-g2-context の _TELOP_ENTRY と同じ。Hermes が前に時刻の [..] を付けることがある。専用 session は丸ごと除く。
+TELOP_ENTRY = "[System] Crystal701 のひとこと依頼（"
+_TELOP_START = re.compile(r"(?:\[[0-9: T/-]{8,25}\] )?" + re.escape(TELOP_ENTRY))
+TELOP_SESSION_PREFIX = "kohako-web-telop-"
+
+
+def is_auto(content):
+    """本人の発言ではない入口の行（眼鏡の発言・Crystal701 のひとこと依頼）。文中で引用しただけの家の発言は含めない。"""
+    return is_g2(content) or bool(_TELOP_START.match(as_text(content)))
+
+
 def drop_g2(rows, before=None):
-    """眼鏡からの発言（入口の 1 行つき）と、次の本人の発言までの返答を除く。
+    """眼鏡からの発言（入口の 1 行つき）・Crystal701 のひとこと依頼と、次の本人の発言までの返答を除く。
+    ひとことの専用 session（kohako-web-telop-）は丸ごと除く。
 
     before は session ごとの「範囲より前の最後の本人の発言」。それが眼鏡の発言なら、範囲の先頭にある返答も除く。
     """
-    out, dropping = [], {sid: is_g2(content) for sid, content in (before or {}).items()}
+    out, dropping = [], {sid: is_auto(content) for sid, content in (before or {}).items()}
     for row in rows:
         sid, role, content = row[0], row[1], row[2]
+        if sid.startswith(TELOP_SESSION_PREFIX):
+            continue
         if sid.startswith("kohako-web-"):
             if role == "user":
-                dropping[sid] = is_g2(content)
+                dropping[sid] = is_auto(content)
             if dropping.get(sid):
                 continue
         out.append(row)

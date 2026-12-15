@@ -57,6 +57,8 @@ configMapGenerator:
     files:
       - incident/incident.bb
       - incident/incident_watch.bb
+      # BOXP-1161: 日次のアラート確認（仕様 12 章）。incident-watch サイドカーが起動する。
+      - incident/alert_review.bb
   # BOXP-877: vault を boxp/obsidian-vault へ定常反映する sidecar。仕様は vault Projects/BOXP-877/spec.md。
   - name: codex-workspace-obsidian-git-mirror
     files:

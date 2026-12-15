@@ -1,0 +1,138 @@
+# BOXP-1156: 期待値は vault Projects/codex-review-refusal-monitoring/spec.md（例・状態の流れ）から取る。
+rule_files:
+  - __RULE_FILE__
+evaluation_interval: 1m
+tests:
+  - name: 同じモデルで 24h に 2 PR 以上なら 5 分後に通知し、下がれば 10 分後に解除（例 3・4・10）
+    interval: 1m
+    input_series:
+      # 2 つの Pod が重なっても 1 つのアラートになる（max by model）
+      - series: 'codex_review_provider_refusal_prs{job="codex-workspace-ai-ops-metrics",pod="p1",model="gpt-new",window="24h"}'
+        values: '1x9 2x20 1x30'
+      - series: 'codex_review_provider_refusal_prs{job="codex-workspace-ai-ops-metrics",pod="p2",model="gpt-new",window="24h"}'
+        values: '1x9 2x20 1x30'
+      # 別モデルは 1 PR だけ: 鳴らない
+      - series: 'codex_review_provider_refusal_prs{job="codex-workspace-ai-ops-metrics",pod="p1",model="gpt-old",window="24h"}'
+        values: '1x60'
+      # 7d 窓の 2 PR では鳴らない（例 5）
+      - series: 'codex_review_provider_refusal_prs{job="codex-workspace-ai-ops-metrics",pod="p1",model="gpt-old",window="7d"}'
+        values: '3x60'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: CodexReviewProviderRefusalSpread
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: CodexReviewProviderRefusalSpread
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: CodexReviewProviderRefusalSpread
+        exp_alerts: &spread_firing
+          - exp_labels:
+              severity: warning
+              component: ai-ops
+              notify_hermes: "true"
+              definition_version: review-refusal/v1
+              model: gpt-new
+            exp_annotations: &spread_annotations
+              summary: 必須レビューの安全判定停止が複数の PR で発生
+              description: "24h 窓に、同じレビューモデルで provider-refusal（cyber_policy など）が 2 つ以上の別々の PR で起きた。暫定しきい値 2 PR。model label と Grafana の codex_review_attempts / codex_review:provider_refusal_ratio を参照。"
+              runbook: "vault Projects/codex-review-refusal-monitoring/spec.md の「モデル切替時の観察と戻しの基準」。新旧モデルの 7d の率を比べ、戻しは票で人が判断する。"
+              runbook_next_actions: 許可された次 action = 証拠保全（Notes への記録）・新旧モデルの率の比較・旧モデルへの戻しの提案（通常の PR・CI・必須レビューを通す）。禁止 = モデルの自動切替、同じ要求の自動再送・言い換え、gate/承認の緩和、retry budget の reset。
+      - eval_time: 38m
+        alertname: CodexReviewProviderRefusalSpread
+        exp_alerts: *spread_firing
+      - eval_time: 42m
+        alertname: CodexReviewProviderRefusalSpread
+        exp_alerts: []
+
+  - name: 走査の失敗・指標の欠落・古い生成時刻は 30 分で観測不能を通知（例 9）
+    interval: 1m
+    input_series:
+      - series: 'codex_review_usage_scan_ok{job="codex-workspace-ai-ops-metrics",pod="p1"}'
+        values: '0x60'
+      - series: 'codex_review_usage_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics",pod="p1"}'
+        values: '0+60x60'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: CodexReviewRefusalObservationUnavailable
+        exp_alerts: []
+      - eval_time: 32m
+        alertname: CodexReviewRefusalObservationUnavailable
+        exp_alerts: &unavailable
+          - exp_labels:
+              severity: warning
+              component: ai-ops
+              definition_version: review-refusal/v1
+            exp_annotations:
+              summary: 必須レビューの安全判定停止を数えられない
+              description: "ai-ops-metrics が runner の usage 記録を走査できない、または指標が無い・古い。安全判定停止の件数は不明で、0 件とは読まない。"
+              runbook: "vault Projects/codex-review-refusal-monitoring/spec.md"
+
+  - name: 指標が無い
+    interval: 1m
+    input_series:
+      - series: 'up{job="other"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 32m
+        alertname: CodexReviewRefusalObservationUnavailable
+        exp_alerts: *unavailable
+
+  - name: 生成時刻が止まった
+    interval: 1m
+    input_series:
+      - series: 'codex_review_usage_scan_ok{job="codex-workspace-ai-ops-metrics",pod="p1"}'
+        values: '1x80'
+      - series: 'codex_review_usage_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics",pod="p1"}'
+        values: '0x80'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: CodexReviewRefusalObservationUnavailable
+        exp_alerts: []
+      - eval_time: 44m
+        alertname: CodexReviewRefusalObservationUnavailable
+        exp_alerts: []
+      - eval_time: 47m
+        alertname: CodexReviewRefusalObservationUnavailable
+        exp_alerts: *unavailable
+
+  - name: 正常な走査では観測不能を通知しない
+    interval: 1m
+    input_series:
+      - series: 'codex_review_usage_scan_ok{job="codex-workspace-ai-ops-metrics",pod="p1"}'
+        values: '1x60'
+      - series: 'codex_review_usage_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics",pod="p1"}'
+        values: '0+60x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: CodexReviewRefusalObservationUnavailable
+        exp_alerts: []
+
+  - name: モデル切替の比較に使う率（Pod の重なりを数えない・試行 0 は出さない）
+    interval: 1m
+    input_series:
+      - series: 'codex_review_attempts{job="codex-workspace-ai-ops-metrics",pod="p1",model="gpt-new",result="ok",window="7d"}'
+        values: '196'
+      - series: 'codex_review_attempts{job="codex-workspace-ai-ops-metrics",pod="p2",model="gpt-new",result="ok",window="7d"}'
+        values: '196'
+      - series: 'codex_review_attempts{job="codex-workspace-ai-ops-metrics",pod="p1",model="gpt-new",result="provider_refusal",window="7d"}'
+        values: '2'
+      - series: 'codex_review_attempts{job="codex-workspace-ai-ops-metrics",pod="p1",model="gpt-new",result="other_failure",window="7d"}'
+        values: '2'
+      - series: 'codex_review_attempts{job="codex-workspace-ai-ops-metrics",pod="p1",model="gpt-idle",result="ok",window="24h"}'
+        values: '0'
+      - series: 'codex_review_attempts{job="codex-workspace-ai-ops-metrics",pod="p1",model="gpt-idle",result="provider_refusal",window="24h"}'
+        values: '0'
+      - series: 'codex_review_attempts{job="codex-workspace-ai-ops-metrics",pod="p1",model="gpt-idle",result="other_failure",window="24h"}'
+        values: '0'
+    promql_expr_test:
+      - expr: codex_review:provider_refusal_ratio
+        eval_time: 0m
+        exp_samples:
+          - labels: 'codex_review:provider_refusal_ratio{model="gpt-new",window="7d"}'
+            value: 0.01
+      - expr: codex_review:failure_ratio
+        eval_time: 0m
+        exp_samples:
+          - labels: 'codex_review:failure_ratio{model="gpt-new",window="7d"}'
+            value: 0.02

@@ -34,6 +34,12 @@ beyond the heading.
 BOXP-769: also serves lolice_incident_* from the incident records (Incidents/Tickets/INC-N.md,
 Incidents/Synthetic/SYN-N.md frontmatter, schema incident/v1). Labels are IDs and enums only;
 titles and evidence text are never exported.
+
+BOXP-1156 (INC-14 AI-2): also serves codex_review_* from the runner's review usage records
+(runs/BOXP-N/<run>/codex-review-*-usage.jsonl): review attempts by model/result/window and the
+number of distinct PRs stopped by a provider safety refusal. Labels are model, result and window
+only; PR URLs are read only to count distinct PRs and never exported (spec: Obsidian
+Projects/codex-review-refusal-monitoring/spec.md).
 """
 import os
 import json
@@ -277,6 +283,13 @@ INCIDENT_DRILL_FILE = os.environ.get("INCIDENT_DRILL_FILE", "")
 INCIDENT_HANDOFF_STATUS_FILE = os.environ.get("INCIDENT_HANDOFF_STATUS_FILE", "")
 INCIDENT_HANDOFF_STATES = ("active", "waiting_human", "stalled", "error")
 INCIDENT_DRILL_MAX_SECONDS = 7200
+# BOXP-1161 (spec 12.5): daily alert review state. Identifiers and enums only; no titles or evidence text.
+ALERT_REVIEW_STATUS_FILE = os.environ.get("ALERT_REVIEW_STATUS_FILE", "")
+ALERT_REVIEW_KINDS = ("repeating", "persistent", "monitoring_gap", "recurred", "new_incident")
+ALERT_REVIEW_ATTENTION_SECONDS = 23 * 3600
+ALERT_REVIEW_ATTENTION_LIMIT = 20
+ALERT_REVIEW_LABEL = re.compile(r"[A-Za-z0-9_.:/-]{1,80}")
+ALERT_REVIEW_INCIDENT = re.compile(r"(?:INC|SYN)-\d{1,9}")
 INCIDENT_KEY = re.compile(r"[A-Za-z0-9_.:/-]{1,80}")
 FOLLOWUP_TIME_FIELDS = ("acknowledged", "postmortem_at", "closed")
 
@@ -520,6 +533,52 @@ def watch_metrics(now):
             n = hs_.get("errors" if state == "error" else state)
             if isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 10**6:
                 lines.append('lolice_incident_handoff_records{state="%s"} %d' % (state, n))
+    if ALERT_REVIEW_STATUS_FILE:
+        # BOXP-1161（spec 12.5）: 日次のアラート確認の状態。通知する項目は確認の時刻から 23 時間だけ出す
+        # （Alertmanager の専用 route が 1 日 1 通にまとめる。翌日の確認と重ならない）。
+        try:
+            with open(ALERT_REVIEW_STATUS_FILE, "rb") as fh:
+                rs = json.loads(fh.read(1024 * 1024).decode("utf-8", "replace"))
+            if not isinstance(rs, dict):
+                rs = None
+        except (OSError, ValueError):
+            rs = None
+        rs_ = rs or {}
+        rts = lambda v: parse_incident_time(v) if isinstance(v, str) else None
+        next_run, last_run, rok = rts(rs_.get("next_run_at")), rts(rs_.get("run_at")), rs_.get("ok")
+        # 予定（next_run_at）が読めない状態は「読めていない」。present が 1 のまま予定が消えると欠測の警告が出ない。
+        metric("lolice_alert_review_status_present",
+               "1 when the daily alert review state file could be read and carries the next scheduled run.",
+               int(rs is not None and next_run is not None))
+        metric("lolice_alert_review_next_run_timestamp_seconds", "Next scheduled daily alert review (or retry).", next_run)
+        metric("lolice_alert_review_last_run_timestamp_seconds", "Last successful daily alert review.", last_run)
+        metric("lolice_alert_review_ok", "1 when the last daily alert review attempt succeeded, 0 when it failed.",
+               int(rok) if isinstance(rok, bool) else None)
+        lines.append("# HELP lolice_alert_review_items Items found by the last successful daily alert review, by kind.")
+        lines.append("# TYPE lolice_alert_review_items gauge")
+        lines.append("# HELP lolice_alert_review_attention_info New or worsened items of the last successful daily alert review (exported for 23h).")
+        lines.append("# TYPE lolice_alert_review_attention_info gauge")
+        if last_run is not None:
+            items = rs_.get("items")
+            items = [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+            for kind in ALERT_REVIEW_KINDS:
+                lines.append('lolice_alert_review_items{kind="%s"} %d' % (kind, sum(1 for i in items if i.get("kind") == kind)))
+            attention = rs_.get("attention")
+            if isinstance(attention, list) and 0 <= now - last_run < ALERT_REVIEW_ATTENTION_SECONDS:
+                safe = lambda v: v if isinstance(v, str) and ALERT_REVIEW_LABEL.fullmatch(v) else "?"
+                seen = set()
+                for a in attention:
+                    if not isinstance(a, dict) or a.get("kind") not in ALERT_REVIEW_KINDS:
+                        continue
+                    inc = a.get("incident")
+                    labels = (a["kind"], safe(a.get("subject")), safe(a.get("namespace")),
+                              a.get("severity") if a.get("severity") in ("warning", "critical") else "warning",
+                              inc if isinstance(inc, str) and ALERT_REVIEW_INCIDENT.fullmatch(inc) else "")
+                    if labels in seen or len(seen) >= ALERT_REVIEW_ATTENTION_LIMIT:
+                        continue
+                    seen.add(labels)
+                    lines.append('lolice_alert_review_attention_info{kind="%s",subject="%s",subject_namespace="%s",'
+                                 'subject_severity="%s",incident="%s"} 1' % labels)
     if INCIDENT_DRILL_FILE:
         # 訓練（spec 10 章）: Owner 側の人・票が置くファイルで、期限つき（最長 2 時間）。読めない・期限切れは 0。
         active = 0
@@ -684,6 +743,169 @@ def cached_incidents():
     return _incident_cache["body"]
 
 
+# ---- BOXP-1156: review usage records -> codex_review_* (spec: Obsidian Projects/codex-review-refusal-monitoring/spec.md) ----
+REVIEW_TTL = 60
+REVIEW_WINDOWS = (("24h", 86400), ("7d", 7 * 86400))
+REVIEW_SCAN_SECONDS = 8 * 86400
+REVIEW_FUTURE_SKEW = 300
+REVIEW_MODEL_LIMIT = 20
+REVIEW_RESULTS = ("ok", "provider_refusal", "other_failure")
+# Same values as the provider-refusal row of Projects/task-board-review-command-failure/spec.md rule 3.
+REVIEW_REFUSAL_CODES = {"cyber_policy", "bio_policy", "misalignment_policy_violation"}
+REVIEW_MODEL = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+REVIEW_USAGE_FILE = re.compile(r"codex-review-.*-usage\.jsonl")
+_review_cache = {"at": 0.0, "body": b""}
+
+
+def review_time(value):
+    if not isinstance(value, str):
+        return None
+    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?Z", value)
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def review_model(value):
+    if value is None or value == "":
+        return "unknown"
+    # "other" is reserved for the over-limit aggregate, so a model really named that cannot mix into it.
+    return value if isinstance(value, str) and value != "other" and REVIEW_MODEL.fullmatch(value) else "invalid"
+
+
+def review_run_recent(entry, horizon):
+    """Run directories are named <UTC start>Z-<id>; without that name the directory mtime decides."""
+    m = re.match(r"(\d{8}T\d{6})Z", entry.name)
+    if m:
+        try:
+            # A run lasts far less than a day, so a start a day before the horizon cannot write inside it.
+            return datetime.strptime(m.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc).timestamp() >= horizon - 86400
+        except ValueError:
+            pass
+    return entry.stat(follow_symlinks=False).st_mtime >= horizon
+
+
+def review_unreadable(errors, exc):
+    """An entry that vanished during the scan holds nothing to count; any other read error leaves the counts unknown."""
+    if not isinstance(exc, FileNotFoundError):
+        errors.append(type(exc).__name__)
+
+
+def review_usage_files(runs_dir, now, errors):
+    """Usage files of ticket runs touched within the scan horizon. Raises OSError if runs_dir is unreadable;
+    read errors below it are appended to errors."""
+    horizon = now - REVIEW_SCAN_SECONDS
+    for ticket in os.scandir(runs_dir):
+        try:
+            # A new run directory updates the ticket directory's mtime, so an older one holds no recent run.
+            if not (TICKET_ID.fullmatch(ticket.name) and ticket.is_dir(follow_symlinks=False)
+                    and ticket.stat(follow_symlinks=False).st_mtime >= horizon):
+                continue
+            runs = list(os.scandir(ticket.path))
+        except OSError as exc:
+            review_unreadable(errors, exc)
+            continue
+        for run in runs:
+            try:
+                # Checked per run, so one run vanishing or unreadable does not drop the ticket's other runs.
+                if not (run.is_dir(follow_symlinks=False) and review_run_recent(run, horizon)):
+                    continue
+                entries = list(os.scandir(run.path))
+            except OSError as exc:
+                review_unreadable(errors, exc)
+                continue
+            for e in entries:
+                try:
+                    if (REVIEW_USAGE_FILE.fullmatch(e.name) and e.is_file(follow_symlinks=False)
+                            and e.stat(follow_symlinks=False).st_mtime >= horizon):
+                        yield e.path
+                except OSError as exc:
+                    review_unreadable(errors, exc)
+                    continue
+
+
+def review_refusal_metrics(runs_dir, now=None):
+    now = time.time() if now is None else now
+    rows, invalid, ok, errors = [], 0, 1, []
+    try:
+        files = list(review_usage_files(runs_dir, now, errors)) if runs_dir else []
+        if not runs_dir:
+            ok = 0
+    except OSError:
+        files, ok = [], 0
+    for path in files:
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read(MAX_BYTES)
+        except OSError as exc:
+            review_unreadable(errors, exc)
+            continue
+        for raw in data.decode("utf-8", "replace").splitlines():
+            if not raw.strip():
+                continue
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                invalid += 1
+                continue
+            t = review_time(row.get("recorded_at")) if isinstance(row, dict) else None
+            if t is None or t > now + REVIEW_FUTURE_SKEW:
+                invalid += 1
+                continue
+            if row.get("exit_code") == 0:
+                result = "ok"
+            elif row.get("review_failure_code") in REVIEW_REFUSAL_CODES:
+                result = "provider_refusal"
+            else:
+                result = "other_failure"
+            rows.append((t, review_model(row.get("model")), result, str(row.get("pr_url"))))
+    if errors:
+        ok = 0
+    counts = {}
+    for _, model, _, _ in rows:
+        counts[model] = counts.get(model, 0) + 1
+    ranked = sorted(counts, key=lambda m: (-counts[m], m))
+    kept = set(ranked[:REVIEW_MODEL_LIMIT])
+    truncated = len(ranked) > REVIEW_MODEL_LIMIT
+    models = sorted(kept | ({"other"} if truncated else set()))
+    attempts, prs = {}, {}
+    for t, model, result, pr in rows:
+        model = model if model in kept else "other"
+        for window, seconds in REVIEW_WINDOWS:
+            if t > now - seconds:
+                attempts[(model, result, window)] = attempts.get((model, result, window), 0) + 1
+                if result == "provider_refusal":
+                    prs.setdefault((model, window), set()).add(pr)
+    lines = []
+
+    def metric(name, help_text, samples):
+        lines.extend([f"# HELP {name} {help_text}", f"# TYPE {name} gauge"])
+        lines.extend(f"{name}{{{lbl}}} {v}" if lbl else f"{name} {v}" for lbl, v in samples)
+
+    metric("codex_review_attempts", "Review runs in the window by model and result (ok, provider_refusal, other_failure).",
+           [(labels(model=m, result=r, window=w), attempts.get((m, r, w), 0))
+            for m in models for w, _ in REVIEW_WINDOWS for r in REVIEW_RESULTS])
+    metric("codex_review_provider_refusal_prs", "Distinct PRs with a provider safety refusal in the window by model.",
+           [(labels(model=m, window=w), len(prs.get((m, w), ()))) for m in models for w, _ in REVIEW_WINDOWS])
+    metric("codex_review_usage_scan_ok", "Whether every review usage record in scope could be read (0 = counts are unknown).", [("", ok)])
+    metric("codex_review_usage_invalid_lines", "Unreadable review usage lines in the scanned files.", [("", invalid)])
+    metric("codex_review_usage_models_truncated", "Whether models beyond the limit were merged into model=\"other\".",
+           [("", int(truncated))])
+    metric("codex_review_usage_generated_timestamp_seconds", "When the review usage records were scanned.", [("", int(now))])
+    return ("\n".join(lines) + "\n").encode()
+
+
+def cached_review_refusal():
+    now = time.time()
+    if now - _review_cache["at"] > REVIEW_TTL:
+        _review_cache["body"] = review_refusal_metrics(TICKET_RUNS_DIR, now)
+        _review_cache["at"] = now
+    return _review_cache["body"]
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/healthz":
@@ -713,6 +935,8 @@ class Handler(BaseHTTPRequestHandler):
             out += cached_ticket_titles()
         if INCIDENTS_DIR:
             out += cached_incidents()
+        if TICKET_RUNS_DIR:
+            out += cached_review_refusal()
         out += watch_metrics(int(time.time()))
         self._send(200, out, "text/plain; version=0.0.4")
 

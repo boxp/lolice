@@ -357,6 +357,10 @@ spec:
               # `/model ... --global` survives Pod restarts. Roll back by giving REVISION a new
               # name and swapping FROM and TO. Anything else in config.yaml is left alone, and an
               # unexpected shape or model only logs a warning.
+              # BOXP-1218: 6.2 Sol -> 6.3 Astra on the owner's approval (2026-12-13; quota parity is
+              # watched in normal use, not a precondition). Same spec, examples 13-17. Roll back
+              # with REVISION BOXP-1218-astra-rollback and
+              # FROM/TO swapped, or by `/model gpt-6.2-sol --global`.
               python3 - <<'PYMODEL'
               import os, re
               try:
@@ -365,10 +369,10 @@ spec:
               except ImportError:
                   from ruamel.yaml import YAML
                   safe_load = YAML(typ="safe", pure=True).load
-              REVISION = "BOXP-706-u1-20261127"
+              REVISION = "BOXP-1218-astra-20261213"
               PROVIDER = "openai-codex"
-              FROM = "gpt-6.1-sol"
-              TO = "gpt-6.2-sol"
+              FROM = "gpt-6.2-sol"
+              TO = "gpt-6.3-astra"
               path = "/opt/data/config.yaml"
               marker = "/opt/data/.boxp-default-model-revision"
 
@@ -430,6 +434,112 @@ spec:
               except Exception as exc:
                   print(f"[bootstrap] WARNING default model migration failed validation; not rewriting config.yaml: {exc}")
               PYMODEL
+              # BOXP-706 TD-04 (Owner choice H1): 7-day trial of Hermes' standard history compression
+              # firing at 120K tokens instead of the 0.75 x 500K = 375K ratio floor. Spec: vault
+              # Projects/kohako-opus-migration/compression-trial-spec. Only compression.threshold_tokens
+              # is touched (summary model, other compression keys and the default model stay). A
+              # revision acts once (marker file), so a value the Owner sets later by hand survives
+              # restarts. Roll back by giving REVISION a new name with FROM = 120000 and TO = None
+              # (writes null = ratio only). An unexpected shape or value only logs a warning.
+              # 2026-12-12: the Owner stopped the trial early; this block now carries the abort values
+              # (FROM 120000 / TO None). When the file still ends with the exact block rule 4 appended,
+              # that block is removed so config.yaml returns to its pre-trial text (spec rule 4b).
+              python3 - <<'PYCOMPRESSION'
+              import os, re
+              try:
+                  import yaml
+                  safe_load = yaml.safe_load
+              except ImportError:
+                  from ruamel.yaml import YAML
+                  safe_load = YAML(typ="safe", pure=True).load
+              REVISION = "BOXP-706-h1-abort-20261212"
+              KEY = "threshold_tokens"
+              FROM = 120000
+              TO = None
+              path = "/opt/data/config.yaml"
+              marker = "/opt/data/.boxp-compression-trial-revision"
+
+              def scalar(value):
+                  return "null" if value is None else str(value)
+
+              def replace_file(target, content):
+                  tmp = target + ".tmp"
+                  with open(tmp, "w") as fh:
+                      fh.write(content)
+                  st = os.stat(path)
+                  os.chown(tmp, st.st_uid, st.st_gid)
+                  os.chmod(tmp, st.st_mode & 0o7777)
+                  os.replace(tmp, target)
+
+              try:
+                  try:
+                      with open(marker) as fh:
+                          applied = fh.read().strip()
+                  except FileNotFoundError:
+                      applied = ""
+                  with open(path) as fh:
+                      text = fh.read()
+                  cfg = safe_load(text)
+                  section = cfg.get("compression") if isinstance(cfg, dict) else None
+                  current = section.get(KEY) if isinstance(section, dict) else None
+                  lines = text.splitlines(keepends=True)
+                  starts = [i for i, line in enumerate(lines) if re.match(r"compression\s*:", line)]
+                  headers = [i for i in starts if re.fullmatch(r"compression:\s*(?:#.*)?\n?", lines[i])]
+                  if applied == REVISION:
+                      print(f"[bootstrap] compression revision {REVISION} already applied; leaving {KEY}={current!r}")
+                  elif (not isinstance(cfg, dict) or not (section is None or isinstance(section, dict))
+                        or len(starts) > 1 or (starts and starts != headers)):
+                      # Checked before the marker is written: a flow mapping, a scalar or a repeated
+                      # section is never recorded as applied, even when its value already equals TO.
+                      print(f"[bootstrap] WARNING compression not migrated: unsupported config shape ({type(section).__name__}, {len(starts)} section lines)")
+                  elif current == TO:
+                      replace_file(marker, REVISION + "\n")
+                      print(f"[bootstrap] compression.{KEY} already {TO!r} (revision {REVISION})")
+                  elif current == FROM:
+                      value = scalar(TO)
+                      # Rule 4b (abort): the exact three lines rule 4 appended under the applied revision
+                      # are removed, so the file returns to its pre-trial text.
+                      appended = (f"# {applied}: compress history from {scalar(FROM)} tokens (spec: compression-trial-spec)\n"
+                                  + f"compression:\n  {KEY}: {scalar(FROM)}\n")
+                      if TO is None and applied and text.endswith(appended):
+                          new = text[:-len(appended)]
+                          after = safe_load(new)
+                          assert after == {k: v for k, v in cfg.items() if k != "compression"} or (after is None and list(cfg) == ["compression"])
+                          replace_file(path, new)
+                          replace_file(marker, REVISION + "\n")
+                          print(f"[bootstrap] compression.{KEY} {FROM!r} -> {TO!r} (revision {REVISION}; removed the block of {applied})")
+                      else:
+                          if not starts:
+                              new = (text + ("" if text.endswith("\n") or not text else "\n")
+                                     + f"# {REVISION}: compress history from {value} tokens (spec: compression-trial-spec)\n"
+                                     + f"compression:\n  {KEY}: {value}\n")
+                          else:
+                              at = headers[0]
+                              end = next((i for i in range(at + 1, len(lines)) if re.match(r"[^\s#]", lines[i])), len(lines))
+                              body = [i for i in range(at + 1, end) if lines[i].strip() and not lines[i].lstrip().startswith("#")]
+                              indent = lines[body[0]][:len(lines[body[0]]) - len(lines[body[0]].lstrip())] if body else "  "
+                              if not isinstance(section, dict) or KEY not in section:
+                                  if not lines[at].endswith("\n"):
+                                      lines[at] += "\n"
+                                  lines.insert(at + 1, f"{indent}{KEY}: {value}\n")
+                              else:
+                                  old = r"(?:null|~|Null|NULL)?" if FROM is None else re.escape(scalar(FROM))
+                                  pattern = re.compile(rf"({re.escape(indent)}{KEY}:)([ \t]*){old}([ \t]*(?:#.*)?\n?)")
+                                  hits = [i for i in body if pattern.fullmatch(lines[i])]
+                                  if len(hits) != 1:
+                                      raise ValueError(f"compression.{KEY} line has an unsupported shape")
+                                  lines[hits[0]] = pattern.sub(lambda m: m[1] + (m[2] or " ") + value + m[3], lines[hits[0]])
+                              new = "".join(lines)
+                          result = safe_load(new)
+                          assert result == {**cfg, "compression": {**(section or {}), KEY: TO}}
+                          replace_file(path, new)
+                          replace_file(marker, REVISION + "\n")
+                          print(f"[bootstrap] compression.{KEY} {FROM!r} -> {TO!r} (revision {REVISION})")
+                  else:
+                      print(f"[bootstrap] WARNING compression not migrated: expected {KEY}={FROM!r}, found {current!r}")
+              except Exception as exc:
+                  print(f"[bootstrap] WARNING compression migration failed validation; not rewriting config.yaml: {exc}")
+              PYCOMPRESSION
               # BOXP-1099: let the Owner pick the local Qwen4 explicitly with
               # `/model qwen4-35b-a3b --provider local-llm` (session only unless --global).
               # The default model is not touched. Spec: vault Projects/hermes-local-llm-provider/spec.
@@ -569,6 +679,14 @@ spec:
               chown 1000:10000 "$plugin_dir" "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
               chmod 2775 "$plugin_dir"
               chmod 0644 "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
+              # BOXP-1198: the Owner's last known position for the home / Even AI conversations (API server route,
+              # tool kohako_location, memory only). Spec: vault Projects/kohako-home/location-spec.md.
+              plugin_dir=/opt/data/plugins/kohako-location
+              mkdir -p "$plugin_dir"
+              cp /bootstrap-plugins/kohako-location/plugin.yaml /bootstrap-plugins/kohako-location/__init__.py "$plugin_dir/"
+              chown 1000:10000 "$plugin_dir" "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
+              chmod 2775 "$plugin_dir"
+              chmod 0644 "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
               # BOXP-553: install the notification channel plugin.
               plugin_dir=/opt/data/plugins/boxp-notify
               mkdir -p "$plugin_dir"
@@ -668,7 +786,8 @@ spec:
                                  ("kohako-vault-image", "BOXP-556: authenticated vault images."),
                                  ("kohako-g2-realtime", "BOXP-387: Kohako G2 realtime client-secret mint (openai-codex sign-in)."),
                                  ("boxp-langfuse-observer", "BOXP-428: in-scope delegation turns to the in-cluster Langfuse."),
-                                 ("boxp-notify", "BOXP-553: notification channel.")] + (
+                                 ("boxp-notify", "BOXP-553: notification channel."),
+                                 ("kohako-location", "BOXP-1198: last known position for home and Even AI.")] + (
                                  # BOXP-786: added only while the switch is exactly "true" (PYHIKAE removes it otherwise).
                                  [("kohako-hikae", "BOXP-786: notes kept across compaction and recall.")]
                                  if os.environ.get("KOHAKO_HIKAE_ENABLED") == "true" else []):
@@ -719,6 +838,111 @@ spec:
                               os.replace(tmp, path)
                               print(f"[bootstrap] enabled {name}")
               PYCONFIG
+              # BOXP-1158 (Owner policy 2026-12-09): official upstream catalog default plugins stay enabled so Hermes
+              # and the Kohako BFFs agree. Upstream installs and enables each default once per home and never enables a
+              # recorded one again, so for every plugin the managed table accepts: drop it from plugins.disabled (#1806
+              # put hermes-mobile-app-connector there) and, once its directory exists, list it in plugins.enabled.
+              # Plugin files, plugin-data and the install record are kept. A shape the line edit cannot prove is left
+              # untouched with a WARNING. Spec rules 9-11.
+              python3 - <<'PYDEFAULTS'
+              import json, os, re
+              try:
+                  import yaml
+                  safe_load = yaml.safe_load
+              except ImportError:
+                  from ruamel.yaml import YAML
+                  safe_load = YAML(typ="safe", pure=True).load
+              path = "/opt/data/config.yaml"
+              with open("/bootstrap/default_plugins.json") as fh:
+                  table = json.load(fh)
+              KEY = re.compile(r"(\s+)([A-Za-z_][\w-]*):[ \t]*([^#\n]*?)[ \t]*(?:#.*)?\n?")
+              ITEM = re.compile(r"(\s*)-[ \t]+([^#\s]+)[ \t]*(?:#.*)?\n?")
+              for name in sorted(table["accepted"]):
+                  with open(path) as fh:
+                      text = fh.read()
+                  cfg = safe_load(text) or {}
+                  plugins = cfg.get("plugins") if isinstance(cfg, dict) else None
+                  enabled = plugins.get("enabled") if isinstance(plugins, dict) else None
+                  disabled = plugins.get("disabled") if isinstance(plugins, dict) else None
+                  installed = os.path.isdir(f"/opt/data/plugins/{name}")
+                  want_enable = installed and not (isinstance(enabled, list) and name in enabled)
+                  want_undisable = isinstance(disabled, list) and name in disabled
+                  if not want_enable and not want_undisable:
+                      print(f"[bootstrap] default plugin {name} " + ("already enabled" if installed else "not installed; the upstream installer enables it"))
+                      continue
+                  lines = text.splitlines(keepends=True)
+                  headers = [i for i, line in enumerate(lines) if re.fullmatch(r"plugins:[ \t]*(?:#.*)?\n?", line)]
+                  new = None
+                  if isinstance(cfg, dict) and "plugins" not in cfg and not headers:
+                      new = text + ("" if text.endswith("\n") or not text else "\n") + f"\nplugins:\n  enabled:\n    - {name}\n"
+                  elif (isinstance(plugins, dict) and len(headers) == 1 and (enabled is None or isinstance(enabled, list))
+                        and (disabled is None or isinstance(disabled, list))):
+                      start = headers[0] + 1
+                      end = next((i for i in range(start, len(lines)) if re.match(r"[^\s#]", lines[i])), len(lines))
+                      key, keys, items = None, {}, {}
+                      for i in range(start, end):
+                          k, it = KEY.fullmatch(lines[i]), ITEM.fullmatch(lines[i])
+                          if it and key is not None:
+                              items.setdefault(key, []).append(i)
+                          elif k:
+                              key = k.group(2)
+                              keys.setdefault(key, []).append((i, k.group(1), k.group(3)))
+                          elif lines[i].strip() and not lines[i].lstrip().startswith("#"):
+                              key = None
+                      indent = min((v[0][1] for v in keys.values()), key=len, default="  ")
+                      ok, drop, before, replace = True, set(), {}, {}
+                      if want_undisable:
+                          if len(keys.get("disabled", [])) == 1 and keys["disabled"][0][2] == "":
+                              i, ind, _ = keys["disabled"][0]
+                              drop |= {j for j in items.get("disabled", []) if ITEM.fullmatch(lines[j]).group(2) == name}
+                              if all(j in drop for j in items.get("disabled", [])):
+                                  replace[i] = f"{ind}disabled: []\n"
+                          else:
+                              ok = False
+                      if ok and want_enable:
+                          if "enabled" not in keys:
+                              before[start] = f"{indent}enabled:\n{indent}  - {name}\n"
+                          elif len(keys["enabled"]) == 1 and keys["enabled"][0][2] in ("", "[]"):
+                              i, ind, rest = keys["enabled"][0]
+                              if rest == "[]":
+                                  replace[i] = f"{ind}enabled:\n{ind}  - {name}\n"
+                              else:
+                                  first = items.get("enabled", [None])[0]
+                                  item_indent = ITEM.fullmatch(lines[first]).group(1) if first is not None else ind + "  "
+                                  before[i + 1] = f"{item_indent}- {name}\n"
+                          else:
+                              ok = False
+                      if ok:
+                          out = []
+                          for i, line in enumerate(lines + [""]):
+                              out.append(before.get(i, ""))
+                              if i < len(lines) and i not in drop:
+                                  out.append(replace.get(i, line))
+                          new = "".join(out)
+                  try:
+                      if new is None:
+                          raise ValueError("unsupported shape")
+                      result = safe_load(new)
+                      rp = result["plugins"]
+                      assert rp.get("enabled") == (([name] + (enabled or [])) if want_enable else enabled)
+                      assert rp.get("disabled") == ([n for n in disabled if n != name] if want_undisable else disabled)
+                      assert {k: v for k, v in result.items() if k != "plugins"} == {k: v for k, v in (cfg or {}).items() if k != "plugins"}
+                      assert {k: v for k, v in rp.items() if k not in ("enabled", "disabled")} == {k: v for k, v in (plugins or {}).items() if k not in ("enabled", "disabled")}
+                  except Exception:
+                      print(f"[bootstrap] WARNING plugins has an unsupported shape; {name} not enabled")
+                  else:
+                      tmp = path + ".tmp"
+                      with open(tmp, "w") as fh:
+                          fh.write(new)
+                      st = os.stat(path)
+                      os.chown(tmp, st.st_uid, st.st_gid)
+                      os.chmod(tmp, st.st_mode & 0o7777)
+                      os.replace(tmp, path)
+                      if want_enable:
+                          print(f"[bootstrap] enabled default plugin {name}")
+                      else:
+                          print(f"[bootstrap] default plugin {name} not installed; removed from plugins.disabled, the upstream installer enables it")
+              PYDEFAULTS
               # BOXP-503: Owner web text turns and their delegation children get the API
               # toolsets including MCP, behind the G2 context gate and native approvals.
               # G2 keeps its existing gate; touch, candidate and other API sessions are blocked.
@@ -855,6 +1079,10 @@ spec:
               cp /bootstrap-scripts/incident/incident.bb /opt/data/scripts/incident.bb
               chmod 0644 /opt/data/scripts/incident.bb
               chown 1000:10000 /opt/data/scripts/incident.bb
+              # BOXP-1149: 監視 cron の登録票照合（読み取り専用・状態は /opt/data/cache/supervision-reconcile）。Git 管理なので毎回上書き。
+              cp /bootstrap-scripts/supervision-reconcile/supervision_reconcile.bb /opt/data/scripts/supervision_reconcile.bb
+              chmod 0644 /opt/data/scripts/supervision_reconcile.bb
+              chown 1000:10000 /opt/data/scripts/supervision_reconcile.bb
               cp /bootstrap/quiet_gate.sh /opt/data/scripts/quiet_gate.sh
               chmod 0755 /opt/data/scripts/quiet_gate.sh
               chown 1000:10000 /opt/data/scripts/quiet_gate.sh
@@ -935,6 +1163,9 @@ spec:
             - name: incident-cli
               mountPath: /bootstrap-scripts/incident
               readOnly: true
+            - name: supervision-reconcile
+              mountPath: /bootstrap-scripts/supervision-reconcile
+              readOnly: true
             - name: drive
               mountPath: /bootstrap-scripts/drive
               readOnly: true
@@ -952,6 +1183,9 @@ spec:
               readOnly: true
             - name: boxp-notify-plugin
               mountPath: /bootstrap-plugins/boxp-notify
+              readOnly: true
+            - name: kohako-location-plugin
+              mountPath: /bootstrap-plugins/kohako-location
               readOnly: true
             - name: kohako-hikae-plugin
               mountPath: /bootstrap-plugins/kohako-hikae
@@ -1145,7 +1379,7 @@ spec:
         # by default. After rollout, connect through the official interface:
         # hermes mcp add grafana --url http://127.0.0.1:8000/mcp
         - name: grafana-mcp
-          image: docker.io/grafana/mcp-grafana:2.5.0@sha256:fcdba8b0cbab05b26699f4d22747d44616da3e5258fb4d8a47342d73fdd95ebd
+          image: docker.io/grafana/mcp-grafana:2.8.0@sha256:5af02929876fa1d448de12fe222c43205acb5e3bb026fc08942a6225214a283a
           imagePullPolicy: IfNotPresent
           command: ["/app/mcp-grafana"]
           args: ["-t", "streamable-http", "--address", "127.0.0.1:8000", "--usage-stats=disabled", "--disable-write", "--enabled-tools", "search,datasource,prometheus,loki,dashboard,folder,alerting,annotations"]
@@ -1267,6 +1501,9 @@ spec:
         - name: incident-cli
           configMap:
             name: hermes-agent-incident
+        - name: supervision-reconcile
+          configMap:
+            name: hermes-agent-supervision-reconcile
         - name: drive
           configMap:
             name: hermes-agent-drive
@@ -1293,6 +1530,9 @@ spec:
         - name: boxp-notify-plugin
           configMap:
             name: hermes-agent-boxp-notify-plugin
+        - name: kohako-location-plugin
+          configMap:
+            name: hermes-agent-kohako-location-plugin
         - name: kohako-hikae-plugin
           configMap:
             name: hermes-agent-kohako-hikae-plugin
