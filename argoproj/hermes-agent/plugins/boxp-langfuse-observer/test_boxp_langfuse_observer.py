@@ -3,6 +3,7 @@ import importlib.util
 import inspect
 import json
 import os
+import queue
 import re
 import tempfile
 import threading
@@ -101,8 +102,7 @@ class ObserverTest(unittest.TestCase):
         plugin._delegated.clear()
         getattr(plugin, "_scanned", {}).clear()
         plugin._creds = ("pk-lf-" + "test" * 4, "sk-lf-" + "test" * 4)
-        # A worker thread left by test_worker_picks_up_key_while_running keeps reloading the key from _KEY_DIR; point it
-        # at the test key so a reload in the middle of a later test does not clear it (turns_skipped_no_key flake).
+        # A key reload during a test reads the test key, not the mounted one.
         plugin._KEY_DIR = _TEST_KEY_DIR
         plugin._secret_values = None
 
@@ -752,16 +752,33 @@ class ObserverTest(unittest.TestCase):
             self.assertEqual(len(drain()), 1)
 
     def test_worker_picks_up_key_while_running(self):
+        # _work() never returns. A worker that outlives this test takes the queued turns of later tests before they
+        # read them (an empty bodies() in an unrelated test), so it gets its own queue and is ended here.
+        stop = threading.Event()
+
+        class StoppableQueue(queue.Queue):
+            def get(self, *args, **kwargs):
+                if stop.is_set():
+                    raise SystemExit  # ends only the worker thread
+                return super().get(*args, **kwargs)
+
         with tempfile.TemporaryDirectory() as key_dir, patch.object(plugin, "_KEY_DIR", key_dir), \
+                patch.object(plugin, "_queue", StoppableQueue()), \
                 patch.object(plugin, "_KEY_POLL_SECONDS", 0.01), patch.object(plugin, "_start_worker"):
             plugin.register(Ctx())
-            threading.Thread(target=plugin._work, daemon=True).start()
-            Path(key_dir, "LANGFUSE_PUBLIC_KEY").write_text("pk-lf-later")
-            Path(key_dir, "LANGFUSE_SECRET_KEY").write_text("sk-lf-later")
-            deadline = time.time() + 2
-            while plugin._creds is None and time.time() < deadline:
-                time.sleep(0.01)
-            self.assertEqual(plugin._creds, ("pk-lf-later", "sk-lf-later"))
+            worker = threading.Thread(target=plugin._work, daemon=True)
+            worker.start()
+            try:
+                Path(key_dir, "LANGFUSE_PUBLIC_KEY").write_text("pk-lf-later")
+                Path(key_dir, "LANGFUSE_SECRET_KEY").write_text("sk-lf-later")
+                deadline = time.time() + 2
+                while plugin._creds is None and time.time() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(plugin._creds, ("pk-lf-later", "sk-lf-later"))
+            finally:  # inside the patches: once they are undone the worker would read the shared queue
+                stop.set()
+                worker.join(5)
+            self.assertFalse(worker.is_alive(), "the worker outlived its test")
 
     def test_redacts_every_synthetic_secret(self):
         for name, secret in SECRETS.items():

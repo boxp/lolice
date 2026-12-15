@@ -110,9 +110,13 @@
 (def mport (srv/server-port mock))
 (def mbase (str "http://127.0.0.1:" mport))
 
-(defn free-port [] (with-open [s (java.net.ServerSocket. 0)] (.getLocalPort s)))
-(def api-port (free-port))
-(def admin-port (free-port))
+;; ServerSocket 0 は OS が自動で配る番号なので、2 回引くと同じ番号が返ったり、broker が開く前に別の socket へ配られたりして、
+;; broker が Address already in use で起動できないことがある。自動で配られない範囲から、API と管理で重ならないように選ぶ。
+(defn free-port [base]
+  (let [port (+ base (rand-int 5000))]
+    (if (try (with-open [_ (java.net.ServerSocket. port)] true) (catch java.net.BindException _ false)) port (recur base))))
+(def api-port (free-port 20000))
+(def admin-port (free-port 25000))
 (def log-file (io/file tmp "broker.log"))
 
 (def proc
