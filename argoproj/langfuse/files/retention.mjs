@@ -157,14 +157,4 @@ for (const step of steps) {
   }
 }
 console.log(JSON.stringify(report));
-// BOXP-1283: isolated from normal retention status. Remove after the scheduled check.
-try {
-  const { eligible, probe } = await import('./temporary-read.mjs');
-  if (!failed && eligible(process.env.HOSTNAME, Date.now(), process.env.S3_ENDPOINT)) {
-    await probe(require('@aws-sdk/client-s3'));
-    console.log('BOXP-1283 restricted-read passed');
-  }
-} catch {
-  console.log('BOXP-1283 restricted-read failed');
-}
 process.exit(failed ? 1 : 0);
