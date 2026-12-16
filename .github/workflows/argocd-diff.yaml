@@ -31,7 +31,7 @@ jobs:
           rm argocd-linux-amd64
 
           # kustomizeのインストール
-          KUSTOMIZE_VERSION=v5.7.1
+          KUSTOMIZE_VERSION=v5.8.3
           curl -sSL -o kustomize.tar.gz "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
           tar -xzf kustomize.tar.gz kustomize
           sudo install -m 555 kustomize /usr/local/bin/kustomize
