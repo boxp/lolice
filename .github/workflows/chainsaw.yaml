@@ -46,6 +46,9 @@ jobs:
               'kube-vip',
               'codex-workspace',
           }
+          # 一覧の変更は従来 chainsaw.yaml の編集が必要だった。旧条件相当と実際の差を残す。
+          static_list = '.github/actions/static-tests/action.yml'
+          old_all = static_list in changed or any(f.startswith('tests/workflows/') for f in changed)
           components = set()
           for filepath in changed:
             parts = filepath.split('/')
@@ -62,6 +65,8 @@ jobs:
                   components.add(parts[1])
               elif len(parts) >= 3 and parts[0] == 'tests' and parts[1] == 'chainsaw':
                   components.add(parts[2])
+              elif len(parts) == 3 and parts[:2] == ['tests', 'workflows'] and parts[2].startswith('test_') and filepath.endswith('.py'):
+                  continue  # unittest discover でのみ実行。実行用ヘルパーは下の全件対象。
               elif filepath.startswith('tests/workflows/') or filepath in {
                   '.github/workflows/chainsaw.yaml',
                   '.github/workflows/chainsaw-preflight.yaml',
@@ -70,6 +75,9 @@ jobs:
                   # semantics.  It therefore runs the full normal-CI set;
                   # this is separate from the immutable-image preflight.
                   components.update(required_components)
+          if old_all:
+              import sys
+              print('BOXP-1274 old-only components:', sorted(required_components - components), file=sys.stderr)
           print(json.dumps(sorted(components)))
           PYEOF
           )
@@ -88,6 +96,9 @@ jobs:
             echo "calico_upgrade=true" >> $GITHUB_OUTPUT
           else
             echo "calico_upgrade=false" >> $GITHUB_OUTPUT
+            if grep -Fxq '.github/actions/static-tests/action.yml' /tmp/changed_files.txt; then
+              echo "BOXP-1274 old-only calico-upgrade (static list formerly in chainsaw.yaml)"
+            fi
           fi
 
           if grep -qx 'renovate.json' /tmp/changed_files.txt; then
@@ -134,145 +145,17 @@ jobs:
           conftest --version
           yq --version
 
+      - name: Studio render trial
+        if: contains(fromJSON(needs.detect.outputs.components), 'kohako-studio')
+        run: bash tests/chainsaw/kohako-studio/run-static.sh
+
       - name: Install Babashka
         uses: DeLaGuardo/setup-clojure@13.7.0
         with:
           bb: 1.13.229
 
-      - name: Hermes bootstrap unit tests
-        run: |
-          python3 -m pip install PyYAML
-          python3 -B -m unittest discover -s tests/hermes-agent -p "test_*.py" -v
-
-      - name: Hermes plugin unit tests
-        run: |
-          python3 -m pip install aiohttp
-          for dir in argoproj/hermes-agent/plugins/*/; do
-            ls "$dir"test_*.py >/dev/null 2>&1 || continue
-            echo "== $dir"
-            python3 -B -m unittest discover -s "$dir" -p "test_*.py"
-          done
-
-      # BOXP-798: 写しが SOURCE.json の版（公開の boxp/kohako-hikae の tag・commit）と byte まで同じか。
-      # 公開のリポジトリを読めない時も不合格にする。
-      - name: kohako-hikae copy matches its public release
-        run: bash scripts/kohako-hikae-source.sh verify
-
-      # BOXP-864: 親 argocd-apps の削除チェックの判定（vault Projects/argocd-prune-guard/spec.md 4 章の例）。
-      # 本番には接続しない。本番を読む判定そのものは argocd-prune-guard.yaml（BOXP-871 で main の必須チェック）。
-      - name: ArgoCD prune guard tests
-        run: bb tests/argocd-prune-guard/prune-guard-test.bb
-
-      # BOXP-871: 削除チェックの対象の判定（仕様 7.2 の例 S1-S12）と、必須チェックとして使える workflow の形（7.1）。
-      - name: ArgoCD prune guard scope tests
-        run: bash tests/argocd-prune-guard/scope-test.sh
-
-      - name: Task Board webhook filter unit tests
-        run: bb tests/hermes-agent/task-board-webhook-filter-test.bb
-
-      # BOXP-1149: 監視 cron の登録票照合（仕様 3 章の例と、Lean モデルの表 reconcile-steps.txt を実装に流す）。
-      - name: Supervision reconcile tests
-        run: bb tests/hermes-agent/supervision-reconcile-test.bb
-
-      # BOXP-204 TD-02: 認証期限通知の再認証リンク（許可リスト完全一致のときだけ出す）。
-      - name: Alertmanager relay reauth link tests
-        run: bb tests/hermes-agent/alertmanager-relay-reauth-test.bb
-
-      # BOXP-700: Nature Remo CLI の判定順（模擬 HTTP サーバ相手、実 API は呼ばない）。
-      - name: Nature Remo CLI tests
-        run: bb tests/hermes-agent/nature-remo-test.bb
-
-      # BOXP-797: 起床前の空調予約（模擬 HTTP サーバ相手、実 API は呼ばない）。
-      - name: Nature Remo wakeup routine tests
-        run: bb tests/hermes-agent/nature-remo-wakeup-test.bb
-
-      # BOXP-815: Google Drive の仲介（模擬 TokenReview・Secret・Google API 相手、実 Google は呼ばない）と CLI。
-      # BOXP-815: Calico の selector は値を引用符で囲まないと apply 時に拒否される
-      # (kustomize / conftest では検出できず、ArgoCD の同期で初めて失敗した)。
-      - name: Calico selector values are quoted
-        run: |
-          if grep -rnE "^[[:space:]]*-?[[:space:]]*(selector|namespaceSelector):[[:space:]].*[!=]=[[:space:]]*[^[:space:]'\"]" argoproj --include=*.yaml; then
-            echo "::error::Calico selector の == / != の右辺は 'value' のように引用符で囲むこと"
-            exit 1
-          fi
-
-      # BOXP-1078: 本番 Drive バックアップの同意ページと復元鍵（模擬 Google・模擬 Kubernetes API 相手、実 Google・実クラスタは呼ばない）。
-      - name: codex-drive-backup consent page tests
-        run: bb tests/codex-drive-backup/consent-test.bb
-
-      # BOXP-891: Longhorn Drive 容量試験の同意ページ（模擬 Google・模擬 Kubernetes API 相手、実 Google・実クラスタは呼ばない）。
-      - name: longhorn-gdrive-test consent page tests
-        run: bb tests/longhorn-gdrive-test/consent-test.bb
-
-      # BOXP-891 §9.5: 復元検証 Job の純粋部分（実 Longhorn・実 Drive は呼ばない）。
-      - name: longhorn-gdrive-test restore test tests
-        run: bb tests/longhorn-gdrive-test/restore-test-test.bb
-
-      # BOXP-891 §9.6 (CD-06): 2 MiB 復元試験の打ち切り Job（模擬 Kubernetes・模擬 Longhorn、実クラスタは呼ばない）。
-      - name: longhorn-gdrive-test restore abort tests
-        run: bb tests/longhorn-gdrive-test/restore-abort-test.bb
-
-      # BOXP-891 §9: 容量試験 Job の純粋部分と中継ログのフィルタ（実 Longhorn・実 Drive は呼ばない）。
-      - name: longhorn-gdrive-test capacity test tests
-        run: bb tests/longhorn-gdrive-test/capacity-test-test.bb
-
-      # BOXP-926 / BOXP-983: 比較 Job（compare.clj）と E1 の中継 ABA 比較 Job（e1.clj）。模擬 Kubernetes だけ。
-      - name: longhorn-gdrive-test compare and E1 tests
-        run: |
-          bb tests/longhorn-gdrive-test/compare-test.bb
-          bb tests/longhorn-gdrive-test/e1-test.bb
-
-      # BOXP-1060 R-0: Drive 上り・下り帯域計測 Job（偽 rclone 相手、実 Drive は呼ばない）。
-      - name: longhorn-gdrive-test R-0 bandwidth tests
-        run: bb tests/longhorn-gdrive-test/r0-bandwidth-test.bb
-
-      # BOXP-1091 案D: pack-s3 adapter（1 操作ずつ・SigV4 は AWS 文書の例）と試験 Job の純関数。
-      - name: longhorn-gdrive-test pack-s3 adapter tests
-        run: |
-          bb tests/longhorn-gdrive-test/pack-s3-test.bb
-          bb tests/longhorn-gdrive-test/d1-test.bb
-          # BOXP-1095: 既存枠内の最大規模の再試験 Job（d2.clj）の純関数。
-          bb tests/longhorn-gdrive-test/d2-test.bb
-          # BOXP-1102: 案D を暗号化ありで再検証する Job（d3.clj）の純関数。
-          bb tests/longhorn-gdrive-test/d3-test.bb
-
-      # BOXP-877: vault を boxp/obsidian-vault へ反映する sidecar（一時の bare repo と一時 vault だけを使う）。
-      - name: obsidian-git-mirror tests
-        run: bash tests/obsidian-git-mirror/mirror-test.sh
-
-      - name: drive-broker tests
-        run: |
-          bb tests/drive-broker/broker-test.bb
-          # BOXP-886: 大容量転送（模擬 Google の resumable upload・Range ダウンロード）と drive.sh upload/download。
-          bb tests/drive-broker/transfer-test.bb
-          # 配備用の写しが正本（argoproj/drive-broker/client/）と同じであること。
-          diff -u argoproj/drive-broker/client/drive.sh argoproj/hermes-agent/scripts/drive/drive.sh
-          diff -u argoproj/drive-broker/client/drive.sh argoproj/codex-workspace/drive/drive.sh
-          diff -u argoproj/drive-broker/client/SKILL.md argoproj/hermes-agent/scripts/drive/SKILL.md
-
-      # BOXP-762: lolice DORA 指標の判定（仕様の例から書いた期待値）と、ダッシュボード JSON の生成再現性。
-      # BOXP-769: 障害記録 CLI（一時 vault だけを使う）。
-      - name: lolice DORA collector tests
-        run: |
-          bb tests/lolice-dora/dora-test.bb
-          bb tests/lolice-dora/collector-git-test.bb
-          # BOXP-924: Kubernetes 外の配信の判定（仕様の例）と、判定の写しが正本と同じであること。
-          bb tests/delivery-metrics/delivery-test.bb
-          diff -u argoproj/prometheus-operator/lolice-dora/dora.clj argoproj/codex-workspace/delivery-metrics/dora.clj
-          bb tests/incident/incident-cli-test.bb
-          # BOXP-785: 自動起票・起票後の流れ・runner 側サイドカー・Hermes 側の受信 script（一時 vault だけを使う）。
-          bb tests/incident/incident-auto-test.bb
-          bb tests/hermes-agent/alertmanager-relay-incident-test.bb
-          # BOXP-800: 対応票への引継ぎ。Lean モデルが出した 1 手の表（handoff-steps.txt）と仕様 11.3 の例を実装に流す。
-          bb tests/incident/incident-handoff-test.bb
-          # BOXP-1161: 日次のアラート確認。Lean モデルが出した表（alert-review-steps.txt）と仕様 12 章の例を実装に流す。
-          bb tests/incident/alert-review-test.bb
-          # 配備用の写し（kustomize は app の外のファイルを読めない）が正本と同じであること。
-          diff -u scripts/incident/incident.bb argoproj/codex-workspace/incident/incident.bb
-          diff -u scripts/incident/incident_watch.bb argoproj/codex-workspace/incident/incident_watch.bb
-          diff -u scripts/incident/alert_review.bb argoproj/codex-workspace/incident/alert_review.bb
-          diff -u scripts/incident/incident.bb argoproj/hermes-agent/scripts/incident/incident.bb
-          bb argoproj/prometheus-operator/lolice-dora/dashboard.bb | diff -u argoproj/prometheus-operator/dashboards/lolice-dora.json -
+      - name: Repository static tests
+        uses: ./.github/actions/static-tests
 
       # BOXP-800: 対応票への引継ぎのモデル（仕様 11.6）。定理が通ること、照合の表がモデルの出力と同じであること。
       # elan は版を固定した release の実行ファイルを使う（install script を流し込まない）。
@@ -344,6 +227,36 @@ jobs:
       - name: renovate-config-validator --strict
         # `npx renovate ...` だと renovate 本体が起動してしまうので --package + -c で validator を呼ぶ
         run: npx --yes --package renovate@44.176.2 -c "renovate-config-validator --strict renovate.json"
+
+  grafana-docker:
+    needs: detect
+    if: contains(fromJSON(needs.detect.outputs.components), 'prometheus-operator')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [datasource, mute]
+    env:
+      KUSTOMIZE_VERSION: v5.7.1
+      KUSTOMIZE_SHA256: ea375e7372f9aa029129d4b2d16c66b7750b7f1213c4f66f910d981c895818d8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install kustomize
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o kustomize.tar.gz \
+            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
+          echo "${KUSTOMIZE_SHA256}  kustomize.tar.gz" | sha256sum -c -
+          tar -xzf kustomize.tar.gz kustomize
+          sudo install -m 555 kustomize /usr/local/bin/kustomize
+          rm kustomize kustomize.tar.gz
+      - name: Grafana Docker trial
+        run: bash tests/chainsaw/prometheus-operator/run-docker.sh ${{ matrix.check }}
 
   chainsaw:
     needs: detect
@@ -889,6 +802,47 @@ jobs:
     permissions:
       contents: read
 
+  # BOXP-852: 固定依存 (版・commit・digest・checksum) が Renovate に実際に抽出されているかを全 PR で検査する。
+  # 抽出されていない固定は .github/renovate-coverage-exceptions.yaml に reason / alternative / review が
+  # 無い限り失敗にする。仕様: Obsidian Projects/renovate-coverage-audit/coverage-gate-spec.md
+  renovate-coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      BABASHKA_VERSION: 1.13.231
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install Babashka
+        run: |
+          set -eux
+          tmp="$(mktemp -d)"
+          curl --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -fsSL \
+            "https://github.com/babashka/babashka/releases/download/v${BABASHKA_VERSION}/babashka-${BABASHKA_VERSION}-linux-amd64-static.tar.gz" \
+            -o "${tmp}/bb.tar.gz"
+          tar -xzf "${tmp}/bb.tar.gz" -C "${tmp}"
+          sudo install -m 0755 "$(find "${tmp}" -type f -name bb | head -n 1)" /usr/local/bin/bb
+
+      - name: Unit tests of the checker
+        run: |
+          bb tests/renovate-coverage/check_test.bb
+          bb tests/renovate-coverage/lookup_test.bb
+
+      - name: Check Renovate coverage of pinned dependencies
+        env:
+          # Renovate の preset 取得の rate limit を避ける読み取り専用 token。
+          GITHUB_COM_TOKEN: ${{ github.token }}
+        run: scripts/renovate-coverage/run.sh
+
   # main の ruleset 509073 で required status check にしている集約 job (BOXP-266)。
   # 対象外で skip された job (chainsaw / renovate-config-validator) は成功扱い、
   # failure / cancelled が 1 つでもあれば失敗にする。新しい job を足したら needs にも足すこと。
@@ -898,7 +852,9 @@ jobs:
       - adr
       - static-policy
       - renovate-config-validator
+      - renovate-coverage
       - chainsaw
+      - grafana-docker
       - calico-upgrade
     if: always()
     runs-on: ubuntu-latest

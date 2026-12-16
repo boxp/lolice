@@ -221,8 +221,10 @@ esac
 (doseq [[kind n] [["PersistentVolume" "etcd-drive-verify-1"] ["PersistentVolumeClaim" "etcd-drive-verify-1"]
                   ["Job" "etcd-drive-verify-1-check"] ["NetworkPolicy" "etcd-drive-verify-1-check"]]]
   (check (str "cleanup: removed " kind "/" n) (nil? (doc-of docs kind n))))
-(check "cleanup: the check script ConfigMap is no longer generated"
-       (empty? (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs)))
+;; §6-4e-2: hermes の検査の間は verify-fsck の ConfigMap がまた生成される。etcd の片付けとして守るのは、そこに etcd-files.sh が入っていないこと。
+(check "cleanup: no generated check ConfigMap carries etcd-files.sh"
+       (not-any? #(contains? (:data %) :etcd-files.sh)
+                 (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs)))
 (check "cleanup: codex-pack Deployment and its script ConfigMap are still there"
        (and (some? (doc-of docs "Deployment" "codex-pack"))
             (some #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-pack-script")) docs)))

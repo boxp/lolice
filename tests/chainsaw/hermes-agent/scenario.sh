@@ -58,25 +58,6 @@ late_key_starts_sending() {
   same_pod_as_baseline '鍵の反映で Pod が再起動した'
 }
 
-secrets_withheld() {
-  local pk sk
-  pk="$(kubectl get secret langfuse-ingest-key -n "$ns" -o jsonpath='{.data.LANGFUSE_PUBLIC_KEY}' | base64 -d)"
-  sk="$(kubectl get secret langfuse-ingest-key -n "$ns" -o jsonpath='{.data.LANGFUSE_SECRET_KEY}' | base64 -d)"
-  sink_query secrets-withheld "$pk" "$sk" || { echo 'FAIL: 機密値が sink に届いた'; exit 1; }
-}
-
-harmless_bodies_delivered() {
-  local deadline
-  deadline=$(( $(date +%s) + 90 ))
-  until sink_query positive-bodies; do
-    [ "$(date +%s)" -lt "$deadline" ] || { echo 'FAIL: 無害な tool 入出力・応答・次ターン・委譲本文が届かない(全保留の退行)'; exit 1; }
-    sleep 2
-  done
-  sink_query body-policy || { echo 'FAIL: body_policy が期待どおりでない'; exit 1; }
-  sink_query child-trace || { echo 'FAIL: 委譲先セッションの trace が届かない'; exit 1; }
-  sink_query delegated-goal || { echo 'FAIL: 委譲の本文が届かない'; exit 1; }
-}
-
 producer_continues_without_sink() {
   local pod rounds deadline
   pod="$(pod_name)"
