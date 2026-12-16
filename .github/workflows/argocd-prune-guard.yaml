@@ -30,7 +30,7 @@ jobs:
       KUSTOMIZE_VERSION: v5.7.1
       KUSTOMIZE_SHA256: ea375e7372f9aa029129d4b2d16c66b7750b7f1213c4f66f910d981c895818d8
       # 本番の Argo CD (quay.io/argoproj/argocd:v3.6.3) と同じ版の CLI。
-      ARGOCD_VERSION: v3.6.3
+      ARGOCD_VERSION: v3.6.6
       ARGOCD_SHA256: 3750cd7ed2a2ef05c640344b86f29aa99c9783e847c8f326c81e3900ad39412b
     steps:
       - name: Checkout code
