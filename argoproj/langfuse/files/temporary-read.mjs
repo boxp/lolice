@@ -3,9 +3,9 @@ import { createHash, createHmac } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const endpoint = 'http://langfuse-minio:9000';
-const start = Date.parse('2026-12-16T16:17:00Z');
+const start = Date.parse('2026-12-16T17:17:00Z');
 export function eligible(host, now, override) {
-  return !override && /^langfuse-retention-29957297-[a-z0-9]{5}$/.test(host)
+  return !override && /^langfuse-retention-29957357-[a-z0-9]{5}$/.test(host)
     && start <= now && now < start + 120000;
 }
 

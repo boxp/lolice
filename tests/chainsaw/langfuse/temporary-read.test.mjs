@@ -2,17 +2,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { eligible, policy, verify } from '../../../argoproj/langfuse/files/temporary-read.mjs';
 
-const start = Date.parse('2026-12-16T16:17:00Z');
-const host = 'langfuse-retention-29957297-abc12';
+const start = Date.parse('2026-12-16T17:17:00Z');
+const host = 'langfuse-retention-29957357-abc12';
 test('only the scheduled pod within two minutes', () => {
   for (const ms of [-1, 120000, 3600000]) assert.equal(eligible(host, start + ms), false);
   assert.equal(eligible(host, start), true);
+  assert.equal(eligible('langfuse-retention-29957297-abc12', start), false);
   assert.equal(eligible(host, start + 119999), true);
   assert.equal(eligible('retention-manual-abc12', start), false);
   assert.equal(eligible(host, start, 'http://elsewhere'), false);
 });
 test('prefix, actions and absolute cutoff', () => {
-  const date = { DateLessThan: { 'aws:CurrentTime': '2026-12-16T16:17:15Z' } };
+  const date = { DateLessThan: { 'aws:CurrentTime': '2026-12-16T17:17:15Z' } };
   assert.deepEqual(policy(start), { Version: '2012-10-17', Statement: [
     { Effect: 'Allow', Action: ['s3:ListBucket'], Resource: ['arn:aws:s3:::langfuse'],
       Condition: { ...date, StringEquals: { 's3:prefix': ['events/'] } } },
