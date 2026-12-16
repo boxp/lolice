@@ -282,9 +282,9 @@ esac
                   ["PersistentVolume" "codex-drive-verify-2"] ["PersistentVolumeClaim" "codex-drive-verify-2"]
                   ["Job" "codex-drive-verify-2-fsck"] ["NetworkPolicy" "codex-drive-verify-2-fsck"]]]
   (check (str "stage3c: removed " kind "/" n) (nil? (doc-of docs kind n))))
-;; §6-4e-3: 検査中の隔離復元は無い。
-(check "stage3c/s6-4e-3: no PV/PVC in codex-drive-backup"
-       (= #{}
+;; §6-4f 手順 2: 検査中の隔離復元 3 つの PV/PVC だけがある（詳細は s7-checks-test.bb）。
+(check "stage3c/s6-4f: the only PV/PVC in codex-drive-backup are those of the current isolated restores"
+       (= (set (for [k ["PersistentVolume" "PersistentVolumeClaim"] n isolated-restores] [k n]))
           (set (map (juxt :kind #(get-in % [:metadata :name]))
                     (filter #(#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) docs)))))
 (check "stage3c: verify-fsck.sh stays in Git for the next isolated restore"
