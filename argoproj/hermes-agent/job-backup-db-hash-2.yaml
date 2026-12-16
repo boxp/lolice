@@ -1,11 +1,12 @@
-# BOXP-1173（Obsidian Projects/codex-drive-backup/spec.md §6-4f-2）: Drive から復元した hermes の退避コピー（10/26 の state.db）が
+# BOXP-1173（Obsidian Projects/codex-drive-backup/spec.md §6-4f-2・§6-4f-3）: Drive から復元した hermes の退避コピー（10/26 の state.db）が
 # integrity_check で ng だったので、本番の同じファイルと sha256 を比べる。1 回限り・そのファイルを読むだけ。
 # 本番 PVC は読取専用で付ける。RWO なので hermes-agent と同じノードで動かす。Deployment・PVC は変えない。記録したら外す。
+# この namespace は PodSecurity baseline なので権限は足さず、ファイルの持ち主（uid 1000）として読む（-1 は DAC_READ_SEARCH を拒まれて動かなかった）。
 # 完了済み Job のテンプレートは変えられないのでイメージは digest 固定（Renovate 対象外）。
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: hermes-backup-db-hash-1
+  name: hermes-backup-db-hash-2
   namespace: hermes-agent
 spec:
   backoffLimit: 0
@@ -13,7 +14,7 @@ spec:
   template:
     metadata:
       labels:
-        app: hermes-backup-db-hash-1
+        app: hermes-backup-db-hash-2
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
@@ -34,6 +35,7 @@ spec:
               f="$DATA_ROOT/$DB_REL"
               # すぐ終わる Pod のログは Loki に届かないことがあるので、最後に少し待つ。
               end() { sleep "$HOLD_SECONDS"; exit "$1"; }
+              [ -x "${f%/*}" ] || { echo "HERMES-FILE side=prod code=no_access"; end 83; }
               [ -f "$f" ] || { echo "HERMES-FILE side=prod code=no_file"; end 81; }
               h=$(sha256sum < "$f" 2>/dev/null | cut -d" " -f1)
               [ "${#h}" -eq 64 ] || { echo "HERMES-FILE side=prod code=read_failed"; end 82; }
@@ -47,14 +49,14 @@ spec:
             - name: HOLD_SECONDS
               value: "90"
           securityContext:
-            runAsUser: 0
+            runAsUser: 1000
+            runAsGroup: 10000
+            runAsNonRoot: true
             privileged: false
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              # 所有者が違うファイルを読むため（書けない）。
-              add: ["DAC_READ_SEARCH"]
           resources:
             requests:
               cpu: 50m
@@ -75,10 +77,10 @@ spec:
 apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
 metadata:
-  name: hermes-backup-db-hash-1
+  name: hermes-backup-db-hash-2
   namespace: hermes-agent
 spec:
-  selector: app == 'hermes-backup-db-hash-1'
+  selector: app == 'hermes-backup-db-hash-2'
   types:
     - Ingress
     - Egress

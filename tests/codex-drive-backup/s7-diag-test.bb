@@ -1,5 +1,5 @@
 #!/usr/bin/env bb
-;; BOXP-1173 仕様 §6-4f-2（Obsidian Projects/codex-drive-backup/spec.md）の追加診断。期待値は仕様の表から。
+;; BOXP-1173 仕様 §6-4f-2・§6-4f-3（Obsidian Projects/codex-drive-backup/spec.md）の追加診断。期待値は仕様の表から。
 ;; スクリプトは一時ディレクトリの本物の SQLite で動かす（python3 が要る。無ければ失敗にする）。
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str] '[cheshire.core :as json] '[clj-yaml.core :as yaml])
 (def fails (atom 0))
@@ -46,10 +46,11 @@
 (def db-path "backups/pre-v0.22.5-20261026T080624Z/state.db")
 (def off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules (json/parse-string (slurp "renovate.json") true))))))
 (check "renovate does not update the one-shot jobs"
-       (and (contains? off (str base "s7-verify-diag.yaml")) (contains? off "argoproj/hermes-agent/job-backup-db-hash-1.yaml")))
+       (and (contains? off (str base "s7-verify-diag.yaml")) (contains? off (str base "s7-verify-diag-state.yaml")) (contains? off "argoproj/hermes-agent/job-backup-db-hash-2.yaml")))
 (doseq [[ds n claim label] [[docs "hermes-drive-verify-2-diag" "hermes-drive-verify-2" "s7-verify"]
+                            [docs "hermes-drive-verify-2-diag-state" "hermes-drive-verify-2" "s7-verify"]
                             [docs "etcd-drive-verify-2-status-2" "etcd-drive-verify-2" "s7-verify"]
-                            [hdocs "hermes-backup-db-hash-1" "hermes-agent-data" "hermes-backup-db-hash-1"]]]
+                            [hdocs "hermes-backup-db-hash-2" "hermes-agent-data" "hermes-backup-db-hash-2"]]]
   (let [job (doc-of ds "Job" n) ps (get-in job [:spec :template :spec]) cs (concat (:initContainers ps) (:containers ps))]
     (check (str n ": one shot, no token, own label, one PVC, no secrets")
            (and job (= [0 "Never" false label] [(get-in job [:spec :backoffLimit]) (:restartPolicy ps) (:automountServiceAccountToken ps) (get-in job [:spec :template :metadata :labels :app])])
@@ -62,22 +63,42 @@
     (check (str n ": data is mounted read-only")
            (let [ms (filter #(= "data" (:name %)) (mapcat :volumeMounts cs))] (and (seq ms) (every? :readOnly ms))))))
 (check "diag looks at that one file" (= (str "/data/" db-path) (some #(when (= "DB_FILE" (:name %)) (:value %)) (:env (first (get-in (doc-of docs "Job" "hermes-drive-verify-2-diag") [:spec :template :spec :containers]))))))
-(let [job (doc-of hdocs "Job" "hermes-backup-db-hash-1") ps (get-in job [:spec :template :spec]) c (first (:containers ps))]
+;; §6-4f-3: 稼働中の DB（最上位の state.db）の診断。空でない -wal が残っていたら読まない。
+(let [c (first (get-in (doc-of docs "Job" "hermes-drive-verify-2-diag-state") [:spec :template :spec :containers]))
+      envs (into {} (map (juxt :name :value) (:env c)))
+      go (fn [f] (run (mapv #(str/replace % "/scripts/" (str base "scripts/")) (:command c)) {"DB_FILE" f "HOLD_SECONDS" "0"}))]
+  (check "diag-state looks at the top-level state.db" (= "/data/state.db" (envs "DB_FILE")))
+  (let [f (str (tmp) "/SECRET.db")]
+    (mkdb f)
+    (check "diag-state: no -wal -> the same diagnosis" (let [r (go f)] (and (= 0 (:exit r)) (re-find #"(?m)^HERMES-DIAG code=ok " (:out r)))))
+    (spit (str f "-wal") "")
+    (check "diag-state: an empty -wal is fine" (= 0 (:exit (go f))))
+    (spit (str f "-wal") "x")
+    (check "diag-state: a -wal with content -> wal_left, not read" (let [r (go f)] (and (pos? (:exit r)) (= "HERMES-DIAG code=wal_left\n" (:all r)))))))
+(check "round-2 Jobs and their script ConfigMap are unchanged (a finished Job cannot change)"
+       (= "codex-drive-s7-diag-script-md88dkd9m2" (some #(when (= "scripts" (:name %)) (get-in % [:configMap :name])) (get-in (doc-of docs "Job" "hermes-drive-verify-2-diag") [:spec :template :spec :volumes]))))
+(check "the rejected first prod Job is gone" (nil? (doc-of hdocs "Job" "hermes-backup-db-hash-1")))
+(let [job (doc-of hdocs "Job" "hermes-backup-db-hash-2") ps (get-in job [:spec :template :spec]) c (first (:containers ps))]
   (check "prod: same node as hermes-agent, time-limited, whole PVC read-only at the volume too, no fsGroup change"
          (and (= "hermes-agent" (get-in job [:metadata :namespace])) (pos-int? (get-in job [:spec :activeDeadlineSeconds]))
               (= [{:topologyKey "kubernetes.io/hostname" :labelSelector {:matchLabels {:app "hermes-agent"}}}]
                  (get-in ps [:affinity :podAffinity :requiredDuringSchedulingIgnoredDuringExecution]))
               (true? (get-in (first (:volumes ps)) [:persistentVolumeClaim :readOnly])) (nil? (get-in ps [:securityContext :fsGroup]))))
-  (let [np (doc-of hdocs "NetworkPolicy" "hermes-backup-db-hash-1")]
+  ;; ns hermes-agent は PodSecurity baseline。足せる権限に頼らず、ファイルの持ち主として読む。
+  (check "prod: reads as the file owner with no added capability"
+         (= [1000 10000 true nil] ((juxt :runAsUser :runAsGroup :runAsNonRoot #(get-in % [:capabilities :add])) (:securityContext c))))
+  (let [np (doc-of hdocs "NetworkPolicy" "hermes-backup-db-hash-2")]
     (check "prod: NetworkPolicy denies everything for that Pod only"
-           (and (= "app == 'hermes-backup-db-hash-1'" (get-in np [:spec :selector])) (= ["Ingress" "Egress"] (get-in np [:spec :types]))
+           (and (= "app == 'hermes-backup-db-hash-2'" (get-in np [:spec :selector])) (= ["Ingress" "Egress"] (get-in np [:spec :types]))
                 (empty? (get-in np [:spec :ingress])) (empty? (get-in np [:spec :egress])))))
   (let [svc-sel (keep #(get-in % [:spec :selector :app]) (filter #(= "Service" (:kind %)) hdocs))]
-    (check "prod: no Service selects the Job's Pod" (not-any? #{"hermes-backup-db-hash-1"} svc-sel)))
+    (check "prod: no Service selects the Job's Pod" (not-any? #{"hermes-backup-db-hash-2"} svc-sel)))
   ;; 同じコマンドを手元のディレクトリで動かす
   (let [d (tmp) f (str d "/" db-path) env (into {"HOLD_SECONDS" "0" "DATA_ROOT" d} (for [e (:env c) :when (= "DB_REL" (:name e))] [(:name e) (:value e)]))]
+    (check "prod: the directory cannot be entered or is absent -> no_access" (let [r (run (:command c) env)] (and (pos? (:exit r)) (= "HERMES-FILE side=prod code=no_access\n" (:all r)))))
+    (fs/create-dirs (fs/parent f))
     (check "prod: file absent -> no_file" (let [r (run (:command c) env)] (and (pos? (:exit r)) (= "HERMES-FILE side=prod code=no_file\n" (:all r)))))
-    (fs/create-dirs (fs/parent f)) (spit f "abc") (fs/set-last-modified-time f 5000000)
+    (spit f "abc") (fs/set-last-modified-time f 5000000)
     (let [r (run (:command c) env)]
       (check "prod: one line with the sha256" (and (= 0 (:exit r)) (= (str "HERMES-FILE side=prod code=done size=3 mtime=5000 sha256=" (sha "abc") "\n") (:all r))) r))))
 (check "first-round Jobs' script ConfigMap is unchanged (a finished Job cannot change)"

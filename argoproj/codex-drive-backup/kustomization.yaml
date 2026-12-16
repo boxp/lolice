@@ -25,6 +25,8 @@ resources:
   - s7-verify-checks.yaml
   # spec §6-4f-2: 1 回目の結果を受けた追加の診断（一緒に外す）。
   - s7-verify-diag.yaml
+  # spec §6-4f-3: 稼働中の state.db の診断（一緒に外す）。
+  - s7-verify-diag-state.yaml
 
 configMapGenerator:
   # spec §6-4f 手順 2: 追加確認のスクリプト（検査の資源と一緒に外す）。
