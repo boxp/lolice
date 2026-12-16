@@ -1,0 +1,53 @@
+# BOXP-1173（Obsidian Projects/codex-drive-backup/spec.md §6-4f 手順 1）: 計画書 §7 の残りの追加確認
+# （ark のセーブの更新時刻・etcdutl snapshot status・hermes の SQLite integrity_check）のための隔離復元。
+# 12/16 の Drive 世代を別名 volume へ復元する。本番の volume・PVC には触れない。副本 1・usb-ssd・定期ジョブなし。
+# merge は 03:45〜22:00 UTC、Longhorn backup に InProgress なし、§6-4b の 3 点を確かめてから。世代は 12/19 02:00 UTC の日次の後に消える。
+# Prune=false は付けない: 片付けでこのファイルを外すと Argo CD の prune で消える。
+---
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: ark-drive-verify-3
+  namespace: longhorn-system
+spec:
+  fromBackup: "s3://codex@us-east-1/?backup=backup-283e4ff04bba4012&volume=pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43"
+  backupTargetName: codex-drive
+  size: "53687091200"
+  numberOfReplicas: 1
+  diskSelector:
+    - usb-ssd
+  frontend: blockdev
+  accessMode: rwo
+  dataEngine: v1
+---
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: etcd-drive-verify-2
+  namespace: longhorn-system
+spec:
+  fromBackup: "s3://codex@us-east-1/?backup=backup-9b258bff61f34f69&volume=pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"
+  backupTargetName: codex-drive
+  size: "10737418240"
+  numberOfReplicas: 1
+  diskSelector:
+    - usb-ssd
+  frontend: blockdev
+  accessMode: rwo
+  dataEngine: v1
+---
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: hermes-drive-verify-2
+  namespace: longhorn-system
+spec:
+  fromBackup: "s3://codex@us-east-1/?backup=backup-4a57c74d24104ec6&volume=pvc-6178bf56-e149-46d5-8c34-277953d78167"
+  backupTargetName: codex-drive
+  size: "32212254720"
+  numberOfReplicas: 1
+  diskSelector:
+    - usb-ssd
+  frontend: blockdev
+  accessMode: rwo
+  dataEngine: v1

@@ -65,3 +65,9 @@
 - 外すもの: Volume `hermes-drive-verify-1`、静的 PV/PVC、fsck Job、NetworkPolicy、検査 ConfigMap、renovate.json の除外 1 行。
 - 残すもの: 本番 4 巻の部分マニフェスト（宛先 `codex-drive`）、BackupTarget、Drive と S3 の世代、復元鍵、アダプタ、警告規則、`scripts/verify-fsck.sh` とテスト。
 - 未確認のまま: E2（Longhorn と別経路の etcd の写し）、hermes の SQLite `PRAGMA integrity_check`（未実施）。
+
+## 計画書 §7 の残りの追加確認（2026-12-16、仕様 §6-4f）
+
+- 受入条件は計画書 §7 の検査への合格だが、ark のセーブの更新時刻、etcd の `etcdutl snapshot status`、hermes の SQLite `integrity_check` が未実施だった。片付けた復元 volume をもう一度、12/16 の Drive 世代から別名で作って確かめる。
+- PR 1: 隔離復元 volume 3 つ（`target/s7-verify-volumes.yaml`）。PR 2: 検査 Job 3 つ（復元完了後に merge）。合格後に片付け PR。
+- 本番の volume・PVC・宛先・アダプタは変えない。Lean・TLA+ は使わない（1 回限りの読むだけの検査）。
