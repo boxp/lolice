@@ -32,6 +32,7 @@ configMapGenerator:
   - name: langfuse-retention
     files:
       - files/retention.mjs
+      - files/temporary-read.mjs
   - name: langfuse-sign-in-gateway
     files:
       - files/sign-in-gateway.mjs
