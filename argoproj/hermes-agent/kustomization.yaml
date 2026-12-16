@@ -24,8 +24,6 @@ resources:
   - networkpolicy.yaml
   - service-ai-ops-metrics.yaml
   - servicemonitor-ai-ops-metrics.yaml
-  # BOXP-1173: 1 回限りの照合 Job（結果を記録したら外す）。
-  - job-backup-db-hash-2.yaml
 
 configMapGenerator:
   - name: hermes-agent-kohako-g2-context-plugin
