@@ -9,7 +9,7 @@
 #   SKIP_BOOK_BUILD=1 本のコードの事前 build を飛ばす
 set -eu
 
-ELAN_VERSION="v4.4.0"
+ELAN_VERSION="v4.5.0"
 ELAN_SHA256_X86_64="0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2"
 LEAN_TOOLCHAIN="leanprover/lean4:v4.35.0"
 LEAN_EXTENSION="leanprover.lean4@0.0.243"
