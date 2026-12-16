@@ -77,3 +77,9 @@
 - 1 回目の結果: ark は合格。etcd は終了コード 0 だがログが Loki に届かず `totalKey` を読めていない。hermes は `backups/pre-v0.22.5-20261026T080624Z/state.db`（10/26 の更新前の退避コピー。稼働中の DB ではない）が `integrity_check` で `ng`。
 - 追加する 1 回限りの Job: 復元側でその 1 個の sha256 と指摘の種類別の数、本番側（PVC は読取専用）で同じファイルの sha256、etcd の読み直し。sha256 が同じなら復元は正しく、`ng` は元のファイルの状態。違えば hermes を不合格として `default` に戻す。
 - Lean・TLA+ は使わない（1 回限りの読むだけの検査）。
+
+### 残りの診断（2026-12-16、仕様 §6-4f-3）
+
+- 本番側の照合 Job は ns hermes-agent の PodSecurity（baseline）に `DAC_READ_SEARCH` を拒まれて動かなかった。権限を足さず、ファイルの持ち主 uid 1000 で読む `hermes-backup-db-hash-2` に替える。namespace の設定は変えない。
+- 復元コピーの稼働中 DB（`state.db`）も `integrity_check` が ng だったので、同じスクリプトで種類分けする Job を足す。
+- どちらも読むだけの 1 回限り。結果を記録したら検証用の資源と一緒に外す。Lean・TLA+ は使わない。
