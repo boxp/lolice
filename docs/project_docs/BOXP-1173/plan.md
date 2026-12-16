@@ -58,3 +58,10 @@
 - 切戻しの基準: S3 の 12/14 世代 `backup-6a1fe28cf66a48f7`。
 - 復元確認: 隔離 volume `hermes-drive-verify-1` の fsck ＋ 使用 inode 数・使用量の比較（稼働中の巻なのでファイル単位では比べない。仕様 §6-4e）。
 - Lean・TLA+ は使わない（ark・etcd と同じ形の部分マニフェストと規則の対象追加）。
+
+## hermes の検証用資源の片付け（2026-12-16、仕様 §6-4e-3）
+
+- hermes-agent-data は Drive確定（12/15・12/16 の日次、12/15 世代の隔離復元・fsck clean・使用 inode 数と使用量が本番と合う）。これで 3 巻とも合格。
+- 外すもの: Volume `hermes-drive-verify-1`、静的 PV/PVC、fsck Job、NetworkPolicy、検査 ConfigMap、renovate.json の除外 1 行。
+- 残すもの: 本番 4 巻の部分マニフェスト（宛先 `codex-drive`）、BackupTarget、Drive と S3 の世代、復元鍵、アダプタ、警告規則、`scripts/verify-fsck.sh` とテスト。
+- 未確認のまま: E2（Longhorn と別経路の etcd の写し）、hermes の SQLite `PRAGMA integrity_check`（未実施）。
