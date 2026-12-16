@@ -80,39 +80,21 @@
   (if (= "root" (System/getProperty "user.name")) (println "skip unreadable (root)")
       (let [r (hermes d)] (check "hermes: an unreadable file -> code=unreadable" (and (pos? (:exit r)) (str/includes? (:out r) "code=unreadable") (not (str/includes? (:all r) "SECRET"))) r))))
 
-;; --- マニフェスト ---
-(def docs (->> (str/split (:out (run ["kustomize" "build" base] {})) #"(?m)^---\s*$") (remove str/blank?) (map yaml/parse-string)))
-(defn doc-of [k n] (first (filter #(and (= k (:kind %)) (= n (get-in % [:metadata :name]))) docs)))
+;; --- §6-4g: 結果を記録したので、検査の資源は外した（スクリプトと上の動作テストは残す） ---
+(defn build [d] (let [r (run ["kustomize" "build" d] {})] (assert (= 0 (:exit r)) (:err r)) (->> (str/split (:out r) #"(?m)^---\s*$") (remove str/blank?) (map yaml/parse-string))))
+(def names (set (map (juxt :kind #(get-in % [:metadata :name])) (concat (build base) (build (str base "target")) (build "argoproj/hermes-agent")))))
+(doseq [x (concat (for [k ["Volume" "PersistentVolume" "PersistentVolumeClaim"] n ["ark-drive-verify-3" "etcd-drive-verify-2" "hermes-drive-verify-2"]] [k n])
+                  (for [n ["ark-drive-verify-3-saves" "etcd-drive-verify-2-status" "hermes-drive-verify-2-sqlite"
+                           "hermes-drive-verify-2-diag" "etcd-drive-verify-2-status-2" "hermes-drive-verify-2-diag-state" "hermes-backup-db-hash-2"]] ["Job" n])
+                  [["NetworkPolicy" "s7-verify"] ["NetworkPolicy" "hermes-backup-db-hash-2"]])]
+  (check (str "s6-4g: removed " (str/join "/" x)) (not (names x))))
+(check "s6-4g: the script ConfigMaps are not generated" (not-any? (fn [[k n]] (and (= "ConfigMap" k) (str/starts-with? n "codex-drive-s7-"))) names))
+(doseq [x [["Deployment" "codex-pack"] ["Deployment" "hermes-agent"] ["BackupTarget" "codex-drive"] ["Volume" "pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"]
+           ["Volume" "pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43"] ["Volume" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"] ["Volume" "pvc-6178bf56-e149-46d5-8c34-277953d78167"]]]
+  (check (str "s6-4g: kept " (str/join "/" x)) (names x)))
 (def off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules (json/parse-string (slurp "renovate.json") true))))))
-(check "renovate does not update the one-shot jobs" (contains? off (str base "s7-verify-checks.yaml")))
-(doseq [[vol size jobname] [["ark-drive-verify-3" "53687091200" "ark-drive-verify-3-saves"]
-                            ["etcd-drive-verify-2" "10737418240" "etcd-drive-verify-2-status"]
-                            ["hermes-drive-verify-2" "32212254720" "hermes-drive-verify-2-sqlite"]]]
-  (let [pv (doc-of "PersistentVolume" vol) pvc (doc-of "PersistentVolumeClaim" vol) job (doc-of "Job" jobname)
-        ps (get-in job [:spec :template :spec]) cs (concat (:initContainers ps) (:containers ps))]
-    (check (str vol ": PV points at the restored copy only, Retain")
-           (= ["driver.longhorn.io" vol "ext4" "Filesystem" "Retain" "longhorn-static" size {:namespace "codex-drive-backup" :name vol}]
-              [(get-in pv [:spec :csi :driver]) (get-in pv [:spec :csi :volumeHandle]) (get-in pv [:spec :csi :fsType]) (get-in pv [:spec :volumeMode])
-               (get-in pv [:spec :persistentVolumeReclaimPolicy]) (get-in pv [:spec :storageClassName]) (str (get-in pv [:spec :capacity :storage]))
-               (into {} (get-in pv [:spec :claimRef]))]) pv)
-    (check (str vol ": PVC names that PV") (= [vol "longhorn-static" size] [(get-in pvc [:spec :volumeName]) (get-in pvc [:spec :storageClassName]) (str (get-in pvc [:spec :resources :requests :storage]))]))
-    (check (str jobname ": one shot, no token, low priority, denied network label")
-           (= [0 "Never" false "drive-backup-low" "s7-verify"]
-              [(get-in job [:spec :backoffLimit]) (:restartPolicy ps) (:automountServiceAccountToken ps) (:priorityClassName ps) (get-in job [:spec :template :metadata :labels :app])]))
-    (check (str jobname ": only the restored copy as PVC, no secrets")
-           (and job (= #{vol} (set (keep #(get-in % [:persistentVolumeClaim :claimName]) (:volumes ps)))) (not-any? :secret (:volumes ps))
-                (not-any? :envFrom cs) (not-any? #(some :valueFrom (:env %)) cs)))
-    (check (str jobname ": unprivileged, drop ALL, read-only root, pinned images")
-           (and (seq cs) (every? #(let [sc (:securityContext %)]
-                                    (and (false? (:privileged sc)) (false? (:allowPrivilegeEscalation sc)) (true? (:readOnlyRootFilesystem sc))
-                                         (= ["ALL"] (get-in sc [:capabilities :drop])) (re-find #"@sha256:[0-9a-f]{64}$" (:image %)))) cs)))
-    (check (str jobname ": copy is mounted read-only except for hermes (WAL recovery)")
-           (let [ms (filter #(= "data" (:name %)) (mapcat :volumeMounts cs))]
-             (and (seq ms) (every? #(= (not= vol "hermes-drive-verify-2") (boolean (:readOnly %))) ms))))))
-(check "ark: the snapshot time is that of the 12/16 generation"
-       (= [{:name "SNAPSHOT_EPOCH" :value (str snap)}] (filter #(= "SNAPSHOT_EPOCH" (:name %)) (:env (first (get-in (doc-of "Job" "ark-drive-verify-3-saves") [:spec :template :spec :containers]))))))
-(let [np (doc-of "NetworkPolicy" "s7-verify")]
-  (check "NetworkPolicy denies everything" (and (= "app == 's7-verify'" (get-in np [:spec :selector])) (= ["Ingress" "Egress"] (get-in np [:spec :types]))
-                                                (empty? (get-in np [:spec :ingress])) (empty? (get-in np [:spec :egress])))))
+(doseq [f [(str base "s7-verify-checks.yaml") (str base "s7-verify-diag.yaml") (str base "s7-verify-diag-state.yaml") "argoproj/hermes-agent/job-backup-db-hash-2.yaml"]]
+  (check (str "s6-4g: file and its renovate exclusion are gone " f) (not (or (fs/exists? f) (contains? off f)))))
+(check "s6-4g: file removed target/s7-verify-volumes.yaml" (not (fs/exists? (str base "target/s7-verify-volumes.yaml"))))
 (println (if (zero? @fails) "ALL OK" (str @fails " FAILED")))
 (System/exit (if (zero? @fails) 0 1))
