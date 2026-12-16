@@ -1,0 +1,127 @@
+# BOXP-1173（Obsidian Projects/codex-drive-backup/spec.md §6-4f-2）: s7-verify-checks.yaml の 1 回目の結果を受けた追加の診断。
+# 復元コピーだけを読取専用で付ける 1 回限りの Job 2 つ。通信は NetworkPolicy s7-verify で全部止まる。
+# 指摘の文・表の名前・ファイル名はログに出さない。merge は 1 回目の Job が 3 つとも終わってから。
+# 完了済み Job のテンプレートは変えられないのでイメージは digest 固定（Renovate 対象外）。記録したら外す。
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hermes-drive-verify-2-diag
+  namespace: codex-drive-backup
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: s7-verify
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      priorityClassName: drive-backup-low
+      containers:
+        - name: diag
+          image: docker.io/library/python:3.15-alpine@sha256:ea999940db7b53a00bca06859e4f9e029f432f6c9a30a5138ef3a6e74925d568
+          command: ["python3", "/scripts/s7-hermes-diag.py"]
+          env:
+            - name: DB_FILE
+              value: /data/backups/pre-v0.22.5-20261026T080624Z/state.db
+          securityContext:
+            runAsUser: 0
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              # 所有者が違うファイルを読むため（書けない）。
+              add: ["DAC_READ_SEARCH"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              readOnly: true
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: hermes-drive-verify-2
+        - name: scripts
+          configMap:
+            name: codex-drive-s7-diag-script
+        - name: tmp
+          emptyDir: {}
+---
+# 1 回目（etcd-drive-verify-2-status）は終了コード 0 だったが、1〜2 秒で終わりログが Loki に届かなかった。同じ検査のあと 90 秒待つ。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: etcd-drive-verify-2-status-2
+  namespace: codex-drive-backup
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: s7-verify
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      priorityClassName: drive-backup-low
+      initContainers:
+        - name: pick
+          image: docker.io/library/busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+          command: ["sh", "/scripts/s7-etcd-pick.sh"]
+          securityContext: &sc
+            runAsUser: 0
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["DAC_READ_SEARCH"]
+          resources: &res
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              readOnly: true
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: work
+              mountPath: /work
+        - name: status
+          image: registry.k8s.io/etcd:3.7.4-0@sha256:47d217be8ec4ca943954b5f4bf8029ee9bc0ffb05fbe2a44d579a1f640e03ed4
+          command: ["etcdutl", "snapshot", "status", "/work/latest.db", "-w", "json"]
+          securityContext: *sc
+          resources: *res
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      containers:
+        - name: hold
+          image: docker.io/library/busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+          command: ["sleep", "90"]
+          securityContext: *sc
+          resources: *res
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: etcd-drive-verify-2
+        - name: scripts
+          configMap:
+            name: codex-drive-s7-diag-script
+        - name: work
+          emptyDir: {}

@@ -231,7 +231,9 @@
         "argoproj/codex-drive-backup/job-repo-setup-1.yaml",
         "argoproj/codex-workspace/drive-backup/job-run-1.yaml",
         "argoproj/codex-workspace/drive-backup/job-verify-1.yaml",
-        "argoproj/codex-drive-backup/s7-verify-checks.yaml"
+        "argoproj/codex-drive-backup/s7-verify-checks.yaml",
+        "argoproj/codex-drive-backup/s7-verify-diag.yaml",
+        "argoproj/hermes-agent/job-backup-db-hash-1.yaml"
       ],
       "enabled": false
     },
