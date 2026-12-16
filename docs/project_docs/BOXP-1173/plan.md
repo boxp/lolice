@@ -71,3 +71,9 @@
 - 受入条件は計画書 §7 の検査への合格だが、ark のセーブの更新時刻、etcd の `etcdutl snapshot status`、hermes の SQLite `integrity_check` が未実施だった。片付けた復元 volume をもう一度、12/16 の Drive 世代から別名で作って確かめる。
 - PR 1: 隔離復元 volume 3 つ（`target/s7-verify-volumes.yaml`）。PR 2: 検査 Job 3 つ（復元完了後に merge）。合格後に片付け PR。
 - 本番の volume・PVC・宛先・アダプタは変えない。Lean・TLA+ は使わない（1 回限りの読むだけの検査）。
+
+### 追加の診断（2026-12-16、仕様 §6-4f-2）
+
+- 1 回目の結果: ark は合格。etcd は終了コード 0 だがログが Loki に届かず `totalKey` を読めていない。hermes は `backups/pre-v0.22.5-20261026T080624Z/state.db`（10/26 の更新前の退避コピー。稼働中の DB ではない）が `integrity_check` で `ng`。
+- 追加する 1 回限りの Job: 復元側でその 1 個の sha256 と指摘の種類別の数、本番側（PVC は読取専用）で同じファイルの sha256、etcd の読み直し。sha256 が同じなら復元は正しく、`ng` は元のファイルの状態。違えば hermes を不合格として `default` に戻す。
+- Lean・TLA+ は使わない（1 回限りの読むだけの検査）。
