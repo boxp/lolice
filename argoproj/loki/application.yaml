@@ -16,7 +16,7 @@ spec:
       targetRevision: main
       ref: lolice
     - repoURL: https://grafana.github.io/helm-charts
-      targetRevision: 6.29.0
+      targetRevision: 6.55.0
       chart: loki
       helm:
         valueFiles:
