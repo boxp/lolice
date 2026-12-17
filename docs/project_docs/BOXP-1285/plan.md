@@ -360,3 +360,8 @@ node --test tests/chainsaw/langfuse/{pod,channel,identity,scoped,events,receiver
 
 - 予行結果を記録してからJobだけを同期対象から外す。配布用ConfigMapの5ファイルと双方向拒否は維持し、`bb tests/chainsaw/langfuse/manager-probe.bb` でJob不在と残る2資源を照合する。
 - ArgoのJob削除結果と管理namespaceのJob・Pod消失を確認後、別の変更でConfigMapと拒否ポリシーを撤去する。実退避の許可消費や外部送信は行わない。
+
+### 管理側の予行撤去（第2段階）
+
+- 合成32 MiBの復元一致と拒否時の廃棄を終了文・Lokiで照合し、両コンテナの終了0と再起動0を確認した。第1段階のJob削除とPod消失を確認してから、予行用ConfigMapと双方向拒否だけを外す。
+- 配布用の生成手順は第1段階までのもの。以後は `bb tests/chainsaw/langfuse/manager-probe.bb` で予行名・参照の残存を検出する。反映後は両資源のPrunedと直接一覧での消失を照合する。全件監査が不成立の間は実取得しない。
