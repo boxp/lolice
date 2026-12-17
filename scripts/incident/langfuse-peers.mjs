@@ -1,7 +1,8 @@
 // Closed rehearsal only. The projection must be authenticated independently:
 // a peer-controlled file cannot establish trust, even with valid certificates.
 import { X509Certificate } from 'node:crypto';
-import { open } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
+import { open, readdir, readlink } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { bindPod, publicLine, podChannel } from '../../argoproj/langfuse/files/langfuse-pod.mjs';
 
@@ -48,11 +49,15 @@ async function snapshot(path) {
   } finally { await file.close(); }
 }
 
-export async function projectedPeers(path, deadline, role, uid, local) {
+export function projectedPeers(path, deadline, role, uid, local) {
+  return awaitPeers(() => snapshot(path), deadline, role, uid, local);
+}
+
+async function awaitPeers(read, deadline, role, uid, local) {
   try {
     if (!Number.isFinite(deadline) || deadline >= 900000) throw failure();
     while (performance.now() < deadline) {
-      const data = await snapshot(path);
+      const data = await read(deadline - performance.now());
       if (!data) {
         await sleep(Math.min(250, Math.max(0, deadline - performance.now())));
         continue;
@@ -68,4 +73,68 @@ export async function projectedPeers(path, deadline, role, uid, local) {
     }
   } catch { throw failure(); }
   throw failure();
+}
+
+const name = 'boxp-1285-public-peers', namespace = 'codex-drive-backup';
+const path = '/api/v1/namespaces/' + namespace + '/configmaps/' + name;
+const initial = { ticket: 'BOXP-1285' };
+function checkedPin({ uid, resourceVersion }) {
+  if (typeof uid !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(uid) ||
+      typeof resourceVersion !== 'string' || !resourceVersion.trim()) throw failure();
+  return { uid, resourceVersion };
+}
+
+function extract(pin, { status, body }) {
+  const meta = body.metadata;
+  if (status !== 200 || body.apiVersion !== 'v1' || body.kind !== 'ConfigMap' ||
+      meta.name !== name || meta.namespace !== namespace || meta.uid !== pin.uid ||
+      meta.deletionTimestamp != null || body.binaryData != null ||
+      typeof meta.resourceVersion !== 'string' || !meta.resourceVersion.trim()) throw failure();
+  if (meta.resourceVersion === pin.resourceVersion && body.immutable === undefined &&
+      isDeepStrictEqual(body.data, initial)) return '';
+  const lines = body.data.public;
+  if (meta.resourceVersion === pin.resourceVersion || body.immutable !== true ||
+      typeof lines !== 'string' || !lines || Buffer.byteLength(lines) > 10245 ||
+      !isDeepStrictEqual(body.data, { ...initial, public: lines })) throw failure();
+  return lines;
+}
+
+// Only the independently verified publisher may write the dedicated object.
+export async function publication(metadata, inputs, patch) {
+  try {
+    const pin = checkedPin(metadata), lines = packPublic(inputs);
+    const result = await patch({ method: 'PATCH', path, contentType: 'application/json-patch+json',
+      body: [
+        { op: 'test', path: '/metadata/uid', value: pin.uid },
+        { op: 'test', path: '/metadata/resourceVersion', value: pin.resourceVersion },
+        { op: 'test', path: '/data', value: { ...initial } },
+        { op: 'add', path: '/data/public', value: lines },
+        { op: 'add', path: '/immutable', value: true },
+      ] });
+    if (extract(pin, result) !== lines) throw failure();
+  } catch { throw failure(); }
+}
+
+export async function readCapture(metadata, get, deadline, uid, local) {
+  const pin = checkedPin(metadata);
+  return awaitPeers(async remaining => extract(pin, await get({ method: 'GET', path, remaining })),
+    deadline, 'capture', uid, local);
+}
+
+// Kubernetes ConfigMap volume, mounted whole and read-only. Resolve once per
+// poll. If kubelet has already removed that version, fail closed.
+export async function mountedPeers(dir, deadline, role, uid, local) {
+  if (!roles.includes(role) || role === 'capture') throw failure();
+  return awaitPeers(async () => {
+    const revision = await readlink(dir + '/..data');
+    if (!/^\.\.[a-zA-Z0-9_.-]+$/.test(revision)) throw failure();
+    const root = dir + '/' + revision;
+    const names = (await readdir(root)).sort();
+    if (await snapshot(root + '/ticket') !== initial.ticket) throw failure();
+    if (isDeepStrictEqual(names, ['ticket'])) return '';
+    if (!isDeepStrictEqual(names, ['public', 'ticket'])) throw failure();
+    const lines = await snapshot(root + '/public');
+    if (!lines) throw failure();
+    return lines;
+  }, deadline, role, uid, local);
 }

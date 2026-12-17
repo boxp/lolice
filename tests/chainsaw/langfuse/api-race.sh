@@ -19,7 +19,7 @@ fcntl.ioctl(s,0x8914,struct.pack("16sH14x",b"lo",0x49))
 PY
 openssl req -x509 -newkey rsa:2048 -nodes -keyout key -out crt -days 1 -subj /CN=kubernetes.default.svc -addext subjectAltName=DNS:kubernetes.default.svc,IP:127.0.0.1 2>/dev/null
 openssl pkey -in key -pubout -out pub
-printf 'test-admin,admin,1,system:masters\ntest-reader,reader,2\ntest-store,store,3\n' > tokens
+printf 'test-admin,admin,1,system:masters\ntest-reader,reader,2\ntest-store,store,3\ntest-publisher,publisher,4\n' > tokens
 etcd --data-dir="$PWD/db-$$" >etcd.log 2>&1 &
 ep=$!
 cleanup() {
@@ -91,4 +91,36 @@ admin -n langfuse delete role once
 admin -n "$ns" delete cm "$store"
 admin -n langfuse delete cm "$name"
 echo 'both grants revoked and markers removed'
+
+peers=boxp-1285-public-peers
+new_peers(){
+  admin -n "$ns" create configmap "$peers" --from-literal=ticket=BOXP-1285 -o json | jq '.metadata'
+}
+new_peers > peers-pin
+for entry in publisher:patch reader:get; do
+  user=${entry%:*}
+  admin -n "$ns" create role "public-$user" --verb="${entry#*:}" --resource=configmaps --resource-name="$peers"
+  admin -n "$ns" create rolebinding "public-$user" --user="$user" --role="public-$user"
+done
+get_status(){
+  curl -sS --cacert crt -H "Authorization: Bearer test-$1" -o /dev/null -w '%{http_code}' "https://127.0.0.1:6443/api/v1/namespaces/$ns/configmaps/$2"
+}
+test "$(get_status reader "$peers")" = 200
+test "$(get_status reader other)" = 403
+test "$(get_status publisher "$peers")" = 403
+denied reader "$ns" "$peers"
+denied publisher "$ns" other
+denied publisher langfuse "$peers"
+node "$suite/public-race.mjs" publish
+admin -n "$ns" delete cm "$peers"
+new_peers > replacement
+node "$suite/public-race.mjs" replaced
+for user in publisher reader; do
+  admin -n "$ns" delete rolebinding "public-$user"
+  admin -n "$ns" delete role "public-$user"
+done
+denied publisher "$ns" "$peers"
+test "$(get_status reader "$peers")" = 403
+admin -n "$ns" delete cm "$peers"
+echo 'publication grants revoked and public data removed'
 ISOLATED

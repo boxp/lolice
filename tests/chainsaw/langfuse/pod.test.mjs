@@ -1,28 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { identity } from '../../../argoproj/langfuse/files/langfuse-identity.mjs';
+import { fixture } from './pod-fixture.mjs';
 import { publicLine, bindPod, podChannel, sameExecution, auditPassed } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
 import { listenChannel, exchange } from '../../../scripts/incident/langfuse-channel.mjs';
 import { sendAudited } from '../../../scripts/incident/langfuse-audited.mjs';
-
-const fixture = (role, id) => {
-  const namespace = role === 'capture' ? 'langfuse' : 'codex-drive-backup';
-  const name = 'test-' + role;
-  const uid = 'a4612cfd-47b6-4621-92bc-79075588c57' + id;
-  const container = role === 'capture' ? 'retention' : role;
-  const cid = id.repeat(64);
-  const pod = { metadata: { namespace, name, uid }, spec: { nodeName: 'worker' },
-    status: { phase: 'Running', containerStatuses: [{ name: container, restartCount: 0,
-      state: { running: {} }, containerID: 'cri-o://' + cid }] } };
-  const stream = { namespace, pod: name, container, stream: 'stdout', node: 'worker',
-    filename: '/var/log/containers/' + name + '_' + namespace + '_' + container + '-' + cid + '.log' };
-  const local = identity(role);
-  const line = publicLine(role, uid, local.cert);
-  pod.status.containerStatuses.push({ name: 'boxp-1285-public', containerID: 'cri-o://' + 'f'.repeat(64),
-    restartCount: 0, state: { terminated: { exitCode: 0, reason: 'Completed', message: line } } });
-  return { local, args: { role, before: pod, after: structuredClone(pod), stream,
-    observed: [line] } };
-};
 
 test('only matching executions and independently authenticated public lines bind', t => {
   const a = fixture('capture', '1'), b = fixture('manager', '2');
@@ -212,4 +193,71 @@ test('one projected revision binds all five roles before any channel opens', asy
     writeFileSync(path, invalid);
     await assert.rejects(read());
   }
+});
+
+test('fixed publication rejects substitution, mutable data and ambiguous responses', async t => {
+  const { publication, readCapture, packPublic } = await import('../../../scripts/incident/langfuse-peers.mjs');
+  const all = ['capture','manager','transfer','store','restore'].map((r,i) => fixture(r,String(i+1)));
+  t.after(() => all.forEach(x => x.local.dispose()));
+  const inputs = all.map(x => x.args), lines = packPublic(inputs);
+  const pin = { uid: '87654321-1234-1234-1234-123456789abc', resourceVersion: '21' };
+  const published = { status: 200, body: { apiVersion: 'v1', kind: 'ConfigMap',
+    metadata: { namespace: 'codex-drive-backup', name: 'boxp-1285-public-peers',
+      uid: pin.uid, resourceVersion: '22' }, immutable: true, data: { ticket: 'BOXP-1285', public: lines } } };
+  const receive = (get, deadline = performance.now()+2000) =>
+    readCapture(pin, get, deadline, inputs[0].before.metadata.uid, all[0].local);
+  const empty = structuredClone(published);
+  delete empty.body.data.public;
+  delete empty.body.immutable;
+  empty.body.metadata.resourceVersion = '21';
+  let reads = 0;
+  const peer = await receive(async () => ++reads === 1 ? empty : published);
+  assert.equal(reads, 2);
+  assert.deepEqual(peer('manager').ca, all[1].local.cert);
+  await assert.rejects(receive(async () => empty, performance.now()+10));
+  await assert.rejects(receive(async () => ({...empty, body:{...empty.body,metadata:published.body.metadata}})));
+  for (const change of [
+    x => x.status = 403, x => x.body.metadata.uid += '1', x => x.body.metadata.deletionTimestamp = 'now',
+    x => x.body.metadata.name += '1', x => x.body.metadata.namespace = 'langfuse',
+    x => x.body.data.extra = 'x', x => x.body.immutable = false, x => x.body.binaryData = {x:'AA=='},
+    x => x.body.data.public += '\n', x => x.body.metadata.resourceVersion = pin.resourceVersion,
+  ]) {
+    const bad = structuredClone(published);
+    change(bad);
+    await assert.rejects(receive(async () => bad));
+    await assert.rejects(publication(pin, inputs, async () => bad));
+  }
+  let calls = 0;
+  await assert.rejects(publication(pin, inputs, async () => { calls++; throw Error(); }));
+  assert.equal(calls,1);
+  inputs[0].observed.length = 0;
+  await assert.rejects(publication(pin, inputs, async () => { calls++; }));
+  assert.equal(calls,1);
+});
+
+test('management waits only for a ticket-only ConfigMap revision', async t => {
+  const { mountedPeers, packPublic } = await import('../../../scripts/incident/langfuse-peers.mjs');
+  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, renameSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(tmpdir() + '/projection-');
+  const all = ['capture','manager','transfer','store','restore'].map((r,i) => fixture(r,String(i+1)));
+  t.after(() => { all.forEach(x => x.local.dispose()); rmSync(dir, { recursive: true }); });
+  const data = packPublic(all.map(x => x.args));
+  const read = () => mountedPeers(dir, performance.now()+2000, 'manager',
+    all[1].args.before.metadata.uid, all[1].local);
+  for (const rev of ['..old','..new']) {
+    mkdirSync(dir+'/'+rev);
+    writeFileSync(dir+'/'+rev+'/ticket','BOXP-1285');
+  }
+  symlinkSync('..old', dir+'/..data');
+  symlinkSync('..new', dir+'/next');
+  writeFileSync(dir+'/..new/public', data);
+  const pending = read();
+  setTimeout(() => renameSync(dir+'/next',dir+'/..data'), 30);
+  assert.deepEqual((await pending)('capture').ca, all[0].local.cert);
+  writeFileSync(dir+'/..new/public','');
+  await assert.rejects(read());
+  writeFileSync(dir+'/..new/public',data);
+  writeFileSync(dir+'/..new/extra','');
+  await assert.rejects(read());
 });
