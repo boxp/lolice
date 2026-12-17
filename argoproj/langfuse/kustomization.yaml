@@ -20,6 +20,7 @@ resources:
   - cloudflared.yaml
   - retention-cronjob.yaml
   - usage-view-job.yaml
+  - public-probe.yaml
 
 configMapGenerator:
   - name: langfuse-clickhouse-config
@@ -38,3 +39,10 @@ configMapGenerator:
   - name: langfuse-mcp-readonly-proxy
     files:
       - files/mcp-readonly-proxy.mjs
+  - name: boxp-1285-public
+    files:
+      - files/langfuse-identity.mjs
+      - files/langfuse-pod.mjs
+      - files/langfuse-public.mjs
+      - files/public-main.mjs
+      - files/public-probe.mjs
