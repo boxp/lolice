@@ -1,0 +1,36 @@
+import { isDeepStrictEqual } from 'node:util';
+import { captureEvents } from './langfuse-events.mjs';
+
+const name = 'langfuse-events-boxp-1285';
+const namespace = 'langfuse';
+const version = value => typeof value === 'string' && value.trim().length > 0;
+
+// The caller must pin the same identity across all launches. The transport
+// must send one live PATCH (no dry-run, retries, redirects or cached replies)
+// and return only its authenticated response. Never infer success from GET.
+export async function captureOnce(pin, patch, client) {
+  try {
+    const { uid, resourceVersion } = pin;
+    if (!version(uid) || !version(resourceVersion)) throw Error();
+    const { status, body } = await patch({
+      method: 'PATCH', path: `/api/v1/namespaces/${namespace}/configmaps/${name}`,
+      contentType: 'application/json-patch+json',
+      body: [
+        { op: 'test', path: '/metadata/uid', value: uid },
+        { op: 'test', path: '/metadata/resourceVersion', value: resourceVersion },
+        { op: 'test', path: '/data', value: { state: 'ready' } },
+        { op: 'replace', path: '/data', value: { state: 'spent' } },
+        { op: 'add', path: '/immutable', value: true },
+      ],
+    });
+    const meta = body.metadata;
+    if (status !== 200 || body.kind !== 'ConfigMap' || body.apiVersion !== 'v1' ||
+        meta.namespace !== namespace || meta.name !== name || meta.uid !== uid ||
+        meta.deletionTimestamp != null || !version(meta.resourceVersion) ||
+        meta.resourceVersion === resourceVersion || body.immutable !== true ||
+        !isDeepStrictEqual(body.data, { state: 'spent' })) throw Error();
+    return await captureEvents(client);
+  } catch {
+    throw Error('one-time capture failed');
+  }
+}

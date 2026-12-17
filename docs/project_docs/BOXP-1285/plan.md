@@ -35,3 +35,22 @@ node --test --test-concurrency=1 tests/chainsaw/langfuse/{events,restic,roundtri
 一覧はミリ秒、GET の HTTP 日時は秒までのため、GET のみ一覧の秒未満切捨ても許す。前後一覧はミリ秒で比較する。GET で判明する未対応の表示・キャッシュ・期限・転送先属性やタグ数が正の場合は中止する。応答に現れない属性は検出できない。
 
 試験用資格だけで 127 件を 50 件ずつ列挙し、対象外 1 件を除く。取得元を停止・廃棄し、独立保存した暗号文を別ディレクトリにコピーして送信側を消す。復号後は別の空の MinIO に復元する。同名の条件付き PUT が 412 で拒否され、再起動前後に内容・属性が一致し、再起動後も events/ のみの 1 日設定が残ることを確認する。合成データのローカル保存を使う。実際の STS 制約、監査イメージ内の SDK 版、実時間の期限処理や内部走査、クラスタの隔離は別途確認する。
+
+## 取得開始の単回制御
+
+取得用の入口は captureOnce とする。取得を許す版は、監査・隔離確認後の専用 ConfigMap langfuse/langfuse-events-boxp-1285 の UID と resourceVersion の組を外から一度だけ固定する。起動ごとの GET で取り直さない。固定した全起動で同一の組を使い、同名再作成や同期で再発行しない。専用対象を条件付き JSON Patch で使用済みにして immutable にする。更新応答を失ったら取得せず、後続の GET で成功扱いにしない。更新前の拒否でも当該処理は中止。未消費のまま別の起動が先に進める場合があるので、異常時の全起動停止や運用上の再実行禁止は別途必要。
+
+本差分は通信を注入するライブラリまで。通信側には認証済み Kubernetes API への単発 PATCH とその直接応答が必要。dry-run、リダイレクト、再試行、応答の再利用は禁止。名前限定 patch だけの一時権限、UID と版の固定手順、Pod の再作成防止、撤去手順を反映前に検証する。langfuse/networkpolicy.yaml は同一 namespace への通信を許すため、取得役や隔離先に許可規則を追加するだけで宛先を絞れるとはみなさない。管理側の既存 relay は codex-workspace 専用のため使い回さない。
+
+### 再現手順
+
+Lean 4.36.0、Node 26、TLC (7c00e6c)、Java 21。RUN は使い捨ての絶対パス、TLA_JAR は tla2tools.jar の絶対パス。
+
+```sh
+model="$PWD/tests/chainsaw/langfuse/once"
+lean --run "$model/Once.lean" > "$RUN/traces" &&
+  ONCE_TRACES="$RUN/traces" node --test tests/chainsaw/langfuse/{once,events,envelope}.test.mjs
+(cd "$RUN" && java -XX:+UseParallelGC -cp "$TLA_JAR" tlc2.TLC -workers 1 "$model/Once.tla")
+```
+
+Lean は直列の全操作列で開始最大1回、消費後0回を証明。TLC は2起動が更新・応答受信の間に中断したり、同名再作成が起きる場合に、取得開始数と受信待ち成功応答数の和が1以下となることを検査。原子的な更新、巻戻しなし、固定版の再発行なしを仮定し、取得完了は保証しない。模擬 API の直列比較は5操作、深さ0〜4の781列に限る。ONCE_TRACES 未指定なら比較をスキップ。応答保留の重複試験を含め、実際の並行実行・認可・ネットワークや仕様自体の妥当性は証明しない。
