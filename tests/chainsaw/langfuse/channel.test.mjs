@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import tls from 'node:tls';
 import { identities } from './channel-fixture.mjs';
-import { listenChannel, exchange } from '../../../scripts/incident/langfuse-channel.mjs';
+import { listenChannel, exchange, exchangeWhenReady } from '../../../scripts/incident/langfuse-channel.mjs';
 
 let dir, a, b, c;
 const pin = x => new X509Certificate(x.cert).fingerprint256;
@@ -76,5 +76,27 @@ test('rejects truncated and oversized responses', async () => {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     try { await assert.rejects(exchange(options(b, a), server.address().port, Buffer.of(1))); }
     finally { await new Promise(resolve => server.close(resolve)); }
+  }
+});
+
+test('no preparation on missing or malformed readiness, clear buffers even on lost receipt', async () => {
+  let calls = 0;
+  for (const ready of [null, 0, 1]) {
+    const payload = Buffer.of(42);
+    const server = tls.createServer({ ...a, requestCert: true, rejectUnauthorized: true,
+      minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3' }, socket => {
+      socket.on('error', () => {});
+      if (ready !== null) socket.write(Buffer.of(ready));
+      socket.once('data', () => socket.destroy());
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      await assert.rejects(exchangeWhenReady(options(b, a), server.address().port, async () => {
+        calls++;
+        return payload;
+      }));
+      assert.equal(calls, ready === 1 ? 1 : 0);
+      assert.equal(payload[0], ready === 1 ? 0 : 42);
+    } finally { await new Promise(resolve => server.close(resolve)); }
   }
 });
