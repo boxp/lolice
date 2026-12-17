@@ -38,7 +38,8 @@ function transport({ serviceIP, ca, token, timeoutMs = 10000, testOnly = false, 
         body = JSON.stringify(input.body);
         headers['content-type'] = input.contentType;
         headers['content-length'] = Buffer.byteLength(body);
-      } else {
+      }
+      if (method === 'GET' || input.remaining !== undefined) {
         if (!Number.isFinite(input.remaining) || input.remaining < 1) throw failure();
         limit = Math.min(limit, input.remaining);
       }

@@ -1,6 +1,6 @@
 // Closed rehearsal only. The projection must be authenticated independently:
 // a peer-controlled file cannot establish trust, even with valid certificates.
-import { X509Certificate } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { open, readdir, readlink } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -104,10 +104,12 @@ export async function publication(metadata, inputs, patch) {
   return writePublic(metadata, packPublic(inputs), patch);
 }
 
-async function writePublic(metadata, lines, patch) {
+async function writePublic(metadata, lines, patch, deadline = 899999) {
   try {
     const pin = checkedPin(metadata);
-    const result = await patch({ method: 'PATCH', path, contentType: 'application/json-patch+json',
+    const remaining = deadline - performance.now();
+    if (remaining < 1) throw failure();
+    const result = await patch({ remaining, method: 'PATCH', path, contentType: 'application/json-patch+json',
       body: [
         { op: 'test', path: '/metadata/uid', value: pin.uid },
         { op: 'test', path: '/metadata/resourceVersion', value: pin.resourceVersion },
@@ -115,7 +117,7 @@ async function writePublic(metadata, lines, patch) {
         { op: 'add', path: '/data/public', value: lines },
         { op: 'add', path: '/immutable', value: true },
       ] });
-    if (extract(pin, result) !== lines) throw failure();
+    if (performance.now() >= deadline || extract(pin, result) !== lines) throw failure();
   } catch { throw failure(); }
 }
 
@@ -143,16 +145,43 @@ export async function mountedPeers(dir, deadline, role, uid, local) {
   }, deadline, role, uid, local);
 }
 
-// Only lines come from the operator. uid is the publisher's downward API UID,
-// localLine comes from the capture process in the same Pod. Never forward Pod
-// objects, error bodies or credentials to the operator.
-export async function publishChecked({ pin, uid, localLine, lines, get, patch, deadline }) {
+const hashLines = lines => createHash('sha256').update(lines.join('\n')).digest('hex');
+
+// Offline, after the operator has independently reviewed the four Pod specs.
+export function managementDigest(inputs) {
   try {
-    if (!Number.isFinite(deadline) || deadline >= 900000 || typeof lines !== 'string' ||
-        Buffer.byteLength(lines) > 10245) throw failure();
+    if (inputs.length !== 4) throw failure();
+    const seen = new Set();
+    return hashLines(inputs.map((input, i) => {
+      const { role, uid, cert } = bindPod(input);
+      if (role !== roles[i+1] || seen.has(uid) ||
+          input.before.metadata.name !== 'boxp-1285-' + role) throw failure();
+      seen.add(uid);
+      return publicLine(role, uid, Buffer.from(cert));
+    }));
+  } catch { throw failure(); }
+}
+
+// Legacy rehearsal with all five lines supplied independently.
+export async function publishChecked(options) {
+  try {
+    const { lines, localLine } = options;
+    if (typeof lines !== 'string' || Buffer.byteLength(lines) > 10245) throw failure();
     const proposed = lines.split('\n');
-    const peers = records(proposed);
-    if (proposed[0] !== localLine || peers.get('capture').uid !== uid) throw failure();
+    records(proposed);
+    if (proposed[0] !== localLine) throw failure();
+    return await publishPinned({ ...options, digest: hashLines(proposed.slice(1)) });
+  } catch { throw failure(); }
+}
+
+// Only the capture line is local. The four remote lines come directly from
+// fixed API paths and must match the previously reviewed digest.
+export async function publishPinned({ pin, uid, localLine, digest, get, patch, deadline }) {
+  try {
+    if (!Number.isFinite(deadline) || deadline >= 900000 ||
+        typeof localLine !== 'string' || Buffer.byteLength(localLine) > 2048 ||
+        typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) throw failure();
+    const proposed = [localLine];
     for (const role of roles.slice(1)) {
       const remaining = deadline - performance.now();
       if (remaining < 1) throw failure();
@@ -162,7 +191,7 @@ export async function publishChecked({ pin, uid, localLine, lines, get, patch, d
       const meta = body.metadata;
       if (status !== 200 || body.apiVersion !== 'v1' || body.kind !== 'Pod' ||
           meta.namespace !== namespace || meta.name !== name || meta.deletionTimestamp != null ||
-          meta.uid !== peers.get(role).uid || body.status.phase !== 'Running') throw failure();
+          body.status.phase !== 'Running') throw failure();
       const container = id => {
         const matches = body.status.containerStatuses.filter(c => c.name === id);
         if (matches.length !== 1 || matches[0].restartCount !== 0 ||
@@ -171,9 +200,13 @@ export async function publishChecked({ pin, uid, localLine, lines, get, patch, d
       };
       const end = container('boxp-1285-public').terminated;
       if (!container(role).running || end?.exitCode !== 0 || end.reason !== 'Completed' ||
-          end.message !== proposed[roles.indexOf(role)]) throw failure();
+          typeof end.message !== 'string' || Buffer.byteLength(end.message) > 2048 ||
+          JSON.parse(end.message).uid !== meta.uid) throw failure();
+      proposed.push(end.message);
     }
-    if (performance.now() >= deadline) throw failure();
-    await writePublic(pin, lines, patch);
+    if (records(proposed).get('capture').uid !== uid ||
+        hashLines(proposed.slice(1)) !== digest) throw failure();
+    await writePublic(pin, proposed.join('\n'), patch, deadline);
+    return proposed.join('\n');
   } catch { throw failure(); }
 }
