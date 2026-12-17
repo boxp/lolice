@@ -76,3 +76,15 @@ function transport({ serviceIP, ca, token, timeoutMs = 10000, testOnly = false, 
     } catch { throw failure(); }
   };
 }
+
+export function createPodReader(options) {
+  const readers = new Map(['manager','transfer','store','restore'].map(role => {
+    const path = '/api/v1/namespaces/codex-drive-backup/pods/boxp-1285-' + role;
+    return [path, transport(options, path, 'GET')];
+  }));
+  return async input => {
+    const read = readers.get(input?.path);
+    if (!read) throw failure();
+    return read(input);
+  };
+}

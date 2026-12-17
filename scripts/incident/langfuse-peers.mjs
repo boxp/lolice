@@ -101,8 +101,12 @@ function extract(pin, { status, body }) {
 
 // Only the independently verified publisher may write the dedicated object.
 export async function publication(metadata, inputs, patch) {
+  return writePublic(metadata, packPublic(inputs), patch);
+}
+
+async function writePublic(metadata, lines, patch) {
   try {
-    const pin = checkedPin(metadata), lines = packPublic(inputs);
+    const pin = checkedPin(metadata);
     const result = await patch({ method: 'PATCH', path, contentType: 'application/json-patch+json',
       body: [
         { op: 'test', path: '/metadata/uid', value: pin.uid },
@@ -137,4 +141,39 @@ export async function mountedPeers(dir, deadline, role, uid, local) {
     if (!lines) throw failure();
     return lines;
   }, deadline, role, uid, local);
+}
+
+// Only lines come from the operator. uid is the publisher's downward API UID,
+// localLine comes from the capture process in the same Pod. Never forward Pod
+// objects, error bodies or credentials to the operator.
+export async function publishChecked({ pin, uid, localLine, lines, get, patch, deadline }) {
+  try {
+    if (!Number.isFinite(deadline) || deadline >= 900000 || typeof lines !== 'string' ||
+        Buffer.byteLength(lines) > 10245) throw failure();
+    const proposed = lines.split('\n');
+    const peers = records(proposed);
+    if (proposed[0] !== localLine || peers.get('capture').uid !== uid) throw failure();
+    for (const role of roles.slice(1)) {
+      const remaining = deadline - performance.now();
+      if (remaining < 1) throw failure();
+      const name = 'boxp-1285-' + role;
+      const { status, body } = await get({ method: 'GET', remaining,
+        path: '/api/v1/namespaces/' + namespace + '/pods/' + name });
+      const meta = body.metadata;
+      if (status !== 200 || body.apiVersion !== 'v1' || body.kind !== 'Pod' ||
+          meta.namespace !== namespace || meta.name !== name || meta.deletionTimestamp != null ||
+          meta.uid !== peers.get(role).uid || body.status.phase !== 'Running') throw failure();
+      const container = id => {
+        const matches = body.status.containerStatuses.filter(c => c.name === id);
+        if (matches.length !== 1 || matches[0].restartCount !== 0 ||
+            !/^(?:cri-o|containerd):\/\/[a-f0-9]{64}$/.test(matches[0].containerID)) throw failure();
+        return matches[0].state;
+      };
+      const end = container('boxp-1285-public').terminated;
+      if (!container(role).running || end?.exitCode !== 0 || end.reason !== 'Completed' ||
+          end.message !== proposed[roles.indexOf(role)]) throw failure();
+    }
+    if (performance.now() >= deadline) throw failure();
+    await writePublic(pin, lines, patch);
+  } catch { throw failure(); }
 }
