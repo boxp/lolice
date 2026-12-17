@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { expiryBaseline, compareExpiry } from '../../../scripts/incident/langfuse-expiry.mjs';
+import { expiryBaseline, compareExpiry, scanHistory, observationEnd, observeExpiry, monitorScans } from '../../../scripts/incident/langfuse-expiry.mjs';
 
 const start = Date.parse('2026-12-17T22:00Z');
 const end = Date.parse('2026-12-19T00:00Z');
@@ -32,4 +32,69 @@ test('incomplete or inconsistent baseline and HEAD evidence fail closed', async 
   for (const read of [async () => ({}), async () => ({ Expiration: expiry }),
     async () => ({ Expiration: expiry.replace('19', '18') }), async () => { throw Error('private'); }])
     await assert.rejects(baseline(page(a, b, control), read), /^Error: isolated expiry mismatch$/);
+});
+
+
+const minute = 60000;
+const hour = 60 * minute;
+const history = Array.from({ length: 61 }, (_, i) => ({
+  elapsed: i * minute, finished: i, objects: i > 0 ? 1 : 0,
+}));
+
+test('one hour of scanner evidence requires progress, coverage and no gaps', () => {
+  scanHistory(history);
+  for (const bad of [history.slice(1), history.filter((_, i) => i !== 25),
+    history.with(30, history[29]), history.with(25, { ...history[25], objects: 0 }),
+    history.map(s => ({ ...s, objects: 0 })),
+    history.map(s => ({ ...s, finished: Math.min(49, s.finished) }))])
+    assert.throws(() => scanHistory(bad));
+});
+
+test('budget starts at capture and reserves disposal time', () => {
+  assert.equal(observationEnd(start, end), end + hour);
+  assert.equal(observationEnd(end - 46.5 * hour, end), end + hour / 2);
+  for (const at of [end - 48 * hour, end - 47 * hour, NaN, end, -1])
+    assert.throws(() => observationEnd(at, end));
+});
+
+async function exercise(pages, { acquired = start, drift = 0, delay = 0, match = true, early = false } = {}) {
+  const initial = await baseline(page(a, b, control));
+  let now = end - minute, calls = 0;
+  await observeExpiry(initial, {
+    acquired, now: () => now, monotonic: () => now + (calls ? drift : 0),
+    wait: async ms => { assert.ok(ms > 0 && ms <= minute); now += ms - (early ? 1 : 0); early = false; },
+    list: async () => {
+      const response = pages[Math.min(calls++, pages.length - 1)];
+      if (calls > 1) now += delay;
+      return response;
+    },
+    verifyControl: async () => match,
+  });
+  return calls;
+}
+
+test('observe the pre-expiry list and wait for target disappearance only', async () => {
+  const full = page(control, a, b), partial = page(control, b), done = page(control);
+  assert.equal(await exercise([full, full, partial, done]), 4);
+  assert.equal(await exercise([full, done], { early: true }), 2);
+  for (const bad of [partial, page(a, b), page(control, item('events/c')),
+    page(control, { ...b, Size: 2 }), { ...done, IsTruncated: true }]) {
+    await assert.rejects(exercise([bad, done]));
+    if (bad !== partial) await assert.rejects(exercise([full, bad, done]));
+  }
+  await assert.rejects(exercise([full, partial, full, done]));
+  await assert.rejects(exercise([full, full]));
+  for (const opts of [{ acquired: end - 48 * hour }, { delay: hour }, { match: false }, { drift: hour }])
+    await assert.rejects(exercise([full, done], opts));
+});
+
+
+test('sample the restarted server for a full hour with bounded gaps', async () => {
+  let clock = 0;
+  const read = async () => ({ finished: clock / minute, objects: clock / minute });
+  const run = gap => monitorScans(read, () => clock, async ms => { clock += ms + gap; });
+  await run(0);
+  assert.equal(clock, hour);
+  await assert.rejects(run(minute));
+  await assert.rejects(monitorScans(async () => { throw Error('lost'); }));
 });

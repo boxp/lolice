@@ -10,7 +10,7 @@ import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { captureEvents, restoreEvents, compareEvents, decodeEvents } from '../../../scripts/incident/langfuse-events.mjs';
-import { expiryBaseline, compareExpiry } from '../../../scripts/incident/langfuse-expiry.mjs';
+import { expiryBaseline, compareExpiry, monitorScans, observationEnd, observeExpiry } from '../../../scripts/incident/langfuse-expiry.mjs';
 import { saveRestic, readRestic } from '../../../scripts/incident/langfuse-restic.mjs';
 
 const { MINIO_TEST_BINARY: minio, RESTIC_TEST_BINARY: binary, RESTIC_TEST_TMPDIR: root } = process.env;
@@ -92,6 +92,11 @@ test('fixed MinIO: single STS capture, expiry, independent restic, conditional r
         Metadata: { id: String(i) }, ContentType: 'application/json' });
     }
     await src.put({ Bucket, Key: 'other', Body: 'excluded' });
+    const acquired = Date.now();
+    if (process.env.MINIO_TEST_LONG === '1') {
+      // Refuse before capture if even a same-day restore cannot fit.
+      observationEnd(acquired, (Math.floor(acquired / 86400000) + 2) * 86400000);
+    }
     const data = await admittedCapture({ hashes, count, dir, credentials });
     await src.put({ Bucket, Key: 'events/compressed', Body: 'fixture', ContentEncoding: 'gzip' });
     await assert.rejects(captureEvents(src), /^Error: event capture failed$/);
@@ -129,8 +134,31 @@ test('fixed MinIO: single STS capture, expiry, independent restic, conditional r
     const initial = await expiryBaseline(await restarted.all(), keys, restarted.head);
     assert.ok(Date.now() < initial.deadline);
     compareExpiry(initial, await restarted.all(), Date.now());
-    const result = await restarted.get({ Bucket, Key: 'control', IfMatch: initial.rows.get('control').ETag });
-    assert.deepEqual(Buffer.from(await result.Body.transformToByteArray()), control);
+    const verifyControl = async () => {
+      const result = await restarted.get({ Bucket, Key: 'control', IfMatch: initial.rows.get('control').ETag });
+      return Buffer.from(await result.Body.transformToByteArray()).equals(control);
+    };
+    assert.ok(await verifyControl());
+    if (process.env.MINIO_TEST_LONG === '1') {
+      observationEnd(acquired, initial.deadline);
+      const origin = performance.now(), wall = Date.now();
+      function remaining() {
+        assert.ok(Math.abs(Date.now() - wall - (performance.now() - origin)) < 1000);
+        return initial.deadline - Date.now();
+      }
+      await monitorScans(sample);
+      console.log('restarted scanner: one hour verified');
+      while (remaining() > 60000) {
+        await sleep(Math.min(60000, Math.max(1, remaining() - 30000)));
+        if (remaining() > 60000) {
+          const page = await restarted.all();
+          assert.ok(remaining() > 0);
+          compareExpiry(initial, page, Date.now());
+        }
+      }
+      await observeExpiry(initial, { acquired, list: restarted.all, verifyControl });
+      console.log('post-expiry list and control verified');
+    }
   } finally {
     try { await stop(); } finally { rmSync(dir, { recursive: true, force: true }); }
   }
@@ -187,22 +215,23 @@ async function admittedCapture({ hashes, count, dir, credentials }) {
   }
 }
 
-async function scanProgress(stage) {
-  async function sample() {
-    const res = await fetch(endpoint + '/minio/v2/metrics/cluster', {
-      redirect: 'error', signal: AbortSignal.timeout(5000),
-    });
-    assert.equal(res.status, 200);
-    const lines = (await res.text()).split('\n');
-    function counter(name) {
-      const values = lines.filter(line => line.startsWith('minio_node_scanner_' + name + '{'));
-      assert.equal(values.length, 1);
-      const value = Number(values[0].split(' ').at(-1));
-      assert.ok(Number.isSafeInteger(value) && value >= 0);
-      return value;
-    }
-    return { finished: counter('bucket_scans_finished'), objects: counter('objects_scanned') };
+async function sample() {
+  const res = await fetch(endpoint + '/minio/v2/metrics/cluster', {
+    redirect: 'error', signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(res.status, 200);
+  const lines = (await res.text()).split('\n');
+  function counter(name) {
+    const values = lines.filter(line => line.startsWith('minio_node_scanner_' + name + '{'));
+    assert.equal(values.length, 1);
+    const value = Number(values[0].split(' ').at(-1));
+    assert.ok(Number.isSafeInteger(value) && value >= 0);
+    return value;
   }
+  return { finished: counter('bucket_scans_finished'), objects: counter('objects_scanned') };
+}
+
+async function scanProgress(stage) {
   const first = await sample();
   console.log({ stage, first });
   const until = performance.now() + 90000;
