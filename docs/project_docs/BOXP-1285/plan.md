@@ -224,3 +224,9 @@ node --test tests/chainsaw/langfuse/{pod,channel,identity,scoped,events,receiver
 
 - Job だけを外し、通信拒否とコードの ConfigMap を維持する。bb tests/chainsaw/langfuse/public-job.bb で確認し、8b6d303a の render から対象 Job だけを除いたものと比較する。
 - 反映は観測終了後。Argo の Pruned と実際の Job・Pod の消失、残る2資源と既存3巻の対応を確認してから別途2資源を撤去する。
+
+### 公開行予行の撤去第2段階と発行方式の検証
+
+- 第1段階のJobとPodの消失を確認してから、予行のConfigMapと送受信拒否を撤去する。kindの除外も外す。既存39資源を予行前と比較し、同期後に両資源のPrunedと実体消失、SCと3巻の対応を再確認する。
+- 固定workerにはopensslコマンドがない。役別のP-256鍵生成と署名にはNode標準cryptoを使い、証明書の形式を既存の5役と用途に限定する。公開だけの予行では秘密鍵をPEM形式に変換しない。相互認証用の鍵バッファは相手の照合後にだけ生成し、使用後に消去する。Node内部の一時コピーや鍵オブジェクトの消去時刻は保証できない。
+- 閉域で identity-cli.test.mjs、identity.test.mjs、public-main.test.mjs、pod.test.mjs を実行する。子プロセスが使えない場合の発行、署名、別鍵拒否、補助プロセスとの一致を確認する。この段階では新しいJobを起動しない。
