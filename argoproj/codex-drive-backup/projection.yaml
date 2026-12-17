@@ -1,0 +1,94 @@
+# BOXP-1285 一時的な投影時間の予行。固定名のまま次の審査で試験値を追加する。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: boxp-1285-projection
+data:
+  ticket: BOXP-1285
+---
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: boxp-1285-projection
+  namespace: codex-drive-backup
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  order: 1
+  selector: app == 'boxp-1285-projection'
+  types: [Ingress, Egress]
+  ingress:
+    - action: Deny
+  egress:
+    - action: Deny
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: boxp-1285-projection
+  labels:
+    app: boxp-1285-projection
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  activeDeadlineSeconds: 2760
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  volumes:
+    - name: input
+      configMap:
+        name: boxp-1285-projection
+  containers:
+    - name: observer
+      image: docker.io/library/python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 5m, memory: 16Mi}
+        limits: {cpu: 50m, memory: 48Mi}
+      volumeMounts:
+        - name: input
+          mountPath: /input
+          readOnly: true
+      command:
+        - python3
+        - -I
+        - -B
+        - -c
+        - |
+          import time
+          from pathlib import Path
+          start = time.monotonic()
+          first = True
+          while time.monotonic() - start < 2700:
+              try:
+                  revision = Path("/input", "..data").resolve(strict=True)
+                  names = {p.name for p in revision.iterdir()}
+                  if (revision / "ticket").read_bytes() != b"BOXP-1285":
+                      raise SystemExit(1)
+                  if names == {"ticket", "public"} and not first:
+                      elapsed = time.monotonic() - start
+                      if (revision / "public").read_bytes() != b"projection-v1" or elapsed >= 2700:
+                          raise SystemExit(1)
+                      print("updated", int(elapsed * 1000), flush=True)
+                      break
+                  if names != {"ticket"}:
+                      raise SystemExit(1)
+                  if first:
+                      print("waiting", flush=True)
+                      first = False
+              except OSError:
+                  raise SystemExit(1)
+              time.sleep(0.25)
+          else:
+              raise SystemExit(1)
