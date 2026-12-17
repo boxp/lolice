@@ -1,7 +1,7 @@
 // Synthetic data only. Run in a fresh network namespace with only lo up.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, fork } from 'node:child_process';
 import { randomBytes, createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, cpSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -15,8 +15,10 @@ import { saveRestic, readRestic } from '../../../scripts/incident/langfuse-resti
 const { MINIO_TEST_BINARY: minio, RESTIC_TEST_BINARY: binary, RESTIC_TEST_TMPDIR: root } = process.env;
 const Bucket = 'langfuse', endpoint = 'http://127.0.0.1:19000';
 
-import { scopedCapture } from '../../../scripts/incident/langfuse-scoped.mjs';
-import { issueLocal } from './sts-local.mjs';
+import { servePermit } from '../../../scripts/incident/langfuse-local.mjs';
+import { listenChannel } from '../../../scripts/incident/langfuse-channel.mjs';
+import { fixture } from './pod-fixture.mjs';
+import { bindPod, podChannel } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
 
 test('fixed MinIO: single STS capture, expiry, independent restic, conditional restore, restart', { skip: !minio }, async () => {
   assert.deepEqual(Object.keys(networkInterfaces()), ['lo']);
@@ -24,24 +26,33 @@ test('fixed MinIO: single STS capture, expiry, independent restic, conditional r
     'c7bc8ac0086156c86d46618f1b4766f5e0c81d933f0ecbab68598e5d3577e763');
   const sdk = createRequire(join(root, 'package.json'))('@aws-sdk/client-s3');
   const dir = mkdtempSync(join(root, 'minio-test-'));
-  const credentials = { accessKeyId: 'synthetic', secretAccessKey: randomBytes(24).toString('hex') };
+  const credentials = { accessKeyId: 'minio', secretAccessKey: randomBytes(24).toString('hex') };
   let server, client;
   async function start(volume) {
     server = spawn(minio, ['server', '--address', '127.0.0.1:19000', join(dir, volume)], {
       stdio: 'ignore', cwd: dir, env: { HOME: dir, TMPDIR: dir, MINIO_BROWSER: 'off',
         MINIO_ROOT_USER: credentials.accessKeyId, MINIO_ROOT_PASSWORD: credentials.secretAccessKey },
     });
+    client = new sdk.S3Client({ endpoint, credentials, region: 'us-east-1', forcePathStyle: true, maxAttempts: 1 });
+    const send = command => client.send(command, { abortSignal: AbortSignal.timeout(5000) });
     for (let i = 0; i < 100; i++) {
       assert.equal(server.exitCode, null);
       const ready = await fetch(endpoint + '/minio/health/ready', {
         redirect: 'error', signal: AbortSignal.timeout(500),
       }).catch(() => null);
-      if (ready?.ok) break;
+      // Only the synthetic server's bootstrap is polled. Its health
+      // endpoint can succeed before the S3 layer has initialized.
+      if (ready?.ok) {
+        try {
+          await send(new sdk.ListBucketsCommand({}));
+          break;
+        } catch (error) {
+          if (error.name !== 'XMinioServerNotInitialized') throw error;
+        }
+      }
       assert.ok(i < 99, 'MinIO did not become ready');
       await sleep(100);
     }
-    client = new sdk.S3Client({ endpoint, credentials, region: 'us-east-1', forcePathStyle: true, maxAttempts: 1 });
-    const send = command => client.send(command, { abortSignal: AbortSignal.timeout(5000) });
     return {
       expireEvents: () => send(new sdk.PutBucketLifecycleConfigurationCommand({
         Bucket, LifecycleConfiguration: { Rules: [{
@@ -76,7 +87,7 @@ test('fixed MinIO: single STS capture, expiry, independent restic, conditional r
         Metadata: { id: String(i) }, ContentType: 'application/json' });
     }
     await src.put({ Bucket, Key: 'other', Body: 'excluded' });
-    const data = await admittedCapture({ hashes, count, sdk, credentials });
+    const data = await admittedCapture({ hashes, count, dir, credentials });
     await src.put({ Bucket, Key: 'events/compressed', Body: 'fixture', ContentEncoding: 'gzip' });
     await assert.rejects(captureEvents(src), /^Error: event capture failed$/);
     await stop();
@@ -110,21 +121,36 @@ test('fixed MinIO: single STS capture, expiry, independent restic, conditional r
   }
 });
 
-async function admittedCapture({ hashes, count, sdk, credentials }) {
+async function admittedCapture({ hashes, count, dir, credentials }) {
   const pin = { uid: 'fixture', resourceVersion: '10' };
-  let issued = 0, session, began;
-  const patch = async () => ({ status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
-    metadata: { name: 'langfuse-events-boxp-1285', namespace: 'langfuse', uid: pin.uid, resourceVersion: '11' },
-    immutable: true, data: { state: 'spent' } } });
-  const issue = async (now, policy, signal) => {
-    issued++;
-    began = now;
-    session = await issueLocal(credentials, now, policy, signal);
-    return session;
-  };
-  const data = await scopedCapture({ auditOK: true, patch, pin, issue, sdk });
+  const manager = fixture('manager', '2');
+  const self = bindPod(manager.args);
+  let patches = 0, deliveries = 0, server, permit, data, child;
   try {
-    assert.equal(issued, 1);
+    const path = '\0' + randomBytes(20).toString('hex');
+    permit = await servePermit({ path, pin, deadline: performance.now() + 90000, patch: async () => {
+      patches++;
+      return { status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
+        metadata: { name: 'langfuse-events-boxp-1285', namespace: 'langfuse', uid: pin.uid, resourceVersion: '11' },
+        immutable: true, data: { state: 'spent' } } };
+    } });
+    child = fork(new URL('./audit-minio.mjs', import.meta.url), [], {
+      cwd: dir, env: { RESTIC_TEST_TMPDIR: root }, timeout: 100000,
+    });
+    const exited = once(child, 'exit');
+    const [capture] = await Promise.race([once(child, 'message'), exited.then(() => [])]);
+    assert.ok(capture, 'capture must publish its identity');
+    server = await listenChannel({
+      ...podChannel(manager.local, self.uid, self, capture),
+      maxRequest: 34 * 1024 ** 2, maxResponse: 1, timeoutMs: 30000, signalReady: true,
+    }, async payload => {
+      deliveries++;
+      data = payload;
+      return Buffer.of(1);
+    });
+    child.send({ path, credentials, peer: self, port: server.port, count, pin });
+    assert.deepEqual(await exited, [0, null]);
+    assert.deepEqual([patches, deliveries], [1, 1]);
     const rows = decodeEvents(data);
     assert.equal(rows.length, count);
     for (const { Key, Body, Metadata, ContentType } of rows) {
@@ -134,24 +160,14 @@ async function admittedCapture({ hashes, count, sdk, credentials }) {
       hashes.delete(Key);
     }
     assert.equal(hashes.size, 0);
-    const limited = new sdk.S3Client({ credentials: session, endpoint, region: 'us-east-1',
-      forcePathStyle: true, maxAttempts: 1 });
-    const denied = command => assert.rejects(limited.send(command, { abortSignal: AbortSignal.timeout(2000) }),
-      e => e.$metadata?.httpStatusCode === 403);
-    const list = Prefix => new sdk.ListObjectsV2Command({ Bucket, Prefix });
-    try {
-      await denied(list('other'));
-      await denied(new sdk.GetObjectCommand({ Bucket, Key: 'other' }));
-      await denied(new sdk.PutObjectCommand({ Bucket, Key: 'events/forbidden', Body: 'fixture' }));
-      assert.ok(Date.now() < began + 14000);
-      await limited.send(list('events/'), { abortSignal: AbortSignal.timeout(1000) });
-      await sleep(began + 17000 - Date.now());
-      await denied(list('events/'));
-      await denied(new sdk.HeadObjectCommand({ Bucket, Key: 'events/0' }));
-    } finally { limited.destroy(); }
     return data;
   } catch (error) {
-    data.fill(0);
+    data?.fill(0);
     throw error;
+  } finally {
+    if (child && child.exitCode === null && !child.signalCode) child.kill();
+    await server?.close();
+    await permit?.close();
+    manager.local.dispose();
   }
 }
