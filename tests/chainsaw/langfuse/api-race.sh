@@ -128,7 +128,19 @@ for resource in pods pods/other pods/boxp-1285-store/log secrets/other; do
   test "$(pod_status "$ns" "$resource")" = 403
 done
 test "$(pod_status langfuse pods/boxp-1285-manager)" = 403
+# The same synthetic principal now handles publication and the fixed permit.
+admin -n langfuse create configmap "$name" --from-literal=state=ready -o json | jq '.metadata | {uid,resourceVersion}' >capture-pin
+admin -n langfuse create role consume --verb=patch --resource=configmaps --resource-name="$name"
+admin -n langfuse create rolebinding consume --user=publisher --role=consume
+denied publisher "$ns" "$store"
+denied publisher langfuse other
+test "$(pod_status langfuse configmaps/$name)" = 403
 node "$suite/publisher-api.mjs"
+admin -n langfuse get cm "$name" -o json | jq -e '.immutable and .data.state=="spent"'
+admin -n langfuse delete rolebinding consume
+denied publisher langfuse "$name"
+admin -n langfuse delete role consume
+admin -n langfuse delete cm "$name"
 test "$(pod_status "$ns" pods/boxp-1285-manager)" = 200
 admin -n "$ns" delete rolebinding public-pods
 test "$(pod_status "$ns" pods/boxp-1285-manager)" = 403
