@@ -11,7 +11,7 @@ spec:
   project: default
   source:
     repoURL: https://kubernetes-sigs.github.io/node-feature-discovery/charts
-    targetRevision: 0.18.3
+    targetRevision: 0.20.1
     chart: node-feature-discovery
     helm:
       values: |
