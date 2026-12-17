@@ -115,6 +115,24 @@ node "$suite/public-race.mjs" publish
 admin -n "$ns" delete cm "$peers"
 new_peers > replacement
 node "$suite/public-race.mjs" replaced
+cp replacement peers-pin
+admin -n "$ns" create serviceaccount default
+admin -n "$ns" create role public-pods --verb=get --resource=pods \
+  --resource-name=boxp-1285-manager --resource-name=boxp-1285-transfer \
+  --resource-name=boxp-1285-store --resource-name=boxp-1285-restore
+admin -n "$ns" create rolebinding public-pods --user=publisher --role=public-pods
+pod_status(){
+  curl -sS --cacert crt -H 'Authorization: Bearer test-publisher' -o /dev/null -w '%{http_code}' "https://127.0.0.1:6443/api/v1/namespaces/$1/$2"
+}
+for resource in pods pods/other pods/boxp-1285-store/log secrets/other; do
+  test "$(pod_status "$ns" "$resource")" = 403
+done
+test "$(pod_status langfuse pods/boxp-1285-manager)" = 403
+node "$suite/publisher-api.mjs"
+test "$(pod_status "$ns" pods/boxp-1285-manager)" = 200
+admin -n "$ns" delete rolebinding public-pods
+test "$(pod_status "$ns" pods/boxp-1285-manager)" = 403
+admin -n "$ns" delete role public-pods
 for user in publisher reader; do
   admin -n "$ns" delete rolebinding "public-$user"
   admin -n "$ns" delete role "public-$user"
