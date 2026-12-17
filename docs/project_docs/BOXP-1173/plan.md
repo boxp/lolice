@@ -71,3 +71,23 @@
 - 受入条件は計画書 §7 の検査への合格だが、ark のセーブの更新時刻、etcd の `etcdutl snapshot status`、hermes の SQLite `integrity_check` が未実施だった。片付けた復元 volume をもう一度、12/16 の Drive 世代から別名で作って確かめる。
 - PR 1: 隔離復元 volume 3 つ（`target/s7-verify-volumes.yaml`）。PR 2: 検査 Job 3 つ（復元完了後に merge）。合格後に片付け PR。
 - 本番の volume・PVC・宛先・アダプタは変えない。Lean・TLA+ は使わない（1 回限りの読むだけの検査）。
+
+### 追加の診断（2026-12-16、仕様 §6-4f-2）
+
+- 1 回目の結果: ark は合格。etcd は終了コード 0 だがログが Loki に届かず `totalKey` を読めていない。hermes は `backups/pre-v0.22.5-20261026T080624Z/state.db`（10/26 の更新前の退避コピー。稼働中の DB ではない）が `integrity_check` で `ng`。
+- 追加する 1 回限りの Job: 復元側でその 1 個の sha256 と指摘の種類別の数、本番側（PVC は読取専用）で同じファイルの sha256、etcd の読み直し。sha256 が同じなら復元は正しく、`ng` は元のファイルの状態。違えば hermes を不合格として `default` に戻す。
+- Lean・TLA+ は使わない（1 回限りの読むだけの検査）。
+
+### 残りの診断（2026-12-16、仕様 §6-4f-3）
+
+- 本番側の照合 Job は ns hermes-agent の PodSecurity（baseline）に `DAC_READ_SEARCH` を拒まれて動かなかった。権限を足さず、ファイルの持ち主 uid 1000 で読む `hermes-backup-db-hash-2` に替える。namespace の設定は変えない。
+- 復元コピーの稼働中 DB（`state.db`）も `integrity_check` が ng だったので、同じスクリプトで種類分けする Job を足す。
+- どちらも読むだけの 1 回限り。結果を記録したら検証用の資源と一緒に外す。Lean・TLA+ は使わない。
+
+### 追加確認の資源の片付け（2026-12-16、仕様 §6-4g）
+
+- 10/26 の退避コピーは本番と復元側の sha256 が一致（復元は正しく、`ng` は本番の元ファイルの状態）。
+- merge の前提: 復元した `state.db` の種類分けの結果を仕様 §6-8 に書いた後。`messages_fts_trigram` 以外の指摘があれば merge せず、復元コピーを残して調べる。
+- 外すもの: 隔離復元 volume 3 つ、静的 PV/PVC 3 組、検査・診断の Job 6 つ、NetworkPolicy、スクリプトの ConfigMap 2 つ、ns hermes-agent の照合 Job と NetworkPolicy、renovate.json の除外 4 行。
+- 残すもの: 本番 4 巻の部分マニフェスト（宛先 `codex-drive`）、BackupTarget、Drive と S3 の世代、復元鍵、アダプタ、警告規則、`scripts/s7-*` と動作テスト、hermes の PVC と中の DB。
+- Lean・TLA+ は使わない（ファイルを外すだけ）。

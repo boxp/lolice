@@ -197,8 +197,8 @@ esac
 ;; §6-4c: ark の隔離復元は合格を記録して片付けた。次（etcd）の隔離復元を足すときにここへ名前を入れる。
 ;; §6-4e: etcd の隔離復元も合格を記録して片付けた。次（hermes）の隔離復元を足すときにここへ名前を入れる。
 ;; §6-4e-3: hermes の隔離復元も合格を記録して片付けた。次に隔離復元を足すときはここへ名前を入れる。
-;; §6-4f 手順 1: 計画書 §7 の残りの追加確認のため、12/16 の Drive 世代 3 つを隔離復元する。
-(def isolated-restores #{"ark-drive-verify-3" "etcd-drive-verify-2" "hermes-drive-verify-2"})
+;; §6-4g: 追加確認（§6-4f）の隔離復元 3 つも結果を記録して片付けた。
+(def isolated-restores #{})
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
@@ -239,17 +239,10 @@ esac
     (check (str "stage3c: verification volume removed " n) (nil? (doc-of tdocs "Volume" n)))))
 ;; §6-4e-3: hermes は Drive確定（§6-8 12/16）。隔離復元 volume は Git から外し prune で消す。本番の hermes の部分マニフェストは残る。
 (check "s6-4e-3: isolated restore volume removed hermes-drive-verify-1" (nil? (doc-of tdocs "Volume" "hermes-drive-verify-1")))
-;; §6-4f 手順 1: 期待値は仕様の表（世代・元の volume・大きさ）。
-(doseq [[n backup vol size] [["ark-drive-verify-3" "backup-283e4ff04bba4012" "pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43" "53687091200"]
-                             ["etcd-drive-verify-2" "backup-9b258bff61f34f69" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c" "10737418240"]
-                             ["hermes-drive-verify-2" "backup-4a57c74d24104ec6" "pvc-6178bf56-e149-46d5-8c34-277953d78167" "32212254720"]]]
-  (let [v (doc-of tdocs "Volume" n) sp (:spec v)]
-    (check (str "s6-4f: " n " restores the 12/16 codex-drive generation, whole spec as in the note")
-           (= {:fromBackup (str "s3://codex@us-east-1/?backup=" backup "&volume=" vol) :backupTargetName "codex-drive"
-               :size size :numberOfReplicas 1 :diskSelector ["usb-ssd"] :frontend "blockdev" :accessMode "rwo" :dataEngine "v1"}
-              sp) sp)
-    (check (str "s6-4f: " n " has no labels/annotations (no recurring job, prunable)")
-           (= {:name n :namespace "longhorn-system"} (:metadata v)))))
+;; §6-4g: 追加確認の隔離復元 volume も外す。
+(doseq [n ["ark-drive-verify-3" "etcd-drive-verify-2" "hermes-drive-verify-2"]]
+  (check (str "s6-4g: isolated restore volume removed " n) (nil? (doc-of tdocs "Volume" n))))
+(check "s6-4g: no Volume in the target app restores from a backup" (empty? (filter #(and (= "Volume" (:kind %)) (get-in % [:spec :fromBackup])) tdocs)))
 (check "s6-4e-3: file removed target/hermes-verify-1-volume.yaml"
        (not (fs/exists? "argoproj/codex-drive-backup/target/hermes-verify-1-volume.yaml")))
 (check "s6-4e-3: the production hermes patch is kept (still only backupTargetName codex-drive)"
@@ -282,11 +275,8 @@ esac
                   ["PersistentVolume" "codex-drive-verify-2"] ["PersistentVolumeClaim" "codex-drive-verify-2"]
                   ["Job" "codex-drive-verify-2-fsck"] ["NetworkPolicy" "codex-drive-verify-2-fsck"]]]
   (check (str "stage3c: removed " kind "/" n) (nil? (doc-of docs kind n))))
-;; §6-4f 手順 2: 検査中の隔離復元 3 つの PV/PVC だけがある（詳細は s7-checks-test.bb）。
-(check "stage3c/s6-4f: the only PV/PVC in codex-drive-backup are those of the current isolated restores"
-       (= (set (for [k ["PersistentVolume" "PersistentVolumeClaim"] n isolated-restores] [k n]))
-          (set (map (juxt :kind #(get-in % [:metadata :name]))
-                    (filter #(#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) docs)))))
+;; §6-4g: 検査中の隔離復元は無いので、PV/PVC も無い。
+(check "s6-4g: no PV/PVC in codex-drive-backup" (empty? (filter #(#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) docs)))
 (check "stage3c: verify-fsck.sh stays in Git for the next isolated restore"
        (fs/exists? "argoproj/codex-drive-backup/scripts/verify-fsck.sh"))
 ;; 保全対象（CD-19）: 中継・アダプタ・準備 Job・同意ページは残る。

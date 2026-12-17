@@ -13,5 +13,3 @@ resources:
   - volume-ark-server-data-claim.yaml
   - volume-hermes-agent-data.yaml
   - volume-etcd-snapshots.yaml
-  # spec §6-4f 手順 1: 計画書 §7 の残りの追加確認のための隔離復元（合格を記録したら外す）。
-  - s7-verify-volumes.yaml
