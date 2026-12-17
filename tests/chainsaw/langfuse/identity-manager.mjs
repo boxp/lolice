@@ -1,7 +1,7 @@
 // Synthetic public information exchange over the test runner's local IPC only.
 import { once } from 'node:events';
 import { X509Certificate } from 'node:crypto';
-import { identity } from '../../../scripts/incident/langfuse-identity.mjs';
+import { identity } from '../../../argoproj/langfuse/files/langfuse-identity.mjs';
 import { listenChannel } from '../../../scripts/incident/langfuse-channel.mjs';
 
 const [{ cert, pin }] = await once(process, 'message');

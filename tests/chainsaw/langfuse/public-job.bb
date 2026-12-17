@@ -1,0 +1,30 @@
+#!/usr/bin/env bb
+(require '[babashka.process :as proc] '[clj-yaml.core :as yaml])
+(let [docs (yaml/parse-string (:out (proc/shell {:out :string} "kustomize build argoproj/langfuse")) :load-all true)
+      selected (filter #(.startsWith (get-in % [:metadata :name]) "boxp-1285-public") docs)
+      by-kind (group-by :kind selected)
+      job (first (by-kind "Job"))
+      pod (get-in job [:spec :template :spec])
+      policy (first (by-kind "NetworkPolicy"))
+      config (first (by-kind "ConfigMap"))
+      [main helper] (:containers pod)]
+  (assert (= {"Job" 1 "ConfigMap" 1 "NetworkPolicy" 1} (frequencies (map :kind selected))))
+  (assert (= {:selector "app == 'boxp-1285-public'" :order 1 :types ["Ingress" "Egress"]
+              :ingress [{:action "Deny"}] :egress [{:action "Deny"}]} (:spec policy)))
+  (assert (= "-1" (get-in policy [:metadata :annotations :argocd.argoproj.io/sync-wave])))
+  (assert (= "boxp-1285-public" (get-in job [:spec :template :metadata :labels :app])))
+  (assert (= [0 360] ((juxt :backoffLimit :activeDeadlineSeconds) (:spec job))))
+  (assert (= [false false "Never"] ((juxt :automountServiceAccountToken :enableServiceLinks :restartPolicy) pod)))
+  (assert (= ["retention" "boxp-1285-public"] (mapv :name (:containers pod))))
+  (assert (= [{:name "code" :configMap {:name (get-in config [:metadata :name])}}
+              {:name "input" :emptyDir {:medium "Memory" :sizeLimit "1Mi"}}] (:volumes pod)))
+  (assert (= "/tmp/termination" (:terminationMessagePath helper)))
+  (assert (= "/tmp" (:workingDir helper)))
+  (assert (= true (:readOnly (second (:volumeMounts helper)))))
+  (doseq [c [main helper]]
+    (assert (= [{:name "ROLE" :value "capture"} {:name "POD_UID" :valueFrom {:fieldRef {:fieldPath "metadata.uid"}}}] (:env c)))
+    (assert (not (:envFrom c)))
+    (assert (= (:image main) (:image c)))
+    (assert (re-find #"@sha256:[a-f0-9]{64}$" (:image c)))
+    (assert (= {:allowPrivilegeEscalation false :readOnlyRootFilesystem true :capabilities {:drop ["ALL"]}} (:securityContext c)))))
+(println "OK public rehearsal")
