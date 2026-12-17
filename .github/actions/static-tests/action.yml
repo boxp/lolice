@@ -71,6 +71,10 @@ runs:
           exit 1
         fi
 
+    - name: BOXP-1285 credential-free projection rehearsal
+      shell: bash
+      run: bb tests/chainsaw/langfuse/projection.bb
+
     # BOXP-1078: 本番 Drive バックアップの同意ページと復元鍵（模擬 Google・模擬 Kubernetes API 相手、実 Google・実クラスタは呼ばない）。
     - name: codex-drive-backup consent page tests
       shell: bash

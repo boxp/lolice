@@ -12,6 +12,7 @@ namespace: codex-drive-backup
 
 resources:
   - namespace.yaml
+  - projection.yaml
   - rbac.yaml
   - deployment.yaml
   - service.yaml
