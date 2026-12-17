@@ -83,7 +83,16 @@ for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops befo
     const ack = Buffer.of(1);
     let writes = 0, reads = 0, restores = 0;
     const limit = 64 * 1024 * 1024;
-    const receiver = await listenReceiver(options('broker', 'transfer', limit, limit), dir, drive.store);
+    const pin = { uid: 'store-uid', resourceVersion: '1' };
+    let ready = true;
+    const patch = async () => {
+      if (!ready) throw Error();
+      ready = false;
+      return { status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
+        metadata: { namespace: 'codex-drive-backup', name: 'langfuse-store-boxp-1285', uid: pin.uid, resourceVersion: '2' },
+        immutable: true, data: { state: 'spent' } } };
+    };
+    const receiver = await listenReceiver(options('broker', 'transfer', limit, limit), { pin, patch }, drive.store);
     listeners.push(receiver);
     const forward = bytes => exchange(options('transfer', 'broker', limit, limit), receiver.port, bytes);
     const transfer = await connect('manager', 'transfer', limit, limit, async bytes => {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { captureOnce } from '../../../scripts/incident/langfuse-once.mjs';
+import { captureOnce, consumeOnce } from '../../../scripts/incident/langfuse-once.mjs';
 
 const pin = Object.freeze({ uid: '21069604-bd8b-4e22-95f6-7be7e96860d8', resourceVersion: '111' });
 const name = 'langfuse-events-boxp-1285';
@@ -20,7 +20,7 @@ const ack = () => ({ status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
   metadata: { name, namespace: 'langfuse', uid: pin.uid, resourceVersion: '112' },
   immutable: true, data: { state: 'spent' } } });
 
-function fixture() {
+function fixture(store = false) {
   const calls = [];
   let ready = true, starts = 0;
   async function attempt(op, delay = async () => {}) {
@@ -31,8 +31,18 @@ function fixture() {
       ready = false;
       await delay();
       if (op === 'lost') throw Error('sensitive');
-      return ack();
+      const result = ack();
+      if (store) Object.assign(result.body.metadata, {
+        name: 'langfuse-store-boxp-1285', namespace: 'codex-drive-backup',
+      });
+      return result;
     };
+    if (store) {
+      await consumeOnce(pin, patch, 'store');
+      starts++;
+      if (op === 'failed') throw Error('failed after admission');
+      return;
+    }
     const item = { Key: 'events/test', Size: 1, ETag: '"1"', LastModified: new Date(1000) };
     let first = true;
     return captureOnce(pin, patch, {
@@ -103,7 +113,36 @@ test('serial replay of Lean traces through depth four', { skip: !process.env.ONC
     for (const op of names ? names.split(',') : []) {
       await f.attempt(op).catch(error => assert.equal(error.message, 'one-time capture failed'));
     }
+    const storage = fixture(true);
+    for (const op of names ? names.split(',') : []) await storage.attempt(op).catch(() => {});
+    assert.equal(storage.starts(), Number(expected), line);
+    assert.equal(storage.calls.length, f.calls.length);
     assert.equal(f.starts(), Number(expected), line);
     assert.deepEqual(f.calls, Array(names ? names.split(',').length : 0).fill(request));
   }
+});
+
+test('store permit checks the fixed target and rejects invalid acknowledgements', async () => {
+  const storeAck = () => ({ status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
+    metadata: { namespace: 'codex-drive-backup', name: 'langfuse-store-boxp-1285', uid: pin.uid, resourceVersion: '112' },
+    immutable: true, data: { state: 'spent' } } });
+  let calls = 0;
+  await consumeOnce(pin, async input => {
+    calls++;
+    assert.deepEqual(input, { ...request, path: '/api/v1/namespaces/codex-drive-backup/configmaps/langfuse-store-boxp-1285' });
+    return storeAck();
+  }, 'store');
+  for (const mutate of [
+    r => r.status = 409, r => r.body.metadata.namespace = 'langfuse',
+    r => r.body.metadata.name = name, r => r.body.metadata.uid = 'recreated',
+    r => r.body.metadata.resourceVersion = pin.resourceVersion,
+    r => r.body.data.extra = 'unexpected', r => r.body.immutable = false,
+  ]) {
+    const response = storeAck();
+    mutate(response);
+    await assert.rejects(consumeOnce(pin, async () => response, 'store'));
+  }
+  await assert.rejects(consumeOnce(pin, async () => { throw Error('lost'); }, 'store'));
+  await assert.rejects(consumeOnce(pin, () => { calls++; }, 'other'));
+  assert.equal(calls, 1);
 });

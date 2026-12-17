@@ -23,9 +23,19 @@ for (const fail of [false, true]) test('single admission across listeners and re
     ...roles[local], peerFingerprint: new X509Certificate(roles[peer].cert).fingerprint256,
     maxRequest: 1024, maxResponse: 1024, timeoutMs: 5000,
   });
-  let writes = 0;
+  let writes = 0, ready = true, patches = 0;
+  const pin = { uid: 'store-uid', resourceVersion: '1' };
+  const patch = async request => {
+    patches++;
+    assert.equal(request.path, '/api/v1/namespaces/codex-drive-backup/configmaps/langfuse-store-boxp-1285');
+    if (!ready) throw Error();
+    ready = false;
+    return { status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
+      metadata: { namespace: 'codex-drive-backup', name: 'langfuse-store-boxp-1285', uid: pin.uid, resourceVersion: '2' },
+      immutable: true, data: { state: 'spent' } } };
+  };
   const start = async () => {
-    const server = await listenReceiver(opts('broker', 'transfer'), dir, async data => {
+    const server = await listenReceiver(opts('broker', 'transfer'), { pin, patch }, async data => {
       writes++;
       assert.deepEqual(data, body);
       if (fail) throw Error('response lost');
@@ -53,4 +63,5 @@ for (const fail of [false, true]) test('single admission across listeners and re
   await assert.rejects(restarted(body));
   await assert.rejects(restarted(read));
   assert.equal(writes, 1);
+  assert.equal(patches, 3);
 });
