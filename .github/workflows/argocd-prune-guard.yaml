@@ -103,7 +103,7 @@ jobs:
 
       - name: Install Babashka
         if: steps.scope.outputs.scope != 'skip'
-        uses: DeLaGuardo/setup-clojure@13.7.0
+        uses: DeLaGuardo/setup-clojure@13.8.0
         with:
           bb: 1.13.229
 
