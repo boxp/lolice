@@ -219,3 +219,8 @@ node --test tests/chainsaw/langfuse/{pod,channel,identity,scoped,events,receiver
 - 反映前に bb tests/chainsaw/langfuse/public-job.bb と既存資源の比較を行い、専用名・ラベル未使用、SCと3巻の対応、同期状態を確認する。kindの通常試験から予行3資源を除外。公開処理の試験は前節のNode試験に public-main.test.mjs を追加する。
 - 反映後すぐにJobのUIDとPod所有者、両コンテナのイメージ・引数・投影、コード、Calicoの実体を照合する。Grafana Lokiで namespace=langfuse、pod=確認したPod名、container=retention の起動以降の全行を取得し、SDK版1行と公開行1行を確認する。前後のPodを取得して files/langfuse-pod.mjs のbindPodに公開行のみとstream、role=captureを渡す。主役のstartedAtから両経路を照合できた時刻までを観測の上限として記録する。遅延・欠落・不一致は成功扱いにしない。両コンテナの正常終了・再起動なしを別途確認する。
 - 成否にかかわらずJobを先に外し、Pod消失後に専用制限とConfigMapを外す。主役は発行だけで待機し、単回消費や相手役への配布は行わない。実退避の可否は別途判断する。
+
+### 公開行予行の撤去第1段階
+
+- Job だけを外し、通信拒否とコードの ConfigMap を維持する。bb tests/chainsaw/langfuse/public-job.bb で確認し、8b6d303a の render から対象 Job だけを除いたものと比較する。
+- 反映は観測終了後。Argo の Pruned と実際の Job・Pod の消失、残る2資源と既存3巻の対応を確認してから別途2資源を撤去する。
