@@ -99,6 +99,7 @@ export async function exchange(options, port, payload) {
 export async function exchangeWhenReady(options, port, prepare) {
   validate(options);
   if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof prepare !== 'function') throw failure();
+  let inFlight;
   return connect(options, port, (socket, respond, reject) => {
     socket.once('data', async bytes => {
       if (!bytes.equals(Buffer.of(1)) || socket.destroyed) return reject();
@@ -108,13 +109,37 @@ export async function exchangeWhenReady(options, port, prepare) {
         payload = await prepare();
         if (socket.destroyed || !Buffer.isBuffer(payload) || !payload.length || payload.length > options.maxRequest)
           throw failure();
-        socket.off('data', reject);
-        respond();
-        const request = frame(payload);
-        socket.write(request, () => request.fill(0));
+        inFlight = payload;
+        // Keep one bounded write in flight. Never copy the entire archive
+        // into another frame or queue it all in TLS before draining.
+        const header = Buffer.alloc(4);
+        header.writeUInt32BE(payload.length);
+        socket.write(header);
+        for (let offset = 0; offset < payload.length; offset += 65536) {
+          if (socket.destroyed) throw failure();
+          const chunk = payload.subarray(offset, offset + 65536);
+          if (offset + chunk.length === payload.length) {
+            socket.off('data', reject);
+            respond();
+          }
+          await new Promise((resolve, fail) => {
+            const closed = () => fail(failure());
+            socket.once('close', closed);
+            socket.write(chunk, error => {
+              socket.off('close', closed);
+              if (error) fail(error); else resolve();
+            });
+          });
+        }
       } catch { reject(); }
-      finally { if (Buffer.isBuffer(payload)) payload.fill(0); }
+      finally {
+        if (Buffer.isBuffer(payload)) payload.fill(0);
+        inFlight = undefined;
+      }
     });
+  }).finally(() => {
+    // Timeout may settle before the pending write's close callback.
+    inFlight?.fill(0);
   });
 }
 

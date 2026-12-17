@@ -339,3 +339,11 @@ node --test tests/chainsaw/langfuse/{pod,channel,identity,scoped,events,receiver
 - #1997 の Job が Pruned となり、専用 Job・Pod が消えたことを確認後、両方向拒否と ConfigMap 2件を外す。反映後に3件の Pruned と実体消失、SC UID と既存3巻を再確認する。
 - 定時処理は変更しない。閉域で既存の audit 関数だけを合成依存先で実行し、一覧と GET の既存ストリームから照合行をメモリ内に作る。全走査と後続処理の成功、相互認証を経て Unix ソケットで模擬許可を消費する。検査はリポジトリ直下で `node --test tests/chainsaw/langfuse/audit-stream.test.mjs`。
 - 合成2ページ2件で監査GETは2回、模擬許可消費・発行・搬送は各1回。未走査、継続印の欠落、短い本文、後続処理失敗では消費0回。二重GETは2回目の送出前に拒否する。実SDKの接続、実STS発行、本番での時間とメモリ上限、実退避の成立はこの試験の対象外。
+
+### 監査から限定STS、独立restic復元までの閉域試験
+
+- 予行の残り3資源は #1998 で Pruned。Job・Pod・ConfigMap・通信制限の消失とSC・3巻の維持を確認した。
+- 外向き経路のないLinuxネットワーク名前空間でloだけを有効にし、リポジトリ直下で `node --test tests/chainsaw/langfuse/minio.test.mjs` を実行する。MINIO_TEST_BINARY は現行固定版と同じSHA256の実行ファイル、RESTIC_TEST_BINARY はrestic 0.20.0、RESTIC_TEST_TMPDIR は @aws-sdk/client-s3 3.1074.0 を入れた空きのある一時ディレクトリに指定する。未指定時のスキップを合格に数えない。
+- 取得役を子プロセスに分離し、固定版MinIOに対する既存auditのGET 127回から照合行を作る。ClickHouseと後続処理、Pod情報、許可PATCHは合成。試験内の抽象Unixソケットで模擬許可を消費し、STSで取得して相互TLSで送る。送信は長さと本文を分け、本文は64 KiBずつ書込完了を待つ。送信中の切断とタイムアウトでも元のバッファを消去する。
+- 合成127件各256 KiBで、取得役の最大RSSは分割前254344 KiB、分割後189564 KiB。全試験併走時は188640 KiB、発行開始から受領応答まで1358 ms。隔離復元後と再起動後に全件を照合し、期限前後の読取権限も確認する。実PodのCPU・メモリ制限下での成立や期限削除の実発火は未確認。定時監査で未走査があれば実退避しない。
+- 合成サーバーはhealth/ready直後にS3初期化中の応答を返したため、起動時だけ合成管理者のListBuckets成功を待つ。閉域の取得役だけを約20 ms実行・80 ms休止させた参考試験で、監査まで2798 ms、発行から応答まで2910 ms、最大RSS 186644 KiB、復元と再起動後の照合成功。CPU割当を保証する試験ではない。
