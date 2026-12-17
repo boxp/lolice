@@ -119,3 +119,53 @@ test('HTTP GET has second precision while listings retain milliseconds', async (
   await assert.rejects(captureEvents(sample(1224, 1223)));
   await assert.rejects(captureEvents(sample(1000, 1224)));
 });
+
+test('audit scan order may differ, but each key needs exactly one complete witness', async () => {
+  const { auditIndex, auditRow } = await import('../../../scripts/incident/langfuse-events.mjs');
+  const scan = source();
+  const rows = [];
+  for (const n of [1, 0]) {
+    const response = await scan.get(item(n));
+    const witness = auditRow(item(n), response);
+    assert.throws(() => witness.finish());
+    for (const chunk of response.Body) witness.update(chunk);
+    rows.push(witness.finish());
+  }
+  assert.throws(() => auditIndex([{ ...rows[0], Body: Buffer.of(1) }], 1));
+  assert.throws(() => auditIndex([rows[0], rows[0]], 2));
+  assert.throws(() => auditIndex([{ ...rows[0], sha256: 'bad' }], 1));
+  assert.throws(() => auditIndex([{ ...rows[0], Metadata: { a: 'x'.repeat(1024 ** 2) } }], 1));
+  const index = auditIndex(rows, 2);
+  rows[0].Metadata.custom = 'later';
+  assert.equal(decodeEvents(await captureEvents(source(), index)).length, 2);
+});
+
+test('200 objects at exactly 32 MiB from chunked audit through both listings', async () => {
+  const { auditIndex, auditRow } = await import('../../../scripts/incident/langfuse-events.mjs');
+  const block = Buffer.alloc(128 * 1024, 7);
+  const objects = Array.from({ length: 200 }, (_, n) => ({ ...item(n), Size: (n < 56 ? 2 : 1) * block.length }));
+  const response = object => ({ ...object, ContentLength: object.Size, Metadata: {}, ContentType: 'application/json',
+    Body: object.Size === block.length ? [block] : [block, block] });
+  const rows = objects.map(object => {
+    const input = response(object);
+    const witness = auditRow(object, input);
+    for (const chunk of input.Body) witness.update(chunk);
+    return witness.finish();
+  });
+  assert.throws(() => auditIndex([{ ...rows[0], Size: rows[0].Size + 1 }, ...rows.slice(1)], 200));
+  const index = auditIndex(rows.reverse(), 200);
+  let lists = 0, gets = 0;
+  const archive = await captureEvents({
+    list({ ContinuationToken = '0' }) {
+      lists++;
+      const start = Number(ContinuationToken);
+      return { Contents: objects.slice(start, start + 50), IsTruncated: start < 150,
+        NextContinuationToken: start < 150 ? String(start + 50) : undefined };
+    },
+    get({ Key }) { gets++; return response(objects.find(o => o.Key === Key)); },
+  }, index);
+  try {
+    assert.deepEqual([lists, gets], [8, 200]);
+    assert.equal(decodeEvents(archive).reduce((sum, row) => sum + row.Body.length, 0), 32 * 1024 ** 2);
+  } finally { archive.fill(0); }
+});

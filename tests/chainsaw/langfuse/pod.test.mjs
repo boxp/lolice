@@ -87,7 +87,7 @@ test('both pins and a full scan precede the one-shot PATCH, then deliver on that
   t.after(() => [a,b,other].forEach(x => x.local.dispose()));
   const channel = (local, remote) => ({ maxRequest: 4096, maxResponse: 1, timeoutMs: 1000,
     ...podChannel(local.local, local.args.before.metadata.uid, bindPod(local.args), bindPod(remote.args)) });
-  let patches = 0, issued = 0, received = 0;
+  let patches = 0, issued = 0, received = 0, gets = 0;
   const item = { Key: 'events/example', Size: 1, ETag: '"a"', LastModified: new Date(1000) };
   const options = {
     pin: { uid: 'pin', resourceVersion: '1' },
@@ -102,6 +102,7 @@ test('both pins and a full scan precede the one-shot PATCH, then deliver on that
       ListObjectsV2Command: class {}, GetObjectCommand: class {},
       S3Client: class {
         send(command) {
+          if (command instanceof options.sdk.GetObjectCommand) gets++;
           return command instanceof options.sdk.ListObjectsV2Command ? { Contents: [item], IsTruncated: false } :
             { ...item, ContentLength: 1, Metadata: {}, ContentType: 'application/json', Body: [Buffer.of(1)] };
         }
@@ -115,11 +116,33 @@ test('both pins and a full scan precede the one-shot PATCH, then deliver on that
   });
   t.after(() => server.close());
   const run = (client, report) => sendAudited(channel(client,b), server.port, report, false, options);
-  await assert.rejects(run(other, complete));
-  await assert.rejects(run(a, { ...complete, scan_limit_reached: true }));
+  await assert.rejects(run(a, complete));
+  const { auditRow } = await import('../../../scripts/incident/langfuse-events.mjs');
+  const response = { ...item, ContentLength: 1, Metadata: {}, ContentType: 'application/json' };
+  const row = auditRow(item, response);
+  row.update(Buffer.of(1));
+  options.auditRows = [row.finish()];
+  await assert.rejects(run(a, complete)); // 142 reported, only one witnessed
+  const report = structuredClone(complete);
+  report.audit.s3.objects = report.audit.marker_objects_s3.scanned = report.audit.marker_objects_s3.matches = 1;
+  await assert.rejects(run(other, report));
+  await assert.rejects(run(a, { ...report, scan_limit_reached: true }));
   assert.deepEqual([patches, issued, received], [0,0,0]);
-  await run(a, complete);
-  assert.deepEqual([patches, issued, received], [1,1,1]);
+  const [original] = options.auditRows;
+  // Independent synthetic permits, never retries of a live capture.
+  for (const change of [{ Key: 'events/replaced' }, { ETag: '"b"' }, { Size: 2 }, { LastModified: 1001 }]) {
+    options.auditRows = [{ ...original, ...change }];
+    await assert.rejects(run(a, report));
+  }
+  assert.deepEqual([gets, received], [0,0]);
+  for (const change of [{ sha256: '0'.repeat(64) }, { Metadata: { id: 'new' } }, { ContentType: 'text/plain' }]) {
+    options.auditRows = [{ ...original, ...change }];
+    await assert.rejects(run(a, report));
+  }
+  assert.deepEqual([gets, received], [3,0]);
+  options.auditRows = [original];
+  await run(a, report);
+  assert.deepEqual([patches, issued, gets, received], [8,8,4,1]);
 });
 
 test('isolated publisher copies only a canonical public record to the termination file', async t => {

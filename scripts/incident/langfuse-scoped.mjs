@@ -13,7 +13,7 @@ export function policy(now) {
   ] };
 }
 
-export async function scopedCapture({ auditOK, pin, patch, issue, sdk }) {
+export async function scopedCapture({ auditOK, audited, pin, patch, issue, sdk }) {
   let data;
   try {
     if (auditOK !== true) throw Error();
@@ -35,7 +35,7 @@ export async function scopedCapture({ auditOK, pin, patch, issue, sdk }) {
       data = await captureEvents({
         list: input => send(new sdk.ListObjectsV2Command({ ...input, MaxKeys: 50 })),
         get: input => send(new sdk.GetObjectCommand(input)),
-      });
+      }, audited);
       signal.throwIfAborted();
       if (Date.now() >= now + 14000) throw Error();
       return data;
