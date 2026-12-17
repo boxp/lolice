@@ -1,10 +1,12 @@
-# BOXP-1285 一時的な投影時間の予行。固定名のまま次の審査で試験値を追加する。
+# BOXP-1285 先行待機した無資格Podに固定の試験値だけを投影する。
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: boxp-1285-projection
+immutable: true
 data:
   ticket: BOXP-1285
+  public: projection-v1
 ---
 apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
