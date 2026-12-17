@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { policies, oauthProjection } from '../../../scripts/incident/langfuse-routes.mjs';
+import { policies, oauthProjection, pinnedRoutes } from '../../../scripts/incident/langfuse-routes.mjs';
 
 const source = 'langfuse';
 const admin = 'codex-drive-backup';
@@ -55,4 +55,38 @@ test('only the dedicated store has a read-only, key-specific projection', () => 
     ] } },
     { secret: { name: 'drive-backup-token', items: [{ key: 'token', path: 'token' }] } },
   ] } });
+});
+
+
+test('fixed hosts produce store-only /32 egress and Pod host aliases without mutation', () => {
+  const before = structuredClone(policies);
+  const pins = { 'oauth2.googleapis.com': '142.250.1.1', 'www.googleapis.com': '142.250.1.2' };
+  const result = pinnedRoutes(pins);
+  assert.deepEqual(policies, before);
+  assert.deepEqual(result.hostAliases, [
+    { ip: '142.250.1.1', hostnames: ['oauth2.googleapis.com'] },
+    { ip: '142.250.1.2', hostnames: ['www.googleapis.com'] },
+  ]);
+  assert.deepEqual(result.policies.slice(0, 4), before.slice(0, 4));
+  const expected = structuredClone(before[4]);
+  expected.spec.egress.splice(-1, 0, { action: 'Allow', protocol: 'TCP', destination: {
+    nets: ['142.250.1.1/32', '142.250.1.2/32'], ports: [443],
+  } });
+  assert.deepEqual(result.policies[4], expected);
+  result.policies[0].spec.egress.length = 0;
+  assert.deepEqual(policies, before);
+  const same = pinnedRoutes({ ...pins, 'www.googleapis.com': pins['oauth2.googleapis.com'] });
+  assert.deepEqual(same.policies[4].spec.egress.at(-2).destination.nets, ['142.250.1.1/32']);
+  assert.deepEqual(same.hostAliases, [{ ip: '142.250.1.1', hostnames: ['oauth2.googleapis.com', 'www.googleapis.com'] }]);
+});
+
+test('rejects missing or extra hosts and non-public or malformed addresses', () => {
+  const good = { 'oauth2.googleapis.com': '142.250.1.1', 'www.googleapis.com': '142.250.1.2' };
+  for (const input of [null, {}, { 'oauth2.googleapis.com': '142.250.1.1' },
+    { ...good, 'other.googleapis.com': '142.250.1.3' }]) assert.throws(() => pinnedRoutes(input));
+  for (const ip of ['10.96.0.1', '192.168.10.102', '192.178.1.1', '127.0.0.1', '169.254.1.1',
+    '172.16.0.1', '100.64.0.1', '192.0.2.1', '198.51.100.1', '203.0.113.1', '224.0.0.1',
+    '240.0.0.1', '0.0.0.0', '142.250.1.1/32', '142.250.01.1', '::1', 123]) {
+    assert.throws(() => pinnedRoutes({ ...good, 'www.googleapis.com': ip }), String(ip));
+  }
 });
