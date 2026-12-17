@@ -9,7 +9,6 @@ resources:
   - rbac-ingest-key.yaml
   - rbac-grafana-clickhouse.yaml
   - networkpolicy.yaml
-  - boxp-1285-probe.yaml
   - valkey.yaml
   - postgres.yaml
   - clickhouse.yaml

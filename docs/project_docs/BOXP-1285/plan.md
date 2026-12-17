@@ -176,3 +176,8 @@ bash tests/chainsaw/langfuse/isolated-routes.sh
 
 - 5 Jobを除いた両ディレクトリが先行同期版 `3a3002da` と一致し、静的試験でCalico 5件・Service 4件のみ残ることを確認。判定器は観測記録の検証用に残す。
 - マージ前に終了状態と観測結果（欠測・異常を含む）を記録。異常時にも撤去は進める。両側の同期後にJobのprune結果とJob・Podの消失、4 ServiceのUID維持・Endpoint空、SCと3巻の維持を確認してから第2段階に進む。
+
+## 予行の通信制限とServiceの撤去（第2段階）
+
+- 第1段階の消失確認後、両namespaceの予行専用定義と参照だけを除去する。静的検査は両方のrenderから予行名・ラベル・参照が消えたことを確認する。予行前の `4cdee8f0` と両ディレクトリを比較する。
+- 反映直前にも専用Job・Podなし、4 ServiceにEndpointなし、SC・巻の維持を確認する。反映後は両Applicationの対象9件のprune結果と管理一覧、Service・EndpointSlice等の実体を照合する。観測できない範囲は未確認として記録する。
