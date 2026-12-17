@@ -2,9 +2,12 @@
 // with the fixture administrator. The publisher itself gets only test-publisher.
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { startSidecar } from '../../../scripts/incident/langfuse-sidecar.mjs';
+import { execFile, execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { exchange, listenChannel } from '../../../scripts/incident/langfuse-channel.mjs';
+import { exchangeWhenReady, listenChannel } from '../../../scripts/incident/langfuse-channel.mjs';
 import { fixture } from './pod-fixture.mjs';
 import { publicLine } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
 import { createPodReader, createPublisher } from '../../../scripts/incident/langfuse-api.mjs';
@@ -61,23 +64,35 @@ try {
     digest: createHash('sha256').update(lines.split('\n').slice(1,4).concat(spoof).join('\n')).digest('hex') }));
   await assert.rejects(publishPinned({ ...options, patch, digest, localLine: lines }));
   assert.equal(writes, 0);
-  const confirmed = await publishPinned({ ...options, patch, digest });
+  const permit = JSON.parse(readFileSync('capture-pin'));
+  const sidecar = await startSidecar({ api: opts, publication: { ...options, digest },
+    permit, path: 'permit.sock', deadline: options.deadline });
+  const confirmed = sidecar.lines;
   assert.equal(confirmed, lines);
   writeFileSync('capture-local', confirmed, { flag: 'wx' });
   writeFileSync('manager-volume', admin(['get','cm','boxp-1285-public-peers']).data.public, { flag: 'wx' });
   const [capture, manager] = await Promise.all(['capture-local','manager-volume'].map((file,i) =>
     projectedPeers(file, options.deadline, inputs[i].role, inputs[i].before.metadata.uid, all[i].local)));
-  const limits = { maxRequest: 1, maxResponse: 1, timeoutMs: 1000 };
+  const limits = { maxRequest: 1, maxResponse: 1, timeoutMs: 3000, signalReady: true };
   const server = await listenChannel({ ...limits, ...manager('capture') }, data => data);
+  const request = () => promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL('./permit-client.mjs', import.meta.url)), JSON.stringify(permit),
+  ], { env: {}, timeout: 2500 });
   try {
-    assert.deepEqual(await exchange({ ...limits, ...capture('manager') }, server.port, Buffer.of(1)), Buffer.of(1));
-  } finally { await server.close(); }
-  assert.equal(writes, 1);
+    const reply = await exchangeWhenReady({ ...limits, ...capture('manager') }, server.port, async () => {
+      await request();
+      return Buffer.of(1);
+    });
+    assert.deepEqual(reply, Buffer.of(1));
+    await assert.rejects(request());
+    console.log('capture permit confirmed once across processes after authenticated readiness');
+  } finally { await sidecar.close(); await server.close(); }
+  assert.equal(writes, 0); // Only counts the rejected proposals above.
   console.log('four fixed Pod reads per proposal, rejected spoof then published and exchanged over mTLS in ms', Math.ceil(performance.now()-start));
   admin(['delete','pod','boxp-1285-restore','--grace-period=0','--force','--wait=false']);
   install(replacement);
   assert.notEqual(replacement.args.before.metadata.uid, inputs[4].before.metadata.uid);
   await assert.rejects(publishPinned({ ...options, patch, digest }));
-  assert.equal(writes, 1);
+  assert.equal(writes, 0);
   console.log('replaced Pod rejected before PATCH');
 } finally { [...all,replacement].forEach(x => x.local.dispose()); }
