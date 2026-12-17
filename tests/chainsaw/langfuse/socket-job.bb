@@ -1,21 +1,6 @@
 #!/usr/bin/env bb
-(require '[babashka.process :as proc] '[clj-yaml.core :as yaml])
-(let [docs (yaml/parse-string (:out (proc/shell {:out :string} "kustomize build argoproj/langfuse")) :load-all true)
-      code (filter #(= "boxp-1285-socket-code" (get-in % [:metadata :name])) docs)
-      selected (filter #(= "boxp-1285-socket" (get-in % [:metadata :name])) docs)
-      by-kind (group-by :kind selected)
-      policy (first (by-kind "NetworkPolicy"))
-      marker (first (by-kind "ConfigMap"))]
-  (proc/shell "bb tests/chainsaw/langfuse/socket-code.bb")
-  (assert (= [(assoc-in (yaml/parse-string (slurp "argoproj/langfuse/socket-code.yaml"))
-                        [:metadata :namespace] "langfuse")] code))
-  (assert (= 3 (count (filter #(.startsWith (get-in % [:metadata :name]) "boxp-1285-socket") docs))))
-  (assert (every? #(= "langfuse" (get-in % [:metadata :namespace])) selected))
-  (assert (= {"ConfigMap" 1 "NetworkPolicy" 1} (frequencies (map :kind selected))))
-  (assert (= {:selector "app == 'boxp-1285-socket'" :order 1 :types ["Ingress" "Egress"]
-              :ingress [{:action "Deny"}] :egress [{:action "Deny"}]} (:spec policy)))
-  (assert (= "-1" (get-in policy [:metadata :annotations :argocd.argoproj.io/sync-wave])))
-  (assert (= {:api "synthetic-api" :capture "synthetic-capture"} (:data marker)))
-  (assert (not (:binaryData marker)))
-  (assert (not-any? #(and (= "Job" (:kind %)) (= "boxp-1285-socket" (get-in % [:spec :template :metadata :labels :app]))) docs)))
-(println "OK socket Job removed, markers and deny retained")
+(require '[babashka.process :as proc] '[clojure.string :as str])
+(let [render (:out (proc/shell {:out :string} "kustomize build argoproj/langfuse"))]
+  (assert (not (str/blank? render)))
+  (assert (not (str/includes? render "boxp-1285-socket")) "ソケット予行の資源または参照が残存"))
+(println "OK ソケット予行の資源・参照なし")
