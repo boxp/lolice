@@ -10,6 +10,7 @@ import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { captureEvents, restoreEvents, compareEvents, decodeEvents } from '../../../scripts/incident/langfuse-events.mjs';
+import { expiryBaseline, compareExpiry } from '../../../scripts/incident/langfuse-expiry.mjs';
 import { saveRestic, readRestic } from '../../../scripts/incident/langfuse-restic.mjs';
 
 const { MINIO_TEST_BINARY: minio, RESTIC_TEST_BINARY: binary, RESTIC_TEST_TMPDIR: root } = process.env;
@@ -31,6 +32,8 @@ test('fixed MinIO: single STS capture, expiry, independent restic, conditional r
   async function start(volume) {
     server = spawn(minio, ['server', '--address', '127.0.0.1:19000', join(dir, volume)], {
       stdio: 'ignore', cwd: dir, env: { HOME: dir, TMPDIR: dir, MINIO_BROWSER: 'off',
+        // This server is loopback-only in a fresh, synthetic network namespace.
+        MINIO_PROMETHEUS_AUTH_TYPE: 'public', MINIO_SCANNER_CYCLE: '2s',
         MINIO_ROOT_USER: credentials.accessKeyId, MINIO_ROOT_PASSWORD: credentials.secretAccessKey },
     });
     client = new sdk.S3Client({ endpoint, credentials, region: 'us-east-1', forcePathStyle: true, maxAttempts: 1 });
@@ -60,6 +63,8 @@ test('fixed MinIO: single STS capture, expiry, independent restic, conditional r
         }] },
       })),
       lifecycle: () => send(new sdk.GetBucketLifecycleConfigurationCommand({ Bucket })),
+      all: () => send(new sdk.ListObjectsV2Command({ Bucket, MaxKeys: 201 })),
+      head: input => send(new sdk.HeadObjectCommand(input)),
       create: () => send(new sdk.CreateBucketCommand({ Bucket })),
       list: input => send(new sdk.ListObjectsV2Command({ ...input, MaxKeys: 50 })),
       get: input => send(new sdk.GetObjectCommand(input)),
@@ -107,6 +112,7 @@ test('fixed MinIO: single STS capture, expiry, independent restic, conditional r
     await assert.rejects(dst.put({ Bucket, Key: 'events/0', Body: 'collision', IfNoneMatch: '*' }),
       error => error.$metadata?.httpStatusCode === 412);
     await compareEvents(payload, dst);
+    await scanProgress('restored');
     await stop();
     const restarted = await start('target');
     await compareEvents(payload, restarted);
@@ -115,7 +121,16 @@ test('fixed MinIO: single STS capture, expiry, independent restic, conditional r
     assert.equal(Rules[0].Status, 'Enabled');
     assert.equal(Rules[0].Filter.Prefix, 'events/');
     assert.equal(Rules[0].Expiration.Days, 1);
+    const keys = new Set(decodeEvents(payload).map(row => row.Key));
     payload.fill(0);
+    const control = randomBytes(32);
+    await restarted.put({ Bucket, Key: 'control', IfNoneMatch: '*', Body: control });
+    await scanProgress('restarted');
+    const initial = await expiryBaseline(await restarted.all(), keys, restarted.head);
+    assert.ok(Date.now() < initial.deadline);
+    compareExpiry(initial, await restarted.all(), Date.now());
+    const result = await restarted.get({ Bucket, Key: 'control', IfMatch: initial.rows.get('control').ETag });
+    assert.deepEqual(Buffer.from(await result.Body.transformToByteArray()), control);
   } finally {
     try { await stop(); } finally { rmSync(dir, { recursive: true, force: true }); }
   }
@@ -170,4 +185,34 @@ async function admittedCapture({ hashes, count, dir, credentials }) {
     await permit?.close();
     manager.local.dispose();
   }
+}
+
+async function scanProgress(stage) {
+  async function sample() {
+    const res = await fetch(endpoint + '/minio/v2/metrics/cluster', {
+      redirect: 'error', signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(res.status, 200);
+    const lines = (await res.text()).split('\n');
+    function counter(name) {
+      const values = lines.filter(line => line.startsWith('minio_node_scanner_' + name + '{'));
+      assert.equal(values.length, 1);
+      const value = Number(values[0].split(' ').at(-1));
+      assert.ok(Number.isSafeInteger(value) && value >= 0);
+      return value;
+    }
+    return { finished: counter('bucket_scans_finished'), objects: counter('objects_scanned') };
+  }
+  const first = await sample();
+  console.log({ stage, first });
+  const until = performance.now() + 90000;
+  while (performance.now() < until) {
+    await sleep(2000);
+    const next = await sample();
+    if (next.finished > first.finished) console.log({ stage, next });
+    if (next.finished > first.finished && next.objects > first.objects) {
+      return;
+    }
+  }
+  assert.fail('no scanner progress');
 }
