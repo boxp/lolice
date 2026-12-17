@@ -53,19 +53,58 @@ async function listing(client) {
   }
 }
 
+function validateResponse(object, response) {
+  const { ETag, LastModified, ContentLength, ContentType, Metadata } = response;
+  // MinIO lists milliseconds but sends HTTP Last-Modified at whole seconds.
+  const modified = LastModified.getTime();
+  check(ETag === object.ETag &&
+    (modified === object.LastModified || modified === Math.floor(object.LastModified / 1000) * 1000) &&
+    ContentLength === object.Size);
+  validateAttributes(response);
+  check(['ContentEncoding', 'CacheControl', 'ContentDisposition', 'ContentLanguage',
+    'Expires', 'ExpiresString', 'WebsiteRedirectLocation'].every(key => response[key] == null) &&
+    (response.TagCount == null || response.TagCount === 0));
+}
+
+// Feed the chunks already being scanned. Keep this evidence in-process only.
+export function auditRow({ Key, Size, ETag, LastModified }, response) {
+  const object = { Key, Size, ETag, LastModified: LastModified.getTime() };
+  validateIndex([object]);
+  validateResponse(object, response);
+  const { ContentType, Metadata } = response;
+  const hash = createHash('sha256');
+  let bytes = 0;
+  return {
+    update(chunk) {
+      check(chunk instanceof Uint8Array && chunk.length <= Size - bytes);
+      hash.update(chunk);
+      bytes += chunk.length;
+    },
+    finish() {
+      check(bytes === Size);
+      return { ...object, ContentType, Metadata: { ...Metadata }, sha256: hash.digest('hex') };
+    },
+  };
+}
+
+export function auditIndex(rows, count) {
+  check(Array.isArray(rows) && rows.length === count);
+  validateIndex(rows);
+  for (const row of rows) {
+    check(isDeepStrictEqual(Object.keys(row).sort(),
+      ['ContentType', 'ETag', 'Key', 'LastModified', 'Metadata', 'Size', 'sha256']));
+    validateAttributes(row);
+    check(typeof row.sha256 === 'string' && /^[a-f0-9]{64}$/.test(row.sha256));
+  }
+  check(Buffer.byteLength(JSON.stringify({ version: 1, objects: rows })) <= maxHeader);
+  return new Map(structuredClone(rows).map(row => [row.Key, row]));
+}
+
 async function readObject(client, object, target) {
   const response = await client.get({ Bucket: bucket, Key: object.Key, IfMatch: object.ETag });
-  const { Body, ETag, LastModified, ContentLength, ContentType, Metadata } = response;
+  const { Body, ContentType, Metadata } = response;
   try {
-    // MinIO lists milliseconds but sends HTTP Last-Modified at whole seconds.
-    const modified = LastModified.getTime();
-    check(ETag === object.ETag &&
-      (modified === object.LastModified || modified === Math.floor(object.LastModified / 1000) * 1000) &&
-      ContentLength === target.length);
-    validateAttributes(response);
-    check(['ContentEncoding', 'CacheControl', 'ContentDisposition', 'ContentLanguage',
-      'Expires', 'ExpiresString', 'WebsiteRedirectLocation'].every(key => response[key] == null) &&
-      (response.TagCount == null || response.TagCount === 0));
+    validateResponse(object, response);
     let offset = 0;
     for await (const chunk of Body) {
       check(chunk instanceof Uint8Array && chunk.length <= target.length - offset);
@@ -79,15 +118,23 @@ async function readObject(client, object, target) {
   }
 }
 
-export async function captureEvents(client) {
+export async function captureEvents(client, audited) {
   let bodies;
   try {
     const before = await listing(client);
+    if (audited !== undefined) {
+      check(before.length === audited.size);
+      for (const { Key, Size, ETag, LastModified } of before) {
+        const expected = audited.get(Key);
+        check(expected && expected.Size === Size && expected.ETag === ETag && expected.LastModified === LastModified);
+      }
+    }
     bodies = Buffer.alloc(validateIndex(before));
     let offset = 0, headerBytes = 0;
     const objects = [];
     for (const object of before) {
       const row = await readObject(client, object, bodies.subarray(offset, offset + object.Size));
+      if (audited !== undefined) check(isDeepStrictEqual(row, audited.get(row.Key)));
       headerBytes += Buffer.byteLength(JSON.stringify(row));
       check(headerBytes <= maxHeader);
       objects.push(row);
