@@ -49,3 +49,27 @@ test('publisher authenticates every proposed line before writing anything', asyn
   await publishChecked(options);
   assert.equal(writes, 1);
 });
+
+test('a late successful publication is unknown, never a success or a retry', async t => {
+  const all = ['capture','manager','transfer','store','restore'].map((r,i) => fixture(r,String(i+1)));
+  t.after(() => all.forEach(x => x.local.dispose()));
+  const lines = packPublic(all.map(x => x.args));
+  const pin = { uid: 'aaaabbbb-1234-1234-1234-123456789abc', resourceVersion: '1' };
+  const deadline = performance.now()+300;
+  const calls = [];
+  const options = { pin, uid: all[0].args.before.metadata.uid, localLine: all[0].args.observed[0],
+    deadline, lines, get: async ({ path }) => {
+      const { before, role } = all.find(x => path.endsWith('-'+x.args.role)).args;
+      return { status: 200, body: { ...before, kind: 'Pod', apiVersion: 'v1',
+        metadata: { ...before.metadata, name: 'boxp-1285-'+role } } };
+    }, patch: async request => {
+      calls.push(request.remaining);
+      await new Promise(resolve => setTimeout(resolve, 310));
+      return { status: 200, body: { apiVersion: 'v1', kind: 'ConfigMap', immutable: true,
+        metadata: { ...pin, resourceVersion: '2', name: 'boxp-1285-public-peers', namespace: 'codex-drive-backup' },
+        data: { ticket: 'BOXP-1285', public: lines } } };
+    } };
+  await assert.rejects(publishChecked(options));
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0] > 0 && calls[0] <= 300);
+});
