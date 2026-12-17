@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
-import { mkdtempSync, writeFileSync, cpSync, rmSync } from 'node:fs';
+import { randomBytes, X509Certificate } from 'node:crypto';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { captureEvents, restoreEvents, compareEvents } from '../../../scripts/incident/langfuse-events.mjs';
-import { saveRestic, readRestic } from '../../../scripts/incident/langfuse-restic.mjs';
+import { manageTransfer } from '../../../scripts/incident/langfuse-manager.mjs';
+import { listenChannel, exchange } from '../../../scripts/incident/langfuse-channel.mjs';
+import { identities } from './channel-fixture.mjs';
 
 function fixture(count) {
   const rows = new Map();
@@ -55,32 +57,96 @@ test('restore checks the entire empty target and validates before any write', as
 });
 
 const binary = process.env.RESTIC_TEST_BINARY, root = process.env.RESTIC_TEST_TMPDIR;
-test('127 synthetic events through independent restic and empty target', { skip: !binary || !root }, async () => {
+for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops before restore' :
+  '127 synthetic events over mutually authenticated connections', { skip: !binary || !root }, async () => {
   const dir = mkdtempSync(join(root, 'events-test-'));
+  const listeners = [];
   try {
+    const roles = identities(dir, ['capture', 'manager', 'transfer', 'restore']);
+    const options = (local, peer, maxRequest, maxResponse) => ({
+      ...roles[local], peerFingerprint: new X509Certificate(roles[peer].cert).fingerprint256,
+      maxRequest, maxResponse, timeoutMs: 120000,
+    });
+    const connect = async (from, to, request, response, handler) => {
+      const listener = await listenChannel(options(to, from, request, response), handler);
+      listeners.push(listener);
+      return data => exchange(options(from, to, request, response), listener.port, data);
+    };
     const passwordFile = join(dir, 'synthetic');
-    writeFileSync(passwordFile, randomBytes(32).toString('hex'), { mode: 0o600 });
-    const repository = join(dir, 'new');
-    const source = fixture(127);
-    const data = await captureEvents(source);
-    const receipt = saveRestic(data, { binary, passwordFile, repository });
-    data.fill(0);
-    const received = join(dir, 'received');
-    cpSync(repository, received, { recursive: true });
-    rmSync(repository, { recursive: true });
-    const verified = readRestic({ binary, passwordFile, repository: received, ...receipt });
-    const target = fixture(0);
-    await restoreEvents(verified, target);
-    assert.equal(target.rows.size, 127);
-    for (const [key, row] of source.rows) {
-      const restored = target.rows.get(key);
-      assert.ok(row.Body.equals(restored.Body));
-      assert.equal(row.ContentType, restored.ContentType);
-      assert.deepEqual(row.Metadata, restored.Metadata);
+    const secret = randomBytes(32).toString('hex');
+    writeFileSync(passwordFile, secret, { mode: 0o600 });
+    const source = fixture(corrupt ? 1 : 127), target = fixture(0);
+    const remote = join(dir, 'remote');
+    const ack = Buffer.of(1);
+    let writes = 0, reads = 0, restores = 0;
+    const limit = 64 * 1024 * 1024;
+    const transfer = await connect('manager', 'transfer', limit, limit, async bytes => {
+      if (bytes.length) {
+        writes++;
+        assert.equal(bytes.includes(secret), false);
+        assert.equal(bytes.includes(source.rows.get('events/0').Body.subarray(0, 64)), false);
+        writeFileSync(remote, bytes, { flag: 'wx', mode: 0o600 });
+        return ack;
+      }
+      reads++;
+      assert.equal(existsSync(join(dir, 'manager-work')), false);
+      const copy = readFileSync(remote);
+      if (corrupt) copy[0] ^= 1;
+      return copy;
+    });
+    const restore = await connect('manager', 'restore', limit, 1, async data => {
+      restores++;
+      await restoreEvents(data, target);
+      await compareEvents(data, target);
+      return ack;
+    });
+    let rejected = false;
+    const submit = await connect('capture', 'manager', limit, 1, async data => {
+      try {
+        await manageTransfer(data, { binary, passwordFile, parent: dir, transfer, restore });
+        return ack;
+      } catch (error) {
+        rejected = error.message === 'invalid restic bundle';
+        throw error;
+      }
+    });
+    const input = await captureEvents(source);
+    if (corrupt) {
+      await assert.rejects(submit(input));
+      assert.equal(rejected, true);
+      assert.equal(restores, 0);
+    } else {
+      assert.deepEqual(await submit(input), ack);
+      assert.equal(restores, 1);
+      await compareEvents(input, target);
+      assert.equal(target.rows.size, 127);
     }
-    await compareEvents(verified, target);
-    verified.fill(0);
+    assert.equal(writes, 1);
+    assert.equal(reads, 1);
+    assert.equal(existsSync(join(dir, 'manager-work')), false);
+    input.fill(0);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    try { await Promise.all(listeners.map(server => server.close())); }
+    finally { rmSync(dir, { recursive: true, force: true }); }
+    assert.equal(existsSync(dir), false);
   }
 });
+
+test('lost write acknowledgement discards local repository without read or retry',
+  { skip: !binary || !root }, async () => {
+    const parent = mkdtempSync(join(root, 'lost-'));
+    try {
+      const passwordFile = join(parent, 'synthetic');
+      writeFileSync(passwordFile, randomBytes(32).toString('hex'), { mode: 0o600 });
+      const input = await captureEvents(fixture(1));
+      let calls = 0;
+      await assert.rejects(manageTransfer(input, {
+        binary, passwordFile, parent,
+        transfer: async () => { calls++; return Buffer.alloc(0); },
+        restore: async () => assert.fail('unexpected restore'),
+      }), /^Error: missing acknowledgement$/);
+      assert.equal(calls, 1);
+      assert.ok(input.every(byte => byte === 0));
+      assert.equal(existsSync(join(parent, 'manager-work')), false);
+    } finally { rmSync(parent, { recursive: true, force: true }); }
+  });

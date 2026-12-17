@@ -10,7 +10,7 @@
 
 ## 合成試験
 
-Node 26、restic 0.20.0。RESTIC_TEST_BINARY に検証済み実行ファイルの絶対パス、RESTIC_TEST_TMPDIR に専用の空の作業領域を指定する。どちらかが未指定なら実物を使う2件はスキップされる。コアダンプを無効にし、外部通信を遮断した環境で以下を実行する。
+Node 26、restic 0.20.0。RESTIC_TEST_BINARY に検証済み実行ファイルの絶対パス、RESTIC_TEST_TMPDIR に専用の空の作業領域を指定する。どちらかが未指定なら実物を使う試験はスキップされる。コアダンプを無効にし、外部通信を遮断した環境で以下を実行する。
 
 ```sh
 node --test --test-concurrency=1 tests/chainsaw/langfuse/{events,restic,roundtrip,envelope}.test.mjs
@@ -71,3 +71,16 @@ timeout 60 bash tests/chainsaw/langfuse/api-race.sh
 langfuse-routes.mjs は自動反映しない Calico 設定案。既存の順序指定なしの同一 namespace 許可より前に、各方向を明示的な Deny で閉じる。取得役は本番 MinIO、API、管理役だけに送信。管理役は専用搬送役と隔離復元役だけに送信。復元役は同じ Pod の MinIO と loopback で通信し外向き通信は禁止。DNS 許可なし。API は Service と変換後の3宛先を実施前にも照合する。
 
 外部搬送役の制限と認証、役割間の相互認証、ラベルの一意性、上位ポリシーとホスト経路、実際の疎通・拒否は未検証。専用搬送役を未制限で起動しない。既存 relay は利用者固定であり新規の独立保存には使用しない。実データを扱う前に合成入力で閉域の受渡しと撤去を検証する。
+
+## 管理側との閉域予行
+
+上記の合成試験のうち roundtrip は OpenSSL と loopback を使い、実物を使う試験は restic 2件と roundtrip 3件。新しいネットワーク名前空間で lo だけを有効化し、前述の環境変数を指定する。
+
+```sh
+node --test --test-concurrency=1 tests/chainsaw/langfuse/{bundle,channel,restic,roundtrip}.test.mjs
+```
+
+- 取得、管理、搬送、隔離復元の4役に別々の合成証明書を発行。TLS 1.3、専用CA、SAN localhost、相手の証明書SHA-256を両端で確認する。接続ごとに長さ4バイト（big endian）と本体を1往復。再送なし。待受はloopback専用。タイムアウトは接続を閉じるだけで開始済み処理の取り消しや重複防止は保証しない。
+- 管理側は排他的な一時親ディレクトリに新規resticを作り、書込終了後に専用形式へまとめる。先頭ASCII BOXP1285、続いてパス長1バイト、ファイル長4バイト（big endian）、ASCII相対パス、ファイル内容を反復。64 MiB・1024ファイル以下。config、keys 1個、snapshots 1個、index、dataのみ。config以外はファイル名と内容のSHA-256も照合。入力は信頼したsaveResticの生成物に限定し、並行変更を許さない。形式検査だけでは任意入力の暗号化を保証できない。
+- 搬送側の合成保存は非空要求で新規作成、空要求で読戻し。書込と復元の成功応答は1バイトの0x01。管理側は書込後に送信元を消し、読戻した全体のSHA-256を送信前の値と比較してから別の空領域に展開。restic検査と復号後の照合を経て隔離先に渡す。確認応答欠落・破損時は打切り。合成搬送先を含む作業領域を回収する。
+- 同一プロセス内の予行であり実際のPod隔離、秘密の分離、異常終了後の回収を保証しない。restic標準の鍵ファイルには暗号化された鍵に加え作成者やホスト等の平文メタデータがある。外部保存前にその扱いと暗号文限定条件の適合を確認する。Driveへの書込や認証、実証明書の配布は含まない。
