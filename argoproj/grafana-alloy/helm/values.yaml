@@ -12,7 +12,7 @@ alloy:
 # 再現と比較: docs/project_docs/BOXP-729/repro-alloy-stall.sh
 # chart は据え置き、image だけ上げる (chart 1.x は values の互換が別に要るため)。
 image:
-  tag: v1.22.1
+  tag: v1.23.0
 controller:
   type: daemonset
   # BOXP-728: 2026-11-24 の Loki 再作成時に golyat-2/3 の Alloy (v1.7.0) が
