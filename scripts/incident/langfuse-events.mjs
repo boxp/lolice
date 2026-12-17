@@ -57,9 +57,15 @@ async function readObject(client, object, target) {
   const response = await client.get({ Bucket: bucket, Key: object.Key, IfMatch: object.ETag });
   const { Body, ETag, LastModified, ContentLength, ContentType, Metadata } = response;
   try {
-    check(ETag === object.ETag && LastModified.getTime() === object.LastModified &&
+    // MinIO lists milliseconds but sends HTTP Last-Modified at whole seconds.
+    const modified = LastModified.getTime();
+    check(ETag === object.ETag &&
+      (modified === object.LastModified || modified === Math.floor(object.LastModified / 1000) * 1000) &&
       ContentLength === target.length);
     validateAttributes(response);
+    check(['ContentEncoding', 'CacheControl', 'ContentDisposition', 'ContentLanguage',
+      'Expires', 'ExpiresString', 'WebsiteRedirectLocation'].every(key => response[key] == null) &&
+      (response.TagCount == null || response.TagCount === 0));
     let offset = 0;
     for await (const chunk of Body) {
       check(chunk instanceof Uint8Array && chunk.length <= target.length - offset);

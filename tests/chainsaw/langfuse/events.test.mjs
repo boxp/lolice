@@ -65,6 +65,28 @@ for (const [name, page, patch] of [
   if (name === 'oversize') assert.ok(client.calls.every(call => !call.Key));
 });
 
+for (const [attribute, value] of Object.entries({
+  ContentEncoding: 'gzip', CacheControl: 'no-cache', ContentDisposition: 'attachment',
+  ContentLanguage: 'en', Expires: new Date(1000), ExpiresString: 'Thu, 01 Jan 1970 00:00:01 GMT',
+  WebsiteRedirectLocation: '/other', TagCount: 1,
+})) test('reject unsupported GET attribute ' + attribute + ' and destroy body', async () => {
+  let destroyed = false;
+  const client = source((result, index) => {
+    if (index === 'get') {
+      result[attribute] = value;
+      result.Body = { async *[Symbol.asyncIterator]() { yield Buffer.from([0]); },
+        destroy() { destroyed = true; } };
+    }
+  });
+  await assert.rejects(captureEvents(client), /^Error: event capture failed$/);
+  assert.equal(destroyed, true);
+});
+
+test('accept GET with zero tags', async () => {
+  const client = source((result, index) => { if (index === 'get') result.TagCount = 0; });
+  assert.equal(decodeEvents(await captureEvents(client)).length, 2);
+});
+
 test('SDK errors are private', async () => {
   await assert.rejects(captureEvents(source(() => { throw Error('private'); })), /^Error: event capture failed$/);
 });
@@ -84,4 +106,16 @@ test('restore rejects malformed, truncated, appended and altered data before use
     bad.writeUInt32BE(json.length);
     assert.throws(() => decodeEvents(bad), /^Error: invalid event archive$/);
   }
+});
+
+test('HTTP GET has second precision while listings retain milliseconds', async () => {
+  const sample = (get, after) => source((result, index) => {
+    if (index === 'get') result.LastModified = new Date(get);
+    else result.Contents[0].LastModified = new Date(index < 2 ? 1223 : after);
+  });
+  await captureEvents(sample(1000, 1223));
+  await captureEvents(sample(1223, 1223));
+  await assert.rejects(captureEvents(sample(2000, 1223)));
+  await assert.rejects(captureEvents(sample(1224, 1223)));
+  await assert.rejects(captureEvents(sample(1000, 1224)));
 });

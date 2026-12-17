@@ -23,3 +23,15 @@ node --test --test-concurrency=1 tests/chainsaw/langfuse/{events,restic,roundtri
 - 重複起動、処理中断、同期や再作成でも再取得しない仕組み、メモリ限定の作業場所と上限、隔離先からの通信遮断、期限内の撤去を合成データで予行する。外部試験送信はしない。
 - 通常審査・CI後、反映と撤去でStorageClass再作成や既存巻変更が起きないことを確認する。実退避は一度限りで異常時は再試行しない。
 - 隔離MinIOで全件照合、再起動後の走査継続と60分以上の観測、期限対象だけの消失を確認する。成否を問わず一時権限・経路を撤去し、取得から48時間以内に作業分の廃棄を確認する。本番の修復・切替は対象外。
+
+## 固定版との結合予行
+
+Linux amd64 の新しいネットワーク名前空間で lo だけを有効化し、外向き経路がないことを確認する。コアダンプを禁止し、HOME、TMPDIR、RESTIC_TEST_TMPDIR を実行専用ディレクトリにする。そこに @aws-sdk/client-s3 3.1192.0 を配置し、上記の restic と MINIO_TEST_BINARY を絶対パスで指定する。後者は argoproj/langfuse/minio.yaml の index 3614fc2e、linux/amd64 manifest f7ef2e5d、layer 8132deb0 の usr/bin/minio。各段の digest を確認し、試験内でもバイナリの SHA-256 を検査する。未指定なら結合試験をスキップする。
+
+```sh
+node --test --test-concurrency=1 tests/chainsaw/langfuse/{events,restic,roundtrip,envelope,minio}.test.mjs
+```
+
+一覧はミリ秒、GET の HTTP 日時は秒までのため、GET のみ一覧の秒未満切捨ても許す。前後一覧はミリ秒で比較する。GET で判明する未対応の表示・キャッシュ・期限・転送先属性やタグ数が正の場合は中止する。応答に現れない属性は検出できない。
+
+試験用資格だけで 127 件を 50 件ずつ列挙し、対象外 1 件を除く。取得元を停止・廃棄し、独立保存した暗号文を別ディレクトリにコピーして送信側を消す。復号後は別の空の MinIO に復元する。同名の条件付き PUT が 412 で拒否され、再起動前後に内容・属性が一致し、再起動後も events/ のみの 1 日設定が残ることを確認する。合成データのローカル保存を使う。実際の STS 制約、監査イメージ内の SDK 版、実時間の期限処理や内部走査、クラスタの隔離は別途確認する。
