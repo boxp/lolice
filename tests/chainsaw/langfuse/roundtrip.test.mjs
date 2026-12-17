@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { captureEvents, restoreEvents, compareEvents } from '../../../scripts/incident/langfuse-events.mjs';
 import { manageTransfer } from '../../../scripts/incident/langfuse-manager.mjs';
 import { listenChannel, exchange } from '../../../scripts/incident/langfuse-channel.mjs';
+import { dedicatedStore } from '../../../scripts/incident/langfuse-store.mjs';
 import { mockDrive } from './drive-http.mjs';
 import { listenReceiver } from '../../../scripts/incident/langfuse-receiver.mjs';
 import { identities } from './channel-fixture.mjs';
@@ -78,7 +79,11 @@ for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops befo
     const secret = randomBytes(32).toString('hex');
     writeFileSync(passwordFile, secret, { mode: 0o600 });
     const source = fixture(corrupt ? 1 : 127), target = fixture(0);
-    const drive = await mockDrive();
+    const tls = identities(dir, ['google']).google;
+    const drive = await mockDrive(undefined, tls);
+    const store = dedicatedStore(() => ({
+      client_id: 'fixture', client_secret: 'synthetic', token: '{"refresh_token":"fixture"}',
+    }), { ca: tls.ca, port: drive.port });
     listeners.push(drive);
     const ack = Buffer.of(1);
     let writes = 0, reads = 0, restores = 0;
@@ -92,7 +97,7 @@ for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops befo
         metadata: { namespace: 'codex-drive-backup', name: 'langfuse-store-boxp-1285', uid: pin.uid, resourceVersion: '2' },
         immutable: true, data: { state: 'spent' } } };
     };
-    const receiver = await listenReceiver(options('broker', 'transfer', limit, limit), { pin, patch }, drive.store);
+    const receiver = await listenReceiver(options('broker', 'transfer', limit, limit), { pin, patch }, store);
     listeners.push(receiver);
     const forward = bytes => exchange(options('transfer', 'broker', limit, limit), receiver.port, bytes);
     const transfer = await connect('manager', 'transfer', limit, limit, async bytes => {
@@ -137,7 +142,7 @@ for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops befo
       await compareEvents(input, target);
       assert.equal(target.rows.size, 127);
     }
-    assert.equal(drive.calls.filter(c => c.startsWith('POST ')).length, 1);
+    assert.deepEqual(drive.calls.filter(c => c.startsWith('POST ')), ['POST /token', 'POST /upload/drive/v3/files']);
     assert.equal(drive.calls.filter(c => c.startsWith('PUT ')).length, corrupt ? 1 : 4);
     assert.equal(writes, 1);
     assert.equal(reads, 1);

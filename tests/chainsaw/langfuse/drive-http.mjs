@@ -1,16 +1,17 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
+import { createServer as createTLS } from 'node:https';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 
 // Simulate only the Google end. Each bb runs in a fresh process without credentials.
-export async function mockDrive(fault) {
+export async function mockDrive(fault, tls) {
   const calls = [];
   const chunks = [];
   const children = new Set();
-  const server = createServer(async (req, res) => {
+  const handler = async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const path = url.pathname;
     calls.push(req.method + ' ' + path);
@@ -18,6 +19,12 @@ export async function mockDrive(fault) {
     for await (const piece of req) parts.push(piece);
     const body = Buffer.concat(parts);
     const json = data => res.end(JSON.stringify(data));
+    if (tls && path === '/token') {
+      if (req.headers.authorization || new URLSearchParams(body.toString()).get('refresh_token') !== 'fixture')
+        return res.writeHead(403).end();
+      return json({ access_token: 'synthetic', token_type: 'Bearer', expires_in: 3600,
+        scope: 'https://www.googleapis.com/auth/drive.file' });
+    }
     if (req.headers.authorization !== 'Bearer synthetic') return res.writeHead(403).end();
     if (path === '/unexpected') return res.writeHead(400).end();
     if (fault === 'quota-changed' && calls.length === 3) return json({ storageQuota: { limit: '9000000000' } });
@@ -29,10 +36,14 @@ export async function mockDrive(fault) {
     if (path === '/drive/v3/files/root')
       return json({ mimeType: 'application/vnd.google-apps.folder', shared: false, trashed: false });
     if (path === '/drive/v3/about')
-      return json({ storageQuota: { limit: '9000000000', usage: '1' } });
-    if (path === '/upload/drive/v3/files')
+      return json({ storageQuota: { limit: tls ? '6000000000000' : '9000000000', usage: '1' } });
+    if (tls && path === '/upload/drive/v3/files' && req.method === 'POST') {
+      assert.deepEqual(JSON.parse(body), { name: 'BOXP-1285.bin', mimeType: 'application/octet-stream' });
+      return res.writeHead(200, { Location: 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=x' }).end();
+    }
+    if (!tls && path === '/upload/drive/v3/files')
       return res.writeHead(200, { Location: base + '/session' }).end();
-    if (path === '/session') {
+    if (path === '/session' || (tls && req.method === 'PUT' && url.searchParams.get('upload_id') === 'x')) {
       const start = chunks.reduce((n, c) => n + c.length, 0);
       const end = start + body.length - 1;
       const total = Number(req.headers['content-range'].split('/')[1]);
@@ -48,12 +59,13 @@ export async function mockDrive(fault) {
         trashed: false, sha256Checksum: createHash('sha256').update(bytes).digest('hex') });
     const [a, z] = req.headers.range.slice(6).split('-').map(Number);
     res.writeHead(206, { 'Content-Range': `bytes ${a}-${z}/${bytes.length}` }).end(bytes.subarray(a, z + 1));
-  });
+  };
+  const server = tls ? createTLS(tls, handler) : createServer(handler);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const base = 'http://127.0.0.1:' + server.address().port;
   return {
-    calls,
+    calls, port: server.address().port,
     async store(bytes) {
       const child = spawn('bb', ['tests/chainsaw/langfuse/drive-http.bb', base, String(bytes.length)], {
         env: { PATH: process.env.PATH, TMPDIR: tmpdir() }, timeout: 90000, stdio: ['pipe', 'pipe', 'ignore'],
