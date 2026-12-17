@@ -15,7 +15,10 @@ function run({ binary, repository, passwordFile }, args, input, maxBuffer = 1024
   const result = spawnSync(binary, ['--no-cache', '--repo', repository, '--password-file', passwordFile, ...args], {
     input, env: { TMPDIR: dirname(repository) }, maxBuffer, timeout: 120_000, killSignal: 'SIGKILL',
   });
-  if (result.error || result.status !== 0) throw new Error('restic operation failed');
+  if (result.error || result.status !== 0) {
+    result.stdout?.fill(0);
+    throw new Error('restic operation failed');
+  }
   return result.stdout;
 }
 
@@ -38,13 +41,17 @@ export function readRestic(options) {
   paths(options);
   if (!validLength(options.length) || typeof options.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(options.sha256))
     throw new Error('invalid verification');
+  let payload;
   try {
     run(options, ['check', '--read-data', '--no-lock']);
     const snapshots = JSON.parse(run(options, ['snapshots', '--json', '--no-lock']).toString('utf8'));
     if (!Array.isArray(snapshots) || snapshots.length !== 1 || !/^[0-9a-f]{64}$/.test(snapshots[0].id))
       throw new Error('invalid snapshots');
-    const payload = run(options, ['dump', '--no-lock', snapshots[0].id, '/payload'], undefined, options.length + 1);
+    payload = run(options, ['dump', '--no-lock', snapshots[0].id, '/payload'], undefined, options.length + 1);
     if (payload.length !== options.length || digest(payload) !== options.sha256) throw new Error('verification failed');
     return payload;
-  } catch { throw new Error('restic verification failed'); }
+  } catch {
+    payload?.fill(0);
+    throw new Error('restic verification failed');
+  }
 }

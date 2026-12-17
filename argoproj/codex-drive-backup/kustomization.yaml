@@ -11,6 +11,8 @@ kind: Kustomization
 namespace: codex-drive-backup
 
 resources:
+  - manager-probe.yaml
+  - manager-code.yaml
   - namespace.yaml
   - rbac.yaml
   - deployment.yaml
