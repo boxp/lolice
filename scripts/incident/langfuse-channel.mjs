@@ -1,0 +1,114 @@
+import tls from 'node:tls';
+import { X509Certificate } from 'node:crypto';
+
+const failure = () => new Error('channel failure');
+
+function validate(options) {
+  if (!options || !['ca', 'cert', 'key'].every(k => Buffer.isBuffer(options[k]) && options[k].length) ||
+      typeof options.peerFingerprint !== 'string' || !/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(options.peerFingerprint) ||
+      !['maxRequest', 'maxResponse'].every(k => Number.isSafeInteger(options[k]) && options[k] >= 0 && options[k] <= 0xffffffff) ||
+      !Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1 || options.timeoutMs > 2147483647)
+    throw failure();
+}
+
+function tlsOptions(options) {
+  return { ca: options.ca, cert: options.cert, key: options.key, minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', rejectUnauthorized: true };
+}
+
+function verify(socket, fingerprint) {
+  if (!socket.authorized) throw failure();
+  const peer = socket.getPeerCertificate(true);
+  if (!peer.raw) throw failure();
+  const cert = new X509Certificate(peer.raw);
+  if (!cert.checkHost('localhost', { subject: 'never', wildcards: false }) || cert.fingerprint256 !== fingerprint) throw failure();
+}
+
+function frame(data) {
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(data.length);
+  return Buffer.concat([header, data]);
+}
+
+// Consume only a single length-prefixed message and never buffer beyond the limit.
+function receive(socket, limit, onMessage) {
+  let header = Buffer.alloc(0), length, chunks = [], size = 0, done = false;
+  socket.on('data', data => {
+    if (done) { socket.destroy(); return; }
+    if (length === undefined) {
+      const take = Math.min(4 - header.length, data.length);
+      header = Buffer.concat([header, data.subarray(0, take)]);
+      data = data.subarray(take);
+      if (header.length < 4) return;
+      length = header.readUInt32BE();
+      if (length > limit) { socket.destroy(); return; }
+    }
+    if (data.length > length - size) { socket.destroy(); return; }
+    if (data.length) { chunks.push(data); size += data.length; }
+    if (size === length) {
+      done = true;
+      onMessage(Buffer.concat(chunks, size));
+      chunks = [];
+    }
+  });
+}
+
+export async function listenChannel(options, handler) {
+  validate(options);
+  if (typeof handler !== 'function') throw failure();
+  const sockets = new Set();
+  let server;
+  try {
+    server = tls.createServer({ ...tlsOptions(options), requestCert: true }, socket => {
+      socket.on('error', () => socket.destroy());
+      try { verify(socket, options.peerFingerprint); } catch { socket.destroy(); return; }
+      receive(socket, options.maxRequest, data => {
+        Promise.resolve().then(() => handler(data)).then(result => {
+          if (!Buffer.isBuffer(result) || result.length > options.maxResponse || socket.destroyed) { socket.destroy(); return; }
+          socket.end(frame(result));
+        }, () => socket.destroy());
+      });
+    });
+  } catch { throw failure(); }
+  server.on('connection', socket => {
+    sockets.add(socket);
+    const timer = setTimeout(() => socket.destroy(), options.timeoutMs);
+    socket.on('error', () => {});
+    socket.on('close', () => { clearTimeout(timer); sockets.delete(socket); });
+  });
+  server.on('tlsClientError', () => {});
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  }).catch(() => { throw failure(); });
+  server.on('error', () => {});
+  return { port: server.address().port, close: async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise(resolve => server.close(() => resolve()));
+  } };
+}
+
+export async function exchange(options, port, payload) {
+  validate(options);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !Buffer.isBuffer(payload) || payload.length > options.maxRequest) throw failure();
+  return new Promise((resolve, reject) => {
+    let socket, settled = false;
+    const finish = (error, result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket?.destroy();
+      if (error) reject(failure()); else resolve(result);
+    };
+    const timer = setTimeout(() => finish(true), options.timeoutMs);
+    try {
+      socket = tls.connect({ ...tlsOptions(options), host: '127.0.0.1', port, servername: 'localhost' }, () => {
+        try { verify(socket, options.peerFingerprint); } catch { finish(true); return; }
+        receive(socket, options.maxResponse, result => finish(false, result));
+        socket.write(frame(payload));
+      });
+      socket.on('error', () => finish(true));
+      socket.on('close', () => finish(true));
+      socket.on('end', () => finish(true));
+    } catch { finish(true); }
+  });
+}
