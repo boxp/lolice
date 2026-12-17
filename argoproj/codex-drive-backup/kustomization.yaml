@@ -17,6 +17,7 @@ resources:
   - service.yaml
   - networkpolicy.yaml
   - boxp-1285-probe.yaml
+  - boxp-1285-jobs.yaml
   - generated-keys.yaml
   - relay.yaml
   - job-repo-setup-1.yaml

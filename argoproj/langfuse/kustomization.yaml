@@ -10,6 +10,7 @@ resources:
   - rbac-grafana-clickhouse.yaml
   - networkpolicy.yaml
   - boxp-1285-probe.yaml
+  - boxp-1285-jobs.yaml
   - valkey.yaml
   - postgres.yaml
   - clickhouse.yaml
