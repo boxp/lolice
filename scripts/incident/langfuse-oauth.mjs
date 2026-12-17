@@ -1,0 +1,73 @@
+import https from 'node:https';
+
+const failure = () => Error('Drive request failed');
+const drive = 'https://www.googleapis.com';
+const tokenURL = 'https://oauth2.googleapis.com/token';
+
+// No redirect handler, connection pool, proxy or retry. The synthetic CA and
+// loopback port are supplied together only by tests using dummy credentials.
+function send({ method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65536 }, fixture) {
+  const target = new URL(url);
+  return new Promise((resolve, reject) => {
+    const req = https.request({
+      hostname: fixture ? '127.0.0.1' : target.hostname,
+      port: fixture ? fixture.port : 443,
+      servername: fixture ? 'localhost' : target.hostname,
+      ca: fixture?.ca, rejectUnauthorized: true, agent: false, autoSelectFamily: false,
+      method, path: target.pathname + target.search,
+      headers: { ...headers, 'content-length': String(body.length) },
+    });
+    const timer = setTimeout(fail, 30000);
+    function fail() {
+      clearTimeout(timer);
+      req.destroy();
+      reject(failure());
+    }
+    req.on('error', fail);
+    req.on('response', res => {
+      res.on('error', fail);
+      res.on('aborted', fail);
+      if (![200, 206, 308].includes(res.statusCode) ||
+          (res.statusCode === 308 && (method !== 'PUT' || res.headers.location))) return fail();
+      let size = 0;
+      const chunks = [];
+      res.on('data', chunk => {
+        size += chunk.length;
+        if (size > maxBytes) return fail();
+        chunks.push(chunk);
+      });
+      res.on('end', () => {
+        clearTimeout(timer);
+        if (!res.complete) return fail();
+        resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) });
+      });
+    });
+    req.end(body);
+  });
+}
+
+export async function authorize({ client_id, client_secret, token }, fixture) {
+  try {
+    const refresh_token = JSON.parse(token).refresh_token;
+    if (![client_id, client_secret, refresh_token].every(v =>
+      typeof v === 'string' && /^[\x21-\x7e]+$/.test(v))) throw failure();
+    const body = Buffer.from(new URLSearchParams({
+      client_id, client_secret, refresh_token, grant_type: 'refresh_token',
+    }).toString());
+    const r = await send({ method: 'POST', url: tokenURL, body,
+      headers: { 'content-type': 'application/x-www-form-urlencoded' } }, fixture);
+    const value = JSON.parse(r.body);
+    if (r.status !== 200 || value.scope !== drive + '/auth/drive.file' ||
+        value.token_type !== 'Bearer' || typeof value.access_token !== 'string' ||
+        !/^[A-Za-z0-9._~+/-]+=*$/.test(value.access_token) ||
+        !Number.isSafeInteger(value.expires_in) || value.expires_in <= 0) throw failure();
+    return async request => {
+      try {
+        const target = new URL(request.url);
+        if (target.origin !== drive || target.username || target.password || target.hash) throw failure();
+        return await send({ ...request, headers: { ...request.headers,
+          authorization: 'Bearer ' + value.access_token } }, fixture);
+      } catch { throw failure(); }
+    };
+  } catch { throw failure(); }
+}
