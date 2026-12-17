@@ -16,6 +16,18 @@ export function checkReadOnly(create, remove, replace) {
   for (const op of [create, remove, replace]) assert.throws(op, { code: 'EROFS' });
 }
 
+export async function completeProbe(role, check, { write = fs.writeFileSync, log = console.log, sleep: wait = sleep } = {}) {
+  const lines = {
+    api: 'api marker isolated, connections=2 synthetic-consume=1',
+    capture: 'capture marker isolated, EROFS=3 accepted=1 rejected=1',
+  };
+  assert.ok(Object.hasOwn(lines, role));
+  await check();
+  write('/dev/termination-log', lines[role] + '\n');
+  log(lines[role]);
+  await wait(30000);
+}
+
 async function probe(role) {
   assert.ok(['api', 'capture'].includes(role));
   assert.equal(process.getuid(), role === 'api' ? 65532 : 65531);
@@ -46,7 +58,6 @@ async function probe(role) {
       await waitFor(() => closed >= 2);
       assert.equal(closed, 2);
       assert.equal(calls, 1);
-      console.log('api marker isolated, connections=2 synthetic-consume=1');
     } finally { await server.close(); }
   } else {
     await waitFor(() => fs.existsSync(ready));
@@ -56,7 +67,6 @@ async function probe(role) {
     const request = () => consumeOnce(pin, localPatch({ path, deadline }), 'capture');
     await request();
     await assert.rejects(request());
-    console.log('capture marker isolated, EROFS=3 accepted=1 rejected=1');
   }
 }
-if (import.meta.main) probe(process.argv[2]).catch(() => { process.exitCode = 1; });
+if (import.meta.main) completeProbe(process.argv[2], () => probe(process.argv[2])).catch(() => { process.exitCode = 1; });

@@ -75,7 +75,9 @@ test('failure, lost or late API response cannot be retried or leak errors', asyn
     } });
     try {
       await assert.rejects(consumeOnce(pin, localPatch({ path: p, deadline: end }), 'capture'), e => !e.message.includes('secret'));
-      await assert.rejects(consumeOnce(pin, localPatch({ path: p, deadline: end }), 'capture'));
+      // A late response can expire the deadline before localPatch even returns.
+      await assert.rejects(async () => consumeOnce(pin, localPatch({ path: p, deadline: end }), 'capture'),
+        /^(?:Error: )?(?:local|one-time) permit failed$/);
       assert.equal(calls, 1);
     } finally { await server.close(); }
   }
