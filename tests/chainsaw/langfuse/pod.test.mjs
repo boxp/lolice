@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { identity } from '../../../argoproj/langfuse/files/langfuse-identity.mjs';
 import { publicLine, bindPod, podChannel, sameExecution, auditPassed } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
-import { listenChannel } from '../../../scripts/incident/langfuse-channel.mjs';
+import { listenChannel, exchange } from '../../../scripts/incident/langfuse-channel.mjs';
 import { sendAudited } from '../../../scripts/incident/langfuse-audited.mjs';
 
 const fixture = (role, id) => {
@@ -141,5 +141,52 @@ test('isolated publisher copies only a canonical public record to the terminatio
     assert.equal(child.status, input === line ? 0 : 1);
     assert.equal(child.stdout.length + child.stderr.length, 0);
     assert.equal(readFileSync(dir + '/termination', 'utf8'), input === line ? line : '');
+  }
+});
+
+test('one projected revision binds all five roles before any channel opens', async t => {
+  const { packPublic, projectedPeers } = await import('../../../scripts/incident/langfuse-peers.mjs');
+  const { mkdtempSync, writeFileSync, renameSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(tmpdir() + '/peers-'), path = dir + '/public';
+  const roles = ['capture', 'manager', 'transfer', 'store', 'restore'];
+  const all = roles.map((role, i) => fixture(role, String(i + 1)));
+  t.after(() => { all.forEach(x => x.local.dispose()); rmSync(dir, { recursive: true }); });
+  const inputs = all.map(x => x.args);
+  const lines = inputs.map(x => x.observed[0]);
+  const data = packPublic(inputs);
+  assert.equal(data, lines.join('\n'));
+  const bad = structuredClone(inputs);
+  bad[4].after.status.containerStatuses[0].restartCount++;
+  assert.throws(() => packPublic(bad));
+  const read = (i = 0, deadline = performance.now() + 2000, local = all[i].local) =>
+    projectedPeers(path, deadline, roles[i], inputs[i].before.metadata.uid, local);
+  await assert.rejects(read());
+  writeFileSync(path, '');
+  await assert.rejects(read(0, performance.now() + 15));
+  writeFileSync(path + '.next', data);
+  const pending = read();
+  setTimeout(() => renameSync(path + '.next', path), 10);
+  const first = await pending;
+  await assert.rejects(read(0, performance.now() - 1));
+  await assert.rejects(read(0, Infinity));
+  await assert.rejects(read(0, 900000));
+  await assert.rejects(read(0, performance.now() + 2000, all[1].local));
+  const peers = await Promise.all([first, read(1), read(2), read(3), read(4)]);
+  for (const [a,b] of [[0,1],[1,2],[1,4],[2,3]]) {
+    const limits = { maxRequest: 1, maxResponse: 1, timeoutMs: 1500 };
+    const server = await listenChannel({ ...limits, ...peers[b](roles[a]) }, data => data);
+    try {
+      const client = { ...limits, ...peers[a](roles[b]) };
+      assert.deepEqual(await exchange(client, server.port, Buffer.of(1)), Buffer.of(1));
+    } finally { await server.close(); }
+  }
+  assert.throws(() => first('store'));
+  for (const invalid of [lines.slice(0,4).join('\n'), [...lines].reverse().join('\n'),
+    data + '\n', data.replace(lines[4],
+      publicLine('restore', inputs[0].before.metadata.uid, all[4].local.cert)),
+    data.replace(lines[1], lines[1].slice(0,-1) + ',"extra":1}'), 'x'.repeat(11000)]) {
+    writeFileSync(path, invalid);
+    await assert.rejects(read());
   }
 });
