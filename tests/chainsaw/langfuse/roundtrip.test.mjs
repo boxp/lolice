@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, X509Certificate } from 'node:crypto';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { captureEvents, restoreEvents, compareEvents } from '../../../scripts/incident/langfuse-events.mjs';
 import { manageTransfer } from '../../../scripts/incident/langfuse-manager.mjs';
 import { listenChannel, exchange } from '../../../scripts/incident/langfuse-channel.mjs';
+import { mockDrive } from './drive-http.mjs';
+import { listenReceiver } from '../../../scripts/incident/langfuse-receiver.mjs';
 import { identities } from './channel-fixture.mjs';
 
 function fixture(count) {
@@ -62,7 +64,7 @@ for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops befo
   const dir = mkdtempSync(join(root, 'events-test-'));
   const listeners = [];
   try {
-    const roles = identities(dir, ['capture', 'manager', 'transfer', 'restore']);
+    const roles = identities(dir, ['capture', 'manager', 'transfer', 'restore', 'broker']);
     const options = (local, peer, maxRequest, maxResponse) => ({
       ...roles[local], peerFingerprint: new X509Certificate(roles[peer].cert).fingerprint256,
       maxRequest, maxResponse, timeoutMs: 120000,
@@ -76,10 +78,14 @@ for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops befo
     const secret = randomBytes(32).toString('hex');
     writeFileSync(passwordFile, secret, { mode: 0o600 });
     const source = fixture(corrupt ? 1 : 127), target = fixture(0);
-    const remote = join(dir, 'remote');
+    const drive = await mockDrive();
+    listeners.push(drive);
     const ack = Buffer.of(1);
     let writes = 0, reads = 0, restores = 0;
     const limit = 64 * 1024 * 1024;
+    const receiver = await listenReceiver(options('broker', 'transfer', limit, limit), dir, drive.store);
+    listeners.push(receiver);
+    const forward = bytes => exchange(options('transfer', 'broker', limit, limit), receiver.port, bytes);
     const transfer = await connect('manager', 'transfer', limit, limit, async bytes => {
       if (bytes.length) {
         writes++;
@@ -87,12 +93,11 @@ for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops befo
         assert.equal(bytes.includes('BOXP1285'), false);
         assert.equal(bytes.includes(secret), false);
         assert.equal(bytes.includes(source.rows.get('events/0').Body.subarray(0, 64)), false);
-        writeFileSync(remote, bytes, { flag: 'wx', mode: 0o600 });
-        return ack;
+        return forward(bytes);
       }
       reads++;
       assert.equal(existsSync(join(dir, 'manager-work')), false);
-      const copy = readFileSync(remote);
+      const copy = await forward(bytes);
       if (corrupt) copy[0] ^= 1;
       return copy;
     });
@@ -123,6 +128,8 @@ for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops befo
       await compareEvents(input, target);
       assert.equal(target.rows.size, 127);
     }
+    assert.equal(drive.calls.filter(c => c.startsWith('POST ')).length, 1);
+    assert.equal(drive.calls.filter(c => c.startsWith('PUT ')).length, corrupt ? 1 : 4);
     assert.equal(writes, 1);
     assert.equal(reads, 1);
     assert.equal(existsSync(join(dir, 'manager-work')), false);

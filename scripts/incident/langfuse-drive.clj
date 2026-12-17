@@ -27,6 +27,46 @@
       (check! (= sha (digest bs)))
       bs)))
 
+(defn- quota-number [v]
+  (when (and (string? v) (re-matches #"[0-9]+" v))
+    (parse-long v)))
+
+(defn- check-root! []
+  (let [root (b/gapi {:path "/drive/v3/files/root"
+                      :query {:fields "mimeType,shared,trashed"}
+                      :timeout (:transfer-timeout-ms b/config)})
+        folder (:body root)]
+    (check! (and (= 200 (:status root))
+                 (= "application/vnd.google-apps.folder" (:mimeType folder))
+                 (false? (:shared folder)) (false? (:trashed folder))))))
+
+(defn- check-quota! [size q]
+  (let [limit (quota-number (get-in q [:body :storageQuota :limit]))
+        usage (quota-number (get-in q [:body :storageQuota :usage]))
+        reserved (b/reserved-bytes)
+        margin (:quota-reserve-bytes b/config)]
+    (check! (and (= 200 (:status q)) (some? limit) (some? usage)
+                 (<= 0 usage limit) (integer? reserved) (<= 0 reserved)
+                 (integer? margin) (<= 0 margin)
+                 (<= (+' usage reserved margin size) limit)))))
+
+;; Process-local test harness only. Never rebind Vars in the running broker.
+;; Check both the preflight response and the broker's own last quota read.
+(defn- start! [size request client]
+  (let [call b/gapi
+        quota {:path "/drive/v3/about" :query {:fields "storageQuota"}}
+        checked (fn [req]
+                  (if (= (:path req) (:path quota))
+                    (let [r (call (assoc req :timeout (:transfer-timeout-ms b/config)))]
+                      (check-quota! size r)
+                      r)
+                    (call req)))]
+    (locking b/upload-start-lock
+      (check-root!)
+      (checked quota)
+      (with-redefs [b/gapi checked]
+        (response (b/h-upload-start {:body (ByteArrayInputStream. (.getBytes request))} client))))))
+
 (defn store!
   "Only for authenticated manager output. Return a local readback function, never accept a caller-supplied ID."
   [bs]
@@ -37,7 +77,7 @@
         client "boxp-1285"
         filename "BOXP-1285.bin"
         request (json/generate-string {:name filename :size size :mimeType "application/octet-stream"})
-        start (response (b/h-upload-start {:body (ByteArrayInputStream. (.getBytes request))} client))
+        start (start! size request client)
         uid (:uploadId start)
         width (:chunkBytes start)]
     (check! (and (string? uid) (seq uid) (= 0 (:offset start)) (= size (:size start))
