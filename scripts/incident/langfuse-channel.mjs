@@ -61,6 +61,7 @@ export async function listenChannel(options, handler) {
     server = tls.createServer({ ...tlsOptions(options), requestCert: true }, socket => {
       socket.on('error', () => socket.destroy());
       try { verify(socket, options.peerFingerprint); } catch { socket.destroy(); return; }
+      if (options.signalReady === true) socket.write(Buffer.of(1));
       receive(socket, options.maxRequest, data => {
         Promise.resolve().then(() => handler(data)).then(result => {
           if (!Buffer.isBuffer(result) || result.length > options.maxResponse || socket.destroyed) { socket.destroy(); return; }
@@ -90,6 +91,34 @@ export async function listenChannel(options, handler) {
 export async function exchange(options, port, payload) {
   validate(options);
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !Buffer.isBuffer(payload) || payload.length > options.maxRequest) throw failure();
+  return connect(options, port, (socket, respond) => { respond(); socket.write(frame(payload)); });
+}
+
+// Wait for the server to authenticate this client too. No payload preparation
+// on TLS client rejection, malformed readiness or a silent peer.
+export async function exchangeWhenReady(options, port, prepare) {
+  validate(options);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof prepare !== 'function') throw failure();
+  return connect(options, port, (socket, respond, reject) => {
+    socket.once('data', async bytes => {
+      if (!bytes.equals(Buffer.of(1)) || socket.destroyed) return reject();
+      socket.on('data', reject);
+      let payload;
+      try {
+        payload = await prepare();
+        if (socket.destroyed || !Buffer.isBuffer(payload) || !payload.length || payload.length > options.maxRequest)
+          throw failure();
+        socket.off('data', reject);
+        respond();
+        const request = frame(payload);
+        socket.write(request, () => request.fill(0));
+      } catch { reject(); }
+      finally { if (Buffer.isBuffer(payload)) payload.fill(0); }
+    });
+  });
+}
+
+function connect(options, port, start) {
   return new Promise((resolve, reject) => {
     let socket, settled = false;
     const finish = (error, result) => {
@@ -103,8 +132,8 @@ export async function exchange(options, port, payload) {
     try {
       socket = tls.connect({ ...tlsOptions(options), host: '127.0.0.1', port, servername: 'localhost' }, () => {
         try { verify(socket, options.peerFingerprint); } catch { finish(true); return; }
-        receive(socket, options.maxResponse, result => finish(false, result));
-        socket.write(frame(payload));
+        const respond = () => receive(socket, options.maxResponse, result => finish(false, result));
+        start(socket, respond, () => finish(true));
       });
       socket.on('error', () => finish(true));
       socket.on('close', () => finish(true));

@@ -1,0 +1,145 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { identity } from '../../../scripts/incident/langfuse-identity.mjs';
+import { publicLine, bindPod, podChannel, sameExecution, auditPassed } from '../../../scripts/incident/langfuse-pod.mjs';
+import { listenChannel } from '../../../scripts/incident/langfuse-channel.mjs';
+import { sendAudited } from '../../../scripts/incident/langfuse-audited.mjs';
+
+const fixture = (role, id) => {
+  const namespace = role === 'capture' ? 'langfuse' : 'codex-drive-backup';
+  const name = 'test-' + role;
+  const uid = 'a4612cfd-47b6-4621-92bc-79075588c57' + id;
+  const container = role === 'capture' ? 'retention' : role;
+  const cid = id.repeat(64);
+  const pod = { metadata: { namespace, name, uid }, spec: { nodeName: 'worker' },
+    status: { phase: 'Running', containerStatuses: [{ name: container, restartCount: 0,
+      state: { running: {} }, containerID: 'cri-o://' + cid }] } };
+  const stream = { namespace, pod: name, container, stream: 'stdout', node: 'worker',
+    filename: '/var/log/containers/' + name + '_' + namespace + '_' + container + '-' + cid + '.log' };
+  const local = identity(role);
+  const line = publicLine(role, uid, local.cert);
+  pod.status.containerStatuses.push({ name: 'boxp-1285-public', containerID: 'cri-o://' + 'f'.repeat(64),
+    restartCount: 0, state: { terminated: { exitCode: 0, reason: 'Completed', message: line } } });
+  return { local, args: { role, before: pod, after: structuredClone(pod), stream,
+    observed: [line] } };
+};
+
+test('only matching executions and independently authenticated public lines bind', t => {
+  const a = fixture('capture', '1'), b = fixture('manager', '2');
+  t.after(() => { a.local.dispose(); b.local.dispose(); });
+  const self = bindPod(a.args), peer = bindPod(b.args);
+  const uid = a.args.before.metadata.uid;
+  assert.deepEqual(podChannel(a.local, uid, self, peer).ca, b.local.cert);
+  assert.throws(() => podChannel(a.local, peer.uid, self, peer));
+  assert.throws(() => podChannel(b.local, uid, self, peer));
+  for (const change of [
+    x => x.after.metadata.uid = peer.uid, x => x.before.metadata.deletionTimestamp = 'now',
+    x => x.after.status.containerStatuses[0].restartCount++, x => x.after.status.phase = 'Succeeded',
+    x => x.after.status.containerStatuses[0].containerID = 'cri-o://' + '3'.repeat(64),
+    x => x.stream.filename += '.old', x => x.stream.node = 'node2', x => x.stream.stream = 'stderr',
+    x => x.stream.namespace = 'elsewhere', x => x.observed.push(x.observed[0]),
+    x => x.after.status.containerStatuses[1].state.terminated.exitCode = 1,
+    x => x.before.status.containerStatuses[1].state.terminated.message = 'wrong',
+    x => x.after.status.containerStatuses[1].restartCount++,
+    x => x.after.status.containerStatuses[1].containerID = 'cri-o://' + 'e'.repeat(64),
+    x => x.after.status.containerStatuses.pop(), x => x.role = 'manager',
+    x => x.observed = [x.observed[0] + 'extra'],
+    x => x.observed = [publicLine('capture', peer.uid, a.local.cert)],
+    x => x.observed = [JSON.stringify({ ...JSON.parse(x.observed[0]), key: 'fake' })],
+  ]) {
+    const args = structuredClone(a.args);
+    change(args);
+    if (args.observed.length === 1 && args.observed[0] !== a.args.observed[0]) {
+      for (const pod of [args.before, args.after])
+        pod.status.containerStatuses[1].state.terminated.message = args.observed[0];
+    }
+    assert.throws(() => bindPod(args), /^Error: pod binding failed$/);
+  }
+  assert.throws(() => publicLine('capture', uid, Buffer.concat([a.local.cert, b.local.cert])));
+  assert.throws(() => publicLine('capture', uid, b.local.cert));
+  assert.equal(sameExecution(a.args.before, a.args.after, a.args.stream, 'retention'), true);
+});
+
+const complete = { retention_days: 30, raw_event_days: 1, lifecycle: ['events/:1d'],
+  scan_limit_reached: false, audit: { s3: { objects: 142, truncated: false, oldest_age_hours: 38 },
+    marker_objects_s3: { scanned: 142, unscanned: 0, matches: 6 }, marker_rows_ch: 10, control_rows_ch: 7 } };
+
+test('successful retention alone is insufficient', () => {
+  assert.equal(auditPassed(complete, false), true);
+  assert.equal(auditPassed(complete, true), false);
+  assert.equal(auditPassed(complete), false);
+  for (const change of [
+    x => { x.audit.s3.objects = 150; x.audit.marker_objects_s3 = { scanned: 143, unscanned: 7, matches: 6 }; },
+    x => x.audit.s3.truncated = true, x => x.audit.s3.objects = 141,
+    x => x.audit.marker_objects_s3.matches = 143, x => delete x.audit.control_rows_ch,
+    x => x.lifecycle.push('other:1d'), x => x.scan_limit_reached = true, x => x.audit_error = '',
+    x => x.audit.s3.objects = x.audit.marker_objects_s3.scanned = 201,
+  ]) {
+    const report = structuredClone(complete);
+    change(report);
+    assert.equal(auditPassed(report, false), false);
+  }
+});
+
+
+test('both pins and a full scan precede the one-shot PATCH, then deliver on that connection', async t => {
+  const a = fixture('capture', '1'), b = fixture('manager', '2'), other = fixture('capture', '3');
+  t.after(() => [a,b,other].forEach(x => x.local.dispose()));
+  const channel = (local, remote) => ({ maxRequest: 4096, maxResponse: 1, timeoutMs: 1000,
+    ...podChannel(local.local, local.args.before.metadata.uid, bindPod(local.args), bindPod(remote.args)) });
+  let patches = 0, issued = 0, received = 0;
+  const item = { Key: 'events/example', Size: 1, ETag: '"a"', LastModified: new Date(1000) };
+  const options = {
+    pin: { uid: 'pin', resourceVersion: '1' },
+    patch: async () => {
+      patches++;
+      return { status: 200, body: { apiVersion: 'v1', kind: 'ConfigMap', immutable: true,
+        metadata: { uid: 'pin', resourceVersion: '2', namespace: 'langfuse', name: 'langfuse-events-boxp-1285' },
+        data: { state: 'spent' } } };
+    },
+    issue: async () => { issued++; return { accessKeyId: 'a', secretAccessKey: 'b', sessionToken: 'c' }; },
+    sdk: {
+      ListObjectsV2Command: class {}, GetObjectCommand: class {},
+      S3Client: class {
+        send(command) {
+          return command instanceof options.sdk.ListObjectsV2Command ? { Contents: [item], IsTruncated: false } :
+            { ...item, ContentLength: 1, Metadata: {}, ContentType: 'application/json', Body: [Buffer.of(1)] };
+        }
+        destroy() {}
+      },
+    },
+  };
+  const server = await listenChannel({ ...channel(b,a), signalReady: true }, async data => {
+    received++;
+    return Buffer.of(data.length > 4 ? 1 : 0);
+  });
+  t.after(() => server.close());
+  const run = (client, report) => sendAudited(channel(client,b), server.port, report, false, options);
+  await assert.rejects(run(other, complete));
+  await assert.rejects(run(a, { ...complete, scan_limit_reached: true }));
+  assert.deepEqual([patches, issued, received], [0,0,0]);
+  await run(a, complete);
+  assert.deepEqual([patches, issued, received], [1,1,1]);
+});
+
+test('isolated publisher copies only a canonical public record to the termination file', async t => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(tmpdir() + '/public-');
+  mkdirSync(dir + '/input');
+  const a = fixture('capture', '1');
+  t.after(() => { a.local.dispose(); rmSync(dir, { recursive: true }); });
+  const script = fileURLToPath(new URL('../../../scripts/incident/langfuse-public.mjs', import.meta.url));
+  const line = a.args.observed[0];
+  for (const input of [line + 'extra', 'x'.repeat(4096), line]) {
+    writeFileSync(dir + '/input/public', input);
+    writeFileSync(dir + '/termination', '');
+    const child = spawnSync(process.execPath, [script], { cwd: dir, timeout: 2000,
+      env: { POD_UID: a.args.before.metadata.uid, ROLE: 'capture' } });
+    assert.equal(child.status, input === line ? 0 : 1);
+    assert.equal(child.stdout.length + child.stderr.length, 0);
+    assert.equal(readFileSync(dir + '/termination', 'utf8'), input === line ? line : '');
+  }
+});
