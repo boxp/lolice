@@ -54,3 +54,20 @@ lean --run "$model/Once.lean" > "$RUN/traces" &&
 ```
 
 Lean は直列の全操作列で開始最大1回、消費後0回を証明。TLC は2起動が更新・応答受信の間に中断したり、同名再作成が起きる場合に、取得開始数と受信待ち成功応答数の和が1以下となることを検査。原子的な更新、巻戻しなし、固定版の再発行なしを仮定し、取得完了は保証しない。模擬 API の直列比較は5操作、深さ0〜4の781列に限る。ONCE_TRACES 未指定なら比較をスキップ。応答保留の重複試験を含め、実際の並行実行・認可・ネットワークや仕様自体の妥当性は証明しない。
+
+## API と通信制限の予行
+
+captureOnce には起動ごとに createPatch を1個渡す。クラスタ CA、専用の短命トークン、Service IP 10.96.0.1 を引数とし、kubernetes.default.svc を検証する。固定パスへの PATCH は1回、既定10秒、応答最大64 KiB。テストでは loopback 専用のポートを使用する。接続先や証明書が変わった場合は中止する。Role は指定名の patch に限るが、RBAC だけでは更新内容までは制限できない。
+
+Linux の user・network・PID namespace、Python 3、Node 26、OpenSSL、curl、jq が必要。controller-tools の envtest-v1.37.0-linux-amd64.tar.gz を配布一覧の SHA-512 と照合して展開。TMPDIR は専用の絶対パス、ENVTEST_BIN は展開した controller-tools/envtest の絶対パス。合成試験の利用者・証明書・etcd は終了時に廃棄する。
+
+```sh
+node --test tests/chainsaw/langfuse/{api,routes}.test.mjs
+timeout 60 bash tests/chainsaw/langfuse/api-race.sh
+```
+
+実 kube-apiserver の隔離起動で別名 PATCH と同名 GET は403、並行2件と旧版再送で一覧開始は計1件。合成一覧で直ちに失敗させる。実 Pod の投影トークン・ admission・経路は対象外。
+
+langfuse-routes.mjs は自動反映しない Calico 設定案。既存の順序指定なしの同一 namespace 許可より前に、各方向を明示的な Deny で閉じる。取得役は本番 MinIO、API、管理役だけに送信。管理役は専用搬送役と隔離復元役だけに送信。復元役は同じ Pod の MinIO と loopback で通信し外向き通信は禁止。DNS 許可なし。API は Service と変換後の3宛先を実施前にも照合する。
+
+外部搬送役の制限と認証、役割間の相互認証、ラベルの一意性、上位ポリシーとホスト経路、実際の疎通・拒否は未検証。専用搬送役を未制限で起動しない。既存 relay は利用者固定であり新規の独立保存には使用しない。実データを扱う前に合成入力で閉域の受渡しと撤去を検証する。
