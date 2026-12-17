@@ -164,3 +164,10 @@ bash tests/chainsaw/langfuse/isolated-routes.sh
 5. 異常時も起動元とPodの消失を先に確認し、両方のboxp-1285-probe.yamlとkustomizationの参照を撤去する。試験専用の検査は撤去確認に切り替える。pruneの実行結果、両側の管理対象からの消失、Service・EndpointSlice・Podの消失、SCと巻の維持を照合する。Calicoの直接参照ができない場合は観測範囲を明記し、不明を成功扱いしない。
 
 この予行の成功だけで認証情報の投影や実退避を開始しない。実行用の宛先と権限、復元隔離、廃棄、監査は別途確認が必要。
+
+## 無資格Jobの適用と判定
+
+- 事前に `bb tests/chainsaw/langfuse/probe-routes.bb` と `python3 tests/chainsaw/langfuse/probe-results-test.py` を実行。両Applicationの同期、前節のSC・巻・専用ラベル、4 ServiceのUID・IP・ポートと空のEndpointSliceを再確認し、埋め込み先と相違があればマージしない。管理側の割当IPは予行中に解放しない。
+- 5 Jobは資格なし、各1 Pod、再試行0、600秒上限。10秒ごと42回、自己宛を除く接続のみ。途中で予期しない接続があれば試験不合格とし撤去へ進む。両側の同期時差で同時稼働が短い場合や、Pod置換・再起動・終了異常があれば合格としない。
+- 各ServiceのEndpointSliceが所定の1 Podだけを指すこと、各Podの実際の仕様と終了状況を確認。Grafana Lokiで5 Podの全ログを取得し、時刻等を除いた行を重複なく `python3 tests/chainsaw/langfuse/probe-results.py` に渡す。欠測時は既存権限内のPodログで補完。各組42区間、計672行が必要。全16組のうち4成功・12タイムアウトを同じ10秒区間で3区間連続して確認する。タイムアウトの原因や送受どちらの制限が効いたかまでは証明しない。
+- 終了後はJobと参照のみを先にGitOpsから外し、PodとEndpointの消失後に前節の先行資源を撤去する。自動削除による再作成を避けるためTTLなし。実行権限・実宛先への拡張は含まない。
