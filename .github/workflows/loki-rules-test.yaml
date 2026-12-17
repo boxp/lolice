@@ -18,7 +18,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Babashka
-        uses: DeLaGuardo/setup-clojure@13.7.0
+        uses: DeLaGuardo/setup-clojure@13.8.0
         with:
           bb: 1.13.229
       - run: bb tests/loki-rules/kohako-reply-anchor-test.bb

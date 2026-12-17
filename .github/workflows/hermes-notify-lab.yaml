@@ -32,7 +32,7 @@ jobs:
           path: arch
           sparse-checkout: docker/codex-workspace/task-board
           persist-credentials: false
-      - uses: DeLaGuardo/setup-clojure@13.7.0
+      - uses: DeLaGuardo/setup-clojure@13.8.0
         with:
           bb: 1.13.229
       - name: Pull and record image digest
