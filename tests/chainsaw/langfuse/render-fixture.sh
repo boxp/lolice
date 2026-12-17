@@ -30,7 +30,6 @@ jq -e '
   (.[0].spec.egress[0].destination.nets | length > 0 and all(. != "0.0.0.0/0" and (split("/")[1] | tonumber) >= 13))
 ' "$tmp/docs.json" >/dev/null || { echo 'web の OIDC egress が想定より広がっています' >&2; exit 1; }
 jq '[.[]
-  | select((.metadata.name | startswith("boxp-1285-public")) | not)
   | select((.kind == "StorageClass") | not)
   | select((.metadata.name == "langfuse-cloudflared" and (.kind == "Deployment" or .kind == "ExternalSecret")) | not)
   | select((.metadata.name == "langfuse-oidc" and .kind == "ExternalSecret") | not)
