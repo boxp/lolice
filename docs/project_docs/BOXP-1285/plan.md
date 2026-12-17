@@ -280,3 +280,8 @@ node --test tests/chainsaw/langfuse/{pod,channel,identity,scoped,events,receiver
 2. 実体の拒否、投影元、イメージ・引数、資格なし、UID、実行ID、再起動0とReady、Lokiのwaitingを確認する。45分以内に別PRで同じConfigMapへpublicの固定値projection-v1を加えimmutableにする。初回の同期が完了しない、置換、エラー、期限不足の場合は更新を見送り撤去する。実際の証明書・データ・API権限を使わない。
 3. 更新前後はConfigMapのUID・版・内容を連続観測する。最後の旧版取得の開始から最初の新版取得完了までをAPI更新の区間とする。同じ実行IDのupdatedのログ時刻と比較し、時計差と取得間隔を明記する。出力の数値は起動後の単調時計による待機ミリ秒であり、配布後の遅延とは区別する。900秒の制限は実取得で維持する。Argo経由の観測だけでは専用PATCHの成功や全ノードの上限を保証しない。
 4. 結果を問わずPodを先にGitOpsで撤去し、消失を確認後にConfigMapと拒否を撤去する。自動同期での削除結果と実体を照合する。
+
+#### 先行同期の観測と試験値の更新
+
+- 2026-12-17 19:17 UTC、先行版 96e4a68f で管理側は Synced、操作 Succeeded。Health は予行 Pod による Progressing。Pod は Ready、再起動 0。固定イメージ、コマンド、資格投影なし、双方向拒否、ticket だけの投影元、Loki の waiting と実行 ID の一致を確認した。
+- 更新対象は同名 ConfigMap の data.public に入れる projection-v1 と immutable の有効化だけ。反映前に再度同一実体と待機継続、計測・反映に十分な残り時間を確認する。起動は 19:17:53 UTC、待機の終了目安は 20:02:53 UTC。旧ディレクトリ消失等による読み取りエラーは測定不成立とし、再起動しない。

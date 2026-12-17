@@ -6,7 +6,9 @@
 (assert (= 3 (count docs)))
 (assert (every? #(= {:name id :namespace "codex-drive-backup"} (select-keys (:metadata %) [:name :namespace])) docs))
 (def by-kind (into {} (map (juxt :kind identity) docs)))
-(assert (= {:ticket "BOXP-1285"} (:data (by-kind "ConfigMap"))))
+(assert (= {:ticket "BOXP-1285" :public "projection-v1"} (:data (by-kind "ConfigMap"))))
+(assert (true? (:immutable (by-kind "ConfigMap"))))
+(assert (nil? (:binaryData (by-kind "ConfigMap"))))
 (assert (= {:order 1 :selector "app == 'boxp-1285-projection'" :types ["Ingress" "Egress"]
             :ingress [{:action "Deny"}] :egress [{:action "Deny"}]}
            (:spec (by-kind "NetworkPolicy"))))
