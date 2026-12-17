@@ -181,3 +181,9 @@ bash tests/chainsaw/langfuse/isolated-routes.sh
 
 - 第1段階の消失確認後、両namespaceの予行専用定義と参照だけを除去する。静的検査は両方のrenderから予行名・ラベル・参照が消えたことを確認する。予行前の `4cdee8f0` と両ディレクトリを比較する。
 - 反映直前にも専用Job・Podなし、4 ServiceにEndpointなし、SC・巻の維持を確認する。反映後は両Applicationの対象9件のprune結果と管理一覧、Service・EndpointSlice等の実体を照合する。観測できない範囲は未確認として記録する。
+
+## 役別の一時証明書（閉域のみ）
+
+- Linux・Node 26・OpenSSL 3.5 の外部通信を遮断した空間で、lo を有効にしコアダンプを禁止して `node --test tests/chainsaw/langfuse/{identity,channel,receiver}.test.mjs` を実行する。TMPDIR は専用の試験領域を使う。
+- 各役が独自の P-256 鍵と自己署名証明書を作る。鍵はパイプとメモリ内で扱う。相手の証明書1枚のみを信頼し、役の組・SAN・固定指紋を照合する。channel の戻り値は秘密鍵を含むため自プロセスの TLS だけに使う。終了時に通信を閉じて dispose を呼び、プロセスを終了する。バッファのゼロ化は TLS 内部や OS の全コピー消去を保証しない。
+- 4組の正常通信と別鍵による接続拒否、取得と管理を別プロセスにした合成往復を確認する。予行では信頼済みのローカル IPC で証明書と指紋を交換する。実Podの本人性や配布経路は未検証。実施には独立した信頼経路で役・Pod UID・公開証明書の指紋を固定し、置換時は中止する必要がある。localhost 以外への接続、実権限、秘密投影は含まない。
