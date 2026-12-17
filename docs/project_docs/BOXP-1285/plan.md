@@ -328,3 +328,8 @@ node --test tests/chainsaw/langfuse/{pod,channel,identity,scoped,events,receiver
 - #1994 の3資源が削除され、専用名とラベルが空いたことを確認してから再配備する。初回と同じ無資格の4資源に限定し、両役とも終了メッセージを `/dev/termination-log` から取得する。配布コードの生成・検査には初回と同じ手順を使う。
 - 実行 ID ごとに Loki の合格行と Pod の終了メッセージを照合する。末尾改行を除いて api は `api marker isolated, connections=2 synthetic-consume=1`、capture は `capture marker isolated, EROFS=3 accepted=1 rejected=1` を期待する。片方でも欠落・不一致なら両経路での確認は未成立と記録する。
 - 成否にかかわらず初回と同じ順で Job と残る3資源を段階撤去する。実退避の許可は消費しない。
+
+### 終了記録付き予行の撤去第1段階
+
+- 2026-12-17 21:32 UTC、両役の実行 ID に対応する Loki 各1行と終了メッセージが上記の期待値に一致。終了コードと再起動数は両役とも0。公開ダミー印の分離、書込3操作の拒否、模擬許可の単回消費を確認した。実資格と実データは使用していない。
+- Job だけを外し、配布コードと印の ConfigMap、双方向拒否を維持する。Argo の Pruned と Job・Pod の消失を確認後に残る3資源を別途撤去する。
