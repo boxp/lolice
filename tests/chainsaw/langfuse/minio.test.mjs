@@ -15,7 +15,10 @@ import { saveRestic, readRestic } from '../../../scripts/incident/langfuse-resti
 const { MINIO_TEST_BINARY: minio, RESTIC_TEST_BINARY: binary, RESTIC_TEST_TMPDIR: root } = process.env;
 const Bucket = 'langfuse', endpoint = 'http://127.0.0.1:19000';
 
-test('fixed MinIO: capture, independent restic, conditional restore, restart', { skip: !minio }, async () => {
+import { scopedCapture } from '../../../scripts/incident/langfuse-scoped.mjs';
+import { issueLocal } from './sts-local.mjs';
+
+test('fixed MinIO: single STS capture, expiry, independent restic, conditional restore, restart', { skip: !minio }, async () => {
   assert.deepEqual(Object.keys(networkInterfaces()), ['lo']);
   assert.equal(createHash('sha256').update(readFileSync(minio)).digest('hex'),
     'c7bc8ac0086156c86d46618f1b4766f5e0c81d933f0ecbab68598e5d3577e763');
@@ -65,12 +68,15 @@ test('fixed MinIO: capture, independent restic, conditional restore, restart', {
     const src = await start('source');
     await src.create();
     const count = 127;
-    for (let i = 0; i < count; i++)
-      await src.put({ Bucket, Key: 'events/' + i, Body: randomBytes(256 * 1024),
+    const hashes = new Map();
+    for (let i = 0; i < count; i++) {
+      const Body = randomBytes(256 * 1024);
+      hashes.set('events/' + i, createHash('sha256').update(Body).digest('hex'));
+      await src.put({ Bucket, Key: 'events/' + i, Body,
         Metadata: { id: String(i) }, ContentType: 'application/json' });
+    }
     await src.put({ Bucket, Key: 'other', Body: 'excluded' });
-    const data = await captureEvents(src);
-    assert.equal(decodeEvents(data).length, count);
+    const data = await admittedCapture({ hashes, count, sdk, credentials });
     await src.put({ Bucket, Key: 'events/compressed', Body: 'fixture', ContentEncoding: 'gzip' });
     await assert.rejects(captureEvents(src), /^Error: event capture failed$/);
     await stop();
@@ -103,3 +109,49 @@ test('fixed MinIO: capture, independent restic, conditional restore, restart', {
     try { await stop(); } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
+
+async function admittedCapture({ hashes, count, sdk, credentials }) {
+  const pin = { uid: 'fixture', resourceVersion: '10' };
+  let issued = 0, session, began;
+  const patch = async () => ({ status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
+    metadata: { name: 'langfuse-events-boxp-1285', namespace: 'langfuse', uid: pin.uid, resourceVersion: '11' },
+    immutable: true, data: { state: 'spent' } } });
+  const issue = async (now, policy, signal) => {
+    issued++;
+    began = now;
+    session = await issueLocal(credentials, now, policy, signal);
+    return session;
+  };
+  const data = await scopedCapture({ auditOK: true, patch, pin, issue, sdk });
+  try {
+    assert.equal(issued, 1);
+    const rows = decodeEvents(data);
+    assert.equal(rows.length, count);
+    for (const { Key, Body, Metadata, ContentType } of rows) {
+      assert.equal(createHash('sha256').update(Body).digest('hex'), hashes.get(Key));
+      assert.equal(ContentType, 'application/json');
+      assert.deepEqual(Metadata, { id: Key.slice('events/'.length) });
+      hashes.delete(Key);
+    }
+    assert.equal(hashes.size, 0);
+    const limited = new sdk.S3Client({ credentials: session, endpoint, region: 'us-east-1',
+      forcePathStyle: true, maxAttempts: 1 });
+    const denied = command => assert.rejects(limited.send(command, { abortSignal: AbortSignal.timeout(2000) }),
+      e => e.$metadata?.httpStatusCode === 403);
+    const list = Prefix => new sdk.ListObjectsV2Command({ Bucket, Prefix });
+    try {
+      await denied(list('other'));
+      await denied(new sdk.GetObjectCommand({ Bucket, Key: 'other' }));
+      await denied(new sdk.PutObjectCommand({ Bucket, Key: 'events/forbidden', Body: 'fixture' }));
+      assert.ok(Date.now() < began + 14000);
+      await limited.send(list('events/'), { abortSignal: AbortSignal.timeout(1000) });
+      await sleep(began + 17000 - Date.now());
+      await denied(list('events/'));
+      await denied(new sdk.HeadObjectCommand({ Bucket, Key: 'events/0' }));
+    } finally { limited.destroy(); }
+    return data;
+  } catch (error) {
+    data.fill(0);
+    throw error;
+  }
+}
