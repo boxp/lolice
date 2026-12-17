@@ -53,21 +53,23 @@ export function projectedPeers(path, deadline, role, uid, local) {
   return awaitPeers(() => snapshot(path), deadline, role, uid, local);
 }
 
-async function awaitPeers(read, deadline, role, uid, local) {
+async function awaitPeers(read, deadline, role, uid, local, mounted = false) {
   try {
-    if (!Number.isFinite(deadline) || deadline >= 900000) throw failure();
+    if (!Number.isFinite(deadline) || deadline >= (mounted ? 2700000 : 900000)) throw failure();
     while (performance.now() < deadline) {
       const data = await read(deadline - performance.now());
+      const readAt = performance.now();
       if (!data) {
         await sleep(Math.min(250, Math.max(0, deadline - performance.now())));
         continue;
       }
       const peers = records(data.split('\n'));
       const self = peers.get(role);
-      if (self.uid !== uid || self.cert !== local.cert.toString() || performance.now() >= deadline)
+      const expires = mounted ? Math.min(deadline, readAt + 900000) : deadline;
+      if (self.uid !== uid || self.cert !== local.cert.toString() || performance.now() >= expires)
         throw failure();
       return peer => {
-        if (!peers.has(peer) || performance.now() >= deadline) throw failure();
+        if (!peers.has(peer) || performance.now() >= expires) throw failure();
         return podChannel(local, uid, self, peers.get(peer));
       };
     }
@@ -142,7 +144,7 @@ export async function mountedPeers(dir, deadline, role, uid, local) {
     const lines = await snapshot(root + '/public');
     if (!lines) throw failure();
     return lines;
-  }, deadline, role, uid, local);
+  }, deadline, role, uid, local, true);
 }
 
 const hashLines = lines => createHash('sha256').update(lines.join('\n')).digest('hex');

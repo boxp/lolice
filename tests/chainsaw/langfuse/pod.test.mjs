@@ -261,3 +261,48 @@ test('management waits only for a ticket-only ConfigMap revision', async t => {
   writeFileSync(dir+'/..new/extra','');
   await assert.rejects(read());
 });
+
+test('management projection uses the earlier of its deadline and 900 seconds after reading', async t => {
+  const { mountedPeers, projectedPeers, readCapture, publishPinned, packPublic } = await import('../../../scripts/incident/langfuse-peers.mjs');
+  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(tmpdir() + '/projection-deadline-');
+  const roles = ['capture', 'manager', 'transfer', 'store', 'restore'];
+  const all = roles.map((role, i) => fixture(role, String(i + 1)));
+  t.after(() => { delete performance.now; all.forEach(x => x.local.dispose()); rmSync(dir, { recursive: true }); });
+  const data = packPublic(all.map(x => x.args));
+  mkdirSync(dir + '/..new');
+  writeFileSync(dir + '/..new/ticket', 'BOXP-1285');
+  writeFileSync(dir + '/..new/public', data);
+  symlinkSync('..new', dir + '/..data');
+  let now = 1065476;
+  Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
+  for (let i = 1; i < roles.length; i++) {
+    const target = ['','capture','manager','transfer','manager'][i];
+    const receive = deadline => mountedPeers(dir, deadline, roles[i], all[i].args.before.metadata.uid, all[i].local);
+    const peer = await receive(2699000);
+    assert.ok(peer(target));
+    now = 1965475;
+    assert.ok(peer(target));
+    now = 1965476;
+    assert.throws(() => peer(target));
+    now = 1065476;
+    await assert.rejects(receive(2700000));
+  }
+  now = 2600000;
+  const peer = await mountedPeers(dir, 2699000, 'manager', all[1].args.before.metadata.uid, all[1].local);
+  now = 2698999;
+  assert.ok(peer('capture'));
+  now = 2699000;
+  assert.throws(() => peer('capture'));
+  now = 1000;
+  const uid = all[0].args.before.metadata.uid;
+  await assert.rejects(mountedPeers(dir, 2699000, 'capture', uid, all[0].local));
+  await assert.rejects(projectedPeers(dir + '/..new/public', 900000, 'manager', all[1].args.before.metadata.uid, all[1].local));
+  const pin = { uid: '87654321-1234-1234-1234-123456789abc', resourceVersion: '21' };
+  let calls = 0;
+  await assert.rejects(readCapture(pin, async () => { calls++; }, 900000, uid, all[0].local));
+  await assert.rejects(publishPinned({ pin, uid, localLine: all[0].args.observed[0], digest: '0'.repeat(64),
+    deadline: 900000, get: async () => { calls++; }, patch: async () => { calls++; } }));
+  assert.equal(calls, 0);
+});
