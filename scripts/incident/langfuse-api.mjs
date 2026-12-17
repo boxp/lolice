@@ -1,12 +1,16 @@
 import https from 'node:https';
 
-
-const path = '/api/v1/namespaces/langfuse/configmaps/langfuse-events-boxp-1285';
+const paths = {
+  capture: '/api/v1/namespaces/langfuse/configmaps/langfuse-events-boxp-1285',
+  store: '/api/v1/namespaces/codex-drive-backup/configmaps/langfuse-store-boxp-1285',
+};
 const failure = () => Error('API patch failed');
 
 // One instance represents one attempt. The caller supplies the cluster Service IP,
 // CA and short-lived token; only the local TLS fixture may select another port.
-export function createPatch({ serviceIP, ca, token, timeoutMs = 10000, testOnly = false, port } = {}) {
+export function createPatch({ serviceIP, ca, token, timeoutMs = 10000, testOnly = false, port, role = 'capture' } = {}) {
+  if (typeof role !== 'string' || !Object.hasOwn(paths, role)) throw failure();
+  const path = paths[role];
   if ((testOnly ? serviceIP !== '127.0.0.1' :
       serviceIP !== '10.96.0.1' || port !== undefined) ||
       (testOnly && (!Number.isInteger(port) || port < 1 || port > 65535)) ||

@@ -19,7 +19,7 @@ fcntl.ioctl(s,0x8914,struct.pack("16sH14x",b"lo",0x49))
 PY
 openssl req -x509 -newkey rsa:2048 -nodes -keyout key -out crt -days 1 -subj /CN=kubernetes.default.svc -addext subjectAltName=DNS:kubernetes.default.svc,IP:127.0.0.1 2>/dev/null
 openssl pkey -in key -pubout -out pub
-printf 'test-admin,admin,1,system:masters\ntest-reader,reader,2\n' > tokens
+printf 'test-admin,admin,1,system:masters\ntest-reader,reader,2\ntest-store,store,3\n' > tokens
 etcd --data-dir="$PWD/db-$$" >etcd.log 2>&1 &
 ep=$!
 cleanup() {
@@ -46,4 +46,49 @@ test "$(reader other -X PATCH -d '[]')" = 403
 echo 'get and other patch denied'
 node "$suite/api-race.mjs"
 admin -n langfuse get cm "$name" -o json | jq -e '.immutable and .data.state=="spent"'
+
+ns=codex-drive-backup
+store=langfuse-store-boxp-1285
+admin create namespace "$ns"
+admin -n "$ns" create configmap "$store" --from-literal=state=ready -o json | jq '.metadata' >store-pin
+admin -n "$ns" create role store --verb=patch --resource=configmaps --resource-name="$store"
+admin -n "$ns" create rolebinding store --user=store --role=store
+denied(){
+  test "$(curl -sS --cacert crt -H "Authorization: Bearer test-$1" -H 'Content-Type: application/json-patch+json' -o /dev/null -w '%{http_code}' "https://127.0.0.1:6443/api/v1/namespaces/$2/configmaps/$3" -X PATCH -d '[]')" = 403
+}
+denied reader "$ns" "$store"
+denied store langfuse "$name"
+denied store "$ns" other
+touch attempts starts acks
+node "$suite/store-race.mjs" &
+first=$!
+node "$suite/store-race.mjs" &
+second=$!
+wait "$first"
+wait "$second"
+check_counts(){
+  test ! -e timeouts
+  test "$(wc -l < attempts)" = "$1"
+  test "$(wc -l < starts)" = 1
+  test "$(wc -l < acks)" = 1
+}
+check_counts 2
+admin -n "$ns" get cm "$store" -o json | jq -e '.immutable and .data.state=="spent"'
+node "$suite/store-race.mjs"
+check_counts 3
+admin -n "$ns" delete cm "$store"
+admin -n "$ns" create configmap "$store" --from-literal=state=ready
+node "$suite/store-race.mjs"
+check_counts 4
+admin -n "$ns" get cm "$store" -o json | jq -e '.data.state=="ready"'
+echo 'two processes, restart and replacement: one storage start'
+admin -n "$ns" delete rolebinding store
+admin -n langfuse delete rolebinding once
+denied store "$ns" "$store"
+denied reader langfuse "$name"
+admin -n "$ns" delete role store
+admin -n langfuse delete role once
+admin -n "$ns" delete cm "$store"
+admin -n langfuse delete cm "$name"
+echo 'both grants revoked and markers removed'
 ISOLATED

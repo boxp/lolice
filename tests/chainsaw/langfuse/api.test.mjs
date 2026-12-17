@@ -52,6 +52,11 @@ test('single fixed HTTPS PATCH and failure boundaries', async t => {
     assert.equal(calls.length, before + 1, mode);
   }
   mode = 'ok';
+  const storePath = '/api/v1/namespaces/codex-drive-backup/configmaps/langfuse-store-boxp-1285';
+  await createPatch({ ...opts, role: 'store' })({ ...request, path: storePath });
+  assert.equal(calls.at(-1).url, storePath);
+  await assert.rejects(createPatch({ ...opts, role: 'store' })(request));
+  assert.throws(() => createPatch({ ...opts, role: 'other' }));
   await assert.rejects(patch(request), { message: 'API patch failed' });
   await assert.rejects(createPatch({ ...opts, ca: Buffer.from('wrong') })(request), { message: 'API patch failed' });
   for (const bad of [{ ...request, path: '/other' }, { ...request, method: 'GET' }, { ...request, contentType: 'text/plain' }]) {
