@@ -311,3 +311,8 @@ node --test tests/chainsaw/langfuse/{pod,channel,identity,scoped,events,receiver
 - 配布コードはリポジトリ直下から `bb tests/chainsaw/langfuse/socket-code.bb --write` で生成する。`bb tests/chainsaw/langfuse/socket-job.bb` で原本、render、権限、投影の一致を検査する。kind の fixture では専用4資源を除外する。
 - 審査と CI 後、既存資源・専用名の未使用・SC と3巻を再確認して反映する。Job、Pod、実行 ID と投影内容を照合し、Loki で api の2接続・模擬消費1回と capture の EROFS 3件・許可1回・拒否1回を確認する。両方の印の分離、標準トークンの不在、正常終了・再起動0も必要。これで確認できるのはダミー印とソケットの境界まで。実資格を用いた認可、全件監査と実取得は別途確認する。
 - 成否を問わず、Job を先に外し Pod の消失を確認後、残る ConfigMap 2件と拒否制限を撤去して照合する。既存の単回制御は変えず、OS の入出力と静的設定のため Lean・TLA+ の追加なし。
+
+### ソケット予行の撤去第1段階
+
+- 観測結果を記録してから Job だけを撤去する。静的検査では Job の不在、ダミー印、配布コード、両方向の拒否の維持を確認する。
+- 反映後に Argo の Pruned、Job と Pod の消失、残る3資源の UID と内容を照合してから第2段階へ進む。
