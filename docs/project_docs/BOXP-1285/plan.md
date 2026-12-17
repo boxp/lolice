@@ -355,3 +355,8 @@ node --test tests/chainsaw/langfuse/{pod,channel,identity,scoped,events,receiver
 - 32 MiBの乱数を独立保存し、暗号文の読戻し開始時に入力消去・作業庫消失を確認する。復元後はハッシュ一致、出力消去を確認する。別の合成1 KiBでは復元の受領を拒否し、再試行なしで消去することを確認する。両方の成功と合成鍵削除・空の作業巻を確認したら、終了文と標準出力に `synthetic manager 32MiB verified, rejection checked, work empty` を残す。restic dumpの部分出力と不一致時の消去は別の単体試験で検査する。プロセス内部の複製や強制終了時の全領域の消去は保証しない。
 - 配布コードの生成は `bb tests/chainsaw/langfuse/manager-probe.bb --write`、照合は同じコマンドから --write を外す。単体検査は `node --test tests/chainsaw/langfuse/dump.test.mjs`。閉域で実行パスを試験領域へ変更した予行はNode最大RSS 359900 KiB。実Podのメモリ使用量には子プロセスやメモリ巻も含まれるため別に観測する。
 - 審査・CI後に同期し、JobとPodのUID、固定イメージ、マウント、実行ID、再起動数、終了状態とLokiを照合する。成否を問わずJobを先に撤去し、Pod消失後に残る2資源を外す。通常監査の未走査が解消するまで実取得は行わない。
+
+### 管理側の予行撤去（第1段階）
+
+- 予行結果を記録してからJobだけを同期対象から外す。配布用ConfigMapの5ファイルと双方向拒否は維持し、`bb tests/chainsaw/langfuse/manager-probe.bb` でJob不在と残る2資源を照合する。
+- ArgoのJob削除結果と管理namespaceのJob・Pod消失を確認後、別の変更でConfigMapと拒否ポリシーを撤去する。実退避の許可消費や外部送信は行わない。
