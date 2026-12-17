@@ -1,3 +1,4 @@
+import { seal, unseal } from './langfuse-seal.mjs';
 import { createHash } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,7 +21,10 @@ export async function manageTransfer(input, { binary, passwordFile, parent, tran
       receipt = saveRestic(input, options);
       const bundle = packRepository(options.repository);
       digest = createHash('sha256').update(bundle).digest('hex');
-      acknowledged(await transfer(bundle));
+      let sealed;
+      try { sealed = seal(bundle, passwordFile); }
+      finally { bundle.fill(0); }
+      acknowledged(await transfer(sealed));
     } finally {
       rmSync(work, { recursive: true });
     }
@@ -30,7 +34,9 @@ export async function manageTransfer(input, { binary, passwordFile, parent, tran
   const received = await transfer(Buffer.alloc(0));
   mkdirSync(work, { mode: 0o700 });
   try {
-    unpackRepository(received, digest, options.repository);
+    const bundle = unseal(received, passwordFile);
+    try { unpackRepository(bundle, digest, options.repository); }
+    finally { bundle.fill(0); }
     const verified = readRestic({ ...options, ...receipt });
     try { acknowledged(await restore(verified)); }
     finally { verified.fill(0); }

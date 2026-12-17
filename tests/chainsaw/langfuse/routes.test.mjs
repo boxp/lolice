@@ -7,13 +7,13 @@ const admin = 'codex-drive-backup';
 const peers = [
   [source, 'boxp-1285-capture'], [admin, 'boxp-1285-manager'],
   [admin, 'boxp-1285-restore'], [admin, 'boxp-1285-transfer'],
-  [source, 'langfuse-minio'],
+  [source, 'langfuse-minio'], ['drive-broker', 'drive-broker'],
 ];
 
 test('ordered allow list with explicit denial before namespace defaults', () => {
-  assert.equal(policies.length, 3);
-  const ingress = [[], [[0, 8443]], [[1, 8445]]];
-  const egress = [[[4, 9000], [1, 8443]], [[3, 8444], [2, 8445]], []];
+  assert.equal(policies.length, 4);
+  const ingress = [[], [[0, 8443]], [[1, 8445]], [[1, 8444]]];
+  const egress = [[[4, 9000], [1, 8443]], [[3, 8444], [2, 8445]], [], [[5, 8446]]];
   for (const [index, { metadata, spec }] of policies.entries()) {
     const [ns, app] = peers[index];
     assert.equal(metadata.namespace, ns);

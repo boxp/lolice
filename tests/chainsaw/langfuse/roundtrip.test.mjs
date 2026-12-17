@@ -83,6 +83,8 @@ for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops befo
     const transfer = await connect('manager', 'transfer', limit, limit, async bytes => {
       if (bytes.length) {
         writes++;
+        assert.equal(bytes.subarray(0, 8).toString(), 'LFSEAL01');
+        assert.equal(bytes.includes('BOXP1285'), false);
         assert.equal(bytes.includes(secret), false);
         assert.equal(bytes.includes(source.rows.get('events/0').Body.subarray(0, 64)), false);
         writeFileSync(remote, bytes, { flag: 'wx', mode: 0o600 });
@@ -106,7 +108,7 @@ for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops befo
         await manageTransfer(data, { binary, passwordFile, parent: dir, transfer, restore });
         return ack;
       } catch (error) {
-        rejected = error.message === 'invalid restic bundle';
+        rejected = error.message === 'Seal operation failed';
         throw error;
       }
     });

@@ -33,4 +33,5 @@ export const policies = [
   ]),
   policy(manager, [from(capture, 8443)], [to(transfer, 8444), to(restore, 8445)]),
   policy(restore, [from(manager, 8445)], []),
+  policy(transfer, [from(manager, 8444)], [to(['drive-broker', 'drive-broker'], 8446)]),
 ];
