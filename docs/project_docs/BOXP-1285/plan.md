@@ -212,3 +212,10 @@ node --test tests/chainsaw/langfuse/{pod,channel,identity,scoped,events,receiver
 - 補助コンテナboxp-1285-publicは資格なし。作業ディレクトリ下のinputに上記巻を読取専用でマウントし、terminationにはFile方式の終了メッセージ用ファイルを指定する。ROLEとPOD_UIDだけでlangfuse-public.mjsを起動する。60秒以内に受け取った単一の正規形だけを終了メッセージに書く。
 - Lokiで当該公開行を照会する前後のPodをAPIから取り、bindPodで主・補助の実行ID、UID、再起動、公開行の一致を検査する。pods/log権限は不要。アプリが自称する指紋には依存しない。公開情報の固定・配布は信頼できる別経路が必要。実Pod向けの配布、補助コンテナの追加、通信許可はこの差分に含まない。
 - 取得役が管理役の相互認証完了通知を受けた後だけ、定時処理の終了状態・監査集計・保持設定を検査して既存の単回消費に進む。応答喪失時は再送しない。切断前に開始済みの処理は巻き戻せない。試験の監査報告・Pod・許可・STS・SDKは合成。実行時のPod存続、900秒以内の配布、200m・256Miでの完了、実データの全走査は未確認。
+
+## 取得役の公開行を実行中に観測する予行
+
+- 既存の監査・workerには手を加えない。無資格の単独Job、コード用ConfigMap、先行する送受信拒否だけを追加する。主役は稼働workerの4.98.0 digestでSDK版と公開行だけを出し、発行した鍵バッファを消去して240秒待つ。補助は同じUIDで公開行を読み取る。Job期限360秒、再試行なし。秘密、API資格、既存巻、Service、外部送信は使わない。
+- 反映前に bb tests/chainsaw/langfuse/public-job.bb と既存資源の比較を行い、専用名・ラベル未使用、SCと3巻の対応、同期状態を確認する。kindの通常試験から予行3資源を除外。公開処理の試験は前節のNode試験に public-main.test.mjs を追加する。
+- 反映後すぐにJobのUIDとPod所有者、両コンテナのイメージ・引数・投影、コード、Calicoの実体を照合する。Grafana Lokiで namespace=langfuse、pod=確認したPod名、container=retention の起動以降の全行を取得し、SDK版1行と公開行1行を確認する。前後のPodを取得して files/langfuse-pod.mjs のbindPodに公開行のみとstream、role=captureを渡す。主役のstartedAtから両経路を照合できた時刻までを観測の上限として記録する。遅延・欠落・不一致は成功扱いにしない。両コンテナの正常終了・再起動なしを別途確認する。
+- 成否にかかわらずJobを先に外し、Pod消失後に専用制限とConfigMapを外す。主役は発行だけで待機し、単回消費や相手役への配布は行わない。実退避の可否は別途判断する。

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { identity } from '../../../scripts/incident/langfuse-identity.mjs';
-import { publicLine, bindPod, podChannel, sameExecution, auditPassed } from '../../../scripts/incident/langfuse-pod.mjs';
+import { identity } from '../../../argoproj/langfuse/files/langfuse-identity.mjs';
+import { publicLine, bindPod, podChannel, sameExecution, auditPassed } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
 import { listenChannel } from '../../../scripts/incident/langfuse-channel.mjs';
 import { sendAudited } from '../../../scripts/incident/langfuse-audited.mjs';
 
@@ -131,7 +131,7 @@ test('isolated publisher copies only a canonical public record to the terminatio
   mkdirSync(dir + '/input');
   const a = fixture('capture', '1');
   t.after(() => { a.local.dispose(); rmSync(dir, { recursive: true }); });
-  const script = fileURLToPath(new URL('../../../scripts/incident/langfuse-public.mjs', import.meta.url));
+  const script = fileURLToPath(new URL('../../../argoproj/langfuse/files/langfuse-public.mjs', import.meta.url));
   const line = a.args.observed[0];
   for (const input of [line + 'extra', 'x'.repeat(4096), line]) {
     writeFileSync(dir + '/input/public', input);

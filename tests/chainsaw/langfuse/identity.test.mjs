@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
-import { identity } from '../../../scripts/incident/langfuse-identity.mjs';
+import { identity } from '../../../argoproj/langfuse/files/langfuse-identity.mjs';
 import { listenChannel, exchange } from '../../../scripts/incident/langfuse-channel.mjs';
 
 const pin = cert => new X509Certificate(cert).fingerprint256;
