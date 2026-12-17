@@ -1,0 +1,122 @@
+# BOXP-1285 無資格予行専用。Pod 消失を確認後に撤去。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata: {name: boxp-1285-probe-manager, namespace: codex-drive-backup}
+spec:
+  order: 10
+  selector: app == 'boxp-1285-probe-manager'
+  types: [Ingress, Egress]
+  ingress:
+  - action: Allow
+    protocol: TCP
+    destination:
+      ports: [8443]
+    source: {namespaceSelector: kubernetes.io/metadata.name == 'langfuse', selector: app == 'boxp-1285-probe-capture'}
+  - {action: Deny}
+  egress:
+  - action: Allow
+    protocol: TCP
+    destination:
+      namespaceSelector: kubernetes.io/metadata.name == 'codex-drive-backup'
+      selector: app == 'boxp-1285-probe-transfer'
+      ports: [8444]
+  - action: Allow
+    protocol: TCP
+    destination:
+      namespaceSelector: kubernetes.io/metadata.name == 'codex-drive-backup'
+      selector: app == 'boxp-1285-probe-restore'
+      ports: [8445]
+  - {action: Deny}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: boxp-1285-probe-manager, namespace: codex-drive-backup}
+spec:
+  type: ClusterIP
+  selector: {app: boxp-1285-probe-manager}
+  ports:
+  - {protocol: TCP, port: 8443, targetPort: 8443}
+---
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata: {name: boxp-1285-probe-restore, namespace: codex-drive-backup}
+spec:
+  order: 10
+  selector: app == 'boxp-1285-probe-restore'
+  types: [Ingress, Egress]
+  ingress:
+  - action: Allow
+    protocol: TCP
+    destination:
+      ports: [8445]
+    source: {namespaceSelector: kubernetes.io/metadata.name == 'codex-drive-backup', selector: app == 'boxp-1285-probe-manager'}
+  - {action: Deny}
+  egress:
+  - {action: Deny}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: boxp-1285-probe-restore, namespace: codex-drive-backup}
+spec:
+  type: ClusterIP
+  selector: {app: boxp-1285-probe-restore}
+  ports:
+  - {protocol: TCP, port: 8445, targetPort: 8445}
+---
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata: {name: boxp-1285-probe-transfer, namespace: codex-drive-backup}
+spec:
+  order: 10
+  selector: app == 'boxp-1285-probe-transfer'
+  types: [Ingress, Egress]
+  ingress:
+  - action: Allow
+    protocol: TCP
+    destination:
+      ports: [8444]
+    source: {namespaceSelector: kubernetes.io/metadata.name == 'codex-drive-backup', selector: app == 'boxp-1285-probe-manager'}
+  - {action: Deny}
+  egress:
+  - action: Allow
+    protocol: TCP
+    destination:
+      namespaceSelector: kubernetes.io/metadata.name == 'codex-drive-backup'
+      selector: app == 'boxp-1285-probe-store'
+      ports: [8446]
+  - {action: Deny}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: boxp-1285-probe-transfer, namespace: codex-drive-backup}
+spec:
+  type: ClusterIP
+  selector: {app: boxp-1285-probe-transfer}
+  ports:
+  - {protocol: TCP, port: 8444, targetPort: 8444}
+---
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata: {name: boxp-1285-probe-store, namespace: codex-drive-backup}
+spec:
+  order: 10
+  selector: app == 'boxp-1285-probe-store'
+  types: [Ingress, Egress]
+  ingress:
+  - action: Allow
+    protocol: TCP
+    destination:
+      ports: [8446]
+    source: {namespaceSelector: kubernetes.io/metadata.name == 'codex-drive-backup', selector: app == 'boxp-1285-probe-transfer'}
+  - {action: Deny}
+  egress:
+  - {action: Deny}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: boxp-1285-probe-store, namespace: codex-drive-backup}
+spec:
+  type: ClusterIP
+  selector: {app: boxp-1285-probe-store}
+  ports:
+  - {protocol: TCP, port: 8446, targetPort: 8446}
