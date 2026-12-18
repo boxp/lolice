@@ -55,6 +55,11 @@ configMapGenerator:
     files:
       - plugins/kohako-attachments/plugin.yaml
       - plugins/kohako-attachments/__init__.py
+  # BOXP-1304: the phone relay tool (kohako_phone_relay; the BFF keeps the queue and the Owner's switches).
+  - name: hermes-agent-kohako-phone-relay-plugin
+    files:
+      - plugins/kohako-phone-relay/plugin.yaml
+      - plugins/kohako-phone-relay/__init__.py
   - name: hermes-agent-boxp-notify-plugin
     files:
       - plugins/boxp-notify/plugin.yaml

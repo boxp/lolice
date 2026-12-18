@@ -480,7 +480,7 @@ class BootstrapTest(unittest.TestCase):
         keep.mkdir(parents=True)
         (keep / 'hikae.db').write_bytes(b'kept')
         (keep / 'hikae.db.guard').write_bytes(b'guard')
-        others = ['kohako-g2-context', 'boxp-ai-ops-observer', 'kohako-vault-image', 'kohako-g2-realtime', 'boxp-langfuse-observer', 'boxp-notify', 'kohako-location', 'kohako-attachments']
+        others = ['kohako-g2-context', 'boxp-ai-ops-observer', 'kohako-vault-image', 'kohako-g2-realtime', 'boxp-langfuse-observer', 'boxp-notify', 'kohako-location', 'kohako-attachments', 'kohako-phone-relay']
         path = self.root / 'data/config.yaml'
         path.write_text('model:\n  default: x\n# note\nplugins:\n' + enabled_block + 'platform_toolsets:\n  webhook:\n    - terminal\n')
         path.chmod(0o664)
@@ -547,9 +547,9 @@ class BootstrapTest(unittest.TestCase):
 
     def test_hikae_disable_unsupported_shape(self):
         """D5 and example 6: an unexpected list shape is left alone with a warning; the directory is still removed."""
-        for body in ('  enabled: [kohako-hikae, boxp-notify, kohako-g2-context, boxp-ai-ops-observer, kohako-vault-image, kohako-g2-realtime, boxp-langfuse-observer, kohako-location, kohako-attachments]\n',
-                     '  enabled:\n    - kohako-hikae\n    - kohako-hikae\n    - boxp-notify\n    - kohako-g2-context\n    - boxp-ai-ops-observer\n    - kohako-vault-image\n    - kohako-g2-realtime\n    - boxp-langfuse-observer\n    - kohako-location\n    - kohako-attachments\n',
-                     '  enabled:\n      - kohako-hikae\n      - boxp-notify\n      - kohako-g2-context\n      - boxp-ai-ops-observer\n      - kohako-vault-image\n      - kohako-g2-realtime\n      - boxp-langfuse-observer\n      - kohako-location\n      - kohako-attachments\n'):
+        for body in ('  enabled: [kohako-hikae, boxp-notify, kohako-g2-context, boxp-ai-ops-observer, kohako-vault-image, kohako-g2-realtime, boxp-langfuse-observer, kohako-location, kohako-attachments, kohako-phone-relay]\n',
+                     '  enabled:\n    - kohako-hikae\n    - kohako-hikae\n    - boxp-notify\n    - kohako-g2-context\n    - boxp-ai-ops-observer\n    - kohako-vault-image\n    - kohako-g2-realtime\n    - boxp-langfuse-observer\n    - kohako-location\n    - kohako-attachments\n    - kohako-phone-relay\n',
+                     '  enabled:\n      - kohako-hikae\n      - boxp-notify\n      - kohako-g2-context\n      - boxp-ai-ops-observer\n      - kohako-vault-image\n      - kohako-g2-realtime\n      - boxp-langfuse-observer\n      - kohako-location\n      - kohako-attachments\n      - kohako-phone-relay\n'):
             with self.subTest(body=body[:30]):
                 self.tmp.cleanup()
                 self.setUp()
