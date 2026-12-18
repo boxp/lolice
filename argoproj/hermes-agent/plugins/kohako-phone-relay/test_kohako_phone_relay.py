@@ -121,6 +121,7 @@ class P2Search(Base):
         fake = self.use((201, {"id": RID, "state": "awaiting"}))
         text = self.call({"verb": "search", "query": f"  {QUERY} "})
         self.assertIn("家の画面の設定『スマホ中継』で許可してください", text)
+        self.assertIn(f"id={RID} で後から確かめられます", text)
         self.assertEqual(len(fake.bodies), 1)  # no polling
         self.assertEqual(fake.bodies[0]["args"], {"query": QUERY})
 
