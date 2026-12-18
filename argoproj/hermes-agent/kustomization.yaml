@@ -50,6 +50,10 @@ configMapGenerator:
     files:
       - plugins/kohako-location/plugin.yaml
       - plugins/kohako-location/__init__.py
+  - name: hermes-agent-kohako-attachments-plugin
+    files:
+      - plugins/kohako-attachments/plugin.yaml
+      - plugins/kohako-attachments/__init__.py
   - name: hermes-agent-boxp-notify-plugin
     files:
       - plugins/boxp-notify/plugin.yaml

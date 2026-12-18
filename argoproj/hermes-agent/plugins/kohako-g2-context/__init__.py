@@ -24,6 +24,9 @@
 - BOXP-1198: the verifier conversation (`kohako-verify-<id>`) may call only `kohako_location` (its own fictional
   position, kohako-location plugin), also through the Hermes tool-search bridge (tool_search / tool_describe, and
   tool_call naming only kohako_location); G2, touch and telop turns of the home session keep refusing it.
+- BOXP-1289: the verifier conversation may also call `kohako_attachment_read` (home attachment text slices,
+  kohako-attachments plugin) the same way (a bridge tool_call whose every underlying call is kohako_location or
+  kohako_attachment_read); G2, touch and telop turns of the home session keep refusing it.
 - BOXP-366 removed the BOXP-348/362 notification decision claim. Existing records under
   /opt/data/kohako-decisions remain untouched as audit history and are not read or written.
 """
@@ -775,18 +778,22 @@ def _note_decide(tool_name, args, sid, tool_call_id):
 
 
 _LOCATION_TOOL = 'kohako_location'
+# BOXP-1289: kohako-attachments plugin (reads the verifier conversation's own attachments; the plugin and the
+# BFF check the session again).
+_ATTACHMENT_TOOL = 'kohako_attachment_read'
+_VERIFY_TOOLS = (_LOCATION_TOOL, _ATTACHMENT_TOOL)
 
 
 def _location_call(tool_name, args):
-    """BOXP-1198: kohako_location itself, a catalog read of the tool-search bridge, or a bridge ``tool_call``
-    whose every underlying call is kohako_location."""
-    if tool_name in (_LOCATION_TOOL, 'tool_search', 'tool_describe'):
+    """BOXP-1198/BOXP-1289: kohako_location or kohako_attachment_read itself, a catalog read of the tool-search
+    bridge, or a bridge ``tool_call`` whose every underlying call is one of those two tools."""
+    if tool_name in _VERIFY_TOOLS or tool_name in ('tool_search', 'tool_describe'):
         return True
     if tool_name != 'tool_call' or not isinstance(args, dict):
         return False
     calls = args.get('calls')
     entries = calls if isinstance(calls, list) and calls and 'name' not in args else [args]
-    return all(isinstance(e, dict) and e.get('name') == _LOCATION_TOOL for e in entries)
+    return all(isinstance(e, dict) and isinstance(e.get('name'), str) and e['name'] in _VERIFY_TOOLS for e in entries)
 
 
 def _decide(tool_name, args, sid, tool_call_id, turn_id=None):
@@ -807,9 +814,10 @@ def _decide(tool_name, args, sid, tool_call_id, turn_id=None):
             return {'action': 'block', 'message': _WEB_BLOCK}
         # A G2 turn of the shared session: the `kohako-g2-*` table below.
     elif _VERIFY_SESSION.fullmatch(sid) and _location_call(tool_name, args):
-        # BOXP-1198: the verifier conversation reads its own fictional position (kohako-location plugin) and
-        # gets no other tool. Hermes 1.0 hides plugin tools behind the tool-search bridge, so the bridge is let
-        # through only on the way to kohako_location (the underlying call is hooked again by Hermes).
+        # BOXP-1198: the verifier conversation reads its own fictional position (kohako-location plugin) and,
+        # BOXP-1289, its own attachments' text (kohako-attachments plugin), and gets no other tool. Hermes 1.0
+        # hides plugin tools behind the tool-search bridge, so the bridge is let through only on the way to
+        # those tools (the underlying call is hooked again by Hermes).
         return None
     elif not sid.startswith('kohako-g2-'):
         with _lock:
