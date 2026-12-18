@@ -22,7 +22,12 @@ spec:
       helm:
         valueFiles:
           - $lolice/argoproj/reloader/values.yaml
+  # BOXP-459 (CD-07): Owner 承認によりこのアプリだけ merge 後に自動同期する。
+  # 自動削除は無効 (prune: false)、手動変更の自動巻き戻しも行わない (selfHeal: false)。
   syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
     syncOptions:
       - CreateNamespace=true
       - Replace=true
