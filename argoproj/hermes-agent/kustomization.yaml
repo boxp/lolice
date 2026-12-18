@@ -17,6 +17,7 @@ resources:
   - service-webhook.yaml
   - external-secret-api-server-key.yaml
   - external-secret-langfuse-ingest-key.yaml
+  - external-secret-webapp-oidc.yaml
   - rbac-api-server-key.yaml
   - service-api.yaml
   - deployment.yaml

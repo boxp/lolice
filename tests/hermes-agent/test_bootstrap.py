@@ -852,5 +852,63 @@ CREATE INDEX session_admissions_pending ON session_admissions(target_session_id,
         self.assertEqual(yaml.safe_load(path.read_text()), {'model': 'x', 'plugins': {'enabled': [self.MOBILE]}})
 
 
+    # --- BOXP-1298: gateway Webapp replaces the old dashboard. Expected values come from the vault
+    # spec Projects/hermes-webapp-migration/spec.md (examples 1-5), not from the script.
+    WEBAPP = {'enabled': True, 'host': '127.0.0.1', 'port': 9119, 'public_url': 'https://hermes-agent.b0xp.io'}
+
+    def test_webapp_migration(self):
+        path = self.root / 'data/config.yaml'
+        prefix = "python3 - <<'PYWEBAPP'\n"
+
+        def start(text):
+            path.write_text(text)
+            path.chmod(0o640)
+            return self.run_block('PYWEBAPP', prefix)
+
+        # Example 1: no webapp section -> appended; other keys, lines and comments kept.
+        original = '# top\ndashboard:\n  theme: default-large\nplugins:\n  enabled:\n    - boxp-notify\n'
+        out = start(original)
+        self.assertNotIn('WARNING', out)
+        self.assertIn('[bootstrap] added webapp', out)
+        changed = path.read_text()
+        self.assertTrue(changed.startswith(original))
+        loaded = yaml.safe_load(changed)
+        self.assertEqual(loaded['webapp'], self.WEBAPP)
+        self.assertEqual({k: v for k, v in loaded.items() if k != 'webapp'}, yaml.safe_load(original))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertFalse((self.root / 'data/config.yaml.tmp').exists())
+        # Example 2: the same values -> nothing rewritten.
+        out = self.run_block('PYWEBAPP', prefix)
+        self.assertNotIn('WARNING', out)
+        self.assertIn('webapp already configured', out)
+        self.assertEqual(path.read_text(), changed)
+        # Examples 3-5: other values, unsupported shapes, unreadable YAML -> warn, change nothing.
+        for kept in (changed.replace('enabled: true', 'enabled: false'),
+                     'webapp:\n  enabled: true\n  port: 9120\n',
+                     'webapp: []\n',
+                     'webapp:\n',
+                     'webapp:\n  enabled: true\nwebapp:\n  enabled: false\n',
+                     'model: [\n'):
+            out = start(kept)
+            self.assertIn('[bootstrap] WARNING', out, kept)
+            self.assertEqual(path.read_text(), kept)
+        # A file without a trailing newline gains one before the section.
+        out = start('model: x')
+        self.assertNotIn('WARNING', out)
+        self.assertEqual(yaml.safe_load(path.read_text()), {'model': 'x', 'webapp': self.WEBAPP})
+
+    def test_webapp_manifest_wiring(self):
+        """The old dashboard slot is off and the gateway gets the OIDC env from the ExternalSecret."""
+        deployment = yaml.safe_load((ROOT / 'argoproj/hermes-agent/deployment.yaml').read_text())
+        gateway = [c for c in deployment['spec']['template']['spec']['containers'] if c['name'] == 'hermes-agent'][0]
+        self.assertFalse([e['name'] for e in gateway['env'] if e['name'].startswith('HERMES_DASHBOARD')])
+        self.assertIn({'secretRef': {'name': 'hermes-agent-webapp-oidc'}}, gateway.get('envFrom', []))
+        es = yaml.safe_load((ROOT / 'argoproj/hermes-agent/external-secret-webapp-oidc.yaml').read_text())
+        self.assertEqual(es['spec']['target']['name'], 'hermes-agent-webapp-oidc')
+        self.assertEqual([d['extract']['key'] for d in es['spec']['dataFrom']], ['hermes-agent-webapp-oidc-credentials'])
+        kustomization = yaml.safe_load((ROOT / 'argoproj/hermes-agent/kustomization.yaml').read_text())
+        self.assertIn('external-secret-webapp-oidc.yaml', kustomization['resources'])
+
+
 if __name__ == '__main__':
     unittest.main()
