@@ -7,7 +7,7 @@ spec:
   project: default
   sources:
     - repoURL: https://kubernetes-retired.github.io/dashboard
-      targetRevision: 7.1.2
+      targetRevision: 7.14.0
       chart: kubernetes-dashboard
     - repoURL: https://github.com/boxp/lolice.git
       targetRevision: main
