@@ -4,6 +4,7 @@ resources:
   - namespace.yaml
   - external-secret-hermes-api-key.yaml
   - external-secret-kohako-home-apply.yaml
+  - external-secret-phone-relay-access.yaml
   - rbac.yaml
   - pvc.yaml
   - pvc-tts.yaml
