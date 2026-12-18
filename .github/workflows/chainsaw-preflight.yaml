@@ -274,7 +274,7 @@ jobs:
               kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
               ;;
           esac
-          ARGOCD_TAG=v3.6.6
+          ARGOCD_TAG=v3.6.7
           ARGOCD_COMMIT_SHA=3d73af9026d331c8f939192cf76d7114dd39d8b7
           github_api_auth=()
           if [ -n "${GH_API_TOKEN:-}" ]; then
