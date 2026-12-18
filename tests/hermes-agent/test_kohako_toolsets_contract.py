@@ -42,7 +42,7 @@ def accepted(root):
 
 
 def expected_toolsets(root):
-    """Rule 12a: api_server tools - search + kohako-hikae (when enabled) + kohako-location + kohako-attachments + accepted default toolsets."""
+    """Rule 12a: api_server tools - search + kohako-hikae (when enabled) + kohako-location + kohako-attachments + kohako-phone-relay + accepted default toolsets."""
     configmap = yaml.safe_load((root / CONFIGMAP).read_text())['data']
     api = yaml.safe_load(configmap['config.yaml'])['platform_toolsets']['api_server']
     deployment = yaml.safe_load((root / DEPLOYMENT).read_text())
@@ -55,6 +55,8 @@ def expected_toolsets(root):
     expected |= {'kohako-location'}
     # BOXP-1289: the always-installed kohako-attachments plugin adds its read-only tool's toolset.
     expected |= {'kohako-attachments'}
+    # BOXP-1304: the always-installed kohako-phone-relay plugin adds its tool's toolset.
+    expected |= {'kohako-phone-relay'}
     for entry in accepted(root).values():
         expected |= set(entry['toolsets'])
     return expected
@@ -73,7 +75,7 @@ class ToolsetsContractTest(unittest.TestCase):
         self.assertEqual(set(home), expected_toolsets(ROOT))
         # Owner policy 2026-12-09 (CD-01): the official mobile connector's toolset is expected, not disabled.
         self.assertIn('mobile_device', home)
-        self.assertEqual(len(home), 17)
+        self.assertEqual(len(home), 18)
 
 
 class CatalogCheckTest(unittest.TestCase):

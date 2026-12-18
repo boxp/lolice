@@ -1,0 +1,8 @@
+name: kohako-phone-relay
+version: 0.1.0
+description: Kohako phone relay (BOXP-1304). The tool kohako_phone_relay asks the Owner's Android relay app, through the kohako-studio BFF, for the phone status, a media key (play / pause / next / previous) or a YouTube Music search notification (which waits for the Owner's approval on the home screen). Home owner conversation only; no query, result value or key goes to the logs.
+author: boxp
+provides_tools:
+  - kohako_phone_relay
+provides_hooks:
+  - pre_tool_call

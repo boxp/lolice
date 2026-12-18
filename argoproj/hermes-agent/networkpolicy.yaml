@@ -70,7 +70,8 @@ spec:
         ports:
           - 8080
     # BOXP-1289: kohako-attachments plugin pulls home attachment text slices from the kohako-studio BFF
-    # (POST /internal/v1/attachment-read, Hermes API key; the BFF checks the session).
+    # (POST /internal/v1/attachment-read, Hermes API key; the BFF checks the session). BOXP-1304: the
+    # kohako-phone-relay plugin uses the same rule (POST /internal/v1/phone-relay).
     - action: Allow
       protocol: TCP
       source: {}

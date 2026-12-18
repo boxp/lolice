@@ -70,6 +70,7 @@ spec:
         selector: app == 'kohako-evenai'
       destination: {ports: [8787]}
     # BOXP-1289: Hermes plugin kohako-attachments reads attachment text slices (POST /internal/v1/attachment-read, Hermes API key; the BFF checks the session).
+    # BOXP-1304: Hermes plugin kohako-phone-relay uses the same rule (POST /internal/v1/phone-relay).
     - action: Allow
       protocol: TCP
       source:
