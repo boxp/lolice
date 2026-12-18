@@ -132,6 +132,20 @@ spec:
               value: system:serviceaccount:even-g2-lab:kohako-g2-bff
             - name: KOHAKO_G2_ACCESS_AUD
               value: c98ec040b98358a12ac478984c00ded11e85e9336f2acb768c5f772351fbcbcb
+            # BOXP-1304: スマホ中継アプリの端末の口。端末用 service token の client id と、端末の口だけの
+            # Access アプリの AUD（external-secret-phone-relay-access.yaml）。無い間は端末の口が 404 のまま。
+            - name: KOHAKO_PHONE_RELAY_ACCESS_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: kohako-phone-relay-access
+                  key: client-id
+                  optional: true
+            - name: KOHAKO_PHONE_RELAY_ACCESS_AUD
+              valueFrom:
+                secretKeyRef:
+                  name: kohako-phone-relay-access
+                  key: aud
+                  optional: true
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
