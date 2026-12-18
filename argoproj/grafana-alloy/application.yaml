@@ -10,7 +10,7 @@ spec:
       targetRevision: main
       ref: lolice
     - repoURL: https://grafana.github.io/helm-charts
-      targetRevision: 0.12.6
+      targetRevision: 1.17.0
       chart: alloy
       helm:
         valueFiles:
