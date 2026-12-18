@@ -42,7 +42,7 @@ _INVALID = MARK + ("引数が正しくありません（verb は status・media�
                    "previous、search は query に 1〜100 文字の曲名（改行なし）。結果を確かめる時は id だけ）。")
 _UNAVAILABLE = MARK + "いまはスマホに頼めません。"
 _AWAITING = MARK + ("曲名検索の依頼を置きました。家の画面の設定『スマホ中継』で許可してください"
-                    "（2 分以内。許可されなければ何もしません）。")
+                    "（2 分以内。許可されなければ何もしません）。id={ident} で後から確かめられます。")
 _STILL_AWAITING = MARK + "まだ家の画面で許可されていません。"
 _CREATE_ERRORS = {
     "no_device": "スマホが登録されていません",
@@ -268,7 +268,7 @@ def relay_tool(args, session_id="", **_kw):
             return _UNAVAILABLE
         if state == "awaiting":
             _log.info("kohako-phone-relay: tool verb=%s status=201 result=awaiting", verb)
-            return _AWAITING
+            return _AWAITING.format(ident=ident)
         deadline = _monotonic() + WAIT_SECONDS
         while True:
             text, kind = _get(session_id, ident)
