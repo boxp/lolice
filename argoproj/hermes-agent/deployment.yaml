@@ -687,6 +687,14 @@ spec:
               chown 1000:10000 "$plugin_dir" "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
               chmod 2775 "$plugin_dir"
               chmod 0644 "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
+              # BOXP-1289: kohako-attachments plugin (tool kohako_attachment_read pulls home attachment text slices
+              # from the kohako-studio BFF; nothing stored in Hermes). Spec: vault Projects/kohako-home/attachment-paste-spec.md.
+              plugin_dir=/opt/data/plugins/kohako-attachments
+              mkdir -p "$plugin_dir"
+              cp /bootstrap-plugins/kohako-attachments/plugin.yaml /bootstrap-plugins/kohako-attachments/__init__.py "$plugin_dir/"
+              chown 1000:10000 "$plugin_dir" "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
+              chmod 2775 "$plugin_dir"
+              chmod 0644 "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
               # BOXP-553: install the notification channel plugin.
               plugin_dir=/opt/data/plugins/boxp-notify
               mkdir -p "$plugin_dir"
@@ -787,7 +795,8 @@ spec:
                                  ("kohako-g2-realtime", "BOXP-387: Kohako G2 realtime client-secret mint (openai-codex sign-in)."),
                                  ("boxp-langfuse-observer", "BOXP-428: in-scope delegation turns to the in-cluster Langfuse."),
                                  ("boxp-notify", "BOXP-553: notification channel."),
-                                 ("kohako-location", "BOXP-1198: last known position for home and Even AI.")] + (
+                                 ("kohako-location", "BOXP-1198: last known position for home and Even AI."),
+                                 ("kohako-attachments", "BOXP-1289: read home attachment text on demand.")] + (
                                  # BOXP-786: added only while the switch is exactly "true" (PYHIKAE removes it otherwise).
                                  [("kohako-hikae", "BOXP-786: notes kept across compaction and recall.")]
                                  if os.environ.get("KOHAKO_HIKAE_ENABLED") == "true" else []):
@@ -1187,6 +1196,9 @@ spec:
             - name: kohako-location-plugin
               mountPath: /bootstrap-plugins/kohako-location
               readOnly: true
+            - name: kohako-attachments-plugin
+              mountPath: /bootstrap-plugins/kohako-attachments
+              readOnly: true
             - name: kohako-hikae-plugin
               mountPath: /bootstrap-plugins/kohako-hikae
               readOnly: true
@@ -1533,6 +1545,9 @@ spec:
         - name: kohako-location-plugin
           configMap:
             name: hermes-agent-kohako-location-plugin
+        - name: kohako-attachments-plugin
+          configMap:
+            name: hermes-agent-kohako-attachments-plugin
         - name: kohako-hikae-plugin
           configMap:
             name: hermes-agent-kohako-hikae-plugin

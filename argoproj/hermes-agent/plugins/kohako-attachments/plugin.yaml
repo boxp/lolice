@@ -1,0 +1,8 @@
+name: kohako-attachments
+version: 0.1.0
+description: Home attachment text on demand (BOXP-1289). The read-only tool kohako_attachment_read pulls a slice (or the matches of a phrase) of a PDF / text the Owner attached in the Kohako home conversation from the kohako-studio BFF. Home owner and verifier conversations only; nothing is stored in Hermes and no content goes to the logs.
+author: boxp
+provides_tools:
+  - kohako_attachment_read
+provides_hooks:
+  - pre_tool_call

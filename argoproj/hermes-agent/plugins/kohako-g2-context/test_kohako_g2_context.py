@@ -594,6 +594,37 @@ class WebGateTests(unittest.TestCase):
         self.hook(self.SID, 'telop', '[System] Crystal701 のひとこと依頼（今日）')
         self.assertEqual(self.gate(self.SID, 'telop', 'kohako_location')['message'], plugin._TELOP_BLOCK)
 
+    def test_attachment_tool(self):
+        # BOXP-1289 (vault Projects/kohako-home/attachment-paste-spec.md): the verifier conversation may read its
+        # own attachments' text like its position; G2, touch and telop turns of the home session never get it.
+        sid = 'kohako-verify-mj0abc12'
+        read = {'id': 'a' * 32, 'offset': 0}
+        self.hook(sid, 'one', 'hello')
+        self.assertIsNone(self.gate(sid, 'one', 'kohako_attachment_read', read))
+        for other in ('kohako-verify-x', 'kohako-verify-mj0abc12-x', 'kohako-g2-cand-x', 'other-api'):
+            self.hook(other, 'one', 'hello')
+            self.assertEqual(self.gate(other, 'one', 'kohako_attachment_read', read)['message'], plugin._BLOCK)
+        self.assertEqual(self.gate('kohako-verify-note-abc123', 'one', 'kohako_attachment_read', read)['message'],
+                         plugin._NOTE_BLOCK)
+        for wrapper, args in (('tool_describe', {'name': 'kohako_attachment_read'}),
+                              ('tool_call', {'name': 'kohako_attachment_read', 'arguments': read}),
+                              ('tool_call', {'calls': [{'name': 'kohako_attachment_read', 'arguments': read},
+                                                       {'name': 'kohako_location', 'arguments': {}}]})):
+            self.assertIsNone(self.gate(sid, 'one', wrapper, args), (wrapper, args))
+        for args in ({'calls': [{'name': 'kohako_attachment_read'}, {'name': 'web_search'}]},
+                     {'name': ['kohako_attachment_read']}, {'name': {'x': 1}}, {'calls': [{'name': None}]}):
+            self.assertEqual(self.gate(sid, 'one', 'tool_call', args)['message'], plugin._BLOCK, args)
+        self.assertEqual(self.gate('other-api', 'one', 'tool_call', {'name': 'kohako_attachment_read'})['message'],
+                         plugin._BLOCK)
+        self.hook(self.SID, 'home', 'この PDF の続きを読んで')
+        self.assertIsNone(self.gate(self.SID, 'home', 'kohako_attachment_read', read))
+        self.hook(self.SID, 'g2', plugin._G2_ENTRY + '\n添付の続き')
+        self.assertEqual(self.gate(self.SID, 'g2', 'kohako_attachment_read', read)['message'], plugin._NO_APPROVAL)
+        self.hook(self.SID, 'touch', self.TOUCH)
+        self.assertEqual(self.gate(self.SID, 'touch', 'kohako_attachment_read', read)['message'], plugin._WEB_BLOCK)
+        self.hook(self.SID, 'telop', '[System] Crystal701 のひとこと依頼（今日）')
+        self.assertEqual(self.gate(self.SID, 'telop', 'kohako_attachment_read', read)['message'], plugin._TELOP_BLOCK)
+
     def test_delegation(self):
         self.hook(self.SID, 'one', 'hello')
         self.hook('child-owner', 'c', 'task', self.SID)
