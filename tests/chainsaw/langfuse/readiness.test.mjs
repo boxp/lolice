@@ -75,3 +75,43 @@ test('missing ALPN, missing acknowledgement and extra bytes abort without reconn
     }
   }
 });
+
+test('only flushed application replies advance shutdown, closing early fails', async t => {
+  const link = roleLink('transfer','store', { capture:'127.0.10.2', manager:'127.0.10.3',
+    transfer:'127.0.10.4', restore:'127.0.10.5', store:'127.0.10.6' });
+  const a = fixture('transfer','3'), b = fixture('store','4');
+  t.after(() => [a,b].forEach(x => x.local.dispose()));
+  function options(x,y) {
+    const self = bindPod(x.args);
+    return { ...podChannel(x.local, self.uid, self, bindPod(y.args)), link,
+      timeoutMs: 2000, maxRequest: 1, maxResponse: 1 };
+  }
+  const client = options(a,b);
+  for (const complete of [false,true]) {
+    const server = await listenChannel(options(b,a), async data => data);
+    t.after(() => server.close());
+    let done = false;
+    const flushed = server.afterReplies(2).then(() => { done = true; });
+    await awaitListener(client, performance.now()+1000);
+    assert.deepEqual(await exchange(client, link.port, Buffer.of(7)), Buffer.of(7));
+    await sleep(10);
+    assert.equal(done,false);
+    if (complete) {
+      await Promise.all([flushed.then(() => server.close()),
+        exchange(client, link.port, Buffer.of(8)).then(r => assert.deepEqual(r,Buffer.of(8)))]);
+      assert.equal(done,true);
+    } else {
+      const failed = assert.rejects(flushed);
+      await server.close();
+      await failed;
+    }
+  }
+  const failing = await listenChannel({ ...options(b,a), timeoutMs: 300 }, async () => {
+    throw Error('synthetic failure');
+  });
+  t.after(() => failing.close());
+  const timedOut = assert.rejects(failing.afterReplies(2));
+  await assert.rejects(exchange(client, link.port, Buffer.of(9)));
+  await timedOut;
+  assert.equal(failing.closed, true);
+});
