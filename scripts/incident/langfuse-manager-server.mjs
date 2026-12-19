@@ -28,5 +28,6 @@ export async function listenManager({ ips, peer, timeoutMs, binary, parent, pass
       throw error;
     }
   }));
-  return { ...listener, completed: result.promise };
+  listener.stopped.then(() => result.reject(Error("manager closed before completion")));
+  return Object.assign(listener, { completed: result.promise });
 }

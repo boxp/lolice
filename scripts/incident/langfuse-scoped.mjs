@@ -1,4 +1,4 @@
-// Closed rehearsal only. The trusted audit process supplies the issuer and SDK.
+// The trusted audit process supplies the issuer and SDK in-process.
 // No endpoint overrides, credentials from the environment or production entrypoint.
 import { consumeOnce } from './langfuse-once.mjs';
 import { captureEvents } from './langfuse-events.mjs';
@@ -13,10 +13,19 @@ export function policy(now) {
   ] };
 }
 
-export async function scopedCapture({ auditOK, audited, pin, patch, issue, sdk }) {
+export function scopedCapture(options) {
+  return capture(options, 'http://10.100.21.89:9000');
+}
+
+// Synthetic loopback rehearsals use a separate, explicitly selected path.
+export function scopedCaptureLocal(options) {
+  return capture(options, 'http://127.0.0.1:19000');
+}
+
+async function capture({ auditOK, audited, pin, patch, issue, sdk, ...extra }, endpoint) {
   let data;
   try {
-    if (auditOK !== true) throw Error();
+    if (auditOK !== true || Object.hasOwn(extra, 'endpoint')) throw Error();
     await consumeOnce(pin, patch, 'capture');
     const now = Date.now();
     const signal = AbortSignal.timeout(14000);
@@ -24,7 +33,7 @@ export async function scopedCapture({ auditOK, audited, pin, patch, issue, sdk }
     if (!['accessKeyId', 'secretAccessKey', 'sessionToken'].every(k =>
       typeof credentials?.[k] === 'string' && credentials[k].trim().length)) throw Error();
     const client = new sdk.S3Client({
-      endpoint: 'http://127.0.0.1:19000', region: 'us-east-1', credentials,
+      endpoint, region: 'us-east-1', credentials,
       forcePathStyle: true, followRegionRedirects: false, maxAttempts: 1,
     });
     try {
