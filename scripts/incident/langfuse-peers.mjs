@@ -1,6 +1,7 @@
 // Closed rehearsal only. The projection must be authenticated independently:
 // a peer-controlled file cannot establish trust, even with valid certificates.
 import { createHash, X509Certificate } from 'node:crypto';
+import { isIPv4 } from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
 import { open, readdir, readlink } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -53,7 +54,7 @@ export function projectedPeers(path, deadline, role, uid, local) {
   return awaitPeers(() => snapshot(path), deadline, role, uid, local);
 }
 
-async function awaitPeers(read, deadline, role, uid, local, mounted = false) {
+async function awaitPeers(read, deadline, role, uid, local, mounted = false, route = null) {
   try {
     if (!Number.isFinite(deadline) || deadline >= (mounted ? 2700000 : 900000)) throw failure();
     while (performance.now() < deadline) {
@@ -63,15 +64,17 @@ async function awaitPeers(read, deadline, role, uid, local, mounted = false) {
         await sleep(Math.min(250, Math.max(0, deadline - performance.now())));
         continue;
       }
-      const peers = records(data.split('\n'));
+      const { peers, ips } = route ? parseRoutes(data) : { peers: records(data.split('\n')) };
+      if (route && ips[role] !== route.ip) throw failure();
       const self = peers.get(role);
       const expires = mounted ? Math.min(deadline, readAt + 900000) : deadline;
       if (self.uid !== uid || self.cert !== local.cert.toString() || performance.now() >= expires)
         throw failure();
-      return peer => {
+      const channel = peer => {
         if (!peers.has(peer) || performance.now() >= expires) throw failure();
         return podChannel(local, uid, self, peers.get(peer));
       };
+      return route ? Object.freeze({ peer: channel, ips }) : channel;
     }
   } catch { throw failure(); }
   throw failure();
@@ -132,6 +135,19 @@ export async function readCapture(metadata, get, deadline, uid, local) {
 // Kubernetes ConfigMap volume, mounted whole and read-only. Resolve once per
 // poll. If kubelet has already removed that version, fail closed.
 export async function mountedPeers(dir, deadline, role, uid, local) {
+  return mounted(dir, deadline, role, uid, local, null);
+}
+
+export async function mountedRoutes(dir, deadline, role, uid, local, ip) {
+  return mounted(dir, deadline, role, uid, local, { ip });
+}
+
+export async function routedPeers(file, deadline, role, uid, local, ip) {
+  if (role !== 'capture') throw failure();
+  return awaitPeers(() => snapshot(file), deadline, role, uid, local, false, { ip });
+}
+
+async function mounted(dir, deadline, role, uid, local, route) {
   if (!roles.includes(role) || role === 'capture') throw failure();
   return awaitPeers(async () => {
     const revision = await readlink(dir + '/..data');
@@ -144,13 +160,43 @@ export async function mountedPeers(dir, deadline, role, uid, local) {
     const lines = await snapshot(root + '/public');
     if (!lines) throw failure();
     return lines;
-  }, deadline, role, uid, local, true);
+  }, deadline, role, uid, local, true, route);
 }
 
 const hashLines = lines => createHash('sha256').update(lines.join('\n')).digest('hex');
 
+// Only the cluster Pod range is valid for addressed publications. Loopback
+// fixtures continue to use the separate certificate-only rehearsal functions.
+function checkedIP(ip) {
+  if (!isIPv4(ip) || !ip.startsWith('192.178.')) throw failure();
+  return ip;
+}
+
+function podIP({ spec, status }) {
+  if (spec.hostNetwork || !Array.isArray(status.podIPs) || status.podIPs.length !== 1 ||
+      status.podIPs[0].ip !== status.podIP) throw failure();
+  return checkedIP(status.podIP);
+}
+
+const routeLine = (line, ip) => JSON.stringify({ line, ip: checkedIP(ip) });
+
+function parseRoutes(data) {
+  const ips = {};
+  const lines = data.split('\n').map((row, i) => {
+    const { line, ip } = JSON.parse(row);
+    if (typeof line !== 'string' || row !== routeLine(line, ip)) throw failure();
+    ips[roles[i]] = ip;
+    return line;
+  });
+  if (new Set(Object.values(ips)).size !== roles.length) throw failure();
+  return { peers: records(lines), ips: Object.freeze(ips) };
+}
+
 // Offline, after the operator has independently reviewed the four Pod specs.
-export function managementDigest(inputs) {
+export const managementDigest = inputs => reviewedDigest(inputs, false);
+export const managementRouteDigest = inputs => reviewedDigest(inputs, true);
+
+function reviewedDigest(inputs, routed) {
   try {
     if (inputs.length !== 4) throw failure();
     const seen = new Set();
@@ -159,7 +205,11 @@ export function managementDigest(inputs) {
       if (role !== roles[i+1] || seen.has(uid) ||
           input.before.metadata.name !== 'boxp-1285-' + role) throw failure();
       seen.add(uid);
-      return publicLine(role, uid, Buffer.from(cert));
+      const line = publicLine(role, uid, Buffer.from(cert));
+      if (!routed) return line;
+      const ip = podIP(input.before);
+      if (ip !== podIP(input.after)) throw failure();
+      return routeLine(line, ip);
     }));
   } catch { throw failure(); }
 }
@@ -178,12 +228,15 @@ export async function publishChecked(options) {
 
 // Only the capture line is local. The four remote lines come directly from
 // fixed API paths and must match the previously reviewed digest.
-export async function publishPinned({ pin, uid, localLine, digest, get, patch, deadline }) {
+export const publishPinned = options => publish(options, false);
+export const publishRoutes = options => publish(options, true);
+
+async function publish({ pin, uid, ip, localLine, digest, get, patch, deadline }, routed) {
   try {
     if (!Number.isFinite(deadline) || deadline >= 900000 ||
         typeof localLine !== 'string' || Buffer.byteLength(localLine) > 2048 ||
         typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) throw failure();
-    const proposed = [localLine];
+    const proposed = [routed ? routeLine(localLine, ip) : localLine];
     for (const role of roles.slice(1)) {
       const remaining = deadline - performance.now();
       if (remaining < 1) throw failure();
@@ -204,11 +257,13 @@ export async function publishPinned({ pin, uid, localLine, digest, get, patch, d
       if (!container(role).running || end?.exitCode !== 0 || end.reason !== 'Completed' ||
           typeof end.message !== 'string' || Buffer.byteLength(end.message) > 2048 ||
           JSON.parse(end.message).uid !== meta.uid) throw failure();
-      proposed.push(end.message);
+      proposed.push(routed ? routeLine(end.message, podIP(body)) : end.message);
     }
-    if (records(proposed).get('capture').uid !== uid ||
+    const data = proposed.join('\n');
+    const peers = routed ? parseRoutes(data).peers : records(proposed);
+    if (peers.get('capture').uid !== uid ||
         hashLines(proposed.slice(1)) !== digest) throw failure();
-    await writePublic(pin, proposed.join('\n'), patch, deadline);
-    return proposed.join('\n');
+    await writePublic(pin, data, patch, deadline);
+    return data;
   } catch { throw failure(); }
 }
