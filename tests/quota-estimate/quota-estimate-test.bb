@@ -151,4 +151,25 @@
       (is (= 3 (:missing-calls (meta r))))
       (is (every? #(empty? (:unestimated (val %))) r)))))
 
+;; BOXP-1319: 全モデルの棚卸し（仕様 5-2 の表）。期待値は仕様の表から書いた。
+(deftest inventory-2026-12-19
+  (testing "仕様 5-2: Fable は直近 2 週の回帰で更新、Opus・Codex は据え置き"
+    (is (= [0.16 0.19] (get-in (w "shared") [:coef "claude-fable-5-2"])))
+    (is (= [0.16 0.19] (get-in (w "shared") [:coef "claude-fable-5-1"])) "同じ群は同じ係数")
+    (is (= [0.28 0.33] (get-in (w "fable") [:coef "claude-fable-5-2"])))
+    (is (= [0.28 0.33] (get-in (w "fable") [:coef "claude-fable-5-1"])))
+    (is (= [0.020 0.023] (get-in (w "shared") [:coef "claude-opus-5-5"])))
+    (is (= [0.0 0.003] (get-in (w "fable") [:coef "claude-opus-5-5"])))
+    (is (= [0.115 0.135] (get-in (w "codex") [:coef "gpt-6.3-astra"])))
+    (is (= [0.15 0.31] (get-in (w "codex") [:coef "gpt-6.2-sol"]))))
+  (testing "仕様 5-2: 寄与が誤差未満のモデルは係数を入れず未推定のまま（対象外の 0 にしない）"
+    (is (= :unestimated (qe/classify (w "shared") "claude-haiku-5-5" "claude")))
+    (is (= :unestimated (qe/classify (w "shared") "claude-sonnet-5-5" "claude")))
+    (is (= :unestimated (qe/classify (w "codex") "gpt-5.6-luna" "codex")))
+    (is (= :unestimated (qe/classify (w "codex") "gpt-6.[REDACTED:pinned]-sol" "codex")) "伏せ字で名前が欠けた記録も 0 にしない"))
+  (testing "仕様 5-2: 共有週枠の Fable 100 万トークンは 0.16〜0.19 %"
+    (let [e (get (qe/estimate cfg [{:model "claude-fable-5-2" :provider "claude" :tokens 1000000 :calls 1 :no-usage 0}]) "shared")]
+      (is (approx= (:low e) 0.16))
+      (is (approx= (:high e) 0.19)))))
+
 (let [{:keys [fail error]} (run-tests)] (System/exit (if (zero? (+ fail error)) 0 1)))
