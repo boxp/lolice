@@ -6,9 +6,10 @@ import { createRequire } from 'node:module';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fixture } from './pod-fixture.mjs';
+import { fixture, rehearsalIPs as ips } from './pod-fixture.mjs';
 import { issueLocal } from './sts-local.mjs';
 import { bindPod, podChannel } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
+import { roleLink } from '../../../scripts/incident/langfuse-channel.mjs';
 import { localPatch } from '../../../scripts/incident/langfuse-local.mjs';
 import { sendAudited } from '../../../scripts/incident/langfuse-audited.mjs';
 import { witnessAudit } from '../../../scripts/incident/langfuse-witness.mjs';
@@ -46,7 +47,8 @@ assert.equal(reads, count);
 assert.equal(report.audit.marker_objects_s3.unscanned, 0);
 const auditMs = Math.round(performance.now());
 try {
-  await sendAudited({ ...podChannel(capture.local, self.uid, self, peer),
+  await sendAudited({ link: roleLink('capture', 'manager', ips),
+    ...podChannel(capture.local, self.uid, self, peer),
     maxRequest: 34 * 1024 ** 2, maxResponse: 1, timeoutMs: 30000 }, port, report, false, {
     auditRows: witness.rows(), sdk, pin, patch: localPatch({ path, deadline: performance.now() + 10000 }),
     issue: async (now, policy, signal) => {

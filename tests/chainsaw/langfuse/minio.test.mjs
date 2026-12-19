@@ -15,8 +15,8 @@ const { MINIO_TEST_BINARY: minio, RESTIC_TEST_BINARY: binary, RESTIC_TEST_TMPDIR
 const Bucket = 'langfuse';
 
 import { servePermit } from '../../../scripts/incident/langfuse-local.mjs';
-import { listenChannel } from '../../../scripts/incident/langfuse-channel.mjs';
-import { fixture } from './pod-fixture.mjs';
+import { listenChannel, roleLink } from '../../../scripts/incident/langfuse-channel.mjs';
+import { fixture, rehearsalIPs as ips } from './pod-fixture.mjs';
 import { bindPod, podChannel } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
 
 test('fixed MinIO: single STS capture, expiry, independent restic via mock Drive, conditional restore, restart', { skip: !minio }, async () => {
@@ -67,6 +67,7 @@ async function admittedCapture({ hashes, count, dir, credentials }) {
     const [capture] = await Promise.race([once(child, 'message'), exited.then(() => [])]);
     assert.ok(capture, 'capture must publish its identity');
     server = await listenChannel({
+      link: roleLink('capture', 'manager', ips),
       ...podChannel(manager.local, self.uid, self, capture),
       maxRequest: 34 * 1024 ** 2, maxResponse: 1, timeoutMs: 30000, signalReady: true,
     }, async payload => {
