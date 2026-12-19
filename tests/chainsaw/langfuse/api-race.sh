@@ -135,7 +135,23 @@ admin -n langfuse create rolebinding consume --user=publisher --role=consume
 denied publisher "$ns" "$store"
 denied publisher langfuse other
 test "$(pod_status langfuse configmaps/$name)" = 403
+# Synthetic Pod IPs exist only as aliases of lo inside this private namespace.
+python3 - <<'ALIASES'
+import fcntl, socket, struct
+if not all(n in ('lo','tunl0') for _,n in socket.if_nameindex()):
+    raise SystemExit('unexpected network interface')
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    for i in range(1,6):
+        addr = socket.inet_aton(f'192.178.1.{i}')
+        fcntl.ioctl(sock, 0x8916, struct.pack('16sH2x4s16x', f'lo:{i}'.encode(), socket.AF_INET, addr))
+ALIASES
 node "$suite/publisher-api.mjs"
+python3 - <<'REMOVE'
+import fcntl, socket, struct
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    for i in range(5,0,-1):
+        fcntl.ioctl(sock, 0x8914, struct.pack('16sH22x', f'lo:{i}'.encode(), 0))
+REMOVE
 admin -n langfuse get cm "$name" -o json | jq -e '.immutable and .data.state=="spent"'
 admin -n langfuse delete rolebinding consume
 denied publisher langfuse "$name"
