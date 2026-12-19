@@ -39,18 +39,8 @@ resources:
   - drive-backup/job-run-1.yaml
   # 段階 2: 初回の隔離復元照合（spec §3-6）。
   - drive-backup/job-verify-1.yaml
-  # BOXP-1305 (CD-05): Clef 2 を合成例 40 件・1 回だけ測る一時的な資源。測定後に撤去する。
-  # Gemini は 2026-12-19 に測定済みで、Job と ExternalSecret は撤去した。merge の直前に当日 UTC の neurons を確かめる。
-  - decision-eval/external-secret-clef2.yaml
-  - decision-eval/networkpolicy.yaml
-  - decision-eval/job-clef2-1.yaml
 
 configMapGenerator:
-  # BOXP-1305: 測定スクリプトと合成例（作り物）。正本は Obsidian Projects/ci-runner-decision-model/measurements/。
-  - name: codex-decision-eval
-    files:
-      - decision-eval/run_remote.bb
-      - decision-eval/cases.edn
   # BOXP-1078: 本番 Drive バックアップ Job のスクリプト。
   - name: codex-drive-backup-script
     files:
