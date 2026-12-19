@@ -6,6 +6,12 @@ import { networkInterfaces } from 'node:os';
 export function assertQuiescent() {
   const interfaces = Object.keys(networkInterfaces());
   if (interfaces.length !== 1 || interfaces[0] !== 'lo') throw Error('unexpected interface');
+  assertNoTCP();
+}
+
+// The synthetic Pod also has a CNI interface. Its separate Calico policy
+// denies both directions. This check only detects lingering TCP state.
+export function assertNoTCP() {
   for (const family of ['tcp', 'tcp6']) {
     const [header, ...rows] = readFileSync('/proc/self/net/' + family, 'utf8').trim().split('\n');
     if (header.split(/\s+/)[3] !== 'st' ||

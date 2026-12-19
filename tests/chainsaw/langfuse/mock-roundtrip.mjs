@@ -12,11 +12,12 @@ import { fixture, rehearsalIPs } from './pod-fixture.mjs';
 import { mountedPeers, packPublic } from '../../../scripts/incident/langfuse-peers.mjs';
 import { bindAddresses } from '../../../scripts/incident/langfuse-addresses.mjs';
 import { podChannel } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
-import { identities } from './channel-fixture.mjs';
+import { identity } from '../../../argoproj/langfuse/files/langfuse-identity.mjs';
+import { X509Certificate } from 'node:crypto';
 import { decodeEvents } from '../../../scripts/incident/langfuse-events.mjs';
 
 // Synthetic credentials and local HTTPS only. Hand off only the verified readback.
-export async function mockRoundtrip(input, { binary, root, corrupt = false, omitStore = false, onRestore, external, ips = rehearsalIPs }) {
+export async function mockRoundtrip(input, { binary, root, smallFixture = false, corrupt = false, omitStore = false, onRestore, external, ips = rehearsalIPs }) {
   const dir = mkdtempSync(join(root, 'events-test-'));
   const listeners = [];
   const roles = {};
@@ -52,7 +53,11 @@ export async function mockRoundtrip(input, { binary, root, corrupt = false, omit
     const secret = randomBytes(32).toString('hex');
     writeFileSync(passwordFile, secret, { mode: 0o600 });
     const sample = external?.sample ?? decodeEvents(input)[0].Body.subarray(0, 64);
-    const tls = identities(dir, ['google']).google;
+    // A separate ephemeral localhost certificate for the fake HTTPS server.
+    const server = identity('manager'), peer = identity('capture');
+    listeners.push({ close() { server.dispose(); peer.dispose(); } });
+    const { cert, key } = server.channel('capture', peer.cert, new X509Certificate(peer.cert).fingerprint256);
+    const tls = { cert, key, ca: cert };
     const drive = await mockDrive(undefined, tls);
     const store = dedicatedStore(() => ({
       client_id: 'fixture', client_secret: 'synthetic', token: '{"refresh_token":"fixture"}',
@@ -112,7 +117,7 @@ export async function mockRoundtrip(input, { binary, root, corrupt = false, omit
       assert.equal(restores, 1);
     }
     assert.deepEqual(drive.calls.filter(c => c.startsWith('POST ')), ['POST /token', 'POST /upload/drive/v3/files']);
-    assert.equal(drive.calls.filter(c => c.startsWith('PUT ')).length, corrupt ? 1 : 4);
+    assert.equal(drive.calls.filter(c => c.startsWith('PUT ')).length, corrupt || smallFixture ? 1 : 4);
     assert.equal(writes, 1);
     assert.equal(reads, 1);
     assert.equal(existsSync(join(dir, 'manager-work')), false);
