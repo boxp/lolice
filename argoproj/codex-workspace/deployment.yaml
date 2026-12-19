@@ -483,6 +483,10 @@ spec:
             - name: delivery-metrics-app
               mountPath: /opt/delivery-metrics
               readOnly: true
+            # BOXP-1314: 週枠消費の推定と実測の照合（cron の command job が 10 分ごとに動かす。Grafana は上の proxy 経由で読むだけ）
+            - name: quota-estimate-app
+              mountPath: /opt/quota-estimate
+              readOnly: true
         # BOXP-944 TD-02/CD-03: Crystal701 telop relay. Every hour at :50 (06-22 JST) it asks golyat-4
         # for the paper and sends it to the kohako-home BFF one-line entry (POST telop/generate), which
         # writes with Codex Sol in the Owner's home conversation. Only this container gets the
@@ -1140,6 +1144,9 @@ spec:
             # BOXP-924: Kubernetes 外の配信の指標（数値と列挙だけ）
             - name: DELIVERY_METRICS_FILE
               value: /home/boxp/.codex-task-board/ai-ops/delivery.prom
+            # BOXP-1314: 週枠消費の推定・実測の照合・未推定のモデル（数値と列挙・モデル名だけ）
+            - name: QUOTA_ESTIMATE_METRICS_FILE
+              value: /home/boxp/.codex-task-board/ai-ops/quota-estimate.prom
             # BOXP-570: ticket titles for the Grafana ticket usage dashboard (all ticket files + run dirs)
             - name: TICKET_RUNS_DIR
               value: /home/boxp/.codex-task-board/runs
@@ -1404,6 +1411,9 @@ spec:
         - name: delivery-metrics-app
           configMap:
             name: codex-workspace-delivery-metrics
+        - name: quota-estimate-app
+          configMap:
+            name: codex-workspace-quota-estimate
         - name: obsidian-git-mirror-app
           configMap:
             name: codex-workspace-obsidian-git-mirror

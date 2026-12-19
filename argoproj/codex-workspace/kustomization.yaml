@@ -80,3 +80,8 @@ configMapGenerator:
       - delivery-metrics/delivery.clj
       - delivery-metrics/delivery_metrics.bb
       - delivery-metrics/dora.clj
+  # BOXP-1314: 週枠消費の推定と実測の照合。正本は scripts/ai-ops-dashboard/（CI が写しとの一致を確かめる）。
+  - name: codex-workspace-quota-estimate
+    files:
+      - quota-estimate/quota_estimate.bb
+      - quota-estimate/quota-coefficients.edn

@@ -1,0 +1,21 @@
+;; 週枠ごとの係数（週枠の % / 100 万トークン、下限〜上限）と対象のモデル。仕様: Obsidian Projects/model-usage-attribution/quota-estimate-spec.md
+;; - :provider と :model-pattern で「その週枠を減らすモデル」を決める。対象で係数の無いモデルは未推定（0 % にしない）。
+;; - 正本はこのファイル。argoproj/codex-workspace/quota-estimate/ の写しと一致することを CI が確かめる。
+{:basis "total_tokens (cache read を含む全 token)" :unit "週枠の % / 100万トークン"
+ :windows [{:key "shared" :label "Claude 共有週枠" :note "Claude の全モデルで共有する 7 日枠" :provider "claude"
+            :prom {:provider "claude" :name "shared_7d"}
+            :period ["2026-11-09T07:00:00Z" "2026-11-16T07:00:00Z"] :estimated-at "2026-11-16" :r2 "0.85〜0.92"
+            :source "BOXP-567 6h/12h 回帰 (Projects/model-usage-attribution/evidence/ols-6h.txt, ols-12h.txt)"
+            :coef {"claude-opus-5-5" [0.020 0.023] "claude-fable-5-2" [0.072 0.101] "claude-fable-5-1" [0.072 0.101]}}
+           {:key "fable" :label "Fable 専用週枠" :note "Fable だけが減らす 7 日枠（Fable は共有週枠も同時に減らす）" :provider "claude" :model-pattern "^claude-fable-"
+            :prom {:provider "claude" :name "fable_7d"}
+            :period ["2026-11-09T07:00:00Z" "2026-11-16T07:00:00Z"] :estimated-at "2026-11-16" :r2 "0.87〜0.93"
+            :source "BOXP-567 6h/12h 回帰 (Projects/model-usage-attribution/evidence/ols-6h.txt, ols-12h.txt)"
+            :coef {"claude-opus-5-5" [0.0 0.003] "claude-fable-5-2" [0.16 0.21] "claude-fable-5-1" [0.16 0.21]}}
+           {:key "codex" :label "Codex 週枠" :note "Hermes を含む Codex 全体で共有する 7 日枠" :provider "codex"
+            :prom {:provider "codex" :name "primary"}
+            :period ["2026-12-12T06:00:00Z" "2026-12-19T01:00:00Z"] :estimated-at "2026-12-19" :r2 "0.92〜0.99（原点を通る回帰）"
+            :source "BOXP-1314 3h/6h/12h 回帰、Astra と Sol/Terra 群（gpt-6.2-sol・gpt-6.1-sol・gpt-6.1-terra）の 2 変数 (Projects/model-usage-attribution/quota-estimate-spec.md)"
+            :coef {"gpt-6.3-astra" [0.115 0.135] "gpt-6.2-sol" [0.15 0.31] "gpt-6.1-sol" [0.15 0.31] "gpt-6.1-terra" [0.15 0.31]}}]
+ ;; 実測との照合と検知（仕様 2 章 4〜6）。閾値は暫定 quota-estimate/v1-draft。
+ :judge {:span-hours 6 :lag-hours 1 :min-gap 3 :ratio 1.5 :unestimated-alert-tokens 1000000}}

@@ -1,0 +1,79 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ai-quota-estimate-rules
+  namespace: monitoring
+  labels:
+    prometheus: k8s
+    role: alert-rules
+    release: prometheus
+spec:
+  # BOXP-1314: 週枠の実測と、Langfuse のトークン × 係数による推定の大きな乖離、係数の無いモデル（追加・改名の対応漏れ）、
+  # 推定の収集の停止を知らせる。仕様: Obsidian Projects/model-usage-attribution/quota-estimate-spec.md（quota-estimate/v1-draft、閾値は暫定）。
+  #
+  # 入力は codex-cron の command job（quota_estimate.bb collect、10 分ごと）が書き、ai-ops-metrics exporter が出す gauge。
+  # 窓は 6 時間・1 時間遅れ（Task Board の記録は run の終了後に Langfuse へ届くため）。判定（ok/under/over/reset/missing）は
+  # 収集側で済ませ、ここでは続いた時間・鳴らし続ける時間だけを決める。リセットを跨ぐ窓と実測の欠けは reset/missing で、
+  # 乖離とは判定しない。
+  #
+  # 通知は既存の notify_hermes="true" 経路（Alertmanager → Hermes、group_by alertname/provider/name、再送 6h、nflog で重複なし）。
+  # severity は info で、メールの Warning 経路には流さない。名前を AiOps* にして、run 開始時の AI Ops 判断支援にも載せる。
+  # pod/instance は集約で落とす（再起動で系列が変わり for が reset するのを避ける）。
+  groups:
+    - name: ai-quota-estimate
+      rules:
+        - alert: AiOpsQuotaEstimateDivergence
+          expr: |
+            (
+              max by (provider, name, status) (ai_quota_estimate_status{job="codex-workspace-ai-ops-metrics",status=~"under|over"}) == 1
+            )
+            and on () (time() - max(ai_quota_estimate_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}) <= 2400)
+          for: 30m
+          # 判定は 10 分ごとに作り直すので、閾値の境目で鳴る・止むを繰り返さないよう解消後も 2 時間は鳴らしたままにする。
+          keep_firing_for: 2h
+          labels:
+            severity: info
+            component: ai-ops
+            definition_version: quota-estimate/v1-draft
+            notify_hermes: "true"
+          annotations:
+            summary: 週枠の実測と推定が大きく食い違っている
+            description: >-
+              {{ $labels.provider }}/{{ $labels.name }} の直近 6 時間（1 時間遅れ）で、status={{ $labels.status }}
+              （under = 推定で説明できない消費、over = 推定が実測を大きく超える）。
+              実測 {{ with printf "max(ai_quota_measured_increase_percent{provider=%q,name=%q})" $labels.provider $labels.name | query }}{{ . | first | value | printf "%.0f" }}{{ else }}不明{{ end }} pt、
+              推定 {{ with printf "max(ai_quota_estimate_percent{provider=%q,name=%q,bound=\"low\"})" $labels.provider $labels.name | query }}{{ . | first | value | printf "%.1f" }}{{ else }}不明{{ end }}〜{{ with printf "max(ai_quota_estimate_percent{provider=%q,name=%q,bound=\"high\"})" $labels.provider $labels.name | query }}{{ . | first | value | printf "%.1f" }}{{ else }}不明{{ end }} pt、
+              原因の目安 {{ with printf "max by (cause) (ai_quota_estimate_under_cause{provider=%q,name=%q})" $labels.provider $labels.name | query }}{{ . | first | label "cause" }}{{ else }}なし{{ end }}。
+              係数の無いモデル（ai_quota_unestimated_tokens）・Langfuse の記録の遅れや欠け・係数のずれ・二重計上を Grafana「AI Ops 票ごとの枠負担」で確かめる。
+            runbook_next_actions: 許可された次 action = 画面と票の記録で原因を確かめる・Notes への記録・係数や対象モデルの修正の提案。禁止 = 担当モデルの自動変更、進行中の票の停止や再開、枠のリセットや新しい課金、閾値を緩めて通知を消すこと。
+        - alert: AiOpsQuotaModelUnestimated
+          expr: |
+            max by (provider, model) (ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",state="unestimated"}) >= 1000000
+          for: 1h
+          keep_firing_for: 6h
+          labels:
+            severity: info
+            component: ai-ops
+            definition_version: quota-estimate/v1-draft
+            notify_hermes: "true"
+          annotations:
+            summary: 係数の無いモデルが使われている（週枠の推定に入らない）
+            description: >-
+              {{ $labels.provider }} の {{ $labels.model }} が直近 24 時間に {{ $value | humanize }} トークン使われたが、週枠の係数が無いため推定は「未推定」で、
+              推定の合計は実際より小さい。モデルの追加・改名の対応漏れの疑い。仕様 5 章の手順で係数を決めるまで、画面では 0 % ではなく未推定と出る。
+            runbook_next_actions: 許可された次 action = 係数を決めるための集計・quota-coefficients.edn の修正の提案と PR。禁止 = 根拠なしに係数を入れること、担当モデルの自動変更。
+        - alert: AiOpsQuotaEstimateStale
+          expr: |
+            (time() - max(ai_quota_estimate_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}) > 2400)
+            or (max(ai_quota_estimate_source_up{job="codex-workspace-ai-ops-metrics"}) == 0)
+            or absent(ai_quota_estimate_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics"})
+          for: 30m
+          labels:
+            severity: info
+            component: ai-ops
+            definition_version: quota-estimate/v1-draft
+            notify_hermes: "true"
+          annotations:
+            summary: 週枠の推定の収集が止まっている
+            description: 推定の収集（codex-cron の quota-estimate job）が 40 分以上更新されないか、Langfuse / Prometheus を読めていない。この間の乖離は不明で、「異常なし」とは読まない。
+            runbook_next_actions: 許可された次 action = codex-cron の実行記録（~/.codex-cron/runs/quota-estimate）と ai_quota_estimate_metrics_file_age_seconds を確かめる・記録。禁止 = 収集の連打、閾値を緩めること。
