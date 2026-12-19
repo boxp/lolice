@@ -33,7 +33,7 @@
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "gridPos": {"x": 0, "y": 5, "w": 6, "h": 5},
       "targets": [
-        {"expr": "cloudflare_workers_ai_neurons_utc_day", "refId": "A", "legendFormat": "{{date}} UTC", "datasource": {"type": "prometheus", "uid": "${datasource}"}, "instant": true, "range": false}
+        {"expr": "cloudflare_workers_ai_neurons_utc_day and on(date) (time() - cloudflare_workers_ai_neurons_day_start_timestamp_seconds < 86400)", "refId": "A", "legendFormat": "{{date}} UTC", "datasource": {"type": "prometheus", "uid": "${datasource}"}, "instant": true, "range": false}
       ],
       "fieldConfig": {
         "defaults": {
@@ -54,7 +54,7 @@
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "gridPos": {"x": 6, "y": 5, "w": 6, "h": 5},
       "targets": [
-        {"expr": "cloudflare_workers_ai_neurons_fetched_timestamp_seconds * 1000", "refId": "A", "legendFormat": "{{date}}", "datasource": {"type": "prometheus", "uid": "${datasource}"}, "instant": true, "range": false}
+        {"expr": "(cloudflare_workers_ai_neurons_fetched_timestamp_seconds and on(date) (time() - cloudflare_workers_ai_neurons_day_start_timestamp_seconds < 86400)) * 1000", "refId": "A", "legendFormat": "{{date}}", "datasource": {"type": "prometheus", "uid": "${datasource}"}, "instant": true, "range": false}
       ],
       "fieldConfig": {
         "defaults": {"unit": "dateTimeIso", "noValue": "未取得", "thresholds": {"mode": "absolute", "steps": [{"color": "text", "value": null}]}},
@@ -70,7 +70,7 @@
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "gridPos": {"x": 12, "y": 5, "w": 4, "h": 5},
       "targets": [
-        {"expr": "time() - cloudflare_workers_ai_neurons_fetched_timestamp_seconds", "refId": "A", "legendFormat": "経過", "datasource": {"type": "prometheus", "uid": "${datasource}"}, "instant": true, "range": false}
+        {"expr": "(time() - cloudflare_workers_ai_neurons_fetched_timestamp_seconds) and on(date) (time() - cloudflare_workers_ai_neurons_day_start_timestamp_seconds < 86400)", "refId": "A", "legendFormat": "経過", "datasource": {"type": "prometheus", "uid": "${datasource}"}, "instant": true, "range": false}
       ],
       "fieldConfig": {
         "defaults": {"unit": "s", "noValue": "未取得", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 900}]}},
