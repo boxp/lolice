@@ -29,3 +29,13 @@ jq -c '.panels[] | . as $p | .targets[]? | select(has("expr")) | {title: $p.titl
   query "$tmp/request" > "$tmp/response"; ok "$tmp/response"
   printf 'Prometheus %s: ' "$title"; jq -r '[.results.A.frames[] | "\(.schema.fields[1].labels.w // "?")=\(.data.values[1][0])"] | join(", ")' "$tmp/response"
 done
+# BOXP-1314 TD-01: 係数表に無いモデル（gpt-9-nova）を混ぜた合成の行で、実際の ClickHouse が「未推定」（NULL）を返し 0 にしないこと。
+sql=$(jq -r '.panels[] | select(.id == 5) | .targets[0].rawSql' "$dashboard" | sed -E 's/ FROM ai_ops_usage_v1 WHERE .* GROUP BY / FROM synthetic GROUP BY /')
+sql="WITH synthetic AS (SELECT * FROM values('model String, provider String, total_tokens UInt64, trace_id String, ticket String', ('gpt-9-nova', 'codex', 5000000, 't1', 'BOXP-1'), ('gpt-6.3-astra', 'codex', 1000000, 't2', 'BOXP-1'), ('claude-opus-5-5', 'claude', 1000000, 't3', ''))) $sql"
+jq -n --arg sql "$sql" '{queries:[{refId:"A",datasource:{uid:"langfuse-clickhouse",type:"grafana-clickhouse-datasource"},rawSql:$sql,format:1,queryType:"sql",editorType:"sql"}],from:"now-1h",to:"now"}' > "$tmp/request"
+query "$tmp/request" > "$tmp/response"; ok "$tmp/response"
+jq -e '.results.A.frames[0] | (.schema.fields | map(.name)) as $n | [.data.values | transpose[] | [$n, .] | transpose | map({(.[0]): .[1]}) | add] | map({(.["モデル"]): .}) | add
+  | .["gpt-9-nova"]["Codex 週枠 推定（%）"] == null and .["gpt-9-nova"]["未推定のモデル"] == "gpt-9-nova" and .["gpt-9-nova"]["未推定のトークン（百万）"] == 5
+    and (.["gpt-6.3-astra"]["Codex 週枠 推定（%）"] > 0) and .["gpt-6.3-astra"]["未推定のモデル"] == ""
+    and .["claude-opus-5-5"]["Codex 週枠 推定（%）"] == 0' "$tmp/response" >/dev/null
+echo '合成の未登録モデル: Codex 週枠の推定は未推定（NULL）、未推定のモデル・トークンに出る。登録済みは推定あり、対象外は 0'

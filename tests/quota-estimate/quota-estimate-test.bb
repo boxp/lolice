@@ -1,0 +1,101 @@
+#!/usr/bin/env bb
+;; BOXP-1314: 週枠消費の推定・未推定・乖離の判定。期待値は仕様（Obsidian Projects/model-usage-attribution/quota-estimate-spec.md）
+;; の規則と例から書いた（実装の出力は写していない）。実 Grafana・実 Prometheus は呼ばない。
+(require '[clojure.test :refer [deftest is testing run-tests]] '[clojure.edn :as edn] '[clojure.string :as str])
+(load-file "scripts/ai-ops-dashboard/quota_estimate.bb")
+(alias 'qe 'quota-estimate)
+
+(def cfg (edn/read-string (slurp "scripts/ai-ops-dashboard/quota-coefficients.edn")))
+(defn w [k] (first (filter #(= k (:key %)) (:windows cfg))))
+(defn approx= [a b] (< (abs (- a b)) 1e-9))
+
+(deftest classify-by-window-target
+  (testing "仕様 2-1/2-2: 対象で係数あり=推定、対象で係数なし=未推定、対象外=該当なし、モデル名なし=欠測"
+    (is (= :estimated (qe/classify (w "codex") "gpt-6.3-astra" "codex")))
+    (is (= :unestimated (qe/classify (w "codex") "gpt-9-nova" "codex")) "未登録の Codex モデルは 0 ではなく未推定")
+    (is (= :na (qe/classify (w "codex") "claude-opus-5-5" "claude")))
+    (is (= :unestimated (qe/classify (w "shared") "claude-haiku-5-5" "claude")) "Haiku は共有週枠を減らすが係数なし")
+    (is (= :na (qe/classify (w "fable") "claude-haiku-5-5" "claude")) "Fable 専用週枠は Fable 以外を対象にしない")
+    (is (= :estimated (qe/classify (w "fable") "claude-opus-5-5" "claude")) "係数表にあれば型に関係なく対象")
+    (is (= :unestimated (qe/classify (w "fable") "claude-fable-6-0" "claude")) "改名・新版の Fable は未推定")
+    (is (= :missing (qe/classify (w "codex") "(モデル未記録)" "(不明)")))))
+
+(def rows-1219
+  ;; 12/19 00:00-02:00 UTC の Langfuse の集計（百万トークン単位の値を仕様の例に合わせて丸めたもの）
+  [{:model "gpt-6.3-astra" :provider "codex" :tokens 63140000 :calls 46 :no-usage 0}
+   {:model "gpt-6.1-terra" :provider "codex" :tokens 3940000 :calls 17 :no-usage 0}
+   {:model "gpt-6.1-sol" :provider "codex" :tokens 1020000 :calls 1 :no-usage 0}])
+
+(deftest estimate-ranges
+  (let [e (get (qe/estimate cfg rows-1219) "codex")]
+    (is (approx= (:low e) (+ (* 63.14 0.115) (* 4.96 0.15))))
+    (is (approx= (:high e) (+ (* 63.14 0.135) (* 4.96 0.31))))
+    (is (approx= (:mid e) (/ (+ (:low e) (:high e)) 2)))
+    (is (empty? (:unestimated e))))
+  (testing "未登録モデルを混ぜると、未推定の量に出て推定には入らない（0 % 扱いの回帰試験）"
+    (let [e (get (qe/estimate cfg (conj rows-1219 {:model "gpt-9-nova" :provider "codex" :tokens 5000000 :calls 3 :no-usage 0})) "codex")]
+      (is (= {"gpt-9-nova" 5000000} (:unestimated e)))
+      (is (approx= (:high e) (+ (* 63.14 0.135) (* 4.96 0.31))))))
+  (testing "欠測は件数で数え、推定にも未推定にも入れない"
+    (let [r (qe/estimate cfg [{:model "(モデル未記録)" :provider "(不明)" :tokens 0 :calls 4 :no-usage 4}])]
+      (is (= 4 (:missing-calls (meta r))))
+      (is (every? #(empty? (:unestimated (val %))) r))
+      (is (every? #(zero? (:high (val %))) r)))))
+
+(deftest measure-rules
+  (testing "仕様 2-5"
+    (is (= {:status "ok" :increase 9.0} (qe/measure {:u0 67.0 :u1 76.0 :r0 1.0e9 :r1 1.0e9})))
+    (is (= "reset" (:status (qe/measure {:u0 67.0 :u1 76.0 :r0 1.0e9 :r1 (+ 1.0e9 3600)}))) "リセット時刻が 1 時間以上違う")
+    (is (= "ok" (:status (qe/measure {:u0 67.0 :u1 76.0 :r0 1.0e9 :r1 (+ 1.0e9 3599)}))))
+    (is (= "reset" (:status (qe/measure {:u0 43.0 :u1 2.0 :r0 1.0e9 :r1 1.0e9}))) "使用率が下がった")
+    (is (= "missing" (:status (qe/measure {:u0 nil :u1 76.0 :r0 1.0e9 :r1 1.0e9}))))
+    (is (= "missing" (:status (qe/measure {:u0 67.0 :u1 76.0 :r0 nil :r1 1.0e9}))))))
+
+(def jc (:judge cfg))
+(deftest judge-examples
+  (testing "仕様 3 章の表"
+    (is (= {:status "under" :cause "unestimated_model"} (qe/judge jc {:low 0.3 :high 0.4 :unestimated {"gpt-6.3-astra" 63000000}} {:status "ok" :increase 9.0})))
+    (is (= {:status "ok"} (qe/judge jc {:low 8.0 :high 10.1 :unestimated {}} {:status "ok" :increase 9.0})))
+    (is (= {:status "ok"} (qe/judge jc {:low 16.7 :high 19.7 :unestimated {}} {:status "ok" :increase 23.0})))
+    (is (= {:status "over"} (qe/judge jc {:low 5.0 :high 6.0 :unestimated {}} {:status "ok" :increase 0.0})))
+    (is (= {:status "reset"} (qe/judge jc {:low 5.0 :high 6.0 :unestimated {}} {:status "reset"})))
+    (is (= {:status "missing"} (qe/judge jc {:low 5.0 :high 6.0 :unestimated {}} {:status "missing"})))
+    (is (= {:status "under" :cause "unexplained"} (qe/judge jc {:low 0.5 :high 1.0 :unestimated {}} {:status "ok" :increase 4.0})))
+    (is (= {:status "ok"} (qe/judge jc {:low 0.0 :high 0.1 :unestimated {}} {:status "ok" :increase 2.0}))))
+  (testing "境界: 差がちょうど 3 pt・比がちょうど 1.5 倍は under"
+    (is (= "under" (:status (qe/judge jc {:low 5.0 :high 6.0 :unestimated {}} {:status "ok" :increase 9.0}))))
+    (is (= "ok" (:status (qe/judge jc {:low 5.0 :high 6.1 :unestimated {}} {:status "ok" :increase 9.0})))))
+  (testing "over の境界: 推定下限 - 実測 >= 3 かつ 推定下限 >= 1.5 × (実測 + 1)"
+    (is (= "over" (:status (qe/judge jc {:low 4.5 :high 5.0 :unestimated {}} {:status "ok" :increase 1.0})) ) "4.5-1=3.5, 4.5>=3.0")
+    (is (= "ok" (:status (qe/judge jc {:low 7.4 :high 8.0 :unestimated {}} {:status "ok" :increase 4.0}))) "7.4 < 1.5×5=7.5")))
+
+(deftest exposition-format
+  (let [result (qe/evaluate cfg (conj rows-1219 {:model "gpt-9-nova" :provider "codex" :tokens 5000000 :calls 3 :no-usage 0})
+                            {["codex" "primary"] {:u0 67.0 :u1 76.0 :r0 1.0e9 :r1 1.0e9}})
+        text (qe/exposition {:windows result :coverage [{:model "gpt-9-nova" :provider "codex" :tokens 5000000}] :span 21600 :lag 3600 :end 1797652800 :now 1797656400})]
+    (testing "窓の状態は 1 つだけ 1 で、label は使用率の系列と同じ provider/name"
+      (is (str/includes? text "ai_quota_estimate_status{provider=\"codex\",name=\"primary\",status=\"ok\"} 1"))
+      (is (= 1 (count (re-seq #"ai_quota_estimate_status\{provider=\"codex\",name=\"primary\",status=\"[a-z]+\"\} 1" text)))))
+    (testing "実測が無い週枠（claude の値を渡していない）は missing で、推定の増分を 0 と書かない"
+      (is (str/includes? text "ai_quota_estimate_status{provider=\"claude\",name=\"shared_7d\",status=\"missing\"} 1"))
+      (is (not (str/includes? text "ai_quota_measured_increase_percent{provider=\"claude\""))))
+    (testing "未推定のトークンをモデルごとに出す"
+      (is (str/includes? text "ai_quota_unestimated_tokens{provider=\"codex\",name=\"primary\",model=\"gpt-9-nova\"} 5000000"))
+      (is (str/includes? text "ai_quota_model_tokens_24h{provider=\"codex\",model=\"gpt-9-nova\",state=\"unestimated\"} 5000000")))
+    (is (str/includes? text "ai_quota_estimate_source_up 1"))
+    (is (str/includes? text "ai_quota_estimate_generated_timestamp_seconds 1797656400")))
+  (testing "読み取りに失敗したときは状態を出さず source_up=0（異常なしと取り違えない）"
+    (let [text (qe/failure-exposition 1797656400)]
+      (is (str/includes? text "ai_quota_estimate_source_up 0"))
+      (is (not (str/includes? text "ai_quota_estimate_status"))))))
+
+(deftest label-safety
+  (testing "model の label 値は英数字と . _ - だけ。それ以外・多すぎる分は other にまとめる"
+    (is (= "other" (qe/safe-model "bad\"name")))
+    (is (= "gpt-6.3-astra" (qe/safe-model "gpt-6.3-astra")))
+    (let [many (for [i (range 15)] {:model (str "gpt-x-" i) :provider "codex" :tokens (* (inc i) 1000) :calls 1 :no-usage 0})
+          text (qe/exposition {:windows (qe/evaluate cfg many {}) :coverage many :span 21600 :lag 3600 :end 0 :now 0})]
+      (is (<= (count (re-seq #"ai_quota_unestimated_tokens\{" text)) 11))
+      (is (str/includes? text "model=\"other\"")))))
+
+(let [{:keys [fail error]} (run-tests)] (System/exit (if (zero? (+ fail error)) 0 1)))

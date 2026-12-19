@@ -28,6 +28,8 @@ resources:
 - argocd-servicemonitor.yaml
 - ai-provider-quota-rules.yaml
 - ai-subscription-forecast-rules.yaml
+# BOXP-1314: 週枠の実測と推定の乖離・係数の無いモデル・推定の収集の停止
+- ai-quota-estimate-rules.yaml
 - agent-auth-expiry-rules.yaml
 - lolice-incident-rules.yaml
 - cloudflared-pod-monitor.yaml

@@ -142,6 +142,17 @@ runs:
         diff -u argoproj/drive-broker/client/drive.sh argoproj/codex-workspace/drive/drive.sh
         diff -u argoproj/drive-broker/client/SKILL.md argoproj/hermes-agent/scripts/drive/SKILL.md
 
+    # BOXP-1314: 週枠消費の推定・未推定・乖離の判定（仕様の例から書いた期待値）と、票別 dashboard の生成と検査。
+    - name: AI quota estimate tests
+      shell: bash
+      run: |
+        bb tests/quota-estimate/quota-estimate-test.bb
+        bash scripts/ai-ops-dashboard/ticket-usage-test.sh
+        git diff --exit-code argoproj/prometheus-operator/dashboards/ai-ops-ticket-usage.json
+        # 配備用の写し（kustomize は app の外のファイルを読めない）が正本と同じであること。
+        diff -u scripts/ai-ops-dashboard/quota_estimate.bb argoproj/codex-workspace/quota-estimate/quota_estimate.bb
+        diff -u scripts/ai-ops-dashboard/quota-coefficients.edn argoproj/codex-workspace/quota-estimate/quota-coefficients.edn
+
     # BOXP-762: lolice DORA 指標の判定（仕様の例から書いた期待値）と、ダッシュボード JSON の生成再現性。
     # BOXP-769: 障害記録 CLI（一時 vault だけを使う）。
     - name: lolice DORA collector tests
