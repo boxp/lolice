@@ -98,3 +98,12 @@ test('sample the restarted server for a full hour with bounded gaps', async () =
   await assert.rejects(run(minute));
   await assert.rejects(monitorScans(async () => { throw Error('lost'); }));
 });
+
+test('reserve time for restore and disposal before starting capture', async () => {
+  const { restoreWindow } = await import('../../../scripts/incident/langfuse-expiry.mjs');
+  const at = time => Date.parse('2026-12-17T' + time + 'Z');
+  assert.equal(restoreWindow(at('02:00'), 900000), end);
+  for (const time of ['00:17', '01:00', '23:45', '23:55'])
+    assert.throws(() => restoreWindow(at(time), 900000));
+  for (const duration of [0, -1, NaN, 86400000]) assert.throws(() => restoreWindow(start, duration));
+});

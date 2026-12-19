@@ -14,7 +14,7 @@ const Bucket = 'langfuse', endpoint = 'http://127.0.0.1:19000';
 // Synthetic fixtures only. The server and SDK are restricted to loopback.
 export async function probe(root, minio, sdkPath, long, acquire, unpack) {
   assert.equal(createHash('sha256').update(readFileSync(minio)).digest('hex'),
-    'c7bc8ac0086156c86d46618f1b4766f5e0c81d933f0ecbab68598e5d3577e763');
+    'e4b0a1df27ffead76ec3cff44236a3cdef93bb22af4191e47d4683476ff2791d');
   const sdk = createRequire(sdkPath)('@aws-sdk/client-s3');
   const dir = mkdtempSync(join(root, 'minio-test-'));
   const credentials = { accessKeyId: 'minio', secretAccessKey: randomBytes(24).toString('hex') };

@@ -37,7 +37,7 @@ test('existing audit stream gates the socket permit and authenticated delivery',
       data: { state: 'spent' } } };
   } });
   t.after(async () => { await permit.close(); server.close(); a.local.dispose(); b.local.dispose(); });
-  for (const fault of ['missing-token','short','unscanned','later-step',null]) {
+  for (const fault of ['missing-token','short','unscanned','later-step','too-early','date-crossing',null]) {
     let reads = 0;
     const items = [1,2].map(i => ({ Key: 'events/sample' + i, ETag: '"tag"', LastModified: new Date(i),
       Size: fault === 'unscanned' && i === 1 ? 33554432 : 6 }));
@@ -61,6 +61,8 @@ test('existing audit stream gates the socket permit and authenticated delivery',
       await run({ env: { SYNTHETIC_MARKER: 'marker', SYNTHETIC_CONTROL_MARKER: 'control' } }, report,
         async () => '{"data":[{"traces":1,"rows":1,"n":1}]}', 'langfuse', witness.S3Client, List, Get);
       await sendAudited(channel(a,b), server.port, report, fault === 'later-step', {
+        now: () => Date.parse(fault === 'too-early' ? '2026-12-19T00:17Z' :
+          fault === 'date-crossing' ? '2026-12-19T23:55Z' : '2026-12-19T02:00Z'),
         auditRows: witness.rows(), pin, patch: localPatch(ipc), sdk,
         issue: async () => { issued++; return { accessKeyId: 'a', secretAccessKey: 'b', sessionToken: 'c' }; },
       });

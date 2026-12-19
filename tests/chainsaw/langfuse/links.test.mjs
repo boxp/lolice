@@ -45,3 +45,48 @@ test('five independent identities on the four fixed ports', async () => {
     }
   } finally { for (const p of Object.values(pods)) p.local.dispose(); }
 });
+
+test('bind each public record to its stable unique Pod IPv4', async () => {
+  const { bindAddresses } = await import('../../../scripts/incident/langfuse-addresses.mjs');
+  const pods = Object.keys(ips).map((role, i) => fixture(role, String(i+1)));
+  try {
+    const args = pods.map(p => p.args);
+    for (const { before, after, role } of args) for (const pod of [before, after]) {
+      pod.status.podIP = ips[role];
+      pod.status.podIPs = [{ ip: ips[role] }];
+    }
+    const bound = bindAddresses(args);
+    assert.deepEqual(bound.ips, ips);
+    assert.ok(Object.isFrozen(bound.ips));
+    assert.deepEqual(bound.records.manager, bindPod(args[1]));
+    for (const change of [
+      p => { p.after.metadata.uid = args[0].before.metadata.uid; },
+      p => { p.after.status.podIP = '127.0.0.8'; p.after.status.podIPs = [{ ip: '127.0.0.8' }]; },
+      p => { p.before.status.podIPs.push({ ip: '::1' }); },
+      p => { p.after.spec.hostNetwork = true; },
+      p => { for (const pod of [p.before,p.after]) {
+        pod.status.podIP = ips.capture; pod.status.podIPs = [{ ip: ips.capture }];
+      } },
+    ]) {
+      const copy = structuredClone(args);
+      change(copy[1]);
+      assert.throws(() => bindAddresses(copy));
+    }
+    assert.throws(() => bindAddresses(args.slice(1)));
+    assert.throws(() => bindAddresses([...args.slice(1), args[1]]));
+  } finally { for (const p of pods) p.local.dispose(); }
+});
+
+test('manager checks both outbound identities before listening for capture', async t => {
+  const { listenManager } = await import('../../../scripts/incident/langfuse-manager-server.mjs');
+  const manager = fixture('manager','2'), capture = fixture('capture','1');
+  const transfer = fixture('transfer','3'), restore = fixture('restore','4');
+  t.after(() => [manager,capture,transfer,restore].forEach(p => p.local.dispose()));
+  const self = bindPod(manager.args);
+  for (const wrong of ['transfer', 'restore']) {
+    const peers = { capture, transfer, restore };
+    peers[wrong] = wrong === 'transfer' ? restore : transfer;
+    const peer = role => podChannel(manager.local, self.uid, self, bindPod(peers[role].args));
+    await assert.rejects(listenManager({ ips, peer, timeoutMs: 2000 }), /channel failure/);
+  }
+});

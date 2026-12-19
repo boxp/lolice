@@ -20,7 +20,7 @@ const sdk = createRequire(join(process.env.RESTIC_TEST_TMPDIR, 'package.json'))(
 const capture = fixture('capture', '1');
 const self = bindPod(capture.args);
 const config = once(process, 'message');
-process.send(self);
+process.send(capture.args);
 const [{ path, peer, credentials, port, count, pin }] = await config;
 process.disconnect();
 
@@ -50,6 +50,7 @@ try {
   await sendAudited({ link: roleLink('capture', 'manager', ips),
     ...podChannel(capture.local, self.uid, self, peer),
     maxRequest: 34 * 1024 ** 2, maxResponse: 1, timeoutMs: 30000 }, port, report, false, {
+    now: () => Date.parse('2026-12-19T02:00Z'),
     auditRows: witness.rows(), sdk, pin, patch: localPatch({ path, deadline: performance.now() + 10000 }),
     issue: async (now, policy, signal) => {
       issued++;

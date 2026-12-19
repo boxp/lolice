@@ -202,3 +202,10 @@ function connect(options, port, start) {
     } catch { finish(true); }
   });
 }
+
+// Validate the outgoing channel before advertising readiness to an upstream peer.
+export function checkOutgoing(options) {
+  validate(options);
+  if (!options.link) throw failure();
+  checkLink(options, false, options.link.port);
+}
