@@ -117,6 +117,7 @@ new_peers > replacement
 node "$suite/public-race.mjs" replaced
 cp replacement peers-pin
 admin -n "$ns" create serviceaccount default
+admin -n langfuse create serviceaccount default
 admin -n "$ns" create role public-pods --verb=get --resource=pods \
   --resource-name=boxp-1285-manager --resource-name=boxp-1285-transfer \
   --resource-name=boxp-1285-store --resource-name=boxp-1285-restore
@@ -152,6 +153,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     for i in range(5,0,-1):
         fcntl.ioctl(sock, 0x8914, struct.pack('16sH22x', f'lo:{i}'.encode(), 0))
 REMOVE
+node -e "require('node:assert/strict').deepEqual(Object.keys(require('node:os').networkInterfaces()), ['lo'])"
 admin -n langfuse get cm "$name" -o json | jq -e '.immutable and .data.state=="spent"'
 admin -n langfuse delete rolebinding consume
 denied publisher langfuse "$name"
