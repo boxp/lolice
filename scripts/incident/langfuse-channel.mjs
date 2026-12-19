@@ -116,10 +116,16 @@ export async function listenChannel(options, handler) {
     server.listen(link?.port ?? 0, link?.host ?? '127.0.0.1', resolve);
   }).catch(() => { throw failure(); });
   server.on('error', () => {});
-  return { port: server.address().port, close: async () => {
+  let closing, deadline;
+  const stopped = Promise.withResolvers();
+  const close = () => closing ??= new Promise(resolve => {
+    clearTimeout(deadline);
     for (const socket of sockets) socket.destroy();
-    await new Promise(resolve => server.close(() => resolve()));
-  } };
+    server.close(() => { stopped.resolve(); resolve(); });
+  });
+  // Fixed-role listeners also expire if no client ever connects.
+  if (link) deadline = setTimeout(close, options.timeoutMs);
+  return { stopped: stopped.promise, port: server.address().port, get closed() { return !server.listening; }, close };
 }
 
 export async function exchange(options, port, payload) {
