@@ -15,43 +15,35 @@ const { MINIO_TEST_BINARY: minio, RESTIC_TEST_BINARY: binary, RESTIC_TEST_TMPDIR
 const Bucket = 'langfuse';
 
 import { servePermit } from '../../../scripts/incident/langfuse-local.mjs';
-import { listenChannel, roleLink } from '../../../scripts/incident/langfuse-channel.mjs';
-import { fixture, rehearsalIPs as ips } from './pod-fixture.mjs';
-import { bindPod, podChannel } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
+import { fixture } from './pod-fixture.mjs';
+import { bindPod } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
 
 test('fixed MinIO: single STS capture, expiry, independent restic via mock Drive, conditional restore, restart', { skip: !minio }, async () => {
   assert.deepEqual(Object.keys(networkInterfaces()), ['lo']);
   await probe(root, minio, join(root, 'package.json'), process.env.MINIO_TEST_LONG === '1',
     async ({ src, count, dir, credentials }) => {
       const hashes = new Map();
+      let sample;
       for (let i = 1; i <= count; i++) {
         const Body = randomBytes(256 * 1024);
+        if (i === 1) sample = Buffer.from(Body.subarray(0, 64));
         hashes.set('events/' + i, createHash('sha256').update(Body).digest('hex'));
         await src.put({ Bucket, Key: 'events/' + i, Body,
           Metadata: { id: String(i) }, ContentType: 'application/json' });
       }
       await src.put({ Bucket, Key: 'other', Body: 'excluded' });
-      const data = await admittedCapture({ hashes, count, dir, credentials });
+      const data = await admittedCapture({ hashes, sample, count, dir, credentials });
       await src.put({ Bucket, Key: 'events/compressed', Body: 'fixture', ContentEncoding: 'gzip' });
       await assert.rejects(captureEvents(src), /^Error: event capture failed$/);
       return data;
-    }, async (data, dir) => {
-      let received;
-      try {
-        await mockRoundtrip(data, { binary, root: dir, onRestore: async payload => {
-          assert.ok(payload.equals(data));
-          received = Buffer.from(payload);
-        } });
-        return received;
-      } finally { data.fill(0); }
-    });
+    }, async verified => verified);
 });
 
-async function admittedCapture({ hashes, count, dir, credentials }) {
+async function admittedCapture({ hashes, sample, count, dir, credentials }) {
   const pin = { uid: 'fixture', resourceVersion: '10' };
   const manager = fixture('manager', '2');
   const self = bindPod(manager.args);
-  let patches = 0, deliveries = 0, server, permit, data, child;
+  let patches = 0, deliveries = 0, permit, data, child;
   try {
     const path = '\0' + randomBytes(20).toString('hex');
     permit = await servePermit({ path, pin, deadline: performance.now() + 90000, patch: async () => {
@@ -66,17 +58,16 @@ async function admittedCapture({ hashes, count, dir, credentials }) {
     const exited = once(child, 'exit');
     const [capture] = await Promise.race([once(child, 'message'), exited.then(() => [])]);
     assert.ok(capture, 'capture must publish its identity');
-    server = await listenChannel({
-      link: roleLink('capture', 'manager', ips),
-      ...podChannel(manager.local, self.uid, self, capture),
-      maxRequest: 34 * 1024 ** 2, maxResponse: 1, timeoutMs: 30000, signalReady: true,
-    }, async payload => {
+    await mockRoundtrip(null, { binary, root: dir, external: {
+      capture, manager, sample,
+      async send(port) {
+        child.send({ path, credentials, peer: self, port, count, pin });
+        assert.deepEqual(await exited, [0, null]);
+      },
+    }, onRestore: async payload => {
       deliveries++;
-      data = payload;
-      return Buffer.of(1);
-    });
-    child.send({ path, credentials, peer: self, port: server.port, count, pin });
-    assert.deepEqual(await exited, [0, null]);
+      data = Buffer.from(payload);
+    } });
     assert.deepEqual([patches, deliveries], [1, 1]);
     const rows = decodeEvents(data);
     assert.equal(rows.length, count);
@@ -93,7 +84,6 @@ async function admittedCapture({ hashes, count, dir, credentials }) {
     throw error;
   } finally {
     if (child && child.exitCode === null && !child.signalCode) child.kill();
-    await server?.close();
     await permit?.close();
     manager.local.dispose();
   }

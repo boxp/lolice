@@ -44,3 +44,16 @@ export async function manageTransfer(input, { binary, passwordFile, parent, tran
     rmSync(work, { recursive: true });
   }
 }
+
+// One receiver per process. The separate API permits still guard Pod replacement.
+export function receiveOnce(handle) {
+  let accepted = false;
+  return async input => {
+    try {
+      if (accepted) throw Error('duplicate delivery');
+      accepted = true;
+      await handle(input);
+      return Buffer.of(1);
+    } finally { input.fill(0); }
+  };
+}
