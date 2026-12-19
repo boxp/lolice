@@ -531,6 +531,46 @@ spec:
             - name: kohako-bff-telop
               mountPath: /var/run/secrets/kohako-bff-telop
               readOnly: true
+        # BOXP-1326: kohako-home proactive talk trial (7 days). It asks the home BFF for material (POST talk/material)
+        # and, only when the BFF hands some out (at most once a day), calls Claude Haiku once on the existing
+        # subscription login and returns the answer (POST talk/decision). The BFF decides everything else.
+        # Only this container gets the audience-bound kohako-bff-talk token. The trial period is set on the BFF
+        # (KOHAKO_TALK_START_AT); outside it this container only gets 401 or "off". Remove it after the trial.
+        # Spec: vault Projects/kohako-home-proactive-talk/spec.md
+        - name: kohako-talk-relay
+          image: ghcr.io/boxp/arch/codex-workspace:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/bin/tini
+            - --
+            - bb
+            - /opt/codex-workspace/kohako-talk/relay.bb
+            - loop
+          env:
+            - name: HOME
+              value: /home/boxp
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: false
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "64Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          volumeMounts:
+            # Claude subscription login (~/.claude), same as the other agent containers
+            - name: home
+              mountPath: /home/boxp
+            - name: kohako-bff-talk
+              mountPath: /var/run/secrets/kohako-bff-talk
+              readOnly: true
         # BOXP-1254: Pi Web trial (pi-web.b0xp.io, BOXP-714). It used to be started by hand in a
         # tmux session of an agent container and was gone after every Pod re-creation (502 at
         # cloudflared: connection refused on :4319). This container runs the launcher's supervisor
@@ -1402,6 +1442,14 @@ spec:
             sources:
               - serviceAccountToken:
                   audience: kohako-bff-telop
+                  expirationSeconds: 3600
+                  path: token
+        # BOXP-1326: token for the proactive talk trial entry only (audience-bound, kohako-talk-relay only).
+        - name: kohako-bff-talk
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: kohako-bff-talk
                   expirationSeconds: 3600
                   path: token
         - name: home

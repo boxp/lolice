@@ -69,6 +69,12 @@ assert volume['projected']['sources'] == [{'serviceAccountToken': {'audience': '
 mounts = [(c['name'], m) for c in ws['containers'] + ws.get('initContainers', []) for m in c.get('volumeMounts', []) if m['name'] == 'kohako-bff-telop']
 assert mounts == [('kohako-telop-relay', {'name': 'kohako-bff-telop', 'mountPath': '/var/run/secrets/kohako-bff-telop', 'readOnly': True})]
 assert env['KOHAKO_TELOP_ENABLED'] == 'true' and env['KOHAKO_TELOP_USERNAME'] == 'system:serviceaccount:codex-workspace:codex-workspace'
+# BOXP-1326: the talk trial token goes only to kohako-talk-relay; the start time is fixed (7 days from it, in the BFF).
+volume = next(x for x in ws['volumes'] if x['name'] == 'kohako-bff-talk')
+assert volume['projected']['sources'] == [{'serviceAccountToken': {'audience': 'kohako-bff-talk', 'expirationSeconds': 3600, 'path': 'token'}}]
+mounts = [(c['name'], m) for c in ws['containers'] + ws.get('initContainers', []) for m in c.get('volumeMounts', []) if m['name'] == 'kohako-bff-talk']
+assert mounts == [('kohako-talk-relay', {'name': 'kohako-bff-talk', 'mountPath': '/var/run/secrets/kohako-bff-talk', 'readOnly': True})]
+assert env['KOHAKO_TALK_START_AT'] == '2026-12-20T12:00:00+09:00' and env['KOHAKO_TALK_USERNAME'] == 'system:serviceaccount:codex-workspace:codex-workspace'
 assert {'name': 'data', 'mountPath': '/data'} in bff['volumeMounts']
 assert bff_deploy['spec']['strategy'] == {'type': 'Recreate'}
 web_deploy = get(studio, 'Deployment', 'kohako-studio-web')
