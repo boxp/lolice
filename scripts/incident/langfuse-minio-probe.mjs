@@ -79,12 +79,13 @@ export async function probe(root, minio, sdkPath, long, acquire, unpack) {
     const data = await acquire({ src, count, dir, credentials });
     await stop();
     rmSync(join(dir, 'source'), { recursive: true });
-    const payload = unpack(data, dir);
+    const payload = await unpack(data, dir);
     const dst = await start('target');
     await dst.create();
     await dst.expireEvents();
     await restoreEvents(payload, dst);
-    await assert.rejects(dst.put({ Bucket, Key: 'events/0', Body: 'collision', IfNoneMatch: '*' }),
+    const keys = new Set(decodeEvents(payload).map(row => row.Key));
+    await assert.rejects(dst.put({ Bucket, Key: keys.values().next().value, Body: 'collision', IfNoneMatch: '*' }),
       error => error.$metadata?.httpStatusCode === 412);
     await compareEvents(payload, dst);
     await scanProgress('restored');
@@ -96,7 +97,6 @@ export async function probe(root, minio, sdkPath, long, acquire, unpack) {
     assert.equal(Rules[0].Status, 'Enabled');
     assert.equal(Rules[0].Filter.Prefix, 'events/');
     assert.equal(Rules[0].Expiration.Days, 1);
-    const keys = new Set(decodeEvents(payload).map(row => row.Key));
     payload.fill(0);
     const control = randomBytes(32);
     await restarted.put({ Bucket, Key: 'control', IfNoneMatch: '*', Body: control });

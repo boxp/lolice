@@ -5,11 +5,11 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { randomBytes, createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { cpSync, rmSync, writeFileSync } from 'node:fs';
+import { mockRoundtrip } from './mock-roundtrip.mjs';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { captureEvents, decodeEvents } from '../../../scripts/incident/langfuse-events.mjs';
-import { saveRestic, readRestic } from '../../../scripts/incident/langfuse-restic.mjs';
+
 
 const { MINIO_TEST_BINARY: minio, RESTIC_TEST_BINARY: binary, RESTIC_TEST_TMPDIR: root } = process.env;
 const Bucket = 'langfuse';
@@ -19,12 +19,12 @@ import { listenChannel } from '../../../scripts/incident/langfuse-channel.mjs';
 import { fixture } from './pod-fixture.mjs';
 import { bindPod, podChannel } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
 
-test('fixed MinIO: single STS capture, expiry, independent restic, conditional restore, restart', { skip: !minio }, async () => {
+test('fixed MinIO: single STS capture, expiry, independent restic via mock Drive, conditional restore, restart', { skip: !minio }, async () => {
   assert.deepEqual(Object.keys(networkInterfaces()), ['lo']);
   await probe(root, minio, join(root, 'package.json'), process.env.MINIO_TEST_LONG === '1',
     async ({ src, count, dir, credentials }) => {
       const hashes = new Map();
-      for (let i = 0; i < count; i++) {
+      for (let i = 1; i <= count; i++) {
         const Body = randomBytes(256 * 1024);
         hashes.set('events/' + i, createHash('sha256').update(Body).digest('hex'));
         await src.put({ Bucket, Key: 'events/' + i, Body,
@@ -35,15 +35,15 @@ test('fixed MinIO: single STS capture, expiry, independent restic, conditional r
       await src.put({ Bucket, Key: 'events/compressed', Body: 'fixture', ContentEncoding: 'gzip' });
       await assert.rejects(captureEvents(src), /^Error: event capture failed$/);
       return data;
-    }, (data, dir) => {
-      const repository = join(dir, 'local'), passwordFile = join(dir, 'synthetic');
-      writeFileSync(passwordFile, randomBytes(32).toString('hex'), { mode: 0o600 });
-      const verification = saveRestic(data, { repository, passwordFile, binary });
-      data.fill(0);
-      const received = join(dir, 'received');
-      cpSync(repository, received, { recursive: true });
-      rmSync(repository, { recursive: true });
-      return readRestic({ ...verification, binary, passwordFile, repository: received });
+    }, async (data, dir) => {
+      let received;
+      try {
+        await mockRoundtrip(data, { binary, root: dir, onRestore: async payload => {
+          assert.ok(payload.equals(data));
+          received = Buffer.from(payload);
+        } });
+        return received;
+      } finally { data.fill(0); }
     });
 });
 
