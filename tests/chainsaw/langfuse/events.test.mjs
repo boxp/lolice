@@ -169,3 +169,73 @@ test('200 objects at exactly 32 MiB from chunked audit through both listings', a
     assert.equal(decodeEvents(archive).reduce((sum, row) => sum + row.Body.length, 0), 32 * 1024 ** 2);
   } finally { archive.fill(0); }
 });
+
+import { withArchive } from '../../../scripts/incident/langfuse-handoff.mjs';
+import { createHash } from 'node:crypto';
+
+test('pipe validates complete input before starting restore and wipes on failure', async () => {
+  const archive = await captureEvents(source());
+  const digest = createHash('sha256').update(archive).digest('hex');
+  const broken = Buffer.from(archive);
+  broken[broken.length - 1] ^= 1;
+  let calls = 0;
+  for (const data of [archive.subarray(1), Buffer.concat([archive, Buffer.of(1)]), broken]) {
+    const chunk = Buffer.from(data);
+    await assert.rejects(withArchive([chunk], archive.length, () => calls++, digest));
+    assert.ok(chunk.every(b => !b));
+  }
+  assert.equal(calls, 0);
+  let held;
+  await assert.rejects(withArchive([archive.subarray(0, 7), archive.subarray(7)], archive.length, bytes => {
+    held = bytes;
+    assert.equal(decodeEvents(bytes).length, 2);
+    throw Error('restore failed');
+  }, digest), /restore failed/);
+  assert.ok(held.every(b => !b));
+  assert.ok(archive.every(b => !b));
+});
+
+test('pipe bounds input and clears consumed chunks on stream failure', async () => {
+  const extra = Buffer.alloc(8, 42);
+  await assert.rejects(withArchive([extra], 4, () => assert.fail('restore called')));
+  assert.ok(extra.every(b => !b));
+  await assert.rejects(withArchive([], 33 * 1024 ** 2 + 5, () => assert.fail('restore called')));
+  const first = Buffer.alloc(4, 42);
+  async function* broken() { yield first; throw Error('input failed'); }
+  await assert.rejects(withArchive(broken(), 8, () => assert.fail('restore called')), /input failed/);
+  assert.ok(first.every(b => !b));
+});
+
+test('pipe awaits restore and erases input and assembled archive after success', async () => {
+  const archive = await captureEvents(source());
+  let held;
+  const result = await withArchive([archive], archive.length, async bytes => {
+    held = bytes;
+    await Promise.resolve();
+    assert.equal(decodeEvents(bytes).length, 2);
+    return 42;
+  }, createHash('sha256').update(archive).digest('hex'));
+  assert.equal(result, 42);
+  assert.ok(archive.every(b => !b));
+  assert.ok(held.every(b => !b));
+});
+
+test('trusted digest covers header changes as well as body', async () => {
+  const archive = await captureEvents(source());
+  const digest = createHash('sha256').update(archive).digest('hex');
+  const altered = Buffer.from(archive);
+  const index = altered.indexOf(Buffer.from('application/json'));
+  assert.ok(index > 0);
+  altered[index] = 'A'.charCodeAt(0);
+  assert.equal(decodeEvents(altered).length, 2);
+  await assert.rejects(withArchive([altered], altered.length, () => assert.fail('restore called'), digest), /digest/);
+  assert.ok(altered.every(b => !b));
+  assert.equal(await withArchive([archive], archive.length, () => true, digest), true);
+  assert.ok(archive.every(b => !b));
+});
+
+test('handoff refuses an absent digest even for a well-formed archive', async () => {
+  const archive = await captureEvents(source());
+  await assert.rejects(withArchive([archive], archive.length, () => true), /digest/);
+  assert.ok(archive.every(b => !b));
+});

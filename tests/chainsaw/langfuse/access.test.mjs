@@ -34,3 +34,15 @@ test('only two principals and seven exact resource operations', () => {
     'boxp-1285-store/codex-drive-backup/patch/configmaps/langfuse-store-boxp-1285',
   ].sort());
 });
+
+import { withdrawal } from '../../../scripts/incident/langfuse-access.mjs';
+import { pinnedRoutes } from '../../../scripts/incident/langfuse-routes.mjs';
+
+test('withdraw bindings and every allow while retaining all five deny policies', () => {
+  const live = pinnedRoutes({ 'oauth2.googleapis.com': '142.250.1.1', 'www.googleapis.com': '142.250.1.2' });
+  const { accounts, roles } = temporaryAccess();
+  const expected = live.policies.map(({ spec, ...policy }) => ({
+    ...policy, spec: { ...spec, ingress: [{ action: 'Deny' }], egress: [{ action: 'Deny' }] },
+  }));
+  assert.deepEqual(withdrawal(), { accounts, roles, bindings: [], policies: expected });
+});
