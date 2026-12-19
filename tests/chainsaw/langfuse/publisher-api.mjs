@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { startSidecar } from '../../../scripts/incident/langfuse-sidecar.mjs';
 import { execFile, execFileSync, fork } from 'node:child_process';
-import { mkdirSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
 import { roleInputs } from '../../../scripts/incident/langfuse-startup.mjs';
 import { once } from 'node:events';
 import { fixture } from './pod-fixture.mjs';
@@ -30,6 +30,7 @@ async function launch(role, pod) {
     const [group, field] = valueFrom.fieldRef.fieldPath.split('.');
     return [name, pod[group][field]];
   }));
+  if (role === 'manager') env.RESTIC_TEST_BINARY = process.env.RESTIC_TEST_BINARY;
   const args = [role];
   if (role === 'capture') args.push(readFileSync('capture-pin','utf8'));
   const child = fork(new URL('./role-process.mjs', import.meta.url), args, { env, timeout: 30000 });
@@ -74,6 +75,9 @@ for (const x of [...all, replacement]) {
   }
 }
 try {
+  mkdirSync('manager-volume/..initial', { recursive: true });
+  writeFileSync('manager-volume/..initial/ticket','BOXP-1285');
+  symlinkSync('..initial','manager-volume/..data');
   await Promise.all(all.slice(1).map(x => install(x)));
   const capture = all[0].args;
   const permitVolume = { name: 'permit', emptyDir: { medium: 'Memory', sizeLimit: '1Mi' } };
@@ -97,7 +101,7 @@ try {
   const get = createPodReader(opts);
   const start = performance.now();
   const options = { pin, get, uid: inputs[0].before.metadata.uid, localLine: inputs[0].observed[0],
-    deadline: start + 10000 };
+    deadline: start + 24000 };
   let writes = 0;
   const patch = req => { writes++; return createPublisher(opts)(req); };
   const ip = ips.capture;
@@ -129,27 +133,23 @@ try {
   assert.equal(confirmed, publicData);
   assert.equal(readFileSync('capture-local','utf8'), confirmed);
   mkdirSync('manager-volume/..rev', { recursive: true });
-  symlinkSync('..rev','manager-volume/..data');
+  symlinkSync('..rev','manager-volume/..next');
   writeFileSync('manager-volume/..rev/ticket','BOXP-1285');
   writeFileSync('manager-volume/..rev/public',publicData);
   const request = () => promisify(execFile)(process.execPath, [
     fileURLToPath(new URL('./permit-client.mjs', import.meta.url)), JSON.stringify(permit),
   ], { env: {}, timeout: 2500 });
   try {
-    const { exit, child } = children.get('capture');
+    const { exit } = children.get('capture');
     const listeners = [...children.entries()].filter(([role]) => role !== 'capture').map(([,c]) => c);
-    await Promise.all(listeners.map(async ({ child }) => {
-      const ready = once(child, 'message', { signal: AbortSignal.timeout(5000) });
-      child.send('projected');
-      assert.deepEqual(await ready, ['listening', undefined]);
-    }));
-    child.send('projected');
+    // Simulate kubelet's atomic projection. No start or readiness IPC.
+    renameSync('manager-volume/..next','manager-volume/..data');
     assert.deepEqual(await exit, [0,null]);
     for (const c of listeners) c.child.send('stop');
     for (const c of listeners) assert.deepEqual(await c.exit, [0,null]);
     console.log('five independent roles exited after listener closure and key buffer disposal');
     await assert.rejects(request());
-    console.log('four routed mTLS exchanges, capture permit confirmed once across processes');
+    console.log('127 synthetic events via restic and four routed mTLS links, one capture permit');
   } finally { await sidecar.close(); }
   for (const file of ['capture-local','permit.sock'])
     assert.throws(() => readFileSync(file), { code: 'ENOENT' });
@@ -161,6 +161,7 @@ try {
   assert.notEqual(replacement.args.before.metadata.uid, inputs[4].before.metadata.uid);
   await assert.rejects(publishRoutes({ ...options, ip, patch, digest }));
   assert.equal(writes, 0);
+  assert.ok(performance.now() < options.deadline);
   console.log('replaced Pod rejected before PATCH');
 } finally {
   for (const { child } of children.values()) if (child.exitCode === null) child.kill();

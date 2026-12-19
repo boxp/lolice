@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fixture } from './pod-fixture.mjs';
 import { roleLink } from '../../../scripts/incident/langfuse-channel.mjs';
@@ -58,9 +58,16 @@ test('one authenticated revision supplies both identities and addresses for the 
   await symlink('..rev',dir+'/..data');
   await writeFile(dir+'/..rev/ticket','BOXP-1285');
   const file = dir+'/..rev/public';
-  await writeFile(file,data);
+
   const read = (i,ip) => (i ? mountedRoutes : routedPeers)(i ? dir : file,
     options.deadline,roles[i],inputs[i].before.metadata.uid,all[i].local,ip);
+  // Capture may start before the API container links its complete file.
+  await writeFile(dir+'/pending', data);
+  const pending = read(0,ips.capture);
+  await Promise.all([pending, rename(dir+'/pending',file)]);
+  await writeFile(file,'');
+  await assert.rejects(read(0,ips.capture));
+  await writeFile(file,data);
   const routes = {};
   for (const [i,r] of roles.entries()) {
     await assert.rejects(read(i,'192.178.1.99'));
