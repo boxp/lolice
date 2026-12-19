@@ -129,4 +129,26 @@
       (is (str/includes? text "ai_quota_available_models 0"))
       (is (not (re-find #"ai_quota_available_model\{" text))))))
 
+(deftest unestimated-only-window
+  (testing "仕様 2-3 追補: 窓に係数のある対象モデルが無く未推定だけ → 推定の下限・上限を出さない（0 % と書かない）。判定は推定 0 で under / unestimated_model"
+    (let [rows [{:model "gpt-9-nova" :provider "codex" :tokens 20000000 :calls 5 :no-usage 0}
+                {:model "claude-opus-5-5" :provider "claude" :tokens 1000000 :calls 1 :no-usage 0}]
+          result (qe/evaluate cfg rows {["codex" "primary"] {:u0 60.0 :u1 66.0 :r0 1.0e9 :r1 1.0e9}})
+          text (qe/exposition {:windows result :coverage rows :available [] :span 21600 :lag 3600 :end 0 :now 0})]
+      (is (not (str/includes? text "ai_quota_estimate_percent{provider=\"codex\",name=\"primary\"")))
+      (is (str/includes? text "ai_quota_estimate_percent{provider=\"claude\",name=\"shared_7d\",bound=\"low\"}") "Claude 共有週枠は推定あり")
+      (is (str/includes? text "ai_quota_unestimated_tokens{provider=\"codex\",name=\"primary\",model=\"gpt-9-nova\"} 20000000"))
+      (is (str/includes? text "ai_quota_estimate_status{provider=\"codex\",name=\"primary\",status=\"under\"} 1"))
+      (is (str/includes? text "ai_quota_estimate_under_cause{provider=\"codex\",name=\"primary\",cause=\"unestimated_model\"} 1"))))
+  (testing "対象のモデルの記録が何も無い窓は推定 0（該当なし、正しい値）"
+    (let [text (qe/exposition {:windows (qe/evaluate cfg [{:model "claude-opus-5-5" :provider "claude" :tokens 1000000 :calls 1 :no-usage 0}] {}) :coverage [] :available [] :span 21600 :lag 3600 :end 0 :now 0})]
+      (is (str/includes? text "ai_quota_estimate_percent{provider=\"codex\",name=\"primary\",bound=\"high\"} 0.0000")))))
+
+(deftest missing-before-unestimated
+  (testing "仕様 2-3 追補: モデル名なしで提供元 codex・モデル名ありで提供元不明は欠測。未推定に入れない"
+    (let [r (qe/estimate cfg [{:model "" :provider "codex" :tokens 3000000 :calls 2 :no-usage 0}
+                              {:model "gpt-9-nova" :provider "(不明)" :tokens 1000000 :calls 1 :no-usage 0}])]
+      (is (= 3 (:missing-calls (meta r))))
+      (is (every? #(empty? (:unestimated (val %))) r)))))
+
 (let [{:keys [fail error]} (run-tests)] (System/exit (if (zero? (+ fail error)) 0 1)))

@@ -22,12 +22,13 @@
 (def where-selected (str "WHERE $__timeFilter(start_time) AND model IN (${model:singlequote}) AND route IN (${route:singlequote}) AND provider IN (${provider:singlequote}) AND ('" all-ticket "' IN (${ticket:singlequote}) OR " ticket-expr " IN (${ticket:singlequote}))"))
 (def where-all "WHERE $__timeFilter(start_time)")
 (defn sql-list [xs] (str/join ", " (map #(str "'" % "'") xs)))
-;; 週枠を減らすモデル（仕様 2-1）: 提供元が同じで、型があれば型に合うもの。係数表にあるモデルは型に関係なく対象。
-(defn target-pred [w] (str "(provider = '" (:provider w) "'" (when-let [p (:model-pattern w)] (str " AND match(model, '" p "')")) ")"))
-;; 対象で係数の無いモデル（未推定、仕様 2-2）。0 % にはせず、量とモデル名を別の列に出す。
-(defn unest-pred [w] (str "(" (target-pred w) " AND model NOT IN (" (sql-list (sort (keys (:coef w)))) "))"))
 ;; 欠測（仕様 2-2）: モデル名なし・提供元不明。quota_estimate.bb の classify の :missing と同じ条件。
 (def missing-pred "(model = '' OR model = '(モデル未記録)' OR provider NOT IN ('claude', 'codex', 'gemini', 'その他'))")
+;; 週枠を減らすモデル（仕様 2-1）: 提供元が同じで、型があれば型に合うもの。係数表にあるモデルは型に関係なく対象。
+;; 欠測は未推定・対象外より先に判定する（classify と同じ順、仕様 2-3 追補）。モデル名なしの Codex 行を未推定に数えない。
+(defn target-pred [w] (str "(provider = '" (:provider w) "' AND NOT " missing-pred (when-let [p (:model-pattern w)] (str " AND match(model, '" p "')")) ")"))
+;; 対象で係数の無いモデル（未推定、仕様 2-2）。0 % にはせず、量とモデル名を別の列に出す。
+(defn unest-pred [w] (str "(" (target-pred w) " AND model NOT IN (" (sql-list (sort (keys (:coef w)))) "))"))
 (def no-coef (str "(" (str/join " OR " (map unest-pred ws)) ")"))
 (defn num [n] (str (bigdec n)))
 (defn coef-of [mode [l h]] (case mode :low l :high h :mid (/ (+ (bigdec l) (bigdec h)) 2M)))
@@ -107,14 +108,16 @@
 ;; ---- Prometheus（アカウント全体の実測） ----
 (def job "{job=\"codex-workspace-ai-ops-metrics\"}")
 (defn named [expr] (reduce (fn [e w] (str "label_replace(" e ", \"w\", \"" (:label w) "\", \"name\", \"" (get-in w [:prom :name]) "\")")) expr ws))
-(defn metric [name offset] (str "max by (provider,name,limit,window) (" name job (when offset " offset 1m") ")"))
+;; 実測は推定のある週枠だけ（Gemini などの枠が名前の無い「記録なし」の行・線として混ざらないように。BOXP-1314 追補）
+(def wjob (str "{job=\"codex-workspace-ai-ops-metrics\",name=~\"" (str/join "|" (map #(get-in % [:prom :name]) ws)) "\"}"))
+(defn metric [name offset] (str "max by (provider,name,limit,window) (" name wjob (when offset " offset 1m") ")"))
 (def u (metric "ai_subscription_window_used_percent" false))
 (def u1 (metric "ai_subscription_window_used_percent" true))
 (def r (metric "ai_subscription_window_resets_at_seconds" false))
 (def r1 (metric "ai_subscription_window_resets_at_seconds" true))
 ;; 1 分ごとの used% 増分。reset をまたぐ 1 分は除外する（BOXP-472 と同じ式）。
 (def delta-base (str "((" u " - " u1 ") unless on(provider,name,limit,window) (abs(" r " - " r1 ") > 3600))"))
-(def used-now (str "max by (provider,name,limit,window) (ai_subscription_window_used_percent" job " unless on(provider,limit,name,window,pod) (ai_subscription_window_resets_at_seconds" job " <= time()))"))
+(def used-now (str "max by (provider,name,limit,window) (ai_subscription_window_used_percent" wjob " unless on(provider,limit,name,window,pod) (ai_subscription_window_resets_at_seconds" wjob " <= time()))"))
 
 ;; ---- 説明文 ----
 (def jst (.withZone (DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm") (ZoneId/of "Asia/Tokyo")))
@@ -224,6 +227,9 @@
                                          [(by-name "判定" {"mappings" (value-map status-text) "custom.width" 260})
                                           (by-name "週枠" {"mappings" (value-map (into {} (for [w ws] [(get-in w [:prom :name]) (:label w)])))})
                                           (by-name "実測の増加（%）" {"noValue" "比べない" "decimals" 0})
+                                          ;; 係数のある対象モデルが窓に無く未推定だけのとき、収集は推定を出さない（仕様 2-3 追補）
+                                          (by-name "推定の下限（%）" {"noValue" "未推定"})
+                                          (by-name "推定の上限（%）" {"noValue" "未推定"})
                                           (by-name "収集からの経過（分）" {"decimals" 0})]))}
    :options {:showHeader true :cellHeight "sm" :footer {:show false}}})
 (def coverage-text {"estimated" "推定あり" "unestimated" "未推定（係数なし）" "missing" "欠測（モデル名なし）" "untracked" "週枠の観測なし"})

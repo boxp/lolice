@@ -41,10 +41,10 @@
                             (let [mtok (/ (double (or tokens 0)) 1e6)]
                               (case (classify w model provider)
                                 :estimated (let [[l h :as c] (get-in w [:coef model])]
-                                             (-> acc (update :low + (* mtok l)) (update :high + (* mtok h)) (update :mid + (* mtok (coef-mid c)))))
+                                             (-> acc (update :low + (* mtok l)) (update :high + (* mtok h)) (update :mid + (* mtok (coef-mid c))) (update :estimated-rows inc)))
                                 :unestimated (if (pos? (or tokens 0)) (update-in acc [:unestimated model] (fnil + 0) tokens) acc)
                                 acc)))
-                          {:low 0.0 :mid 0.0 :high 0.0 :unestimated {}} rows)]))
+                          {:low 0.0 :mid 0.0 :high 0.0 :unestimated {} :estimated-rows 0} rows)]))
       {:missing-calls missing})))
 
 (defn measure
@@ -88,6 +88,10 @@
         [keep rest] (split-at max-models sorted)
         merged (reduce (fn [acc [k v]] (update acc (safe-model k) (fnil + 0) v)) {} keep)]
     (cond-> merged (seq rest) (update "other" (fnil + 0) (reduce + (map val rest))))))
+(defn estimate-unknown?
+  "仕様 2-3 追補: 窓に係数のある対象モデルの記録が無く、未推定のモデルだけがある → 推定は出さない（0 % と書かない）。"
+  [{:keys [estimated-rows unestimated]}]
+  (and (zero? (or estimated-rows 0)) (boolean (seq unestimated))))
 (defn- n [x] (if (integer? x) (str x) (format "%.4f" (double x))))
 
 (defn coverage-state
@@ -130,8 +134,8 @@
                  (.append out (str "# HELP " nm " " help "\n# TYPE " nm " gauge\n"))
                  (doseq [[l v] samples] (.append out (str nm l " " v "\n"))))
         pl (fn [w & more] (apply lbl :provider (get-in w [:window :prom :provider]) :name (get-in w [:window :prom :name]) more))]
-    (metric "ai_quota_estimate_percent" "Estimated window usage (percent) from Langfuse tokens x coefficients, bound=low|mid|high. Unestimated models are excluded (see ai_quota_unestimated_tokens)."
-            (for [w windows b [:low :mid :high]] [(pl w :bound (name b)) (n (get-in w [:estimate b]))]))
+    (metric "ai_quota_estimate_percent" "Estimated window usage (percent) from Langfuse tokens x coefficients, bound=low|mid|high. Unestimated models are excluded (see ai_quota_unestimated_tokens); absent when the span has only unestimated target models."
+            (for [w windows :when (not (estimate-unknown? (:estimate w))) b [:low :mid :high]] [(pl w :bound (name b)) (n (get-in w [:estimate b]))]))
     (metric "ai_quota_measured_increase_percent" "Measured increase of the window usage over the same span. Absent when the span crosses a reset or a sample is missing."
             (for [w windows :when (= "ok" (get-in w [:measured :status]))] [(pl w) (n (get-in w [:measured :increase]))]))
     (metric "ai_quota_estimate_status" "Judgement per window (quota-estimate/v1-draft): ok, under (measured above estimate), over (estimate above measured), reset, missing. Exactly one is 1."
