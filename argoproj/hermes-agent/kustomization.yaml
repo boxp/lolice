@@ -60,6 +60,11 @@ configMapGenerator:
     files:
       - plugins/kohako-phone-relay/plugin.yaml
       - plugins/kohako-phone-relay/__init__.py
+  # BOXP-1317: Task Board notification turns share one Codex prompt-cache bucket (llm_request middleware).
+  - name: hermes-agent-boxp-prompt-cache-plugin
+    files:
+      - plugins/boxp-prompt-cache/plugin.yaml
+      - plugins/boxp-prompt-cache/__init__.py
   - name: hermes-agent-boxp-notify-plugin
     files:
       - plugins/boxp-notify/plugin.yaml
