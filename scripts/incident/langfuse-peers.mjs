@@ -144,7 +144,16 @@ export async function mountedRoutes(dir, deadline, role, uid, local, ip) {
 
 export async function routedPeers(file, deadline, role, uid, local, ip) {
   if (role !== 'capture') throw failure();
-  return awaitPeers(() => snapshot(file), deadline, role, uid, local, false, { ip });
+  return awaitPeers(async () => {
+    try {
+      const data = await snapshot(file);
+      if (!data) throw failure();
+      return data;
+    } catch (error) {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    }
+  }, deadline, role, uid, local, false, { ip });
 }
 
 async function mounted(dir, deadline, role, uid, local, route) {

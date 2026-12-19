@@ -22,12 +22,13 @@
         pod (:spec resource)
         [init restic] (:initContainers pod) main (first (:containers pod))]
     (assert (= 3 (count items)))
-    (let [k :langfuse-peers.mjs
-          sha (first (str/split (:out (proc/shell {:in (get-in cm [:data k]) :out :string}
-                                                  "sha256sum")) #"\s+"))]
+    (let [pinned {:langfuse-peers.mjs "44c13bf7ce8097d347d8f7c61e5d18323a4aaca57e94d5ba27daa3a4b2994aac"
+                  :langfuse-channel.mjs "300fc3730a1725635061786548e0760c7472ba82bd5a661ac37c99258e592961"}]
       (assert (:immutable cm))
-      (assert (= "44c13bf7ce8097d347d8f7c61e5d18323a4aaca57e94d5ba27daa3a4b2994aac" sha))
-      (assert (= (dissoc code k) (dissoc (:data cm) k))))
+      (doseq [[k sha] pinned]
+        (assert (= sha (first (str/split (:out (proc/shell {:in (get-in cm [:data k]) :out :string}
+                                                          "sha256sum")) #"\s+")))))
+      (assert (= (apply dissoc code (keys pinned)) (apply dissoc (:data cm) (keys pinned)))))
     (assert (= {:order 1 :selector (str "app == '" label "'") :types ["Ingress" "Egress"]
                 :ingress [{:action "Deny"}] :egress [{:action "Deny"}]} (:spec policy)))
     (assert (= "-1" (get-in policy [:metadata :annotations :argocd.argoproj.io/sync-wave])))
