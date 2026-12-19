@@ -1,0 +1,121 @@
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: boxp-1285-observer-probe
+  namespace: codex-drive-backup
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  order: 1
+  selector: app == 'boxp-1285-observer-probe'
+  types: [Ingress, Egress]
+  ingress: [{action: Deny}]
+  egress: [{action: Deny}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: boxp-1285-observer-probe
+  labels: {app: boxp-1285-observer-probe}
+spec:
+  activeDeadlineSeconds: 180000
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - {key: kubernetes.io/arch, operator: In, values: [amd64]}
+              - {key: kubernetes.io/hostname, operator: NotIn, values: [golyat-4]}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile: {type: RuntimeDefault}
+  initContainers:
+    - name: stage
+      image: cgr.dev/chainguard/minio:latest@sha256:a9e0dbb756a51d4fdbf529f1b8918ef497578517cb964d9a1c57ab7978dacd4a
+      command: ["/usr/bin/cp", "/usr/bin/minio", "/tools/minio"]
+      securityContext: &restricted
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      resources:
+        requests: {cpu: 10m, memory: 64Mi}
+        limits: {cpu: 200m, memory: 256Mi}
+      volumeMounts:
+        - {name: tools, mountPath: /tools}
+    - name: stage-restic
+      image: docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+      command: ["/bin/cp", "/usr/bin/restic", "/tools/restic"]
+      securityContext: *restricted
+      resources:
+        requests: {cpu: 10m, memory: 64Mi}
+        limits: {cpu: 200m, memory: 128Mi}
+      volumeMounts:
+        - {name: tools, mountPath: /tools}
+  containers:
+    - name: observer
+      image: docker.io/langfuse/langfuse-worker:4.99.0@sha256:04f55e1f702e55c7eef32fe8a1652448114cf7961964a0ac7f392f6ac1d0a3db
+      command: ["node", "/code/tests/chainsaw/langfuse/pod-observer.mjs"]
+      workingDir: /work
+      terminationMessagePath: /dev/termination-log
+      terminationMessagePolicy: File
+      securityContext: *restricted
+      resources:
+        requests: {cpu: 100m, memory: 512Mi}
+        limits: {cpu: 2, memory: 1536Mi}
+      volumeMounts:
+        - {name: code, mountPath: /code, readOnly: true}
+        - {name: tools, mountPath: /tools, readOnly: true}
+        - {name: work, mountPath: /work}
+  volumes:
+    - name: code
+      configMap:
+        name: boxp-1285-observer-probe
+        items:
+          - {key: drive-http.mjs, path: tests/chainsaw/langfuse/drive-http.mjs}
+          - {key: langfuse-addresses.mjs, path: scripts/incident/langfuse-addresses.mjs}
+          - {key: langfuse-audited.mjs, path: scripts/incident/langfuse-audited.mjs}
+          - {key: langfuse-bundle.mjs, path: scripts/incident/langfuse-bundle.mjs}
+          - {key: langfuse-channel.mjs, path: scripts/incident/langfuse-channel.mjs}
+          - {key: langfuse-direct.mjs, path: scripts/incident/langfuse-direct.mjs}
+          - {key: langfuse-events.mjs, path: scripts/incident/langfuse-events.mjs}
+          - {key: langfuse-expiry.mjs, path: scripts/incident/langfuse-expiry.mjs}
+          - {key: langfuse-handoff.mjs, path: scripts/incident/langfuse-handoff.mjs}
+          - {key: langfuse-identity.mjs, path: argoproj/langfuse/files/langfuse-identity.mjs}
+          - {key: langfuse-issuer.mjs, path: scripts/incident/langfuse-issuer.mjs}
+          - {key: langfuse-local.mjs, path: scripts/incident/langfuse-local.mjs}
+          - {key: langfuse-manager-server.mjs, path: scripts/incident/langfuse-manager-server.mjs}
+          - {key: langfuse-manager.mjs, path: scripts/incident/langfuse-manager.mjs}
+          - {key: langfuse-minio-probe.mjs, path: scripts/incident/langfuse-minio-probe.mjs}
+          - {key: langfuse-oauth.mjs, path: scripts/incident/langfuse-oauth.mjs}
+          - {key: langfuse-once.mjs, path: scripts/incident/langfuse-once.mjs}
+          - {key: langfuse-peers.mjs, path: scripts/incident/langfuse-peers.mjs}
+          - {key: langfuse-pod.mjs, path: argoproj/langfuse/files/langfuse-pod.mjs}
+          - {key: langfuse-quiescent.mjs, path: scripts/incident/langfuse-quiescent.mjs}
+          - {key: langfuse-receiver.mjs, path: scripts/incident/langfuse-receiver.mjs}
+          - {key: langfuse-restic.mjs, path: scripts/incident/langfuse-restic.mjs}
+          - {key: langfuse-roles.mjs, path: scripts/incident/langfuse-roles.mjs}
+          - {key: langfuse-routes.mjs, path: scripts/incident/langfuse-routes.mjs}
+          - {key: langfuse-scoped.mjs, path: scripts/incident/langfuse-scoped.mjs}
+          - {key: langfuse-seal.mjs, path: scripts/incident/langfuse-seal.mjs}
+          - {key: langfuse-store.mjs, path: scripts/incident/langfuse-store.mjs}
+          - {key: langfuse-supervisor.mjs, path: scripts/incident/langfuse-supervisor.mjs}
+          - {key: langfuse-witness.mjs, path: scripts/incident/langfuse-witness.mjs}
+          - {key: mock-roundtrip.mjs, path: tests/chainsaw/langfuse/mock-roundtrip.mjs}
+          - {key: pod-audit.mjs, path: tests/chainsaw/langfuse/pod-audit.mjs}
+          - {key: pod-fixture.mjs, path: tests/chainsaw/langfuse/pod-fixture.mjs}
+          - {key: pod-observer.mjs, path: tests/chainsaw/langfuse/pod-observer.mjs}
+          - {key: pod-restore.mjs, path: tests/chainsaw/langfuse/pod-restore.mjs}
+          - {key: retention.mjs, path: argoproj/langfuse/files/retention.mjs}
+          - {key: sts-local.mjs, path: tests/chainsaw/langfuse/sts-local.mjs}
+          - {key: synthetic-audit.mjs, path: tests/chainsaw/langfuse/synthetic-audit.mjs}
+          - {key: synthetic-capture.mjs, path: tests/chainsaw/langfuse/synthetic-capture.mjs}
+    - name: tools
+      emptyDir: {medium: Memory, sizeLimit: 192Mi}
+    - name: work
+      emptyDir: {medium: Memory, sizeLimit: 512Mi}
