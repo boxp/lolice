@@ -1,0 +1,31 @@
+# BOXP-1305: 測定 Job の通信。受信なし。送信は kube-dns と公開網の HTTPS だけ（クラスター内・Kubernetes API へは出さない）。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: decision-eval-job
+  namespace: codex-workspace
+spec:
+  selector: app == 'decision-eval-job'
+  types:
+    - Ingress
+    - Egress
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [0.0.0.0/0]
+        # 192.178.0.0/16 は Pod CIDR。
+        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8]
+        ports: [443]
