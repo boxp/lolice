@@ -254,3 +254,26 @@ data:
     ubatch-size = 512
     threads = 14
     threads-batch = 14
+
+    # BOXP-1321: trial preset, HF AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF
+    # revision bf8fdd74, Q4_K_M 16.94 GB (sha256 bb4b6901…6365c9), the
+    # publisher's recommended file. Base meta-models/Muse-Glimmer-1.5-30B rev
+    # 4bc2b405 (apache-2.0) with a rank-1 refusal-direction edit baked in.
+    # Text only (mmproj not fetched). Arch muse-glimmer (dense, 52 blocks, 32
+    # heads / 2 KV heads x 128, sliding window 2048 on 39 layers, 13 global
+    # layers), supported by the llama.cpp in the current image (309dc340; the
+    # text graph has not changed since). Weights seeded and verified under
+    # /models/boxp1321/. ctx 131072 so each of the 2 slots keeps 65536 (Hermes
+    # refuses models under 64000 context, see qwen4-35b-a3b); f16 KV for the 13
+    # global layers is ~1.6 GiB at that ctx. ubatch 512 because the model is
+    # dense (BOXP-337 i915 fence stalls with 2048). The GGUF carries the
+    # publisher sampler (temp 1.0 / top-k 64 / top-p 0.95); callers may
+    # override. Selectable only: gemma4-26b stays the default and
+    # --models-max 1 swaps them when a request names this model.
+    [muse-glimmer15-30b]
+    model = /models/boxp1321/muse-glimmer15-30b/Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf
+    ctx-size = 131072
+    batch-size = 2048
+    ubatch-size = 512
+    threads = 14
+    threads-batch = 14
