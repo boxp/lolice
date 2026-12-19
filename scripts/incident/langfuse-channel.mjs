@@ -1,4 +1,5 @@
 import { isIPv4 } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
 import tls from 'node:tls';
 import { X509Certificate } from 'node:crypto';
 
@@ -85,6 +86,47 @@ function receive(socket, limit, onMessage) {
   });
 }
 
+const readiness = 'boxp-1285-ready';
+
+// A separate TLS negotiation cannot dispatch a zero-length storage read.
+// Only a refusal before TCP connection can wait for a delayed projection.
+export async function awaitListener(options, deadline) {
+  checkOutgoing(options);
+  const { host, source, port } = options.link;
+  if (!Number.isFinite(deadline)) throw failure();
+  const end = Math.min(deadline, performance.now() + options.timeoutMs);
+  while (performance.now() < end) {
+    const ready = await new Promise((resolve, reject) => {
+      let connected = false, acknowledged = false;
+      const socket = tls.connect({ ...tlsOptions(options), host, localAddress: source, port,
+        servername: 'localhost', ALPNProtocols: [readiness] });
+      const timer = setTimeout(() => socket.destroy(), Math.max(1, end - performance.now()));
+      socket.once('connect', () => { connected = true; });
+      socket.once('secureConnect', () => {
+        try {
+          verify(socket, options.peerFingerprint);
+          if (socket.alpnProtocol !== readiness) throw failure();
+        } catch { socket.destroy(); return; }
+        socket.on('data', bytes => {
+          if (acknowledged || !bytes.equals(Buffer.of(1))) return socket.destroy();
+          acknowledged = true;
+        });
+        socket.once('end', () => {
+          if (acknowledged && !socket.destroyed) resolve(true);
+        });
+      });
+      socket.once('error', error => {
+        if (!connected && error.code === 'ECONNREFUSED') resolve(false);
+        else reject(failure());
+      });
+      socket.once('close', () => { clearTimeout(timer); reject(failure()); });
+    });
+    if (ready && performance.now() < end) return;
+    await sleep(Math.min(100, Math.max(0, end - performance.now())));
+  }
+  throw failure();
+}
+
 export async function listenChannel(options, handler) {
   validate(options);
   const link = checkLink(options, true);
@@ -92,9 +134,11 @@ export async function listenChannel(options, handler) {
   const sockets = new Set();
   let server;
   try {
-    server = tls.createServer({ ...tlsOptions(options), requestCert: true }, socket => {
+    server = tls.createServer({ ...tlsOptions(options), requestCert: true,
+      ...(link && { ALPNProtocols: [readiness] }) }, socket => {
       socket.on('error', () => socket.destroy());
       try { verify(socket, options.peerFingerprint); } catch { socket.destroy(); return; }
+      if (socket.alpnProtocol === readiness) { socket.end(Buffer.of(1)); return; }
       if (options.signalReady === true) socket.write(Buffer.of(1));
       receive(socket, options.maxRequest, data => {
         Promise.resolve().then(() => handler(data)).then(result => {

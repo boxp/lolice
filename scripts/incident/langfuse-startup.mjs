@@ -1,4 +1,5 @@
 // Offline rehearsal. The API process never receives a role's private key.
+import { awaitListener, roleLink } from './langfuse-channel.mjs';
 import { isIPv4 } from 'node:net';
 import { identity } from '../../argoproj/langfuse/files/langfuse-identity.mjs';
 import { publicLine } from '../../argoproj/langfuse/files/langfuse-pod.mjs';
@@ -40,4 +41,16 @@ export async function runRole({ role, env, deadline, publish, run, directory = m
       : await mountedRoutes(directory, deadline, role, uid, local, ip);
     await run(routes);
   } finally { local.dispose(); }
+}
+
+// Bind the upstream listener only after all of its dependencies authenticate.
+export async function awaitDownstream(role, { ips, peer }, deadline) {
+  namespace(role);
+  const targets = { capture: ['manager'], manager: ['transfer','restore'],
+    transfer: ['store'], store: [], restore: [] };
+  for (const target of targets[role]) {
+    const link = roleLink(role, target, ips);
+    await awaitListener({ ...peer(target), link, maxRequest: 0, maxResponse: 0,
+      timeoutMs: 120000 }, deadline);
+  }
 }
