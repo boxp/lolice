@@ -275,7 +275,7 @@ jobs:
               ;;
           esac
           ARGOCD_TAG=v3.6.7
-          ARGOCD_COMMIT_SHA=3d73af9026d331c8f939192cf76d7114dd39d8b7
+          ARGOCD_COMMIT_SHA=803c55c4f03d8800ec228b9c24dd302c23df2ec1
           github_api_auth=()
           if [ -n "${GH_API_TOKEN:-}" ]; then
             github_api_auth=(-H "Authorization: Bearer ${GH_API_TOKEN}")
