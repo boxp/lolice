@@ -1,7 +1,9 @@
-import { probe } from '../../../scripts/incident/langfuse-minio-probe.mjs';
+import { supervisedProbe } from '../../../scripts/incident/langfuse-supervised-probe.mjs';
 // Synthetic data only. Run in a fresh network namespace with only lo up.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:net';
+import { assertQuiescent } from '../../../scripts/incident/langfuse-quiescent.mjs';
 import { fork } from 'node:child_process';
 import { randomBytes, createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -18,9 +20,20 @@ import { servePermit } from '../../../scripts/incident/langfuse-local.mjs';
 import { fixture } from './pod-fixture.mjs';
 import { bindPod } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
 
+
+test('a leftover listener blocks the isolated rehearsal', { skip: !process.env.MINIO_TEST_BINARY }, async () => {
+  assert.deepEqual(Object.keys(networkInterfaces()), ['lo']);
+  assertQuiescent();
+  const server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try { assert.throws(assertQuiescent); }
+  finally { server.close(); await once(server, 'close'); }
+  assertQuiescent();
+});
+
 test('fixed MinIO: single STS capture, expiry, independent restic via mock Drive, conditional restore, restart', { skip: !minio }, async () => {
   assert.deepEqual(Object.keys(networkInterfaces()), ['lo']);
-  await probe(root, minio, join(root, 'package.json'), process.env.MINIO_TEST_LONG === '1',
+  await supervisedProbe(root, minio, join(root, 'package.json'), process.env.MINIO_TEST_LONG === '1',
     async ({ src, count, dir, credentials }) => {
       const hashes = new Map();
       let sample;
@@ -36,7 +49,7 @@ test('fixed MinIO: single STS capture, expiry, independent restic via mock Drive
       await src.put({ Bucket, Key: 'events/compressed', Body: 'fixture', ContentEncoding: 'gzip' });
       await assert.rejects(captureEvents(src), /^Error: event capture failed$/);
       return data;
-    }, async verified => verified);
+    });
 });
 
 async function admittedCapture({ hashes, sample, count, dir, credentials }) {

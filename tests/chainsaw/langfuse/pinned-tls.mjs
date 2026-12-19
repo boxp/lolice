@@ -1,4 +1,5 @@
 // Only run inside isolated-routes.sh. Require the synthetic local addresses before any request.
+import { withdrawal } from '../../../scripts/incident/langfuse-access.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, readlinkSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
@@ -34,6 +35,7 @@ try {
   console.log('TLS hosts matched, wrong identity and missing pins rejected');
   const { policies } = pinnedRoutes(pins);
   writeFileSync('policies.json', JSON.stringify(policies));
+  writeFileSync('withdrawal.json', JSON.stringify(withdrawal().policies));
 } finally {
   for (const server of servers) server.close();
 }

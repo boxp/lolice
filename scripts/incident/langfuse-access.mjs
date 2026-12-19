@@ -1,4 +1,5 @@
 // Offline review only. No sync target, API calls or credential generation.
+import { policies } from './langfuse-routes.mjs';
 export function temporaryAccess() {
   const admin = 'codex-drive-backup';
   const group = 'rbac.authorization.k8s.io';
@@ -24,4 +25,15 @@ export function temporaryAccess() {
   });
   grant(store, admin, 'boxp-1285-store', patch('langfuse-store-boxp-1285'));
   return { accounts: [capture, store], roles, bindings };
+}
+
+// Offline cut-off manifest. Keep deny rules until every matching Pod is gone.
+export function withdrawal() {
+  const { accounts, roles } = temporaryAccess();
+  const closed = structuredClone(policies);
+  for (const { spec } of closed) {
+    spec.ingress = [{ action: 'Deny' }];
+    spec.egress = [{ action: 'Deny' }];
+  }
+  return { accounts, roles, bindings: [], policies: closed };
 }
