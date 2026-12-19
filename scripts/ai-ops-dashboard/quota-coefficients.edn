@@ -15,7 +15,7 @@
            {:key "codex" :label "Codex 週枠" :note "Hermes を含む Codex 全体で共有する 7 日枠" :provider "codex"
             :prom {:provider "codex" :name "primary"}
             :period ["2026-12-12T06:00:00Z" "2026-12-19T01:00:00Z"] :estimated-at "2026-12-19" :r2 "0.92〜0.99（原点を通る回帰）"
-            :source "BOXP-1314 3h/6h/12h 回帰、Astra と Sol/Terra の 2 変数 (Projects/model-usage-attribution/quota-estimate-spec.md)"
-            :coef {"gpt-6.3-astra" [0.115 0.135] "gpt-6.1-sol" [0.15 0.31] "gpt-6.1-terra" [0.15 0.31]}}]
+            :source "BOXP-1314 3h/6h/12h 回帰、Astra と Sol/Terra 群（gpt-6.2-sol・gpt-6.1-sol・gpt-6.1-terra）の 2 変数 (Projects/model-usage-attribution/quota-estimate-spec.md)"
+            :coef {"gpt-6.3-astra" [0.115 0.135] "gpt-6.2-sol" [0.15 0.31] "gpt-6.1-sol" [0.15 0.31] "gpt-6.1-terra" [0.15 0.31]}}]
  ;; 実測との照合と検知（仕様 2 章 4〜6）。閾値は暫定 quota-estimate/v1-draft。
  :judge {:span-hours 6 :lag-hours 1 :min-gap 3 :ratio 1.5 :unestimated-alert-tokens 1000000}}

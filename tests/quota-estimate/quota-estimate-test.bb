@@ -98,4 +98,35 @@
       (is (<= (count (re-seq #"ai_quota_unestimated_tokens\{" text)) 11))
       (is (str/includes? text "model=\"other\"")))))
 
+
+(deftest registered-models-2026-12-19
+  (testing "仕様 5-1 の例: Sol/Terra 群として回帰に入れた gpt-6.2-sol は推定あり。係数未確定の Luna・Sonnet は未推定"
+    (is (= :estimated (qe/classify (w "codex") "gpt-6.2-sol" "codex")))
+    (is (= (get-in (w "codex") [:coef "gpt-6.1-sol"]) (get-in (w "codex") [:coef "gpt-6.2-sol"])))
+    (is (= :unestimated (qe/classify (w "codex") "gpt-5.6-luna" "codex")))
+    (is (= :unestimated (qe/classify (w "shared") "claude-sonnet-5-5" "claude")))))
+
+(deftest available-models-scan
+  (testing "仕様 5-1: 引用符つきのモデル名だけを拾い、コメント中の戻し先は数えない"
+    (let [texts [";; codex-astra routes to gpt-6.3-astra (rollback target gpt-6-astra)\n{\"codex\" \"gpt-6.1-terra\" \"codex-astra\" \"gpt-6.3-astra\"}\n{\"claude-opus\" \"claude-opus-5-5\"}"
+                 "CODING_SOL_MODEL = 'gpt-6.2-sol'\nDEFAULT = 'gpt-9-nova'"]]
+      (is (= #{{:model "gpt-6.1-terra" :provider "codex"} {:model "gpt-6.3-astra" :provider "codex"}
+               {:model "claude-opus-5-5" :provider "claude"} {:model "gpt-6.2-sol" :provider "codex"}
+               {:model "gpt-9-nova" :provider "codex"}}
+             (set (qe/scan-available-models texts))))))
+  (testing "未登録モデル（gpt-9-nova、記録なし）を混ぜた照合: 係数の有無と記録の有無を別に出す"
+    (let [available [{:model "gpt-6.3-astra" :provider "codex"} {:model "gpt-9-nova" :provider "codex"}
+                     {:model "claude-sonnet-5-5" :provider "claude"} {:model "claude-opus-5-5" :provider "claude"}]
+          coverage [{:model "gpt-6.3-astra" :provider "codex" :tokens 1000} {:model "claude-sonnet-5-5" :provider "claude" :tokens 5}]
+          text (qe/exposition {:windows (qe/evaluate cfg [] {}) :coverage coverage :available available :span 21600 :lag 3600 :end 0 :now 0})]
+      (is (str/includes? text "ai_quota_available_model{provider=\"codex\",model=\"gpt-6.3-astra\",coefficient=\"estimated\",recorded=\"yes\"} 1"))
+      (is (str/includes? text "ai_quota_available_model{provider=\"codex\",model=\"gpt-9-nova\",coefficient=\"unestimated\",recorded=\"no\"} 1"))
+      (is (str/includes? text "ai_quota_available_model{provider=\"claude\",model=\"claude-sonnet-5-5\",coefficient=\"unestimated\",recorded=\"yes\"} 1") "共有週枠で係数なし")
+      (is (str/includes? text "ai_quota_available_model{provider=\"claude\",model=\"claude-opus-5-5\",coefficient=\"estimated\",recorded=\"no\"} 1"))
+      (is (str/includes? text "ai_quota_available_models 4"))))
+  (testing "一覧を読めないときは件数 0（不明）で、モデルの行は出さない"
+    (let [text (qe/exposition {:windows (qe/evaluate cfg [] {}) :coverage [] :available [] :span 21600 :lag 3600 :end 0 :now 0})]
+      (is (str/includes? text "ai_quota_available_models 0"))
+      (is (not (re-find #"ai_quota_available_model\{" text))))))
+
 (let [{:keys [fail error]} (run-tests)] (System/exit (if (zero? (+ fail error)) 0 1)))

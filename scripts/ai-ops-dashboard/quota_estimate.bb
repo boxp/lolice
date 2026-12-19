@@ -96,7 +96,34 @@
   (let [cs (set (map #(classify % model provider) (:windows cfg)))]
     (cond (cs :missing) "missing" (cs :unestimated) "unestimated" (cs :estimated) "estimated" :else "untracked")))
 
-(defn exposition [{:keys [windows coverage span lag end now cfg]}]
+;; ---- 利用可能なモデルとの照合（仕様 5-1） ----
+
+(def model-literal #"[\"'](gpt-\d[A-Za-z0-9.-]*|claude-(?:opus|sonnet|haiku|fable)-\d[0-9-]*)[\"']")
+(defn scan-available-models
+  "runner・委譲の定義の本文から、引用符つきのモデル名を {:model :provider} の一覧で返す（コメント中の名前は引用符が無いので数えない）。"
+  [texts]
+  (->> texts (mapcat #(re-seq model-literal %)) (map second) distinct sort
+       (mapv (fn [m] {:model m :provider (if (str/starts-with? m "gpt-") "codex" "claude")}))))
+
+(def default-available-sources
+  "利用可能なモデルを読む場所。QUOTA_AVAILABLE_MODEL_SOURCES（: 区切り、ファイル名に glob 可）で差し替えられる。"
+  "/opt/codex-workspace/task-board/runner/0*.bb:/opt/codex-workspace/task-board/delegate.py")
+(defn read-available-models
+  "読めたファイルだけから集める。1 つも読めなければ空（件数 0 = 不明として出す）。"
+  [spec]
+  (scan-available-models
+   (for [p (str/split spec #":") :when (seq p)
+         f (if (re-find #"[*?]" p) (fs/glob (str (fs/parent p)) (str (fs/file-name p))) [(fs/path p)])
+         :when (fs/regular-file? f)]
+     (slurp (str f)))))
+
+(defn coefficient-state
+  "利用可能なモデルの係数の対応: どれかの週枠で未推定 → unestimated、推定あり → estimated、どの週枠の対象でもない → untracked。"
+  [cfg {:keys [model provider]}]
+  (let [cs (set (map #(classify % model provider) (:windows cfg)))]
+    (cond (cs :unestimated) "unestimated" (cs :estimated) "estimated" :else "untracked")))
+
+(defn exposition [{:keys [windows coverage available span lag end now cfg]}]
   (let [cfg (or cfg {:windows (mapv :window windows)})
         out (StringBuilder.)
         metric (fn [nm help samples]
@@ -121,6 +148,11 @@
                     [prov ms] (sort-by key (group-by :provider rows))
                     [m t] (top-models (into {} (for [r ms] [(:model r) (:tokens r 0)])))]
                 [(lbl :provider (if (re-matches #"[a-z]{1,20}" (str prov)) prov "other") :model m :state state) t])))
+    (let [recorded (set (for [r coverage :when (pos? (or (:tokens r) 0))] (:model r)))]
+      (metric "ai_quota_available_model" "Models the Task Board runner can use (quoted model names in the runner and delegation definitions): coefficient=estimated|unestimated|untracked, recorded=yes|no (Langfuse tokens in the last 24h)."
+              (for [{:keys [model provider] :as a} (sort-by (juxt :provider :model) available)]
+                [(lbl :provider provider :model (safe-model model) :coefficient (coefficient-state cfg a) :recorded (if (recorded model) "yes" "no")) 1]))
+      (metric "ai_quota_available_models" "Number of available models found; 0 means the model list could not be read (coverage unknown)." [["" (count available)]]))
     (metric "ai_quota_estimate_span_seconds" "Length of the compared span." [["" span]])
     (metric "ai_quota_estimate_span_end_timestamp_seconds" "End of the compared span (collection time minus the lag)." [["" end]])
     (metric "ai_quota_estimate_lag_seconds" "How far the span ends before the collection time (Task Board records reach Langfuse after the run)." [["" lag]])
@@ -187,6 +219,7 @@
   (let [start (- end span)]
     {:windows (evaluate cfg (clickhouse-rows start end) (samples start end))
      :coverage (clickhouse-rows (- end 86400) end)
+     :available (read-available-models (or (System/getenv "QUOTA_AVAILABLE_MODEL_SOURCES") default-available-sources))
      :span span :end end :cfg cfg}))
 
 (defn collect! []

@@ -54,4 +54,10 @@ jq -e '[.panels[] | select(.id == 3 or .id == 4 or .id == 5) | .targets[0].rawSq
 jq -e '(.panels | map(select(.type == "row" and (.title | startswith("アカウント全体の実測")))) | .[0].gridPos.y) as $y | [.panels[] | select(.id == 12 or .id == 13) | .gridPos.y > $y] | length == 2 and all' "$dashboard" >/dev/null
 jq -e '[.panels[] | select(.id == 12) | .targets[].expr] | (map(select(contains("ai_quota_estimate_status"))) | length) >= 1 and (map(select(contains("ai_quota_measured_increase_percent"))) | length) == 1' "$dashboard" >/dev/null
 jq -e '.panels[] | select(.id == 13) | .targets[0].expr | contains("ai_quota_model_tokens_24h")' "$dashboard" >/dev/null
+# BOXP-1314 所見: 係数のある行が無く未推定の行がある集まりは NULL（同じ票の対象外の 0 で未推定を 0 % に見せない）
+jq -e '[.. | objects | .rawSql? // empty | select(contains("sum(multiIf(")) | ([scan("if\\(countIf\\(model IN \\([^)]*\\)\\) = 0 AND countIf\\(")] | length) == ([scan("NULL, sum\\(multiIf\\(")] | length) and ([scan("NULL, sum\\(multiIf\\(")] | length) > 0] | length > 0 and all' "$dashboard" >/dev/null
+# 欠測（モデル名なし・提供元不明）の件数を記録の欠け表に出す
+jq -e '.panels[] | select(.id == 7) | .targets[0].rawSql | contains("AS `モデル名なし・提供元不明の呼び出し`")' "$dashboard" >/dev/null
+# 利用可能なモデルの対応状況（TD-01）は下段にあり、収集側の指標を読む
+jq -e '(.panels | map(select(.type == "row" and (.title | startswith("アカウント全体の実測")))) | .[0].gridPos.y) as $y | .panels[] | select(.id == 14) | .gridPos.y > $y and (.targets[0].expr | contains("ai_quota_available_model{")) and .fieldConfig.defaults.noValue == "一覧を読めていない（不明）"' "$dashboard" >/dev/null
 echo 'ticket usage tests passed'

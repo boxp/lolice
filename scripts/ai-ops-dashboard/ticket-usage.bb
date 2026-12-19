@@ -26,12 +26,16 @@
 (defn target-pred [w] (str "(provider = '" (:provider w) "'" (when-let [p (:model-pattern w)] (str " AND match(model, '" p "')")) ")"))
 ;; 対象で係数の無いモデル（未推定、仕様 2-2）。0 % にはせず、量とモデル名を別の列に出す。
 (defn unest-pred [w] (str "(" (target-pred w) " AND model NOT IN (" (sql-list (sort (keys (:coef w)))) "))"))
+;; 欠測（仕様 2-2）: モデル名なし・提供元不明。quota_estimate.bb の classify の :missing と同じ条件。
+(def missing-pred "(model = '' OR model = '(モデル未記録)' OR provider NOT IN ('claude', 'codex', 'gemini', 'その他'))")
 (def no-coef (str "(" (str/join " OR " (map unest-pred ws)) ")"))
 (defn num [n] (str (bigdec n)))
 (defn coef-of [mode [l h]] (case mode :low l :high h :mid (/ (+ (bigdec l) (bigdec h)) 2M)))
 ;; 係数あり → 係数、対象で係数なし → NULL（未推定。sum は NULL を飛ばし、全部 NULL なら NULL）、対象外 → 0（該当なし）
 (defn per-row [w mode] (str "multiIf(" (str/join ", " (mapcat (fn [[m c]] [(str "model = '" m "'") (num (coef-of mode c))]) (sort-by key (:coef w)))) ", " (target-pred w) ", NULL, 0) * total_tokens / 1e6"))
-(defn est [w mode] (str "sum(" (per-row w mode) ")"))
+;; 週枠ごとに、係数のある行が無く未推定の行がある集まりは NULL（未推定）。対象外の行の 0 を足して未推定を 0 % に見せない（仕様 2-3）。
+(defn est-pred [w] (str "model IN (" (sql-list (sort (keys (:coef w)))) ")"))
+(defn est [w mode] (str "if(countIf(" (est-pred w) ") = 0 AND countIf(" (unest-pred w) ") > 0, NULL, sum(" (per-row w mode) "))"))
 (defn range-text [w] (str "concat(toString(toDecimal64(round(" (est w :low) ", 2), 2)), '〜', toString(toDecimal64(round(" (est w :high) ", 2), 2)))"))
 (defn q [s] (str "`" s "`"))
 (def col-mtok (q "トークン（百万）"))
@@ -235,6 +239,21 @@
                  :overrides (vec (concat table-overrides [(by-name "状態" {"mappings" (value-map coverage-text) "custom.width" 200})]))}
    :options {:showHeader true :cellHeight "sm" :footer {:show false} :sortBy [{:displayName "状態" :desc true}]}})
 
+;; ---- 利用可能なモデルの対応状況（仕様 5-1、BOXP-1314 TD-01） ----
+(def coefficient-text {"estimated" "推定あり" "unestimated" "未推定（係数なし）" "untracked" "週枠の観測なし"})
+(def recorded-text {"yes" "記録あり" "no" "記録なし"})
+(def available
+  {:id 14 :type "table" :title "利用可能なモデルの対応状況（使われる前の対応漏れ）"
+   :description "Task Board の runner と委譲の定義から読んだ、いま使えるモデルの一覧です。係数（推定・票別の表・通知はすべて同じ係数表を使います）と、直近 24 時間の Langfuse の記録（計測）の有無を並べます。「未推定」は係数が決まっておらず、使われると推定に入りません（使われて 24 時間で 100 万トークンを超えると通知）。表が空なら一覧を読めておらず、対応状況は不明です。"
+   :datasource prom
+   :targets [(prom-table-target "A" (str "max by (provider,model,coefficient,recorded) (ai_quota_available_model" job ")"))]
+   :transformations [{:id "organize" :options {:excludeByName {"Time" true "Value" true}
+                                               :renameByName {"provider" "提供元" "model" "モデル" "coefficient" "係数" "recorded" "直近 24 時間の記録"}
+                                               :indexByName {"model" 0 "provider" 1 "coefficient" 2 "recorded" 3}}}]
+   :fieldConfig {:defaults (merge plain-color {:noValue "一覧を読めていない（不明）" :unit "none" :custom {:align "auto" :wrapHeaderText true :cellOptions {:type "auto"}}})
+                 :overrides [(by-name "係数" {"mappings" (value-map coefficient-text)}) (by-name "直近 24 時間の記録" {"mappings" (value-map recorded-text)})]}
+   :options {:showHeader true :cellHeight "sm" :footer {:show false} :sortBy [{:displayName "係数" :desc true}]}})
+
 (def ps
   [(text 1 "この画面の読み方" guide)
    (row 2 "票ごとの枠負担（推定）— 上の選択に連動")
@@ -263,6 +282,7 @@
    (table 7 "記録の欠けと未推定の量"
           "推定が小さくなる原因の量です。数が大きいほど推定は実際より小さく出ます。「未推定」は係数の無いモデルの分で、0 % とは扱いません。"
           (str "SELECT count() AS " (q "LLM 呼び出し数") ", countIf(has_usage = 0) AS " (q "トークン数のない呼び出し") ", countIf(route = '(未分類)') AS " (q "経路不明の呼び出し")
+               ", countIf(" missing-pred ") AS " (q "モデル名なし・提供元不明の呼び出し")
                ", sumIf(total_tokens, " no-coef ") / 1e6 AS " col-nocoef ", arrayStringConcat(arraySort(groupUniqArrayIf(model, " no-coef ")), ', ') AS " col-nocoef-models
                ", sum(other_tokens) / 1e6 AS " (q "種類不明のトークン（百万）")
                ", (SELECT min(start_time) FROM ai_ops_usage_v1 WHERE start_time >= now() - INTERVAL 30 DAY) AS " (q "最も古い記録")
@@ -278,8 +298,9 @@
    comparison
    detection
    coverage
+   available
    (text 11 "推定の根拠と限界" basis)])
-(def sizes [[24 21] [24 1] [24 11] [24 11] [12 9] [12 9] [24 5] [24 1] [24 9] [24 5] [24 6] [24 8] [24 24]])
+(def sizes [[24 21] [24 1] [24 11] [24 11] [12 9] [12 9] [24 5] [24 1] [24 9] [24 5] [24 6] [24 8] [24 8] [24 24]])
 (defn pack [sizes] (loop [ss sizes x 0 y 0 h 0 out []] (if-let [[w hh] (first ss)] (let [wrap (> (+ x w) 24) x (if wrap 0 x) y (if wrap (+ y h) y) h (if wrap 0 h)] (recur (rest ss) (+ x w) y (max h hh) (conj out {:x x :y y :w w :h hh}))) out)))
 (def all-value {:text "すべて" :value ["$__all"]})
 (def vars
