@@ -77,5 +77,5 @@ try {
   await limited.send(list('events/'), { abortSignal: AbortSignal.timeout(1000) });
   await sleep(began + 17000 - Date.now());
   await denied(list('events/'));
-  await denied(new sdk.HeadObjectCommand({ Bucket, Key: 'events/0' }));
+  await denied(new sdk.HeadObjectCommand({ Bucket, Key: 'events/1' }));
 } finally { limited.destroy(); }
