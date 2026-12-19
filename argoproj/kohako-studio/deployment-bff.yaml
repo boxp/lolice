@@ -95,6 +95,13 @@ spec:
               value: "true"
             - name: KOHAKO_TELOP_USERNAME
               value: system:serviceaccount:codex-workspace:codex-workspace
+            # BOXP-1326: 家のコハコが自分から話しかける試行の開始時刻。ここからちょうど 7 日で自動的に終わる（長さは BFF の定数。
+            # 再起動では延びない。この値を新しくしない）。消すとすぐ止まる。判定の中継は codex-workspace の kohako-talk-relay
+            # （audience kohako-bff-talk の token だけを通す）。
+            - name: KOHAKO_TALK_START_AT
+              value: "2026-12-20T12:00:00+09:00"
+            - name: KOHAKO_TALK_USERNAME
+              value: system:serviceaccount:codex-workspace:codex-workspace
             # BOXP-522: local AivisSpeech Engine; the BFF resolves コハク／ノーマル by speaker UUID + style name.
             - name: KOHAKO_TTS_URL
               value: http://kohako-studio-tts.kohako-studio.svc.cluster.local:10101
