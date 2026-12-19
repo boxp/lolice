@@ -19,3 +19,6 @@ export const fixture = (role, id) => {
   return { local, args: { role, before: pod, after: structuredClone(pod), stream,
     observed: [line] } };
 };
+
+export const rehearsalIPs = Object.freeze({ capture: '127.0.1.2', manager: '127.0.1.3',
+  transfer: '127.0.1.4', restore: '127.0.1.5', store: '127.0.1.6' });

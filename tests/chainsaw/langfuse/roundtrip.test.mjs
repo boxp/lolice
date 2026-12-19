@@ -60,7 +60,10 @@ for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops befo
   '127 synthetic events over mutually authenticated connections', { skip: !binary || !root }, async () => {
   const input = await captureEvents(fixture(corrupt ? 1 : 127)), target = fixture(0);
   try {
-    await mockRoundtrip(input, { binary, root, corrupt, onRestore: async data => {
+    // The fixed MinIO test can bind the same ports in another test worker.
+    const ips = { capture: '127.0.2.2', manager: '127.0.2.3', transfer: '127.0.2.4',
+      restore: '127.0.2.5', store: '127.0.2.6' };
+    await mockRoundtrip(input, { binary, root, corrupt, ips, onRestore: async data => {
       await restoreEvents(data, target);
       await compareEvents(data, target);
     } });

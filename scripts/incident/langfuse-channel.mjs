@@ -1,7 +1,40 @@
+import { isIPv4 } from 'node:net';
 import tls from 'node:tls';
 import { X509Certificate } from 'node:crypto';
 
 const failure = () => new Error('channel failure');
+
+// The address book must come from independently checked Pod records.
+// Never resolve names or bind a wildcard. Legacy local fixtures omit link.
+const links = new WeakSet();
+const routes = [
+  ['capture', 'manager', 8443], ['manager', 'transfer', 8444],
+  ['manager', 'restore', 8445], ['transfer', 'store', 8446],
+];
+export function roleLink(from, to, addresses) {
+  const route = routes.find(([a, b]) => a === from && b === to);
+  if (!route || !addresses || Reflect.ownKeys(addresses).length !== 5) throw failure();
+  const ips = Object.fromEntries(['capture', 'manager', 'transfer', 'restore', 'store']
+    .map(role => [role, Object.getOwnPropertyDescriptor(addresses, role)?.value]));
+  const values = Object.values(ips);
+  if (!isIPv4(ips.capture)) throw failure();
+  const prefix = ips.capture.startsWith('127.') ? '127.' : '192.178.';
+  if (new Set(values).size !== 5 || !values.every(ip => isIPv4(ip) && ip.startsWith(prefix)))
+    throw failure();
+  const link = Object.freeze({ from, to, source: ips[from], host: ips[to], port: route[2] });
+  links.add(link);
+  return link;
+}
+
+function checkLink(options, server, port) {
+  const { link } = options;
+  if (link === undefined) return;
+  if (!links.has(link) || (!server && port !== link.port)) throw failure();
+  const san = role => 'DNS:localhost, DNS:' + role + '.boxp-1285.invalid';
+  if (new X509Certificate(options.cert).subjectAltName !== san(server ? link.to : link.from) ||
+      new X509Certificate(options.ca).subjectAltName !== san(server ? link.from : link.to)) throw failure();
+  return link;
+}
 
 function validate(options) {
   if (!options || !['ca', 'cert', 'key'].every(k => Buffer.isBuffer(options[k]) && options[k].length) ||
@@ -54,6 +87,7 @@ function receive(socket, limit, onMessage) {
 
 export async function listenChannel(options, handler) {
   validate(options);
+  const link = checkLink(options, true);
   if (typeof handler !== 'function') throw failure();
   const sockets = new Set();
   let server;
@@ -79,7 +113,7 @@ export async function listenChannel(options, handler) {
   server.on('tlsClientError', () => {});
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    server.listen(link?.port ?? 0, link?.host ?? '127.0.0.1', resolve);
   }).catch(() => { throw failure(); });
   server.on('error', () => {});
   return { port: server.address().port, close: async () => {
@@ -155,7 +189,9 @@ function connect(options, port, start) {
     };
     const timer = setTimeout(() => finish(true), options.timeoutMs);
     try {
-      socket = tls.connect({ ...tlsOptions(options), host: '127.0.0.1', port, servername: 'localhost' }, () => {
+      const link = checkLink(options, false, port);
+      socket = tls.connect({ ...tlsOptions(options), host: link?.host ?? '127.0.0.1',
+        localAddress: link?.source, port, servername: 'localhost' }, () => {
         try { verify(socket, options.peerFingerprint); } catch { finish(true); return; }
         const respond = () => receive(socket, options.maxResponse, result => finish(false, result));
         start(socket, respond, () => finish(true));
