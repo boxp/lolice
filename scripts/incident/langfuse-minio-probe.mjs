@@ -12,9 +12,9 @@ const Bucket = 'langfuse', endpoint = 'http://127.0.0.1:19000';
 
 
 // Synthetic fixtures only. The server and SDK are restricted to loopback.
-export async function probe(root, minio, sdkPath, long, acquire, unpack) {
+async function withServer(root, minio, sdkPath, run) {
   assert.equal(createHash('sha256').update(readFileSync(minio)).digest('hex'),
-    'c7bc8ac0086156c86d46618f1b4766f5e0c81d933f0ecbab68598e5d3577e763');
+    'e4b0a1df27ffead76ec3cff44236a3cdef93bb22af4191e47d4683476ff2791d');
   const sdk = createRequire(sdkPath)('@aws-sdk/client-s3');
   const dir = mkdtempSync(join(root, 'minio-test-'));
   const credentials = { accessKeyId: 'minio', secretAccessKey: randomBytes(24).toString('hex') };
@@ -71,15 +71,29 @@ export async function probe(root, minio, sdkPath, long, acquire, unpack) {
     }
   }
   try {
-    const src = await start('source');
-    await src.create();
-    const count = 127;
-    const acquired = Date.now();
-    if (long) observationEnd(acquired, (Math.floor(acquired / 86400000) + 2) * 86400000);
-    const data = await acquire({ src, count, dir, credentials });
-    await stop();
-    rmSync(join(dir, 'source'), { recursive: true });
-    const payload = await unpack(data, dir);
+    return await run({ start, stop, dir, credentials });
+  } finally {
+    try { await stop(); } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+}
+
+export async function probe(root, minio, sdkPath, long, acquire, deliver) {
+  let data;
+  const acquired = Date.now();
+  if (long) observationEnd(acquired, (Math.floor(acquired / 86400000) + 2) * 86400000);
+  try {
+    await withServer(root, minio, sdkPath, async ({ start, dir, credentials }) => {
+      const src = await start('source');
+      await src.create();
+      data = await acquire({ src, count: 127, dir, credentials });
+    });
+    // The source has stopped and its entire working directory is gone.
+    await deliver(data, acquired);
+  } finally { data?.fill(0); }
+}
+
+export async function restoreProbe(root, minio, sdkPath, long, payload, acquired) {
+  await withServer(root, minio, sdkPath, async ({ start, stop }) => {
     const dst = await start('target');
     await dst.create();
     await dst.expireEvents();
@@ -134,9 +148,7 @@ export async function probe(root, minio, sdkPath, long, acquire, unpack) {
       await observeExpiry(initial, { acquired, list: restarted.all, verifyControl });
       console.log('post-expiry list and control verified');
     }
-  } finally {
-    try { await stop(); } finally { rmSync(dir, { recursive: true, force: true }); }
-  }
+  });
 }
 
 async function sample() {

@@ -117,6 +117,7 @@ new_peers > replacement
 node "$suite/public-race.mjs" replaced
 cp replacement peers-pin
 admin -n "$ns" create serviceaccount default
+admin -n langfuse create serviceaccount default
 admin -n "$ns" create role public-pods --verb=get --resource=pods \
   --resource-name=boxp-1285-manager --resource-name=boxp-1285-transfer \
   --resource-name=boxp-1285-store --resource-name=boxp-1285-restore
@@ -135,7 +136,24 @@ admin -n langfuse create rolebinding consume --user=publisher --role=consume
 denied publisher "$ns" "$store"
 denied publisher langfuse other
 test "$(pod_status langfuse configmaps/$name)" = 403
+# Synthetic Pod IPs exist only as aliases of lo inside this private namespace.
+python3 - <<'ALIASES'
+import fcntl, socket, struct
+if not all(n in ('lo','tunl0') for _,n in socket.if_nameindex()):
+    raise SystemExit('unexpected network interface')
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    for i in range(1,6):
+        addr = socket.inet_aton(f'192.178.1.{i}')
+        fcntl.ioctl(sock, 0x8916, struct.pack('16sH2x4s16x', f'lo:{i}'.encode(), socket.AF_INET, addr))
+ALIASES
 node "$suite/publisher-api.mjs"
+python3 - <<'REMOVE'
+import fcntl, socket, struct
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    for i in range(5,0,-1):
+        fcntl.ioctl(sock, 0x8914, struct.pack('16sH22x', f'lo:{i}'.encode(), 0))
+REMOVE
+node -e "require('node:assert/strict').deepEqual(Object.keys(require('node:os').networkInterfaces()), ['lo'])"
 admin -n langfuse get cm "$name" -o json | jq -e '.immutable and .data.state=="spent"'
 admin -n langfuse delete rolebinding consume
 denied publisher langfuse "$name"
@@ -153,4 +171,41 @@ denied publisher "$ns" "$peers"
 test "$(get_status reader "$peers")" = 403
 admin -n "$ns" delete cm "$peers"
 echo 'publication grants revoked and public data removed'
+# Render the reviewed two-account grant set only inside this isolated API.
+node "$suite/access-fixture.mjs" >access.json
+for group in accounts roles bindings; do
+  jq --arg group "$group" '{apiVersion:"v1",kind:"List",items:.[$group]}' access.json >"$group.json"
+  admin create -f "$group.json"
+done
+check_access(){
+  local subject=$1 namespace=$2 verb=$3 resource=$4 item=$5 expected=$6
+  jq -n --arg user "system:serviceaccount:$subject" --arg namespace "$namespace" --arg verb "$verb" \
+    --arg resource "$resource" --arg name "$item" \
+    '{apiVersion:"authorization.k8s.io/v1",kind:"SubjectAccessReview",spec:{user:$user,
+     resourceAttributes:{namespace:$namespace,verb:$verb,resource:$resource,name:$name}}}' |
+    admin create -f - -o json | jq -e --arg allowed "$expected" '(.status.allowed|tostring)==$allowed' >/dev/null
+}
+capture=langfuse:boxp-1285-capture
+saver=$ns:boxp-1285-store
+check_grants(){
+  check_access "$capture" langfuse patch configmaps "$name" "$1"
+  check_access "$capture" "$ns" patch configmaps "$peers" "$1"
+  check_access "$saver" "$ns" patch configmaps "$store" "$1"
+  for role in manager transfer store restore; do
+    check_access "$capture" "$ns" get pods "boxp-1285-$role" "$1"
+  done
+}
+check_grants true
+check_access "$capture" "$ns" patch configmaps "$store" false
+check_access "$saver" langfuse patch configmaps "$name" false
+check_access "$capture" "$ns" get pods unrelated false
+check_access "$capture" "$ns" list pods '' false
+for subject in "$capture" "$saver"; do
+  check_access "$subject" "$ns" get secrets unrelated false
+done
+admin delete -f bindings.json
+check_grants false
+admin delete -f roles.json
+admin delete -f accounts.json
+echo 'seven named operations granted then denied, six unrelated operations denied'
 ISOLATED

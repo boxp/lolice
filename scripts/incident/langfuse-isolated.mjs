@@ -1,5 +1,5 @@
 // No source endpoint or external input. Generate synthetic objects locally.
-import { probe } from './langfuse-minio-probe.mjs';
+import { probe, restoreProbe } from './langfuse-minio-probe.mjs';
 import { captureEvents } from './langfuse-events.mjs';
 import { randomBytes } from 'node:crypto';
 
@@ -10,5 +10,5 @@ export function isolated(root, minio, sdkPath, long) {
         Body: randomBytes(4096), ContentType: 'application/json' });
     }
     return captureEvents(src);
-  }, data => data);
+  }, (data, acquired) => restoreProbe(root, minio, sdkPath, long, data, acquired));
 }

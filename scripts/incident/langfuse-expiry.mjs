@@ -161,3 +161,13 @@ export async function monitorScans(read, clock = () => performance.now(),
     await wait(minute);
   }
 }
+
+// Check before spending the capture permit. Recheck actual PUT times at restore.
+export function restoreWindow(acquired, maxRestoreMs) {
+  check(Number.isSafeInteger(acquired) && acquired >= 0 &&
+    Number.isSafeInteger(maxRestoreMs) && maxRestoreMs > 0);
+  const midnight = (Math.floor(acquired / day) + 1) * day;
+  check(acquired + maxRestoreMs < midnight);
+  observationEnd(acquired, midnight + day);
+  return midnight + day;
+}

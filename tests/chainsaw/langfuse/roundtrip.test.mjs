@@ -60,7 +60,10 @@ for (const corrupt of [false, true]) test(corrupt ? 'damaged readback stops befo
   '127 synthetic events over mutually authenticated connections', { skip: !binary || !root }, async () => {
   const input = await captureEvents(fixture(corrupt ? 1 : 127)), target = fixture(0);
   try {
-    await mockRoundtrip(input, { binary, root, corrupt, onRestore: async data => {
+    // The fixed MinIO test can bind the same ports in another test worker.
+    const ips = { capture: '127.0.2.2', manager: '127.0.2.3', transfer: '127.0.2.4',
+      restore: '127.0.2.5', store: '127.0.2.6' };
+    await mockRoundtrip(input, { binary, root, corrupt, ips, onRestore: async data => {
       await restoreEvents(data, target);
       await compareEvents(data, target);
     } });
@@ -89,3 +92,27 @@ test('lost write acknowledgement discards local repository without read or retry
       assert.equal(existsSync(join(parent, 'manager-work')), false);
     } finally { rmSync(parent, { recursive: true, force: true }); }
   });
+
+test('manager rejects a second delivery even after the first failed', async () => {
+  const { receiveOnce } = await import('../../../scripts/incident/langfuse-manager.mjs');
+  let calls = 0;
+  const receive = receiveOnce(async () => { calls++; throw Error('synthetic failure'); });
+  const first = Buffer.of(3), second = Buffer.of(4);
+  await assert.rejects(receive(first), /synthetic failure/);
+  await assert.rejects(receive(second), /duplicate/);
+  assert.equal(calls, 1);
+  assert.equal(first[0] + second[0], 0);
+});
+
+test('overlapping manager delivery cannot start a second write or acknowledge early', async () => {
+  const { receiveOnce } = await import('../../../scripts/incident/langfuse-manager.mjs');
+  const hold = Promise.withResolvers();
+  let calls = 0, acknowledged = false;
+  const receive = receiveOnce(async () => { calls++; await hold.promise; });
+  const first = receive(Buffer.of(3)).then(reply => { acknowledged = true; return reply; });
+  await assert.rejects(receive(Buffer.of(4)), /duplicate/);
+  assert.equal(calls, 1);
+  assert.equal(acknowledged, false);
+  hold.resolve();
+  assert.deepEqual(await first, Buffer.of(1));
+});

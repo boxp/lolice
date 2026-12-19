@@ -1,32 +1,54 @@
 // Only called inside api-race.sh's private API. Simulate kubelet status updates
 // with the fixture administrator. The publisher itself gets only test-publisher.
-import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { startSidecar } from '../../../scripts/incident/langfuse-sidecar.mjs';
-import { execFile, execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { exchangeWhenReady, listenChannel } from '../../../scripts/incident/langfuse-channel.mjs';
+import { execFile, execFileSync, fork } from 'node:child_process';
+import { mkdirSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
+import { roleInputs } from '../../../scripts/incident/langfuse-startup.mjs';
+import { once } from 'node:events';
 import { fixture } from './pod-fixture.mjs';
 import { publicLine } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
+import { networkInterfaces } from 'node:os';
 import { createPodReader, createPublisher } from '../../../scripts/incident/langfuse-api.mjs';
-import { packPublic, projectedPeers, managementDigest, publishPinned } from '../../../scripts/incident/langfuse-peers.mjs';
+import { managementRouteDigest, publishRoutes } from '../../../scripts/incident/langfuse-peers.mjs';
 
+assert.deepEqual(Object.keys(networkInterfaces()).sort(), ['lo','lo:1','lo:2','lo:3','lo:4','lo:5']);
 const ns = 'codex-drive-backup';
-function admin(args, input) {
+function admin(args, input, namespace = ns) {
   const result = execFileSync('kubectl', ['--server=https://127.0.0.1:6443',
-    '--certificate-authority=crt','--token=test-admin','-n',ns,...args,'-o',args[0] === 'delete' ? 'name' : 'json'],
+    '--certificate-authority=crt','--token=test-admin','-n',namespace,...args,'-o',args[0] === 'delete' ? 'name' : 'json'],
     { input: JSON.stringify(input) });
   if (args[0] !== 'delete') return JSON.parse(result);
 }
-function install({ args, local }) {
+const children = new Map();
+async function launch(role, pod) {
+  const { uid } = pod.metadata;
+  const fields = pod.spec.containers[0].env;
+  const env = Object.fromEntries(fields.map(({ name, valueFrom }) => {
+    const [group, field] = valueFrom.fieldRef.fieldPath.split('.');
+    return [name, pod[group][field]];
+  }));
+  const args = [role];
+  if (role === 'capture') args.push(readFileSync('capture-pin','utf8'));
+  const child = fork(new URL('./role-process.mjs', import.meta.url), args, { env, timeout: 30000 });
+  const exit = once(child, 'exit');
+  children.set(role, { child, exit });
+  const [line] = await once(child, 'message', { signal: AbortSignal.timeout(5000) });
+  assert.equal(line, publicLine(role, uid, Buffer.from(JSON.parse(line).cert)));
+  return line;
+}
+async function install({ args, local }, replace = false) {
   const { role, before, stream } = args;
   const name = 'boxp-1285-' + role;
   const pod = admin(['create','-f','-'], { kind: 'Pod', apiVersion: 'v1', metadata: { name },
     spec: { nodeName: 'worker', automountServiceAccountToken: false, restartPolicy: 'Never',
-      containers: [role,'boxp-1285-public'].map(name => ({ name, image: 'example.invalid/test:v1' })) } });
-  const line = publicLine(role, pod.metadata.uid, local.cert);
+      volumes: [{ name: 'peers', configMap: { name: 'boxp-1285-public-peers' } }],
+      containers: [role,'boxp-1285-public'].map(name => ({ name, image: 'example.invalid/test:v1',
+        ...(name === role ? roleInputs(role) : {}) })) } });
+  const line = replace ? publicLine(role, pod.metadata.uid, local.cert) :
+    await launch(role, { ...pod, status: before.status });
   const status = before.status;
   status.containerStatuses[1].state.terminated.message = line;
   for (const c of status.containerStatuses) Object.assign(c, {
@@ -44,10 +66,33 @@ const opts = { serviceIP: '127.0.0.1', port: 6443, testOnly: true, ca: readFileS
   token: 'test-publisher' };
 const all = ['capture','manager','transfer','store','restore'].map((r,i) => fixture(r,String(i+1)));
 const replacement = fixture('restore','6');
+const ips = Object.fromEntries(all.map((x,i) => [x.args.role, `192.178.1.${i+1}`]));
+for (const x of [...all, replacement]) {
+  for (const pod of [x.args.before, x.args.after]) {
+    pod.status.podIP = ips[x.args.role];
+    pod.status.podIPs = [{ ip: ips[x.args.role] }];
+  }
+}
 try {
-  all.slice(1).forEach(install);
+  await Promise.all(all.slice(1).map(x => install(x)));
+  const capture = all[0].args;
+  const permitVolume = { name: 'permit', emptyDir: { medium: 'Memory', sizeLimit: '1Mi' } };
+  const image = 'example.invalid/test:v1';
+  const pod = admin(['create','-f','-'], { kind: 'Pod', apiVersion: 'v1',
+    metadata: { generateName: 'langfuse-retention-29960717-' },
+    spec: { nodeName: 'worker', automountServiceAccountToken: false, restartPolicy: 'Never',
+      volumes: [permitVolume], containers: [
+        { name: 'retention', image, ...roleInputs('capture') },
+        { name: 'api', image, volumeMounts: [{ name: 'permit', mountPath: '/run/boxp-1285' }] },
+      ] } }, 'langfuse');
+  assert.equal(pod.spec.containers[0].volumeMounts[0].readOnly, true);
+  assert.ok(!pod.spec.containers[1].volumeMounts[0].readOnly);
+  assert.deepEqual(pod.spec.volumes, [permitVolume]);
+  capture.before = admin(['patch','pod',pod.metadata.name,'--subresource=status','--type=merge',
+    '--patch', JSON.stringify({ status: { podIP: ips.capture, podIPs: [{ ip: ips.capture }] } })],
+    undefined, 'langfuse');
+  capture.observed = [await launch('capture', capture.before)];
   const inputs = all.map(x => x.args);
-  const lines = packPublic(inputs);
   const pin = JSON.parse(readFileSync('peers-pin'));
   const get = createPodReader(opts);
   const start = performance.now();
@@ -55,44 +100,70 @@ try {
     deadline: start + 10000 };
   let writes = 0;
   const patch = req => { writes++; return createPublisher(opts)(req); };
-  const digest = managementDigest(inputs.slice(1));
-  assert.equal(digest, createHash('sha256').update(lines.split('\n').slice(1).join('\n')).digest('hex'));
-  assert.throws(() => managementDigest(inputs.slice(1).reverse()));
-  assert.throws(() => managementDigest(inputs));
-  const spoof = publicLine('restore', inputs[4].before.metadata.uid, replacement.local.cert);
-  await assert.rejects(publishPinned({ ...options, patch,
-    digest: createHash('sha256').update(lines.split('\n').slice(1,4).concat(spoof).join('\n')).digest('hex') }));
-  await assert.rejects(publishPinned({ ...options, patch, digest, localLine: lines }));
+  const ip = ips.capture;
+  const digest = managementRouteDigest(inputs.slice(1));
+  assert.throws(() => managementRouteDigest(inputs.slice(1).reverse()));
+  assert.throws(() => managementRouteDigest(inputs));
+  const substitutedGet = async req => {
+    const result = await get(req);
+    if (req.path.endsWith('/boxp-1285-manager')) {
+      result.body.status.podIP = '192.178.1.10';
+      result.body.status.podIPs = [{ ip: '192.178.1.10' }];
+    }
+    return result;
+  };
+  await assert.rejects(publishRoutes({ ...options, get: substitutedGet, ip, digest, patch }));
+  await assert.rejects(publishRoutes({ ...options, ip, digest, patch, get: async req => {
+    const result = await get(req);
+    if (req.path.endsWith('/boxp-1285-restore'))
+      result.body.status.containerStatuses.find(c => c.name === 'boxp-1285-public').state.terminated.message =
+        publicLine('restore', result.body.metadata.uid, replacement.local.cert);
+    return result;
+  } }));
   assert.equal(writes, 0);
   const permit = JSON.parse(readFileSync('capture-pin'));
-  const sidecar = await startSidecar({ api: opts, publication: { ...options, digest },
+  const sidecar = await startSidecar({ api: opts, publication: { ...options, ip, digest },
     permit, path: 'permit.sock', deadline: options.deadline });
   const confirmed = sidecar.lines;
-  assert.equal(confirmed, lines);
-  writeFileSync('capture-local', confirmed, { flag: 'wx' });
-  writeFileSync('manager-volume', admin(['get','cm','boxp-1285-public-peers']).data.public, { flag: 'wx' });
-  const [capture, manager] = await Promise.all(['capture-local','manager-volume'].map((file,i) =>
-    projectedPeers(file, options.deadline, inputs[i].role, inputs[i].before.metadata.uid, all[i].local)));
-  const limits = { maxRequest: 1, maxResponse: 1, timeoutMs: 3000, signalReady: true };
-  const server = await listenChannel({ ...limits, ...manager('capture') }, data => data);
+  const publicData = admin(['get','cm','boxp-1285-public-peers']).data.public;
+  assert.equal(confirmed, publicData);
+  assert.equal(readFileSync('capture-local','utf8'), confirmed);
+  mkdirSync('manager-volume/..rev', { recursive: true });
+  symlinkSync('..rev','manager-volume/..data');
+  writeFileSync('manager-volume/..rev/ticket','BOXP-1285');
+  writeFileSync('manager-volume/..rev/public',publicData);
   const request = () => promisify(execFile)(process.execPath, [
     fileURLToPath(new URL('./permit-client.mjs', import.meta.url)), JSON.stringify(permit),
   ], { env: {}, timeout: 2500 });
   try {
-    const reply = await exchangeWhenReady({ ...limits, ...capture('manager') }, server.port, async () => {
-      await request();
-      return Buffer.of(1);
-    });
-    assert.deepEqual(reply, Buffer.of(1));
+    const { exit, child } = children.get('capture');
+    const listeners = [...children.entries()].filter(([role]) => role !== 'capture').map(([,c]) => c);
+    await Promise.all(listeners.map(async ({ child }) => {
+      const ready = once(child, 'message', { signal: AbortSignal.timeout(5000) });
+      child.send('projected');
+      assert.deepEqual(await ready, ['listening', undefined]);
+    }));
+    child.send('projected');
+    assert.deepEqual(await exit, [0,null]);
+    for (const c of listeners) c.child.send('stop');
+    for (const c of listeners) assert.deepEqual(await c.exit, [0,null]);
+    console.log('five independent roles exited after listener closure and key buffer disposal');
     await assert.rejects(request());
-    console.log('capture permit confirmed once across processes after authenticated readiness');
-  } finally { await sidecar.close(); await server.close(); }
+    console.log('four routed mTLS exchanges, capture permit confirmed once across processes');
+  } finally { await sidecar.close(); }
+  for (const file of ['capture-local','permit.sock'])
+    assert.throws(() => readFileSync(file), { code: 'ENOENT' });
+  admin(['delete','pod',pod.metadata.name,'--grace-period=0','--force','--wait=false'], undefined, 'langfuse');
   assert.equal(writes, 0); // Only counts the rejected proposals above.
-  console.log('four fixed Pod reads per proposal, rejected spoof then published and exchanged over mTLS in ms', Math.ceil(performance.now()-start));
+  console.log('four fixed Pod reads per proposal, rejected IP substitution then published and exchanged over mTLS in ms', Math.ceil(performance.now()-start));
   admin(['delete','pod','boxp-1285-restore','--grace-period=0','--force','--wait=false']);
-  install(replacement);
+  await install(replacement, true);
   assert.notEqual(replacement.args.before.metadata.uid, inputs[4].before.metadata.uid);
-  await assert.rejects(publishPinned({ ...options, patch, digest }));
+  await assert.rejects(publishRoutes({ ...options, ip, patch, digest }));
   assert.equal(writes, 0);
   console.log('replaced Pod rejected before PATCH');
-} finally { [...all,replacement].forEach(x => x.local.dispose()); }
+} finally {
+  for (const { child } of children.values()) if (child.exitCode === null) child.kill();
+  await Promise.allSettled([...children.values()].map(c => c.exit));
+  [...all,replacement].forEach(x => x.local.dispose());
+}

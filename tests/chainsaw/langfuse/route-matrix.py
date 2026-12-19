@@ -66,35 +66,41 @@ def endpoint(peer):
     return addresses[peer["selector"].split("'")[1]]
 
 
-commands = ["add table inet rehearsal"]
-for priority, direction in enumerate(("egress", "ingress")):
-    prefix = f"add rule inet rehearsal {direction} tcp flags & (syn | ack) == syn"
-    commands.append(f"add chain inet rehearsal {direction} {{ type filter hook output priority {priority}; }}")
-    for policy in policies:
-        subject = addresses[policy["metadata"]["name"]]
-        rules = policy["spec"][direction]
-        assert rules[-1] == {"action": "Deny"}
-        for rule in rules[:-1]:
-            assert rule["action"] == "Allow" and rule["protocol"] == "TCP"
-            dst = rule["destination"]
-            ports = dst["ports"]
-            assert len(ports) == 1
-            if direction == "egress":
-                src = subject
-                nets = dst["nets"] if "nets" in dst else [endpoint(dst)]
-            else:
-                src = endpoint(rule["source"])
-                nets = [subject]
-            for net in nets:
-                commands.append(f"{prefix} ip saddr {src} ip daddr {net} tcp dport {ports[0]} accept")
-        side = "saddr" if direction == "egress" else "daddr"
-        commands.append(f"{prefix} ip {side} {subject} reject with tcp reset")
-# The unlabelled peer probes ingress only. Give it no path to unrelated destinations.
-commands.append(f"add rule inet rehearsal egress tcp flags & (syn | ack) == syn ip saddr {other} "
-                "ip daddr != { 127.0.0.2, 127.0.0.3, 127.0.0.4, 127.0.0.5, 127.0.0.6 } reject with tcp reset")
-nft("\n".join(commands) + "\n")
+def rules(policies):
+    commands = ["add table inet rehearsal"]
+    for priority, direction in enumerate(("egress", "ingress")):
+        prefix = f"add rule inet rehearsal {direction} tcp flags & (syn | ack) == syn"
+        commands.append(f"add chain inet rehearsal {direction} {{ type filter hook output priority {priority}; }}")
+        for policy in policies:
+            subject = addresses[policy["metadata"]["name"]]
+            rules = policy["spec"][direction]
+            assert rules[-1] == {"action": "Deny"}
+            for rule in rules[:-1]:
+                assert rule["action"] == "Allow" and rule["protocol"] == "TCP"
+                dst = rule["destination"]
+                ports = dst["ports"]
+                assert len(ports) == 1
+                if direction == "egress":
+                    src = subject
+                    nets = dst["nets"] if "nets" in dst else [endpoint(dst)]
+                else:
+                    src = endpoint(rule["source"])
+                    nets = [subject]
+                for net in nets:
+                    commands.append(f"{prefix} ip saddr {src} ip daddr {net} tcp dport {ports[0]} accept")
+            side = "saddr" if direction == "egress" else "daddr"
+            commands.append(f"{prefix} ip {side} {subject} reject with tcp reset")
+    # The unlabelled peer probes ingress only. Give it no path to unrelated destinations.
+    commands.append(f"add rule inet rehearsal egress tcp flags & (syn | ack) == syn ip saddr {other} "
+                    "ip daddr != { 127.0.0.2, 127.0.0.3, 127.0.0.4, 127.0.0.5, 127.0.0.6 } reject with tcp reset")
+    return "\n".join(commands) + "\n"
+
+
+nft(rules(policies))
 probe(expected)
-nft("insert rule inet rehearsal egress tcp flags & (syn | ack) == syn reject with tcp reset\n")
+# Replace the full table atomically. No extra blanket reject may mask a missing policy.
+closed = json.loads(Path("withdrawal.json").read_text())
+nft("delete table inet rehearsal\n" + rules(closed))
 probe(dict.fromkeys(expected, set()))
 for listener in listeners.values():
     listener.close()

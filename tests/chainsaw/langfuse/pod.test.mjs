@@ -71,6 +71,7 @@ test('both pins and a full scan precede the one-shot PATCH, then deliver on that
   let patches = 0, issued = 0, received = 0, gets = 0;
   const item = { Key: 'events/example', Size: 1, ETag: '"a"', LastModified: new Date(1000) };
   const options = {
+    now: () => Date.parse('2026-12-19T02:00Z'),
     pin: { uid: 'pin', resourceVersion: '1' },
     patch: async () => {
       patches++;
