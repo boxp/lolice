@@ -4,30 +4,51 @@ import assert from 'node:assert/strict';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { startSidecar } from '../../../scripts/incident/langfuse-sidecar.mjs';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, fork } from 'node:child_process';
 import { mkdirSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
-import { exchangeWhenReady, listenChannel, roleLink } from '../../../scripts/incident/langfuse-channel.mjs';
+import { roleInputs } from '../../../scripts/incident/langfuse-startup.mjs';
+import { once } from 'node:events';
 import { fixture } from './pod-fixture.mjs';
 import { publicLine } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
 import { networkInterfaces } from 'node:os';
 import { createPodReader, createPublisher } from '../../../scripts/incident/langfuse-api.mjs';
-import { managementRouteDigest, publishRoutes, routedPeers, mountedRoutes } from '../../../scripts/incident/langfuse-peers.mjs';
+import { managementRouteDigest, publishRoutes } from '../../../scripts/incident/langfuse-peers.mjs';
 
 assert.deepEqual(Object.keys(networkInterfaces()).sort(), ['lo','lo:1','lo:2','lo:3','lo:4','lo:5']);
 const ns = 'codex-drive-backup';
-function admin(args, input) {
+function admin(args, input, namespace = ns) {
   const result = execFileSync('kubectl', ['--server=https://127.0.0.1:6443',
-    '--certificate-authority=crt','--token=test-admin','-n',ns,...args,'-o',args[0] === 'delete' ? 'name' : 'json'],
+    '--certificate-authority=crt','--token=test-admin','-n',namespace,...args,'-o',args[0] === 'delete' ? 'name' : 'json'],
     { input: JSON.stringify(input) });
   if (args[0] !== 'delete') return JSON.parse(result);
 }
-function install({ args, local }) {
+const children = new Map();
+async function launch(role, pod) {
+  const { uid } = pod.metadata;
+  const fields = pod.spec.containers[0].env;
+  const env = Object.fromEntries(fields.map(({ name, valueFrom }) => {
+    const [group, field] = valueFrom.fieldRef.fieldPath.split('.');
+    return [name, pod[group][field]];
+  }));
+  const args = [role];
+  if (role === 'capture') args.push(readFileSync('capture-pin','utf8'));
+  const child = fork(new URL('./role-process.mjs', import.meta.url), args, { env, timeout: 30000 });
+  const exit = once(child, 'exit');
+  children.set(role, { child, exit });
+  const [line] = await once(child, 'message', { signal: AbortSignal.timeout(5000) });
+  assert.equal(line, publicLine(role, uid, Buffer.from(JSON.parse(line).cert)));
+  return line;
+}
+async function install({ args, local }, replace = false) {
   const { role, before, stream } = args;
   const name = 'boxp-1285-' + role;
   const pod = admin(['create','-f','-'], { kind: 'Pod', apiVersion: 'v1', metadata: { name },
     spec: { nodeName: 'worker', automountServiceAccountToken: false, restartPolicy: 'Never',
-      containers: [role,'boxp-1285-public'].map(name => ({ name, image: 'example.invalid/test:v1' })) } });
-  const line = publicLine(role, pod.metadata.uid, local.cert);
+      volumes: [{ name: 'peers', configMap: { name: 'boxp-1285-public-peers' } }],
+      containers: [role,'boxp-1285-public'].map(name => ({ name, image: 'example.invalid/test:v1',
+        ...(name === role ? roleInputs(role) : {}) })) } });
+  const line = replace ? publicLine(role, pod.metadata.uid, local.cert) :
+    await launch(role, { ...pod, status: before.status });
   const status = before.status;
   status.containerStatuses[1].state.terminated.message = line;
   for (const c of status.containerStatuses) Object.assign(c, {
@@ -53,7 +74,24 @@ for (const x of [...all, replacement]) {
   }
 }
 try {
-  all.slice(1).forEach(install);
+  await Promise.all(all.slice(1).map(x => install(x)));
+  const capture = all[0].args;
+  const permitVolume = { name: 'permit', emptyDir: { medium: 'Memory', sizeLimit: '1Mi' } };
+  const image = 'example.invalid/test:v1';
+  const pod = admin(['create','-f','-'], { kind: 'Pod', apiVersion: 'v1',
+    metadata: { generateName: 'langfuse-retention-29960717-' },
+    spec: { nodeName: 'worker', automountServiceAccountToken: false, restartPolicy: 'Never',
+      volumes: [permitVolume], containers: [
+        { name: 'retention', image, ...roleInputs('capture') },
+        { name: 'api', image, volumeMounts: [{ name: 'permit', mountPath: '/run/boxp-1285' }] },
+      ] } }, 'langfuse');
+  assert.equal(pod.spec.containers[0].volumeMounts[0].readOnly, true);
+  assert.ok(!pod.spec.containers[1].volumeMounts[0].readOnly);
+  assert.deepEqual(pod.spec.volumes, [permitVolume]);
+  capture.before = admin(['patch','pod',pod.metadata.name,'--subresource=status','--type=merge',
+    '--patch', JSON.stringify({ status: { podIP: ips.capture, podIPs: [{ ip: ips.capture }] } })],
+    undefined, 'langfuse');
+  capture.observed = [await launch('capture', capture.before)];
   const inputs = all.map(x => x.args);
   const pin = JSON.parse(readFileSync('peers-pin'));
   const get = createPodReader(opts);
@@ -94,40 +132,38 @@ try {
   symlinkSync('..rev','manager-volume/..data');
   writeFileSync('manager-volume/..rev/ticket','BOXP-1285');
   writeFileSync('manager-volume/..rev/public',publicData);
-  const routes = {};
-  for (const [i,input] of inputs.entries()) {
-    const { role, before } = input;
-    routes[role] = await (i ? mountedRoutes : routedPeers)(i ? 'manager-volume' : 'capture-local',
-      options.deadline, role, before.metadata.uid, all[i].local, ips[role]);
-    assert.deepEqual(routes[role].ips, ips);
-  }
-  const limits = { maxRequest: 1, maxResponse: 1, timeoutMs: 3000, signalReady: true };
   const request = () => promisify(execFile)(process.execPath, [
     fileURLToPath(new URL('./permit-client.mjs', import.meta.url)), JSON.stringify(permit),
   ], { env: {}, timeout: 2500 });
   try {
-    for (const [from,to] of [['transfer','store'],['manager','transfer'],['manager','restore'],['capture','manager']]) {
-      const server = await listenChannel({ ...limits, ...routes[to].peer(from),
-        link: roleLink(from,to,routes[to].ips) }, data => data);
-      try {
-        const reply = await exchangeWhenReady({ ...limits, ...routes[from].peer(to),
-          link: roleLink(from,to,routes[from].ips) }, server.port, async () => {
-          if (from === 'capture') await request();
-          return Buffer.of(1);
-        });
-        assert.deepEqual(reply, Buffer.of(1));
-      } finally { await server.close(); }
-    }
+    const { exit, child } = children.get('capture');
+    const listeners = [...children.entries()].filter(([role]) => role !== 'capture').map(([,c]) => c);
+    await Promise.all(listeners.map(async ({ child }) => {
+      const ready = once(child, 'message', { signal: AbortSignal.timeout(5000) });
+      child.send('projected');
+      assert.deepEqual(await ready, ['listening', undefined]);
+    }));
+    child.send('projected');
+    assert.deepEqual(await exit, [0,null]);
+    for (const c of listeners) c.child.send('stop');
+    for (const c of listeners) assert.deepEqual(await c.exit, [0,null]);
+    console.log('five independent roles exited after listener closure and key buffer disposal');
     await assert.rejects(request());
     console.log('four routed mTLS exchanges, capture permit confirmed once across processes');
   } finally { await sidecar.close(); }
-  assert.throws(() => readFileSync('capture-local'), { code: 'ENOENT' });
+  for (const file of ['capture-local','permit.sock'])
+    assert.throws(() => readFileSync(file), { code: 'ENOENT' });
+  admin(['delete','pod',pod.metadata.name,'--grace-period=0','--force','--wait=false'], undefined, 'langfuse');
   assert.equal(writes, 0); // Only counts the rejected proposals above.
   console.log('four fixed Pod reads per proposal, rejected IP substitution then published and exchanged over mTLS in ms', Math.ceil(performance.now()-start));
   admin(['delete','pod','boxp-1285-restore','--grace-period=0','--force','--wait=false']);
-  install(replacement);
+  await install(replacement, true);
   assert.notEqual(replacement.args.before.metadata.uid, inputs[4].before.metadata.uid);
   await assert.rejects(publishRoutes({ ...options, ip, patch, digest }));
   assert.equal(writes, 0);
   console.log('replaced Pod rejected before PATCH');
-} finally { [...all,replacement].forEach(x => x.local.dispose()); }
+} finally {
+  for (const { child } of children.values()) if (child.exitCode === null) child.kill();
+  await Promise.allSettled([...children.values()].map(c => c.exit));
+  [...all,replacement].forEach(x => x.local.dispose());
+}
