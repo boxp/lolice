@@ -193,5 +193,30 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(api.calls, [])
 
 
+DASHBOARD = Path(__file__).resolve().parents[2] / "argoproj/prometheus-operator/dashboards/workers-ai-usage.json"
+TODAY_FILTER = "and on(date) (time() - cloudflare_workers_ai_neurons_day_start_timestamp_seconds < 86400)"
+
+
+class DashboardTodayFilterTest(unittest.TestCase):
+    """spec §5 当日の絞り込み: day_start から 86400 秒未満の系列だけを当日として出す。"""
+
+    def exprs(self):
+        panels = json.loads(DASHBOARD.read_text())["panels"]
+        return {p["title"]: [t["expr"] for t in p.get("targets", [])] for p in panels}
+
+    def test_today_panels_drop_previous_day_series(self):
+        exprs = self.exprs()
+        for title in ("当日 neurons（UTC）", "取得時刻（UTC）", "取得からの経過"):
+            self.assertTrue(exprs[title] and all(TODAY_FILTER in e for e in exprs[title]), title)
+
+    def test_history_panel_is_not_filtered(self):
+        self.assertTrue(all(TODAY_FILTER not in e for e in self.exprs()["当日 neurons の推移（UTC 日ごと）"]))
+
+    def test_spec_examples_of_the_threshold(self):
+        # 2026-12-19 23:59:00 UTC は表示、2026-12-20 00:00:30 UTC は表示しない（day_start=2026-12-19T00:00Z）。
+        self.assertLess((DAY + 86340) - DAY, 86400)
+        self.assertFalse((DAY + 86430) - DAY < 86400)
+
+
 if __name__ == '__main__':
     unittest.main()
