@@ -60,4 +60,12 @@ jq -e '[.. | objects | .rawSql? // empty | select(contains("sum(multiIf(")) | ([
 jq -e '.panels[] | select(.id == 7) | .targets[0].rawSql | contains("AS `モデル名なし・提供元不明の呼び出し`")' "$dashboard" >/dev/null
 # 利用可能なモデルの対応状況（TD-01）は下段にあり、収集側の指標を読む
 jq -e '(.panels | map(select(.type == "row" and (.title | startswith("アカウント全体の実測")))) | .[0].gridPos.y) as $y | .panels[] | select(.id == 14) | .gridPos.y > $y and (.targets[0].expr | contains("ai_quota_available_model{")) and .fieldConfig.defaults.noValue == "一覧を読めていない（不明）"' "$dashboard" >/dev/null
+# BOXP-1314 追補: 比較表の実測は推定のある 3 つの週枠だけ（Gemini などの枠が「記録なし」の行として混ざらない）
+jq -e '.panels[] | select(.id == 10) | .targets[0].expr | contains("name=~\"shared_7d|fable_7d|primary\"")' "$dashboard" >/dev/null
+# 自動検知の推定の下限・上限が空（未推定のモデルだけの窓）なら「未推定」と出し、0 や「なし」と取り違えない
+jq -e '.panels[] | select(.id == 12) | [.fieldConfig.overrides[] | select(.matcher.options == "推定の下限（%）" or .matcher.options == "推定の上限（%）") | any(.properties[]; .id == "noValue" and .value == "未推定")] | length == 2 and all' "$dashboard" >/dev/null
+# 欠測（モデル名なし・提供元不明）は未推定・対象外より先に判定する（対象の条件に欠測の除外が入る）
+jq -e '[.. | objects | .rawSql? // empty | select(contains("multiIf(")) | ([scan("\\(provider = '"'"'[a-z]+'"'"' AND NOT \\(model = '"'"''"'"' OR")] | length) > 0] | length > 0 and all' "$dashboard" >/dev/null
+# 係数表の全モデル名が票別 SQL に入る（経路ごとの対応差を CI で検出する。仕様 5-1）
+bb -e '(require (quote [clojure.edn :as e]) (quote [cheshire.core :as j]) (quote [clojure.string :as s])) (let [c (e/read-string (slurp "scripts/ai-ops-dashboard/quota-coefficients.edn")) d (j/parse-string (slurp "argoproj/prometheus-operator/dashboards/ai-ops-ticket-usage.json") true) sql (s/join " " (keep :rawSql (mapcat :targets (:panels d))))] (doseq [m (mapcat (comp keys :coef) (:windows c))] (assert (s/includes? sql (str "model = '"'"'" m "'"'"'")) m)))'
 echo 'ticket usage tests passed'

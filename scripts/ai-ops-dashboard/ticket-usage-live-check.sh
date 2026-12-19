@@ -54,3 +54,12 @@ jq -e '.results.A.frames[0] | (.schema.fields | map(.name)) as $n | [.data.value
     and .["BOXP-2"]["Codex 週枠 推定（%）"] == 0
     and (.["BOXP-3"]["Codex 週枠 推定（%）"] > 0) and .["BOXP-3"]["未推定のモデル"] == "gpt-9-nova"' "$tmp/response" >/dev/null || { echo '合成の票: 期待と違う' >&2; jq -c '.results.A.frames[0].data.values' "$tmp/response" >&2; exit 1; }
 echo '合成の票: 未推定の Codex と Claude が混ざる票の Codex 週枠は未推定（NULL）、Claude だけの票は 0、係数あり＋未推定の票は推定あり'
+# BOXP-1314 追補: 欠測（モデル名なしで提供元 codex、モデル名ありで提供元不明）は未推定に入れない。Codex 週枠の推定も未推定（NULL）にしない
+sql=$(jq -r '.panels[] | select(.id == 3) | .targets[] | select(.refId == "A") | .rawSql' "$dashboard" | sed -E 's/ FROM ai_ops_usage_v1 WHERE .* GROUP BY / FROM synthetic GROUP BY /')
+sql="WITH synthetic AS (SELECT * FROM values('model String, provider String, total_tokens UInt64, trace_id String, ticket String', ('', 'codex', 3000000, 't1', 'BOXP-1'), ('gpt-6.3-astra', 'codex', 1000000, 't2', 'BOXP-1'), ('gpt-9-nova', '(不明)', 1000000, 't3', 'BOXP-2'))) $sql"
+jq -n --arg sql "$sql" '{queries:[{refId:"A",datasource:{uid:"langfuse-clickhouse",type:"grafana-clickhouse-datasource"},rawSql:$sql,format:1,queryType:"sql",editorType:"sql"}],from:"now-1h",to:"now"}' > "$tmp/request"
+query "$tmp/request" > "$tmp/response"; ok "$tmp/response"
+jq -e '.results.A.frames[0] | (.schema.fields | map(.name)) as $n | [.data.values | transpose[] | [$n, .] | transpose | map({(.[0]): .[1]}) | add] | map({(.["票"]): .}) | add
+  | .["BOXP-1"]["未推定のモデル"] == "" and .["BOXP-1"]["未推定のトークン（百万）"] == 0 and (.["BOXP-1"]["Codex 週枠 推定（%）"] > 0)
+    and .["BOXP-2"]["未推定のモデル"] == "" and .["BOXP-2"]["Codex 週枠 推定（%）"] == 0' "$tmp/response" >/dev/null || { echo '合成の欠測: 期待と違う' >&2; jq -c '.results.A.frames[0].data.values' "$tmp/response" >&2; exit 1; }
+echo '合成の欠測: モデル名なし・提供元不明の行は未推定に入らず、Codex 週枠の推定を NULL にしない'
