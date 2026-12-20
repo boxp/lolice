@@ -1,19 +1,4 @@
 {
-  "phase": "capture",
-  "mode": "synthetic",
-  "pins": {
-    "permit": {
-      "uid": "54fcd5f0-f6ad-4d1f-b14d-4b3264a8ab77",
-      "resourceVersion": "800741970"
-    },
-    "store": {
-      "uid": "f562df40-72a0-41c1-82c5-9d55d7c1aa14",
-      "resourceVersion": "800742920"
-    },
-    "peers": {
-      "uid": "0bc4aa2b-1605-4844-b763-f896035fa649",
-      "resourceVersion": "800742916"
-    },
-    "digest": "db5ed2ae5d5f100d54ff1ca84af1d78f6d6c40cf16e0546e65c43e691e7ad43b"
-  }
+  "phase": "withdrawn",
+  "mode": "synthetic"
 }
