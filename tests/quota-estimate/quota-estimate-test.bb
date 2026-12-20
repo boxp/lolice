@@ -1,6 +1,7 @@
 #!/usr/bin/env bb
 ;; BOXP-1314: 週枠消費の推定・未推定・乖離の判定。期待値は仕様（Obsidian Projects/model-usage-attribution/quota-estimate-spec.md）
 ;; の規則と例から書いた（実装の出力は写していない）。実 Grafana・実 Prometheus は呼ばない。
+(require '[clj-yaml.core :as yaml])
 (require '[clojure.test :refer [deftest is testing run-tests]] '[clojure.edn :as edn] '[clojure.string :as str])
 (load-file "scripts/ai-ops-dashboard/quota_estimate.bb")
 (alias 'qe 'quota-estimate)
@@ -171,5 +172,91 @@
     (let [e (get (qe/estimate cfg [{:model "claude-fable-5-2" :provider "claude" :tokens 1000000 :calls 1 :no-usage 0}]) "shared")]
       (is (approx= (:low e) 0.16))
       (is (approx= (:high e) 0.19)))))
+
+(deftest held-model-never-becomes-other
+  (let [usage (into {"claude-sonnet-5-5" 1000000}
+                    (for [i (range 10)] [(str "claude-new-" i) 2000000]))]
+    (is (= usage (qe/coverage-models "claude" "unestimated" usage)))))
+
+(deftest reevaluation-rules
+  (doseq [[active obs expected] [[false :met [true true]] [true :met [true false]]
+                                  [true :unknown [true false]] [false :unknown [false false]]
+                                  [true :below [false false]] [false :below [false false]]]]
+    (is (= expected (qe/reevaluation-step active obs))))
+  (let [sonnet ["claude" "claude-sonnet-5-5"] luna ["codex" "gpt-5.6-luna"]]
+    (is (= :below (qe/reevaluation-observation cfg sonnet {:tokens 100000000 :days 1 :missing 0})))
+    (is (= :met (qe/reevaluation-observation cfg sonnet {:tokens 100000000 :days 2 :missing 0})))
+    (is (= :below (qe/reevaluation-observation cfg luna {:tokens 19999999 :days 1 :missing 0})))
+    (is (= :met (qe/reevaluation-observation cfg luna {:tokens 20000000 :days 1 :missing 0})))
+    (is (= :unknown (qe/reevaluation-observation cfg luna {:tokens 0 :days 0 :missing 1})))
+    (is (= :below (qe/reevaluation-observation cfg luna {:tokens 0 :days 0 :missing 0})))
+    (is (= :below (qe/reevaluation-observation (assoc-in cfg [:windows 2 :coef "gpt-5.6-luna"] [1 1]) luna {:tokens 20000000 :days 1 :missing 0})))))
+
+(deftest reevaluation-output-and-state
+  (let [key1 ["codex" "gpt-5.6-luna"]
+        rows {key1 {:tokens 20000000 :days 1 :missing 0}}
+        first-run (qe/reevaluation-result cfg {} rows true 1234)
+        text (qe/reevaluation-exposition first-run)
+        next-run (qe/reevaluation-result cfg (qe/read-reevaluation-state text) rows true 2345)
+        down (qe/reevaluation-result cfg (qe/read-reevaluation-state text) nil false 3456)]
+    (is (str/includes? text "ai_quota_model_tokens_7d{provider=\"codex\",model=\"gpt-5.6-luna\"} 20000000"))
+    (is (str/includes? text "ai_quota_model_reevaluation_timestamp_seconds{provider=\"codex\",model=\"gpt-5.6-luna\"} 1234"))
+    (is (= 3 (count (re-seq #"(?m)^ai_quota_model_tokens_7d\{" text))))
+    (is (str/includes? (qe/reevaluation-exposition next-run) "model=\"gpt-5.6-luna\"} 0"))
+    (is (true? (get-in down [:state key1])))
+    (is (str/includes? (qe/reevaluation-exposition down) "ai_quota_reevaluation_source_up 0"))))
+
+(deftest weekly-query-and-recovery
+  (let [sql (qe/weekly-sql 0 604800)]
+    (is (str/includes? sql "GROUP BY trace_id, observation_id"))
+    (is (str/includes? sql "start_time >= toDateTime64('1970-01-01 00:00:00'"))
+    (is (str/includes? sql "start_time < toDateTime64('1970-01-08 00:00:00'"))
+    (is (str/includes? sql "uniqExactIf(toDate(call_time, 'UTC'), total_tokens > 0)")))
+  (let [k ["claude" "claude-haiku-5-5"] rows {k {:tokens 100000000 :days 2 :missing 0}}
+        initial (qe/reevaluation-result cfg {} rows true 100)
+        active (:state initial)
+        outage (qe/reevaluation-result cfg active nil false 200)
+        unknown (qe/reevaluation-result cfg (:state outage) {k {:tokens 0 :days 0 :missing 1}} true 300)
+        still (qe/reevaluation-result cfg (:state unknown) rows true 400)
+        cleared (qe/reevaluation-result cfg (:state still) {} true 500)
+        again (qe/reevaluation-result cfg (:state cleared) rows true 600)]
+    (is (= 100 (get-in initial [:entries k :timestamp])))
+    (is (= 0 (get-in still [:entries k :timestamp])))
+    (is (true? (get-in unknown [:state k])))
+    (is (false? (get-in cleared [:state k])))
+    (is (= 600 (get-in again [:entries k :timestamp])))))
+
+;; Lean の全6遷移から両初期状態の深さ6までを再生する。
+(deftest replay-reevaluation
+  (let [table (map edn/read-string (str/split-lines (slurp "tests/quota-estimate/steps.edn")))]
+    (is (= 6 (count table)))
+    (letfn [(walk [a depth]
+              (when (pos? depth)
+                (doseq [[before obs after send] table :when (= a before)]
+                  (let [actual (qe/reevaluation-step a obs)]
+                    (is (= [after send] actual))
+                    (walk (first actual) (dec depth))))))]
+      (doseq [a [false true]] (walk a 6)))))
+
+(deftest incomplete-data
+  (let [k ["claude" "claude-sonnet-5-5"]]
+    (doseq [result [(qe/reevaluation-result cfg {k true} nil false 1)
+                    (qe/reevaluation-result cfg {k true} {k {:missing 1}} true 1)]]
+      (is (not (str/includes? (qe/reevaluation-exposition result)
+                              "ai_quota_model_tokens_7d{provider=\"claude\",model=\"claude-sonnet-5-5\"} 0")))))
+  (is (not (str/includes? (qe/weekly-sql 0 604800) "any(start_time) AS start_time"))))
+
+(deftest reevaluation-route
+  (let [secret (yaml/parse-string (slurp "argoproj/prometheus-operator/external-secret-alertmanager.yaml"))
+        am (yaml/parse-string (get-in secret [:spec :target :template :data :alertmanager.yaml]))
+        routes (get-in am [:route :routes])
+        find-route (fn [matcher] (first (filter #(= matcher (first (:matchers %))) routes)))
+        event (find-route "alertname = \"AiOpsQuotaModelReevaluation\"")
+        general (find-route "notify_hermes = \"true\"")]
+    (is (= "HermesNoResolved" (:receiver event)))
+    (is (not (:continue event)))
+    (is (= ["alertname" "provider" "model" "reached_at"] (:group_by event)))
+    (is (< (.indexOf routes event) (.indexOf routes general)))
+    (is (= "6h" (:repeat_interval general)))))
 
 (let [{:keys [fail error]} (run-tests)] (System/exit (if (zero? (+ fail error)) 0 1)))

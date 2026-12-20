@@ -1,0 +1,6 @@
+[false :met true true]
+[false :below false false]
+[false :unknown false false]
+[true :met true false]
+[true :below false false]
+[true :unknown true false]

@@ -127,6 +127,58 @@
   (let [cs (set (map #(classify % model provider) (:windows cfg)))]
     (cond (cs :unestimated) "unestimated" (cs :estimated) "estimated" :else "untracked")))
 
+;; 状態は Prometheus のコメントとして同じ atomic write に含める。
+(def reevaluation-models [["claude" "claude-sonnet-5-5"] ["claude" "claude-haiku-5-5"] ["codex" "gpt-5.6-luna"]])
+
+(defn coverage-models [provider state usage]
+  ;; 保留を other に混ぜると未調査扱いで通知される。保留分は上位枠の外に出す。
+  (if (= state "unestimated")
+    (let [held (for [[p m] reevaluation-models :when (= p provider)] m)]
+      (merge (select-keys usage held) (top-models (apply dissoc usage held))))
+    (top-models usage)))
+
+(defn reevaluation-step [active? observation]
+  (case observation
+    :met [true (not active?)]
+    :below [false false]
+    :unknown [(boolean active?) false]
+    (throw (ex-info "invalid reevaluation observation" {:observation observation}))))
+
+(defn reevaluation-observation [cfg [provider model] {:keys [tokens days missing]}]
+  (cond
+    (not= "unestimated" (coefficient-state cfg {:provider provider :model model})) :below
+    (pos? (or missing 0)) :unknown
+    (and (>= (or tokens 0) (if (= provider "codex") 20000000 100000000))
+         (>= (or days 0) (if (= provider "codex") 1 2))) :met
+    :else :below))
+
+(defn read-reevaluation-state [text]
+  (into {} (for [[_ p m v] (re-seq #"(?m)^# quota_reevaluation_active (claude|codex) ([A-Za-z0-9.-]+) ([01])$" (or text ""))
+                 :let [k [p m]] :when (some #{k} reevaluation-models)] [k (= v "1")])))
+
+(defn reevaluation-result [cfg previous rows up? now]
+  (let [entries (for [k reevaluation-models
+                      :let [row (get rows k {:tokens 0 :days 0 :missing 0})
+                            observation (if up? (reevaluation-observation cfg k row) :unknown)
+                            [active notify] (reevaluation-step (boolean (get previous k)) observation)]]
+                  [k {:row row :active active :timestamp (if notify now 0)}])]
+    {:up? up? :entries (into {} entries) :state (into {} (map (fn [[k v]] [k (:active v)]) entries))}))
+
+(defn reevaluation-exposition [{:keys [up? entries]}]
+  (str (apply str (for [[[p m] {:keys [active]}] entries] (str "# quota_reevaluation_active " p " " m " " (if active 1 0) "\n")))
+       "# HELP ai_quota_reevaluation_source_up Weekly reevaluation source availability.\n# TYPE ai_quota_reevaluation_source_up gauge\nai_quota_reevaluation_source_up " (if up? 1 0) "\n"
+       (apply str
+              (for [[metric field help]
+                    [["ai_quota_model_tokens_7d" :tokens "Tokens in the rolling 168-hour window."]
+                     ["ai_quota_model_active_dates_7d" :days "Distinct UTC dates with positive usage in the window."]
+                     ["ai_quota_model_reevaluation_timestamp_seconds" :timestamp "Time of a new threshold crossing, zero otherwise."]]]
+                (str "# HELP " metric " " help "\n# TYPE " metric " gauge\n"
+                     (apply str
+                            (for [[[p m] {:keys [row timestamp]}] entries
+                                  :when (and up? (zero? (:missing row)))]
+                              (str metric (lbl :provider p :model m) " "
+                                   (if (= field :timestamp) timestamp (get row field)) "\n"))))))))
+
 (defn exposition [{:keys [windows coverage available span lag end now cfg]}]
   (let [cfg (or cfg {:windows (mapv :window windows)})
         out (StringBuilder.)
@@ -150,7 +202,7 @@
             (let [by-state (group-by #(coverage-state cfg %) coverage)]
               (for [[state rows] (sort-by key by-state)
                     [prov ms] (sort-by key (group-by :provider rows))
-                    [m t] (top-models (into {} (for [r ms] [(:model r) (:tokens r 0)])))]
+                    [m t] (coverage-models prov state (into {} (for [r ms] [(:model r) (:tokens r 0)])))]
                 [(lbl :provider (if (re-matches #"[a-z]{1,20}" (str prov)) prov "other") :model m :state state) t])))
     (let [recorded (set (for [r coverage :when (pos? (or (:tokens r) 0))] (:model r)))]
       (metric "ai_quota_available_model" "Models the Task Board runner can use (quoted model names in the runner and delegation definitions): coefficient=estimated|unestimated|untracked, recorded=yes|no (Langfuse tokens in the last 24h)."
@@ -193,6 +245,30 @@
     (let [[ms ps ts cs nus] (get-in a [:frames 0 :data :values])]
       (vec (map (fn [m p t c nu] {:model m :provider p :tokens (long (or t 0)) :calls (long (or c 0)) :no-usage (long (or nu 0))}) ms ps ts cs nus)))))
 
+(defn weekly-sql [start end]
+  (str "SELECT model, provider, toInt64(sum(total_tokens)) AS tokens, "
+       "toInt64(uniqExactIf(toDate(call_time, 'UTC'), total_tokens > 0)) AS days, "
+       "toInt64(countIf(has_usage = 0 OR model = '' OR model = '(モデル未記録)')) AS missing FROM "
+       "(SELECT trace_id, observation_id, any(model) AS model, any(provider) AS provider, "
+       "min(start_time) AS call_time, max(total_tokens) AS total_tokens, min(has_usage) AS has_usage "
+       "FROM ai_ops_usage_v1 WHERE start_time >= " (ch-time start) " AND start_time < " (ch-time end)
+       " GROUP BY trace_id, observation_id) GROUP BY model, provider"))
+
+(defn- weekly-rows [end]
+  (let [start (- end (* 168 3600))
+        res (grafana :post "/api/ds/query" {:queries [{:refId "A" :datasource {:uid "langfuse-clickhouse" :type "grafana-clickhouse-datasource"}
+                                                        :rawSql (weekly-sql start end) :format 1 :queryType "sql" :editorType "sql"}]
+                                             :from (str (* 1000 start)) :to (str (* 1000 end))})
+        a (get-in res [:results :A])]
+    (when (or (nil? a) (seq (:error a))) (throw (ex-info "週次 ClickHouse の読み取りに失敗" {})))
+    (let [[ms ps ts ds missing :as values] (get-in a [:frames 0 :data :values])]
+      (when (or (not= 1 (count (:frames a))) (not= 5 (count values)) (not-every? vector? values) (not (apply = (map count values))))
+        (throw (ex-info "週次 ClickHouse の応答が不正" {})))
+      (let [rows (into {} (map (fn [m p t d n] [[p m] {:tokens (long t) :days (long d) :missing (long n)}]) ms ps ts ds missing))
+            missing-model (reduce + 0 (for [[[p m] r] rows :when (or (= m "(モデル未記録)") (str/blank? m))] (:missing r)))]
+        (into {} (for [k reevaluation-models :let [row (get rows k {:tokens 0 :days 0 :missing 0})]]
+                   [k (update row :missing + missing-model)]))))))
+
 (defn- prom-uid []
   (or (:uid (first (filter #(and (= "prometheus" (:type %)) (:isDefault %)) (grafana :get "/api/datasources" nil))))
       (throw (ex-info "既定の Prometheus が無い" {}))))
@@ -229,16 +305,25 @@
 (defn collect! []
   (let [cfg (load-cfg (or (System/getenv "QUOTA_COEFFICIENTS_FILE") default-cfg-path))
         out (or (System/getenv "QUOTA_ESTIMATE_METRICS_FILE") "/home/boxp/.codex-task-board/ai-ops/quota-estimate.prom")
+        previous (read-reevaluation-state (when (fs/exists? out) (slurp out)))
         now (quot (System/currentTimeMillis) 1000)
         {:keys [span-hours lag-hours]} (:judge cfg)
-        lag (* 3600 lag-hours) span (* 3600 span-hours)]
-    (try
-      (atomic-write! out (exposition (assoc (compute cfg (- now lag) span) :lag lag :now now)))
-      (println "quota-estimate: wrote" out)
-      (catch Exception e
-        (atomic-write! out (failure-exposition now))
-        (binding [*out* *err*] (println "quota-estimate: source down:" (ex-message e)))
-        (System/exit 1)))))
+        lag (* 3600 lag-hours) span (* 3600 span-hours)
+        ;; 週次が失敗しても既存の監視は通常どおり収集する。
+        weekly (try {:rows (weekly-rows (- now lag)) :up? true}
+                    (catch Exception e
+                      (binding [*out* *err*] (println "quota-estimate: weekly source down:" (ex-message e)))
+                      {:up? false}))
+        base (try {:text (exposition (assoc (compute cfg (- now lag) span) :lag lag :now now)) :up? true}
+                  (catch Exception e
+                    (binding [*out* *err*] (println "quota-estimate: source down:" (ex-message e)))
+                    {:text (failure-exposition now) :up? false}))
+        ;; 既存側の失敗時は到達状態を保持し、通知を消費しない。
+        up? (and (:up? weekly) (:up? base))
+        reevaluation (reevaluation-result cfg previous (:rows weekly) up? now)]
+    (atomic-write! out (str (:text base) (reevaluation-exposition reevaluation)))
+    (println "quota-estimate: wrote" out)
+    (when-not (:up? base) (System/exit 1))))
 
 (defn evaluate-cli [args]
   (let [opts (apply hash-map args)
