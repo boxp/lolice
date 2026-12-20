@@ -168,7 +168,7 @@
 " target-lines "
 
 - 対象でないモデルは、その週枠では 0 %（該当なし）です。
-- 新しいモデル・改名したモデルは、係数を決めるまで「未推定」に出て、24 時間で 100 万トークンを超えると Hermes に通知します（「モデルの対応状況」）。
+- 新しいモデル・改名したモデルは、係数を決めるまで「未推定」に出て、24 時間で 100 万トークン以上が 1 時間続くと Hermes に通知します（「モデルの対応状況」）。
 
 **推定が実測より小さくなる理由**
 - Langfuse に届かない記録があります。Claude の親セッションは手元の記録より約 26% 少ないことが分かっています（BOXP-567）。Task Board の記録は run の終了後に送られるため、実行中の run はまだ入っていません。
@@ -235,7 +235,7 @@
 (def coverage-text {"estimated" "推定あり" "unestimated" "未推定（係数なし）" "missing" "欠測（モデル名なし）" "untracked" "週枠の観測なし"})
 (def coverage
   {:id 13 :type "table" :title "モデルの対応状況（直近 24 時間）"
-   :description "Langfuse に記録されたモデルごとに、週枠の推定に係数があるかを示します。「未推定（係数なし）」は新しいモデル・改名したモデルの対応漏れの疑いで、24 時間で 100 万トークンを超えると Hermes に通知します（AiOpsQuotaModelUnestimated）。"
+   :description "Langfuse に記録されたモデルごとに、週枠の推定に係数があるかを示します。新規・改名などの未調査モデルは、24 時間で 100 万トークン以上が 1 時間続くと Hermes に通知します（AiOpsQuotaModelUnestimated）。調査済みの claude-sonnet-5-5 と claude-haiku-5-5 は各 7 日で利用 2 日以上かつ 1 億トークン以上、gpt-5.6-luna は 7 日で 2000 万以上に到達したときだけ再評価を通知します。"
    :datasource prom
    :targets [(prom-table-target "A" (str "max by (provider,model,state) (ai_quota_model_tokens_24h" job ") / 1e6"))]
    :transformations [{:id "organize" :options {:excludeByName {"Time" true}
@@ -250,7 +250,7 @@
 (def recorded-text {"yes" "記録あり" "no" "記録なし"})
 (def available
   {:id 14 :type "table" :title "利用可能なモデルの対応状況（使われる前の対応漏れ）"
-   :description "Task Board の runner と委譲の定義から読んだ、いま使えるモデルの一覧です。係数（推定・票別の表・通知はすべて同じ係数表を使います）と、直近 24 時間の Langfuse の記録（計測）の有無を並べます。「未推定」は係数が決まっておらず、使われると推定に入りません（使われて 24 時間で 100 万トークンを超えると通知）。表が空なら一覧を読めておらず、対応状況は不明です。"
+   :description "Task Board の runner と委譲の定義から読んだ、いま使えるモデルの一覧です。係数（推定・票別の表・通知はすべて同じ係数表を使います）と、直近 24 時間の Langfuse の記録（計測）の有無を並べます。「未推定」は係数が決まっておらず、使われると推定に入りません（調査済み保留の通知条件は「モデルの対応状況」を参照）。表が空なら一覧を読めておらず、対応状況は不明です。"
    :datasource prom
    :targets [(prom-table-target "A" (str "max by (provider,model,coefficient,recorded) (ai_quota_available_model" job ")"))]
    :transformations [{:id "organize" :options {:excludeByName {"Time" true "Value" true}

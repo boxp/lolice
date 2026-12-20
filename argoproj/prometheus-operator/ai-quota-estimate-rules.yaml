@@ -49,6 +49,11 @@ spec:
         - alert: AiOpsQuotaModelUnestimated
           expr: |
             max by (provider, model) (ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",state="unestimated"}) >= 1000000
+            unless on (provider, model)
+            (
+              ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",provider="claude",model=~"claude-(sonnet|haiku)-5-5"}
+              or ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",provider="codex",model="gpt-5.6-luna"}
+            )
           for: 1h
           keep_firing_for: 6h
           labels:
@@ -62,10 +67,29 @@ spec:
               {{ $labels.provider }} の {{ $labels.model }} が直近 24 時間に {{ $value | humanize }} トークン使われたが、週枠の係数が無いため推定は「未推定」で、
               推定の合計は実際より小さい。モデルの追加・改名の対応漏れの疑い。仕様 5 章の手順で係数を決めるまで、画面では 0 % ではなく未推定と出る。
             runbook_next_actions: 許可された次 action = 係数を決めるための集計・quota-coefficients.edn の修正の提案と PR。禁止 = 根拠なしに係数を入れること、担当モデルの自動変更。
+        # BOXP-1329: 収集側が初回到達時だけ時刻を出す。収集停止時も15分で失効。
+        # 専用経路でモデルと到達時刻ごとに分け、短い発火が終わっても解除通知は送らない。
+        - alert: AiOpsQuotaModelReevaluation
+          expr: |
+            (max by (provider, model) (ai_quota_model_reevaluation_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}) > 0)
+            > time() - 900
+          labels:
+            severity: info
+            component: ai-ops
+            definition_version: quota-estimate/v1-draft
+            notify_hermes: "true"
+            reached_at: '{{ $value | printf "%.0f" }}'
+          annotations:
+            summary: '{{ $labels.model }} の週枠係数を再評価する時期です'
+            description: >-
+              調査済み保留の {{ $labels.provider }}/{{ $labels.model }} が直近7日の再評価条件
+              （Sonnet・Haiku は各2日以上かつ1億トークン以上、Luna は2000万トークン以上）に到達しました。係数は引き続き未推定です。
+            runbook_next_actions: 仕様5章に沿って寄与と誤差を再評価し、根拠を記録する。係数の自動追加・担当変更は禁止。
         - alert: AiOpsQuotaEstimateStale
           expr: |
             (time() - max(ai_quota_estimate_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}) > 2400)
             or (max(ai_quota_estimate_source_up{job="codex-workspace-ai-ops-metrics"}) == 0)
+            or (max(ai_quota_reevaluation_source_up{job="codex-workspace-ai-ops-metrics"}) == 0)
             or absent(ai_quota_estimate_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics"})
           for: 30m
           labels:
