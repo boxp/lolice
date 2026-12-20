@@ -1,0 +1,103 @@
+# BOXP-1335: isolated instance of the Studio BFF for synthetic input only.
+# No web route, user data, Hermes keys, external HTTPS or new RBAC.
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: kohako-haas-verify
+  namespace: kohako-studio
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  selector: app == 'kohako-studio' && component == 'haas-verify'
+  types: [Ingress, Egress]
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'codex-workspace'
+        selector: app == 'codex-workspace'
+      destination: {ports: [8080]}
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    # Same TokenReview destinations as kohako-studio-bff.
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [10.96.0.1/32]
+        ports: [443]
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets: [192.168.10.99/32, 192.168.10.102/32, 192.168.10.103/32, 192.168.10.104/32]
+        ports: [6443]
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: app == 'kohako-stt-haas'
+        namespaceSelector: kubernetes.io/metadata.name == 'even-g2-lab'
+        ports: [8080]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kohako-haas-verify
+  namespace: kohako-studio
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: kohako-studio, component: haas-verify}
+  template:
+    metadata:
+      labels: {app: kohako-studio, component: haas-verify}
+    spec:
+      serviceAccountName: kohako-studio
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: verifier
+          # Same Argo CD image override as the live Studio BFF.
+          image: ghcr.io/boxp/arch/kohako-studio-bff:sha-1d76618
+          command: [node, /verify/haas-verify.mjs]
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: adapter, mountPath: /verify, readOnly: true}
+      volumes:
+        - name: adapter
+          configMap: {name: kohako-haas-verify}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kohako-haas-verify
+  namespace: kohako-studio
+spec:
+  type: ClusterIP
+  selector: {app: kohako-studio, component: haas-verify}
+  ports:
+    - {name: http, port: 8080, targetPort: http}

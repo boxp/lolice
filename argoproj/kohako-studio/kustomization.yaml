@@ -19,3 +19,9 @@ resources:
   - service-tts.yaml
   - service.yaml
   - networkpolicy.yaml
+  - haas-verify.yaml
+configMapGenerator:
+  - name: kohako-haas-verify
+    namespace: kohako-studio
+    files:
+      - haas-verify.mjs

@@ -1,0 +1,39 @@
+# The init container needs DNS and HTTPS for pinned artifacts. Calico egress is pod-wide.
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: kohako-stt-haas-network-policy
+  namespace: even-g2-lab
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  selector: app == 'kohako-stt-haas'
+  types: [Ingress, Egress]
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        selector: app == 'kohako-studio' && component == 'haas-verify'
+        namespaceSelector: kubernetes.io/metadata.name == 'kohako-studio'
+      destination: {ports: [8080]}
+  egress:
+    - action: Allow
+      protocol: UDP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16]
+        ports: [443]
