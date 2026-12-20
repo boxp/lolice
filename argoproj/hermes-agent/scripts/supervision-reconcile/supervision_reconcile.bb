@@ -237,6 +237,7 @@
 
 (def ticket-chars 4000)
 (def total-chars 30000)
+(def head-chars 80)
 (def standing-line #"常設|Owner方針|登録されていないticket")
 
 (defn line-ids
@@ -250,22 +251,40 @@
     {:registered (cond-> (set registered) old-form (conj old-form))
      :ids (into (set registered) (concat (when loose [loose]) (re-seq #"BOXP-\d{1,5}(?!\d)" line)))}))
 
+(defn standing?
+  "どの票の行でもない常設方針か（箇条書きでない文、または方針の語を含む票番号なしの箇条書き）。"
+  [line registered]
+  (boolean (and (empty? registered)
+                (or (not (str/starts-with? line "- "))
+                    (and (not (re-find #"^- \d" line)) (re-find standing-line line))))))
+
 (defn split-runbook
-  "{:rules 登録節の外の文 :entries [{:line :ids :registered}]}。登録節が無ければ nil。字下げの行は直前の行の票にも属する。"
+  "{:rules 登録節の外の文 :entries [{:n 行番号 :line :ids :registered :standing}]}。登録節が無ければ nil。
+  字下げの行は、上の行から票（:ids）と常設方針（:standing）を引き継ぐ。"
   [text]
-  (let [[before [heading & more]] (split-with #(not (re-matches #"^## 明示登録\s*$" %)) (str/split-lines text))
-        [section after] (split-with #(not (str/starts-with? % "## ")) more)]
+  (let [numbered (map vector (rest (range)) (str/split-lines text))
+        [before [heading & more]] (split-with #(not (re-matches #"^## 明示登録\s*$" (second %))) numbered)
+        [section after] (split-with #(not (str/starts-with? (second %) "## ")) more)]
     (when heading
-      {:rules (str/join "\n" (concat before after))
-       :entries (->> (remove str/blank? section)
-                     (reductions (fn [parent line]
-                                   (let [own (line-ids line)]
+      {:rules (str/join "\n" (map second (concat before after)))
+       :entries (->> (remove (comp str/blank? second) section)
+                     (reductions (fn [parent [n line]]
+                                   (let [{:keys [ids registered]} (line-ids line)]
                                      (if (re-find #"^\s" line)
-                                       {:line line :registered #{} :ids (into (:ids own) (:parent parent)) :parent (:parent parent)}
-                                       (assoc own :line line :parent (:ids own)))))
+                                       {:n n :line line :registered #{} :ids (into ids (:ids parent)) :standing (boolean (:standing parent))}
+                                       {:n n :line line :registered registered :ids ids :standing (standing? line registered)})))
                                  nil)
                      rest
                      vec)})))
+
+(defn unlinked? [entry] (and (empty? (:ids entry)) (not (:standing entry))))
+
+(defn about?
+  "行が票 id のものか。どの票にも結び付かない行は、裸の番号（例 `447は継続`）でも当てる。"
+  [id entry]
+  (or (contains? (:ids entry) id)
+      (and (unlinked? entry)
+           (some? (re-find (re-pattern (str "(?<![0-9A-Za-z-])" (subs id 5) "(?![0-9A-Za-z-])")) (:line entry))))))
 
 (defn take-chars
   "合計が limit 以内の先頭の行（先頭の 1 行は長くても出す）。"
@@ -277,7 +296,7 @@
   (if-let [{:keys [rules entries]} (some-> (try (slurp (runbook)) (catch Exception _ nil)) split-runbook)]
     (let [ids (distinct ids)
           ticket (fn [id]
-                   (let [lines (mapv :line (filter #((:ids %) id) entries))
+                   (let [lines (mapv :line (filter #(about? id %) entries))
                          shown (if (= 1 (count ids)) lines (take-chars ticket-chars lines))]
                      {"registered" (boolean (some #((:registered %) id) entries))
                       "lines" shown "omitted_lines" (- (count lines) (count shown))}))
@@ -289,9 +308,9 @@
                                       [acc (vec left)]
                                       (recur more used (assoc acc id t))))))]
       {:exit 0 :out {"status" "ok" "rules" rules
-                     "standing" (vec (keep #(when (and (not (re-find #"^(- \d|\s)" (:line %))) (empty? (:registered %))
-                                                       (re-find standing-line (:line %)))
-                                              (:line %)) entries))
+                     "standing" (mapv :line (filter :standing entries))
+                     "unlinked" (mapv (fn [{:keys [n line]}] {"line" n "head" (subs line 0 (min head-chars (count line)))})
+                                      (filter unlinked? entries))
                      "tickets" tickets "not_shown" not-shown}})
     {:exit 1 :out {"status" "failed" "reason" "runbook unreadable or has no 明示登録 section"}}))
 

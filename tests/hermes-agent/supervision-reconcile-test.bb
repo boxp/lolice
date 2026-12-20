@@ -196,8 +196,8 @@
 
 (def long-line (fn [head n] (let [p (str "- " head " ")] (str p (str/join (repeat (- n (count p)) "あ"))))))
 (def rb-text
-  (str "# 題\n\n前文\n\n## 明示登録\n- 10 家経由の依頼 A\n  - 最新：10 の続き\n- 11/12 二枚まとめて\n- 最新常設Owner方針：再起動の再許可は不要\n"
-       "- 16本人UI失敗：黒い画面\n- 13 別の票\n- BOXP-17: delegated。最新Owner方針どおり\n登録されていないticketは自動検収しない。\n\n## 毎回の確認\n1. 時刻を見る\n\n## ロールバック\n戻し方\n"))
+  (str "# 題\n\n前文\n\n## 明示登録\n- 10 家経由の依頼 A\n  - 最新：10 の続き\n  - BOXP-18 を参照\n    - その条件\n- 11/12 二枚まとめて\n- 最新常設Owner方針：再起動の再許可は不要\n  - 例外：BOXP-19 は止める\n"
+       "- 縦の線は「1でよい」。447は継続\n`delegated` は検収から除外する。\n- 16本人UI失敗：黒い画面\n- 13 別の票\n- BOXP-17: delegated。最新Owner方針どおり\n登録されていないticketは自動検収しない。\n\n## 毎回の確認\n1. 時刻を見る\n\n## ロールバック\n戻し方\n"))
 
 (defn runbook [env & ids] (apply cmd env "runbook" (when (seq ids) ["--ids" (str/join "," ids)])))
 (defn lines-of [res id] (get-in res [:out "tickets" id "lines"]))
@@ -212,7 +212,7 @@
               (not (fs/exists? (env "SUPERVISION_RECONCILE_STATE"))))
          "E11 rules are complete, registry lines stay out, nothing is written" (:out none))
   (let [res (runbook env "BOXP-10")]
-    (check (and (= ["- 10 家経由の依頼 A" "  - 最新：10 の続き"] (lines-of res "BOXP-10")) (true? (registered? res "BOXP-10")))
+    (check (and (= ["- 10 家経由の依頼 A" "  - 最新：10 の続き" "  - BOXP-18 を参照" "    - その条件"] (lines-of res "BOXP-10")) (true? (registered? res "BOXP-10")))
            "E12 a ticket's own line and its indented follow-up, verbatim" (:out res)))
   (let [res (runbook env "BOXP-12")]
     (check (and (= ["- 11/12 二枚まとめて"] (lines-of res "BOXP-12")) (true? (registered? res "BOXP-12"))) "E13 a shared line counts for each number" (:out res)))
@@ -223,9 +223,19 @@
   (let [res (runbook env "BOXP-17")]
     (check (and (= ["- BOXP-17: delegated。最新Owner方針どおり"] (lines-of res "BOXP-17")) (true? (registered? res "BOXP-17")))
            "E14b the older `- BOXP-N:` form is a registration" (:out res)))
-  (check (= ["- 最新常設Owner方針：再起動の再許可は不要" "登録されていないticketは自動検収しない。"]
+  (check (= ["- 最新常設Owner方針：再起動の再許可は不要" "  - 例外：BOXP-19 は止める" "`delegated` は検収から除外する。" "登録されていないticketは自動検収しない。"]
             (get-in none [:out "standing"]) (get-in (runbook env "BOXP-13") [:out "standing"]))
-         "E15 standing policy lines always come out" (get-in none [:out "standing"]))
+         "E15/E15b standing policy lines, plain sentences and their exceptions always come out" (get-in none [:out "standing"]))
+  (let [line "- 縦の線は「1でよい」。447は継続" res (runbook env "BOXP-447" "BOXP-44")
+        n (inc (.indexOf (str/split-lines rb-text) line))]
+    (check (and (= [{"line" n "head" line}] (get-in none [:out "unlinked"]))
+                (= [line] (lines-of res "BOXP-447")) (false? (registered? res "BOXP-447")) (= [] (lines-of res "BOXP-44")))
+           "E15c a bullet tied to no ticket is listed with its line number" (:out none)))
+  (check (= ["  - BOXP-18 を参照" "    - その条件"] (lines-of (runbook env "BOXP-18") "BOXP-18")) "E15d a nested condition follows the ticket named above it")
+  (let [section (->> (str/split-lines rb-text) (drop-while #(not= "## 明示登録" %)) rest (take-while #(not (str/starts-with? % "## "))) (remove str/blank?))
+        seen (into (set (concat (get-in none [:out "standing"]) (map #(get % "head") (get-in none [:out "unlinked"]))))
+                   (mapcat #(lines-of (runbook env (str "BOXP-" %)) (str "BOXP-" %)) (range 10 20)))]
+    (check (empty? (remove seen section)) "E15e no registry line disappears silently" (remove seen section)))
   (check (= 64 (:exit (cmd env "runbook" "--ids" "10")) (:exit (cmd env "runbook" "x"))) "E18 bad arguments are a usage error"))
 
 (let [env (sandbox (str "## 明示登録\n" (str/join "\n" (repeat 3 (long-line "20 長い" 3000))) "\n- 21 短い\n"))
