@@ -1,0 +1,103 @@
+# BOXP-1335: parallel, CPU-only evaluation endpoint. Existing Whisper stays in place.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kohako-stt-haas
+  namespace: even-g2-lab
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: kohako-stt-haas}
+  template:
+    metadata:
+      labels: {app: kohako-stt-haas}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: golyat-4
+        kubernetes.io/arch: amd64
+        kubernetes.io/os: linux
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: fetch-verified-artifacts
+          image: docker.io/library/python:3.12-slim@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
+          command: [python3, -c]
+          args:
+            - |
+              import hashlib, os, urllib.request, zipfile
+              def fetch(url, path, expected):
+                  digest = hashlib.sha256()
+                  with urllib.request.urlopen(url, timeout=600) as response, open(path + '.part', 'wb') as out:
+                      while chunk := response.read(1024 * 1024):
+                          digest.update(chunk)
+                          out.write(chunk)
+                  if digest.hexdigest() != expected:
+                      raise ValueError('artifact checksum mismatch')
+                  os.replace(path + '.part', path)
+              fetch('https://github.com/nyosegawa/speech.cpp/releases/download/v0.20.0/speech-0.20.0-linux-x64-cpu.zip', '/artifacts/speech.zip', '656efca32843612ef119de566b90fbe0599b9d451b647144cdb102903b2ac7e9')
+              with zipfile.ZipFile('/artifacts/speech.zip') as archive, archive.open('speech') as src, open('/artifacts/speech', 'wb') as dst:
+                  while chunk := src.read(1024 * 1024): dst.write(chunk)
+              os.chmod('/artifacts/speech', 0o755)
+              os.remove('/artifacts/speech.zip')
+              fetch('https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF/resolve/ddee7137f2df76c246607664c136d2a29aba30a2/Haas-629M-ja-v1.5-Q8_0.gguf', '/artifacts/model.gguf', '33e969d6609e7f511b2bdadbbe32630ce86ec68f179c9d8ee51639d07aea294b')
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: artifacts, mountPath: /artifacts}
+      containers:
+        - name: haas
+          image: docker.io/library/python:3.12-slim@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
+          # Suppress both streams for the full process lifetime, including errors.
+          command: [sh, -c, 'exec /artifacts/speech serve /artifacts/model.gguf --host 0.0.0.0 --port 8080 --threads 2 --device cpu >/dev/null 2>&1']
+          env:
+            - {name: SPEECH_NO_UPDATE_CHECK, value: '1'}
+          ports:
+            - {name: http, containerPort: 8080}
+          resources:
+            requests: {cpu: '2', memory: 1Gi}
+            limits: {cpu: '2', memory: 2Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 20
+          volumeMounts:
+            - {name: artifacts, mountPath: /artifacts, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: artifacts
+          emptyDir: {sizeLimit: 1Gi}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kohako-stt-haas
+  namespace: even-g2-lab
+spec:
+  type: ClusterIP
+  selector: {app: kohako-stt-haas}
+  ports:
+    - {name: http, protocol: TCP, port: 8080, targetPort: http}
