@@ -2,6 +2,8 @@
 // tests/chainsaw/langfuse/run-config.bb writes and verifies the committed YAML.
 //   prepare: access, markers, policies and the four waiting management Pods
 //   capture: adds the reviewed pins and the one capture launch
+//   restore: after the service capture, only the closed restore Pod
+//   withdrawn: nothing
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,6 +46,7 @@ const bundles = {
 const codeName = 'boxp-1285-code';
 const code = namespace => configMap(namespace, codeName,
   Object.fromEntries([...bundles[namespace]].map(([path, text]) => [posix.basename(path), text])), true);
+const peers = () => configMap(admin, 'boxp-1285-public-peers', { ticket: 'BOXP-1285' });
 const codeVolume = namespace => ({ name: 'code', configMap: { name: codeName,
   items: [...bundles[namespace].keys()].map(path => ({ key: posix.basename(path), path })) } });
 
@@ -154,9 +157,38 @@ function syntheticJob(pins) {
         volumes: [...volumes, memory('tools', '192Mi'), memory('work', '512Mi')] } } } };
 }
 
+// Strategic merge patch for the hourly audit. It keeps its schedule, command, secrets
+// and exit code; only a passing hour with the unspent marker goes on to capture.
+export function retentionPatch(pins) {
+  const { main, api, volumes, pod } = capturePod('service', pins);
+  return { apiVersion: 'batch/v1', kind: 'CronJob', metadata: { name: 'langfuse-retention' },
+    spec: { jobTemplate: { spec: { template: {
+      metadata: { labels: { app: 'boxp-1285-capture' } },
+      spec: { ...pod, containers: [{ name: 'retention', image: worker, ...main,
+        // The audit's own limits are too small for one in-memory generation.
+        resources: resources('50m', '256Mi', '1', '768Mi') }, api], volumes },
+    } } } } };
+}
+
+const phases = { prepare: ['synthetic', 'service'], capture: ['synthetic', 'service'],
+  restore: ['service'], withdrawn: ['synthetic', 'service'] };
+const split = all => Object.fromEntries([admin, source].map(ns => [ns, all.filter(o => o.metadata.namespace === ns)]));
+
+// After the capture, whatever its result: no access, marker, secret or route is left,
+// only the restore Pod that still has to observe the expiry. It accepts nothing more.
+function observation() {
+  const closed = runPolicies('synthetic').find(p => p.metadata.name === 'boxp-1285-restore');
+  closed.metadata.annotations = { 'argocd.argoproj.io/sync-wave': '-1' };
+  closed.spec.ingress = [{ action: 'Deny' }];
+  closed.spec.egress = [{ action: 'Deny' }];
+  return [closed, code(admin), peers(), managementPod('restore', 'service')];
+}
+
 export function manifests(phase, mode, { drive, pins } = {}) {
-  if (!['prepare', 'capture'].includes(phase) || !['synthetic', 'service'].includes(mode) ||
-      (mode === 'service') !== Boolean(drive) || (phase === 'capture') !== Boolean(pins)) throw Error('invalid plan');
+  const open = ['prepare', 'capture'].includes(phase);
+  if (!phases[phase]?.includes(mode) || (open && mode === 'service') !== Boolean(drive) ||
+      (phase === 'capture') !== Boolean(pins)) throw Error('invalid plan');
+  if (!open) return split(phase === 'restore' ? observation() : []);
   const { accounts, roles, bindings } = temporaryAccess();
   const policies = runPolicies(mode, drive);
   // Deny rules exist before the Pods they select, and are pruned after them.
@@ -164,16 +196,20 @@ export function manifests(phase, mode, { drive, pins } = {}) {
   const all = [...policies, ...accounts, ...roles, ...bindings, code(admin), code(source),
     configMap(source, 'langfuse-events-boxp-1285', { state: 'ready' }),
     configMap(admin, 'langfuse-store-boxp-1285', { state: 'ready' }),
-    configMap(admin, 'boxp-1285-public-peers', { ticket: 'BOXP-1285' }),
+    peers(),
     ...['manager', 'transfer', 'store', 'restore'].map(role => managementPod(role, mode, drive))];
   if (pins) {
     all.push(configMap(admin, 'boxp-1285-store-pin', { pin: JSON.stringify(pins.store) }, true));
     if (mode === 'synthetic') all.push(syntheticJob(pins));
   }
-  return Object.fromEntries([admin, source].map(ns => [ns, all.filter(o => o.metadata.namespace === ns)]));
+  return split(all);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const plan = JSON.parse(readFileSync(new URL('docs/project_docs/BOXP-1285/run.json', repo), 'utf8'));
-  console.log(JSON.stringify(manifests(plan.phase, plan.mode, plan)));
+  // resources and patch as the plan says; sample is never committed, only test-built.
+  const service = plan.phase === 'capture' && plan.mode === 'service';
+  const unused = { uid: '00000000-0000-0000-0000-000000000000', resourceVersion: '0' };
+  console.log(JSON.stringify({ resources: manifests(plan.phase, plan.mode, plan), patch: service ? retentionPatch(plan.pins) : null,
+    sample: retentionPatch({ permit: unused, peers: unused, digest: '0'.repeat(64) }) }));
 }

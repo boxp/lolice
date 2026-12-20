@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { manifests, capturePod } from '../../../scripts/incident/langfuse-manifests.mjs';
+import { manifests, capturePod, retentionPatch } from '../../../scripts/incident/langfuse-manifests.mjs';
 import { prepare } from '../../../scripts/incident/langfuse-capture.mjs';
 import { inspectDrive } from '../../../scripts/incident/langfuse-direct.mjs';
 
@@ -68,7 +68,8 @@ test('only the hourly audit gains its own dependencies; every policy still ends 
 
 test('a plan cannot mix modes or omit its reviewed inputs', () => {
   for (const args of [['prepare', 'service'], ['prepare', 'synthetic', { drive }], ['capture', 'synthetic'],
-    ['prepare', 'synthetic', { pins }], ['withdraw', 'synthetic'], ['prepare', 'other']])
+    ['prepare', 'synthetic', { pins }], ['withdraw', 'synthetic'], ['prepare', 'other'],
+    ['restore', 'synthetic'], ['restore', 'service', { pins }], ['withdrawn', 'synthetic', { pins }]])
     assert.throws(() => manifests(...args), /invalid plan/);
 });
 
@@ -103,7 +104,7 @@ test('an unsuitable hour publishes nothing and reports a skip', async () => {
 test('Drive inspection only reads metadata and refuses a shared root or a tight quota', async () => {
   const run = async (root, quota) => {
     const calls = [];
-    const reply = body => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(body)) });
+    const reply = body => ({ status: body ? 200 : 404, headers: {}, body: Buffer.from(JSON.stringify(body ?? {})) });
     await inspectDrive(async ({ method, url }) => {
       calls.push(method + ' ' + new URL(url).pathname);
       return reply(url.includes('/root') ? root : { storageQuota: quota });
@@ -113,6 +114,8 @@ test('Drive inspection only reads metadata and refuses a shared root or a tight 
   const folder = { mimeType: 'application/vnd.google-apps.folder', shared: false, trashed: false };
   const quota = { limit: '5500000000000', usage: '1000000000000' };
   assert.deepEqual(await run(folder, quota), ['GET /drive/v3/files/root', 'GET /drive/v3/about']);
+  // The drive.file scope may hide the root. The created file is still checked.
+  assert.deepEqual(await run(null, quota), ['GET /drive/v3/files/root', 'GET /drive/v3/about']);
   await assert.rejects(run({ ...folder, shared: true }, quota));
   await assert.rejects(run(folder, { ...quota, usage: '1790000000000' }));
   await assert.rejects(run(folder, { limit: quota.limit }));
@@ -127,4 +130,39 @@ test('the rehearsal launch leaves time for the pin to arrive from the other Appl
   // The main containers keep their own 900 s budget after the wait.
   assert.equal(spec.activeDeadlineSeconds, 1500);
   assert.equal(spec.backoffLimit, 0);
+});
+
+test('withdrawal leaves nothing, and only the last phase does', () => {
+  for (const mode of ['synthetic', 'service']) assert.deepEqual(manifests('withdrawn', mode), { [admin]: [], langfuse: [] });
+});
+
+test('during the long observation only the closed restore Pod remains', () => {
+  const plan = manifests('restore', 'service');
+  assert.deepEqual(plan.langfuse, []);
+  assert.deepEqual(plan[admin].map(o => [o.kind, o.metadata.name]), [['NetworkPolicy', 'boxp-1285-restore'],
+    ['ConfigMap', 'boxp-1285-code'], ['ConfigMap', 'boxp-1285-public-peers'], ['Pod', 'boxp-1285-restore']]);
+  const { ingress, egress } = plan[admin][0].spec;
+  assert.deepEqual([ingress, egress], [[{ action: 'Deny' }], [{ action: 'Deny' }]]);
+  // The running Pod and what it mounts must not be replaced by the withdrawal of the rest.
+  const before = manifests('capture', 'service', { drive, pins })[admin];
+  for (const o of plan[admin].slice(1)) assert.deepEqual(o, before.find(b => b.kind === o.kind && b.metadata.name === o.metadata.name));
+});
+
+test('the service capture only adds to the hourly audit', () => {
+  const { metadata, spec } = retentionPatch(pins);
+  assert.deepEqual(metadata, { name: 'langfuse-retention' });
+  assert.deepEqual(Object.keys(spec), ['jobTemplate']);
+  const { template } = spec.jobTemplate.spec;
+  assert.deepEqual(Object.keys(spec.jobTemplate.spec), ['template']);
+  assert.deepEqual(template.metadata.labels, { app: 'boxp-1285-capture' });
+  const [main, api] = template.spec.containers;
+  assert.deepEqual([main.name, api.name, template.spec.containers.length], ['retention', 'api', 2]);
+  assert.equal(main.command, undefined);
+  assert.match(main.image, /^docker\.io\/langfuse\/langfuse-worker:4\.99\.0@sha256:[0-9a-f]{64}$/);
+  assert.ok(main.env.some(e => e.name === 'CAPTURE_MODE' && e.value === 'service'));
+  assert.doesNotMatch(JSON.stringify(template), /secretKeyRef|"secret"/);
+  // The API container never sees the audit's secrets, and the audit never sees the token.
+  assert.ok(!main.volumeMounts.some(m => m.name === 'api'));
+  // No separate launch exists: the audit itself is the only capture.
+  assert.ok(!flat(manifests('capture', 'service', { drive, pins })).some(o => ['Job', 'CronJob'].includes(o.kind)));
 });

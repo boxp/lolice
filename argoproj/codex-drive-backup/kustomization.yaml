@@ -23,7 +23,6 @@ resources:
   - codex-pack.yaml
   - observer-code.yaml
   - observer-probe.yaml
-  - boxp-1285.yaml
 
 configMapGenerator:
   - name: codex-drive-backup-consent-script
