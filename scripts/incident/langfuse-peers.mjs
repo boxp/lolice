@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { open, readdir, readlink } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { bindPod, publicLine, podChannel } from '../../argoproj/langfuse/files/langfuse-pod.mjs';
+import { managementMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 
 const roles = ['capture', 'manager', 'transfer', 'store', 'restore'];
 const failure = () => Error('invalid public projection');
@@ -56,7 +57,7 @@ export function projectedPeers(path, deadline, role, uid, local) {
 
 async function awaitPeers(read, deadline, role, uid, local, mounted = false, route = null) {
   try {
-    if (!Number.isFinite(deadline) || deadline >= (mounted ? 2700000 : 900000)) throw failure();
+    if (!Number.isFinite(deadline) || deadline >= (mounted ? managementMs : 900000)) throw failure();
     while (performance.now() < deadline) {
       const data = await read(deadline - performance.now());
       const readAt = performance.now();

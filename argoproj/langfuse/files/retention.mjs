@@ -12,7 +12,12 @@
 import { createRequire } from 'node:module';
 
 const require = createRequire('/app/worker/');
-const { S3Client, PutBucketLifecycleConfigurationCommand, GetBucketLifecycleConfigurationCommand, ListObjectsV2Command, GetObjectCommand } = require('@aws-sdk/client-s3');
+const sdk = require('@aws-sdk/client-s3');
+const { S3Client, PutBucketLifecycleConfigurationCommand, GetBucketLifecycleConfigurationCommand, ListObjectsV2Command, GetObjectCommand } = sdk;
+// BOXP-1285: set only while the reviewed one-time capture is deployed. It observes the audit's
+// reads and never changes what this job reports or how it exits.
+const capture = process.env.CAPTURE_MODULE ? (await import(process.env.CAPTURE_MODULE)).prepare(sdk) : null;
+const AuditClient = capture?.S3Client ?? S3Client;
 
 const DAYS = Number(process.env.RETENTION_DAYS || 30);
 const EVENT_DAYS = Number(process.env.RAW_EVENT_DAYS || 1);
@@ -94,7 +99,7 @@ async function audit() {
   };
   if (process.env.SYNTHETIC_CONTROL_MARKER) result.control_rows_ch = await countBody(process.env.SYNTHETIC_CONTROL_MARKER);
   if (marker) result.marker_rows_ch = await countBody(marker);
-  const s3 = new S3Client({ region: 'auto', endpoint: process.env.S3_ENDPOINT || 'http://langfuse-minio:9000',
+  const s3 = new AuditClient({ region: 'auto', endpoint: process.env.S3_ENDPOINT || 'http://langfuse-minio:9000',
     forcePathStyle: true, credentials: { accessKeyId: 'minio', secretAccessKey: process.env.MINIO_ROOT_PASSWORD } });
   // Listing is ordered by key, so every page is read before choosing what to scan. Only the
   // newest SCAN_OBJECTS are kept, so memory stays bounded however many objects exist.
@@ -157,4 +162,5 @@ for (const step of steps) {
   }
 }
 console.log(JSON.stringify(report));
+if (capture) await capture.finish(report, failed, { accessKeyId: 'minio', secretAccessKey: process.env.MINIO_ROOT_PASSWORD });
 process.exit(failed ? 1 : 0);

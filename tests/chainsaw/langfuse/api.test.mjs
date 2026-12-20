@@ -10,7 +10,7 @@ import { captureOnce } from '../../../scripts/incident/langfuse-once.mjs';
 
 const path = '/api/v1/namespaces/langfuse/configmaps/langfuse-events-boxp-1285';
 const pin = { uid: 'synthetic-uid', resourceVersion: '1' };
-const ack = { kind: 'ConfigMap', apiVersion: 'v1', metadata: { name: 'langfuse-events-boxp-1285', namespace: 'langfuse', uid: pin.uid, resourceVersion: '2' }, immutable: true, data: { state: 'spent' } };
+const ack = { kind: 'ConfigMap', apiVersion: 'v1', metadata: { name: 'langfuse-events-boxp-1285', namespace: 'langfuse', uid: pin.uid, resourceVersion: '2' }, immutable: true, data: { state: 'ready', spent: 'true' } };
 const request = { method: 'PATCH', path, contentType: 'application/json-patch+json', body: [{ op: 'test', path: '/data', value: { state: 'ready' } }] };
 
 test('single fixed HTTPS PATCH and failure boundaries', async t => {

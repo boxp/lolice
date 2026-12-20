@@ -14,12 +14,12 @@ const request = { method: 'PATCH', path: `/api/v1/namespaces/langfuse/configmaps
     { op: 'test', path: '/metadata/uid', value: pin.uid },
     { op: 'test', path: '/metadata/resourceVersion', value: pin.resourceVersion },
     { op: 'test', path: '/data', value: { state: 'ready' } },
-    { op: 'replace', path: '/data', value: { state: 'spent' } },
+    { op: 'add', path: '/data/spent', value: 'true' },
     { op: 'add', path: '/immutable', value: true },
   ] };
 const response = () => ({ status: 200, body: { apiVersion: 'v1', kind: 'ConfigMap',
   metadata: { name, namespace: 'langfuse', uid: pin.uid, resourceVersion: '13', secret: 'hidden' },
-  immutable: true, data: { state: 'spent' }, secret: 'hidden' } });
+  immutable: true, data: { state: 'ready', spent: 'true' }, secret: 'hidden' } });
 const path = () => `permit-${randomUUID()}.sock`;
 const deadline = () => performance.now() + 1500;
 const raw = (p, value) => new Promise((resolve, reject) => {
@@ -43,7 +43,7 @@ test('one verified response crosses the socket, stripped of extra fields and can
     assert.equal(JSON.stringify(result).includes('hidden'), false);
     assert.deepEqual(result, { status: 200, body: { apiVersion: 'v1', kind: 'ConfigMap',
       metadata: { name, namespace: 'langfuse', uid: pin.uid, resourceVersion: '13' },
-      immutable: true, data: { state: 'spent' } } });
+      immutable: true, data: { state: 'ready', spent: 'true' } } });
     await assert.rejects(patch(request));
     await assert.rejects(consumeOnce(pin, localPatch({ path: p, deadline: end }), 'capture'));
     assert.equal(calls, 1);

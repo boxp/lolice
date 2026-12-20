@@ -5,7 +5,7 @@ import { scopedCapture, policy } from '../../../scripts/incident/langfuse-scoped
 const pin = { uid: 'fixture', resourceVersion: '10' };
 const ack = { status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
   metadata: { name: 'langfuse-events-boxp-1285', namespace: 'langfuse', uid: pin.uid, resourceVersion: '11' },
-  immutable: true, data: { state: 'spent' } } };
+  immutable: true, data: { state: 'ready', spent: 'true' } } };
 
 for (const [fault, expected] of [
   ['audit', []], ['lost', ['patch']], ['issue', ['patch', 'issue']],

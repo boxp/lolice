@@ -50,7 +50,7 @@ async function probe(role) {
       calls++;
       return { status: 200, body: { apiVersion: 'v1', kind: 'ConfigMap', immutable: true,
         metadata: { namespace: 'langfuse', name: 'langfuse-events-boxp-1285',
-          uid: pin.uid, resourceVersion: '2' }, data: { state: 'spent' } } };
+          uid: pin.uid, resourceVersion: '2' }, data: { state: 'ready', spent: 'true' } } };
     } });
     try {
       fs.chmodSync(path, 0o660);

@@ -32,7 +32,7 @@ for (const fail of [false, true]) test('single admission across listeners and re
     ready = false;
     return { status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
       metadata: { namespace: 'codex-drive-backup', name: 'langfuse-store-boxp-1285', uid: pin.uid, resourceVersion: '2' },
-      immutable: true, data: { state: 'spent' } } };
+      immutable: true, data: { state: 'ready', spent: 'true' } } };
   };
   const start = async () => {
     const server = await listenReceiver(opts('broker', 'transfer'), { pin, patch }, async data => {

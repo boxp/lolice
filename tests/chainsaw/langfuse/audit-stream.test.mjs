@@ -14,7 +14,7 @@ import { witnessAudit } from '../../../scripts/incident/langfuse-witness.mjs';
 // evaluate the cron entrypoint, use real environment variables or load AWS.
 const source = readFileSync(new URL('../../../argoproj/langfuse/files/retention.mjs', import.meta.url), 'utf8');
 const audit = source.match(/^async function audit\(\) \{[\s\S]*?^\}/m)[0];
-const run = Function('process', 'report', 'chQuery', 'BUCKET', 'S3Client', 'ListObjectsV2Command',
+const run = Function('process', 'report', 'chQuery', 'BUCKET', 'AuditClient', 'ListObjectsV2Command',
   'GetObjectCommand', audit + '\nreturn audit()');
 process.chdir(tmpdir());
 class List { constructor(input) { this.input = input; } }
@@ -34,7 +34,7 @@ test('existing audit stream gates the socket permit and authenticated delivery',
     patches++;
     return { status: 200, body: { apiVersion: 'v1', kind: 'ConfigMap', immutable: true,
       metadata: { namespace: 'langfuse', name: 'langfuse-events-boxp-1285', uid: 'test', resourceVersion: '2' },
-      data: { state: 'spent' } } };
+      data: { state: 'ready', spent: 'true' } } };
   } });
   t.after(async () => { await permit.close(); server.close(); a.local.dispose(); b.local.dispose(); });
   for (const fault of ['missing-token','short','unscanned','later-step','too-early','date-crossing',null]) {

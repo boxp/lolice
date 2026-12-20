@@ -80,7 +80,7 @@ test('both pins and a full scan precede the one-shot PATCH, then deliver on that
       patches++;
       return { status: 200, body: { apiVersion: 'v1', kind: 'ConfigMap', immutable: true,
         metadata: { uid: 'pin', resourceVersion: '2', namespace: 'langfuse', name: 'langfuse-events-boxp-1285' },
-        data: { state: 'spent' } } };
+        data: { state: 'ready', spent: 'true' } } };
     },
     issue: async () => { issued++; return { accessKeyId: 'a', secretAccessKey: 'b', sessionToken: 'c' }; },
     sdk: {
@@ -284,24 +284,24 @@ test('management projection uses the earlier of its deadline and 900 seconds aft
   for (let i = 1; i < roles.length; i++) {
     const target = ['','capture','manager','transfer','manager'][i];
     const receive = deadline => mountedPeers(dir, deadline, roles[i], all[i].args.before.metadata.uid, all[i].local);
-    const peer = await receive(2699000);
+    const peer = await receive(21599000);
     assert.ok(peer(target));
     now = 1965475;
     assert.ok(peer(target));
     now = 1965476;
     assert.throws(() => peer(target));
     now = 1065476;
-    await assert.rejects(receive(2700000));
+    await assert.rejects(receive(21600000));
   }
   now = 2600000;
-  const peer = await mountedPeers(dir, 2699000, 'manager', all[1].args.before.metadata.uid, all[1].local);
+  const peer = await mountedPeers(dir, 21599000, 'manager', all[1].args.before.metadata.uid, all[1].local);
   now = 2698999;
   assert.ok(peer('capture'));
-  now = 2699000;
+  now = 21599000;
   assert.throws(() => peer('capture'));
   now = 1000;
   const uid = all[0].args.before.metadata.uid;
-  await assert.rejects(mountedPeers(dir, 2699000, 'capture', uid, all[0].local));
+  await assert.rejects(mountedPeers(dir, 21599000, 'capture', uid, all[0].local));
   await assert.rejects(projectedPeers(dir + '/..new/public', 900000, 'manager', all[1].args.before.metadata.uid, all[1].local));
   const pin = { uid: '87654321-1234-1234-1234-123456789abc', resourceVersion: '21' };
   let calls = 0;

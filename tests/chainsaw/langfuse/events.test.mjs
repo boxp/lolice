@@ -140,6 +140,36 @@ test('audit scan order may differ, but each key needs exactly one complete witne
   assert.equal(decodeEvents(await captureEvents(source(), index)).length, 2);
 });
 
+test('the archive is the audited set: later arrivals stay out, any audited change stops it', async () => {
+  const { auditIndex, auditRow } = await import('../../../scripts/incident/langfuse-events.mjs');
+  const response = object => ({ ...object, ContentLength: object.Size, Metadata: {}, ContentType: 'application/json',
+    Body: [Buffer.alloc(object.Size, 7)] });
+  const object = (n, at, extra) => ({ Key: 'events/' + n, Size: 3, ETag: `"${n}"`, LastModified: new Date(at), ...extra });
+  const audited = [object(1, 100000), object(2, 200000)];
+  const index = auditIndex(audited.map(row => {
+    const input = response(row), witness = auditRow(row, input);
+    input.Body.forEach(chunk => witness.update(chunk));
+    return witness.finish();
+  }), 2);
+  const run = async (first, second = first) => {
+    const pages = [first, second], read = [];
+    const archive = await captureEvents({
+      list: async () => ({ Contents: pages.shift(), IsTruncated: false }),
+      get: async ({ Key }) => { read.push(Key); return response(audited.find(row => row.Key === Key)); },
+    }, index);
+    assert.deepEqual(read, ['events/1', 'events/2']);
+    return decodeEvents(archive).map(row => row.Key);
+  };
+  for (const pages of [[[...audited, object(3, 200001)]], [audited, [object(3, 300000), ...audited]]])
+    assert.deepEqual(await run(...pages), ['events/1', 'events/2']);
+  for (const pages of [
+    [[audited[0]]], [[audited[0], object(3, 300000)]], [audited, [audited[1]]],
+    [[audited[0], object(2, 200000, { ETag: '"other"' })]], [[audited[0], object(2, 200001)]],
+    [[...audited, object(0, 140000)]],
+    [audited, [audited[0], object(2, 200000, { Size: 4 })]],
+  ]) await assert.rejects(run(...pages), /^Error: event capture failed$/);
+});
+
 test('500 objects at exactly 96 MiB from chunked audit through both listings', async () => {
   const { auditIndex, auditRow } = await import('../../../scripts/incident/langfuse-events.mjs');
   const block = Buffer.alloc(128 * 1024, 7);
