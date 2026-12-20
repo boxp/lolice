@@ -25,3 +25,7 @@ Whisper と既存の接続先を維持し、even-g2-lab に Haas の Deployment 
 Calico は init と実行コンテナを分けて送信制御できず、Pod 全体に DNS と公開 HTTPS が許可される。実環境でポリシーの実効と情報流出防止を確認する必要がある。
 
 再起動・OOM・既存負荷悪化・情報流出時は Haas の Deployment を撤去し、Service と専用ポリシーも後続で撤去して既存 Whisper と負荷の復旧を確認する。段2への移行は含まない。
+
+## 試験後の構成
+
+上記は段1試験時の手順。終了時に検証用BFFのDeployment、Service、ConfigMap、NetworkPolicyとアダプターを撤去し、Haas側のIngressを空にする。Haasは既存Whisperと並行稼働させ、通常のアプリから接続できない状態を維持する。過去の検証用コードと試験は #2075 を参照。反映後は両Applicationの同期、検証用リソースの消失、WhisperとHaasのReady、再起動数を確認する。

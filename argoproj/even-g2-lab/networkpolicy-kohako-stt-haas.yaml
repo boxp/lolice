@@ -9,13 +9,8 @@ metadata:
 spec:
   selector: app == 'kohako-stt-haas'
   types: [Ingress, Egress]
-  ingress:
-    - action: Allow
-      protocol: TCP
-      source:
-        selector: app == 'kohako-studio' && component == 'haas-verify'
-        namespaceSelector: kubernetes.io/metadata.name == 'kohako-studio'
-      destination: {ports: [8080]}
+  # Stage 1 verification is complete. No application traffic is authorized.
+  ingress: []
   egress:
     - action: Allow
       protocol: UDP
