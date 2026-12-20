@@ -4,6 +4,8 @@
 ;;   bb /opt/data/scripts/supervision_reconcile.bb collect          照合して JSON を出す（vault・runbook は読むだけ）
 ;;   bb /opt/data/scripts/supervision_reconcile.bb ack --run RUN [--keep BOXP-1,BOXP-2]
 ;;                                                                  その回に読めた票を確認済みにする（RUN 不一致は拒否）
+;;   bb /opt/data/scripts/supervision_reconcile.bb runbook [--ids BOXP-1,BOXP-2]
+;;                                                                  runbook の手順・常設方針と指定票の登録行だけを出す（何も書かない）
 ;;   bb /opt/data/scripts/supervision_reconcile.bb status           状態の要約（何も書かない）
 ;;
 ;; 比較の基準は最後に ack した指紋（confirmed）。collect が途中で止まった回・ack されなかった回の変化は、
@@ -231,6 +233,68 @@
                    "pending_run" (get p "run") "pending_failed" (boolean (get p "failed"))
                    "unconfirmed_since" (get st "since" {})}}))
 
+;; ---- runbook（規則 11、BOXP-1317）-------------------------------------------
+
+(def ticket-chars 4000)
+(def total-chars 30000)
+(def standing-line #"常設|Owner方針|登録されていないticket")
+
+(defn line-ids
+  "登録節の 1 行 → {:registered 登録行の番号 :ids その行が触れる番号}（どちらも \"BOXP-N\" の集合）。"
+  [line]
+  (let [boxp #(str "BOXP-" %)
+        registered (when-let [[_ a more] (re-find registry-line line)]
+                     (map boxp (cons a (map second (re-seq #"/(?:BOXP-)?(\d{1,5})" more)))))
+        old-form (some->> line (re-find #"^- (BOXP-\d{1,5}):") second) ; 照合（registry-ids）は拾わない古い形
+        loose (some->> line (re-find #"^- (\d{1,5})(?![\d:-])") second boxp)]
+    {:registered (cond-> (set registered) old-form (conj old-form))
+     :ids (into (set registered) (concat (when loose [loose]) (re-seq #"BOXP-\d{1,5}(?!\d)" line)))}))
+
+(defn split-runbook
+  "{:rules 登録節の外の文 :entries [{:line :ids :registered}]}。登録節が無ければ nil。字下げの行は直前の行の票にも属する。"
+  [text]
+  (let [[before [heading & more]] (split-with #(not (re-matches #"^## 明示登録\s*$" %)) (str/split-lines text))
+        [section after] (split-with #(not (str/starts-with? % "## ")) more)]
+    (when heading
+      {:rules (str/join "\n" (concat before after))
+       :entries (->> (remove str/blank? section)
+                     (reductions (fn [parent line]
+                                   (let [own (line-ids line)]
+                                     (if (re-find #"^\s" line)
+                                       {:line line :registered #{} :ids (into (:ids own) (:parent parent)) :parent (:parent parent)}
+                                       (assoc own :line line :parent (:ids own)))))
+                                 nil)
+                     rest
+                     vec)})))
+
+(defn take-chars
+  "合計が limit 以内の先頭の行（先頭の 1 行は長くても出す）。"
+  [limit lines]
+  (let [sums (reductions + (map count lines))]
+    (vec (map first (take-while (fn [[_ i sum]] (or (zero? i) (<= sum limit))) (map vector lines (range) sums))))))
+
+(defn runbook-part [ids]
+  (if-let [{:keys [rules entries]} (some-> (try (slurp (runbook)) (catch Exception _ nil)) split-runbook)]
+    (let [ids (distinct ids)
+          ticket (fn [id]
+                   (let [lines (mapv :line (filter #((:ids %) id) entries))
+                         shown (if (= 1 (count ids)) lines (take-chars ticket-chars lines))]
+                     {"registered" (boolean (some #((:registered %) id) entries))
+                      "lines" shown "omitted_lines" (- (count lines) (count shown))}))
+          [tickets not-shown] (loop [[id & more :as left] ids used 0 acc (array-map)]
+                                (if-not id
+                                  [acc []]
+                                  (let [t (ticket id) used (+ used (reduce + (map count (get t "lines"))))]
+                                    (if (and (seq acc) (> used total-chars))
+                                      [acc (vec left)]
+                                      (recur more used (assoc acc id t))))))]
+      {:exit 0 :out {"status" "ok" "rules" rules
+                     "standing" (vec (keep #(when (and (not (re-find #"^(- \d|\s)" (:line %))) (empty? (:registered %))
+                                                       (re-find standing-line (:line %)))
+                                              (:line %)) entries))
+                     "tickets" tickets "not_shown" not-shown}})
+    {:exit 1 :out {"status" "failed" "reason" "runbook unreadable or has no 明示登録 section"}}))
+
 (defn run-cmd
   "引数 → {:exit n :out data}。"
   [args]
@@ -245,7 +309,11 @@
                 {:exit 64 :out {"status" "usage" "message" "ack --run RUN [--keep BOXP-1,BOXP-2]"}}
                 (with-lock #(ack run keep))))
       "status" (status)
-      {:exit 64 :out {"status" "usage" "message" "collect | ack --run RUN [--keep BOXP-N,...] | status"}})))
+      "runbook" (let [ids (some-> (get opts "--ids") (str/split #","))]
+                  (if (or (odd? (count more)) (seq (dissoc opts "--ids")) (some #(not (re-matches #"BOXP-\d{1,5}" %)) ids))
+                    {:exit 64 :out {"status" "usage" "message" "runbook [--ids BOXP-1,BOXP-2]"}}
+                    (runbook-part ids)))
+      {:exit 64 :out {"status" "usage" "message" "collect | ack --run RUN [--keep BOXP-N,...] | status | runbook [--ids BOXP-N,...]"}})))
 
 (defn -main [& args]
   (let [{:keys [exit out]} (try (run-cmd args)

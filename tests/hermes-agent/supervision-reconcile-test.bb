@@ -1,5 +1,5 @@
 #!/usr/bin/env bb
-;; BOXP-1149: 監視 cron の登録票照合 script の検査。期待値は (1) 仕様 Projects/task-board-monitor-reconcile/spec.md 3 章の例 E1-E10 と
+;; BOXP-1149: 監視 cron の登録票照合 script の検査。期待値は (1) 仕様 Projects/task-board-monitor-reconcile/spec.md 3 章の例 E1-E18 と
 ;; (2) Lean モデル tests/hermes-agent/lean/Reconcile.lean が出した深さ 4 の全事象列の表 reconcile-steps.txt から取る（実装からは取らない）。
 ;; 一時ディレクトリの vault・runbook・状態置き場だけを使う。
 (require '[babashka.fs :as fs] '[cheshire.core :as json] '[clojure.string :as str])
@@ -191,6 +191,59 @@
   (check (and (= 1296 (count lines)) (empty? @bad))
          (str "implementation agrees with the Lean model on all " (count lines) " event sequences of depth 4")
          (take 3 @bad)))
+
+;; ---- 規則 11（BOXP-1317）: runbook を全文でなく必要な部分だけ返す。例 E11-E18 ------------------
+
+(def long-line (fn [head n] (let [p (str "- " head " ")] (str p (str/join (repeat (- n (count p)) "あ"))))))
+(def rb-text
+  (str "# 題\n\n前文\n\n## 明示登録\n- 10 家経由の依頼 A\n  - 最新：10 の続き\n- 11/12 二枚まとめて\n- 最新常設Owner方針：再起動の再許可は不要\n"
+       "- 16本人UI失敗：黒い画面\n- 13 別の票\n- BOXP-17: delegated。最新Owner方針どおり\n登録されていないticketは自動検収しない。\n\n## 毎回の確認\n1. 時刻を見る\n\n## ロールバック\n戻し方\n"))
+
+(defn runbook [env & ids] (apply cmd env "runbook" (when (seq ids) ["--ids" (str/join "," ids)])))
+(defn lines-of [res id] (get-in res [:out "tickets" id "lines"]))
+(defn registered? [res id] (get-in res [:out "tickets" id "registered"]))
+
+(let [env (sandbox rb-text)
+      none (runbook env)
+      rules (get-in none [:out "rules"])]
+  (check (and (= 0 (:exit none)) (= {} (get-in none [:out "tickets"]))
+              (every? #(str/includes? rules %) ["# 題" "前文" "## 毎回の確認" "1. 時刻を見る" "## ロールバック" "戻し方"])
+              (not-any? #(str/includes? rules %) ["家経由の依頼 A" "二枚まとめて" "別の票"])
+              (not (fs/exists? (env "SUPERVISION_RECONCILE_STATE"))))
+         "E11 rules are complete, registry lines stay out, nothing is written" (:out none))
+  (let [res (runbook env "BOXP-10")]
+    (check (and (= ["- 10 家経由の依頼 A" "  - 最新：10 の続き"] (lines-of res "BOXP-10")) (true? (registered? res "BOXP-10")))
+           "E12 a ticket's own line and its indented follow-up, verbatim" (:out res)))
+  (let [res (runbook env "BOXP-12")]
+    (check (and (= ["- 11/12 二枚まとめて"] (lines-of res "BOXP-12")) (true? (registered? res "BOXP-12"))) "E13 a shared line counts for each number" (:out res)))
+  (let [res (runbook env "BOXP-16" "BOXP-99")]
+    (check (and (= ["- 16本人UI失敗：黒い画面"] (lines-of res "BOXP-16")) (false? (registered? res "BOXP-16"))
+                (= [] (lines-of res "BOXP-99")) (false? (registered? res "BOXP-99")))
+           "E14 a loose line is shown but is not a registration; an absent ticket is explicit" (:out res)))
+  (let [res (runbook env "BOXP-17")]
+    (check (and (= ["- BOXP-17: delegated。最新Owner方針どおり"] (lines-of res "BOXP-17")) (true? (registered? res "BOXP-17")))
+           "E14b the older `- BOXP-N:` form is a registration" (:out res)))
+  (check (= ["- 最新常設Owner方針：再起動の再許可は不要" "登録されていないticketは自動検収しない。"]
+            (get-in none [:out "standing"]) (get-in (runbook env "BOXP-13") [:out "standing"]))
+         "E15 standing policy lines always come out" (get-in none [:out "standing"]))
+  (check (= 64 (:exit (cmd env "runbook" "--ids" "10")) (:exit (cmd env "runbook" "x"))) "E18 bad arguments are a usage error"))
+
+(let [env (sandbox (str "## 明示登録\n" (str/join "\n" (repeat 3 (long-line "20 長い" 3000))) "\n- 21 短い\n"))
+      two (runbook env "BOXP-20" "BOXP-21") one (runbook env "BOXP-20")]
+  (check (and (= 1 (count (lines-of two "BOXP-20"))) (= 2 (get-in two [:out "tickets" "BOXP-20" "omitted_lines"]))
+              (= ["- 21 短い"] (lines-of two "BOXP-21")) (= 3 (count (lines-of one "BOXP-20"))) (= 0 (get-in one [:out "tickets" "BOXP-20" "omitted_lines"])))
+         "E16 a long history is cut at line ends with a count; asking for that ticket alone gives all"))
+
+(let [ids (map #(str "BOXP-" %) (range 30 40))
+      env (sandbox (str "## 明示登録\n" (str/join "\n" (map #(long-line (str % " 長い") 3900) (range 30 40))) "\n"))
+      res (apply runbook env ids)
+      shown (keys (get-in res [:out "tickets"])) left (get-in res [:out "not_shown"])]
+  (check (and (seq left) (seq shown) (= (sort ids) (sort (concat shown left)))
+              (<= (reduce + (map count (mapcat #(lines-of res %) shown))) 30000))
+         "E17 tickets over the total budget are named, not dropped" left))
+
+(check (let [res (runbook (sandbox "# no registry\n") "BOXP-1")] (and (= 1 (:exit res)) (= "failed" (get-in res [:out "status"]))))
+       "E18 a runbook without the registry section fails")
 
 (when (pos? @failures) (println @failures "failure(s)") (System/exit 1))
 (println "all passed")
