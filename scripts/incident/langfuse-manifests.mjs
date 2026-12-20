@@ -64,6 +64,8 @@ const apiVolume = { name: 'api', projected: { defaultMode: 0o440, sources: [
   { serviceAccountToken: { path: 'token', expirationSeconds: 3600 } },
   { configMap: { name: 'kube-root-ca.crt', items: [{ key: 'ca.crt', path: 'ca.crt' }] } }] } };
 const node = path => ['node', '/code/' + path];
+// The store's pin is synced by another Application, in no fixed order. The launch waits for it.
+const settleSeconds = 600;
 
 const shape = { // main container limits, memory work area, staged binary
   manager: { memory: '2Gi', work: '640Mi', tool: ['restic', restic] },
@@ -136,10 +138,11 @@ export function capturePod(mode, { permit, peers, digest }) {
 function syntheticJob(pins) {
   const { main, api, volumes, pod } = capturePod('synthetic', pins);
   return { apiVersion: 'batch/v1', kind: 'Job', metadata: { name: 'langfuse-retention-00001285', namespace: source },
-    spec: { backoffLimit: 0, activeDeadlineSeconds: 900, template: {
+    spec: { backoffLimit: 0, activeDeadlineSeconds: settleSeconds + 900, template: {
       metadata: { labels: { app: 'boxp-1285-capture' } },
       spec: { ...pod, priorityClassName: 'langfuse-observability', restartPolicy: 'Never', affinity: nodes,
-        initContainers: [stage('minio', minio)],
+        initContainers: [stage('minio', minio), { name: 'settle', image: worker, command: ['node', '-e', `setTimeout(() => {}, ${settleSeconds * 1000})`],
+          securityContext: restricted, resources: resources('10m', '48Mi', '200m', '128Mi') }],
         containers: [{ name: 'retention', image: worker, workingDir: '/work', command: node(incident('synthetic-source')),
           ...main, env: [...main.env, { name: 'SYNTHETIC_MARKER', value: 'BOXP428SYNTH' },
             { name: 'SYNTHETIC_CONTROL_MARKER', value: 'BOXP428CTRL' }, { name: 'RETENTION_DAYS', value: '30' },

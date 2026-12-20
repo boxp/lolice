@@ -117,3 +117,14 @@ test('Drive inspection only reads metadata and refuses a shared root or a tight 
   await assert.rejects(run(folder, { ...quota, usage: '1790000000000' }));
   await assert.rejects(run(folder, { limit: quota.limit }));
 });
+
+test('the rehearsal launch leaves time for the pin to arrive from the other Application', () => {
+  const { spec } = manifests('capture', 'synthetic', { pins }).langfuse.find(o => o.kind === 'Job');
+  const settle = spec.template.spec.initContainers.at(-1);
+  // Argo CD polls within 4 minutes and kubelet refreshes a projection within about 2 more.
+  assert.deepEqual(settle.command, ['node', '-e', 'setTimeout(() => {}, 600000)']);
+  assert.equal(settle.volumeMounts, undefined);
+  // The main containers keep their own 900 s budget after the wait.
+  assert.equal(spec.activeDeadlineSeconds, 1500);
+  assert.equal(spec.backoffLimit, 0);
+});
