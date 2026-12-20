@@ -73,7 +73,7 @@ export async function mockRoundtrip(input, { binary, root, puts = 4, corrupt = f
       ready = false;
       return { status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
         metadata: { namespace: 'codex-drive-backup', name: 'langfuse-store-boxp-1285', uid: pin.uid, resourceVersion: '2' },
-        immutable: true, data: { state: 'spent' } } };
+        immutable: true, data: { state: 'ready', spent: 'true' } } };
     };
     const storeLink = roleLink('transfer', 'store', bound.ips);
     const checkedStore = async bytes => {

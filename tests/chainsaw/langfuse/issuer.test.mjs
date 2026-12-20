@@ -28,7 +28,7 @@ for (const [capture, endpoint] of [[scopedCapture, 'http://10.100.21.89:9000'], 
     let options;
     const pin = { uid: 'fixture', resourceVersion: '10' };
     const patch = async () => ({ status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1', metadata: {
-      name: 'langfuse-events-boxp-1285', namespace: 'langfuse', uid: pin.uid, resourceVersion: '11' }, immutable: true, data: { state: 'spent' } } });
+      name: 'langfuse-events-boxp-1285', namespace: 'langfuse', uid: pin.uid, resourceVersion: '11' }, immutable: true, data: { state: 'ready', spent: 'true' } } });
     const sdk = { S3Client: class { constructor(o) { options = o; } send() { throw Error(); } destroy() {} }, ListObjectsV2Command: class {} };
     await assert.rejects(capture({ auditOK: true, pin, patch, sdk, issue: async () => ({ accessKeyId: 'a', secretAccessKey: 'b', sessionToken: 'c' }) }));
     assert.equal(options.endpoint, endpoint);

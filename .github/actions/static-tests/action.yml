@@ -77,6 +77,9 @@ runs:
     - name: BOXP-1285 isolated expiry rehearsal
       shell: bash
       run: bb tests/chainsaw/langfuse/observer-probe.bb
+    - name: BOXP-1285 run configuration
+      shell: bash
+      run: bb tests/chainsaw/langfuse/run-config.bb
 
     # BOXP-1078: 本番 Drive バックアップの同意ページと復元鍵（模擬 Google・模擬 Kubernetes API 相手、実 Google・実クラスタは呼ばない）。
     - name: codex-drive-backup consent page tests

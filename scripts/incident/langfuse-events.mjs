@@ -32,20 +32,37 @@ function validateAttributes({ ContentType, Metadata }) {
     !Array.isArray(Metadata) && Object.entries(Metadata).every(([k, v]) => text(k) && text(v)));
 }
 
-async function listing(client) {
+function selectAudited(objects, audited) {
+  const newest = Math.max(...[...audited.values()].map(row => row.LastModified));
+  const selected = objects.filter(({ Key, Size, ETag, LastModified }) => {
+    const row = audited.get(Key);
+    if (row) check(row.Size === Size && row.ETag === ETag && row.LastModified === LastModified);
+    // The audit listed everything, so only a later arrival can be unknown.
+    else check(LastModified > newest - 60000);
+    return row;
+  });
+  check(selected.length === audited.size);
+  return selected;
+}
+
+// With an audited index the listing may also hold objects that arrived later.
+// They are left out, so the archive is exactly the audited set.
+async function listing(client, audited) {
+  const cap = audited ? 2 * maxObjects : maxObjects;
   const objects = [], seen = new Set();
   const input = { Bucket: bucket, Prefix: prefix };
   for (;;) {
     const page = await client.list({ ...input });
     check(Array.isArray(page.Contents) && page.Contents.length > 0 &&
-      page.Contents.length <= maxObjects - objects.length);
+      page.Contents.length <= cap - objects.length);
     for (const { Key, Size, ETag, LastModified } of page.Contents)
       objects.push({ Key, Size, ETag, LastModified: LastModified.getTime() });
     const token = page.NextContinuationToken;
     if (page.IsTruncated === false) {
       check(!token);
-      validateIndex(objects);
-      return objects;
+      const selected = audited ? selectAudited(objects, audited) : objects;
+      validateIndex(selected);
+      return selected;
     }
     check(page.IsTruncated === true && text(token) && token.length && !seen.has(token));
     seen.add(token);
@@ -121,14 +138,7 @@ async function readObject(client, object, target) {
 export async function captureEvents(client, audited) {
   let whole, captured = false;
   try {
-    const before = await listing(client);
-    if (audited !== undefined) {
-      check(before.length === audited.size);
-      for (const { Key, Size, ETag, LastModified } of before) {
-        const expected = audited.get(Key);
-        check(expected && expected.Size === Size && expected.ETag === ETag && expected.LastModified === LastModified);
-      }
-    }
+    const before = await listing(client, audited);
     // One allocation. The header length is known last, so it ends where bodies start.
     const start = 4 + maxHeader;
     whole = Buffer.alloc(start + validateIndex(before));
@@ -142,7 +152,7 @@ export async function captureEvents(client, audited) {
       objects.push(row);
       offset += object.Size;
     }
-    check(isDeepStrictEqual(before, await listing(client)));
+    check(isDeepStrictEqual(before, await listing(client, audited)));
     const header = Buffer.from(JSON.stringify({ version: 1, objects }));
     check(header.length <= maxHeader);
     header.copy(whole, start - header.length);

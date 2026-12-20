@@ -10,3 +10,5 @@ export const maxSealed = 104 * MiB;
 // Scoped reads: the policy expires after readMs, the client stops earlier.
 export const readMs = 60000;
 export const abortMs = 55000;
+// The four management Pods wait this long for a passing hourly audit.
+export const managementMs = 6 * 3600000;

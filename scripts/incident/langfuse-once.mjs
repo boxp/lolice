@@ -7,6 +7,7 @@ const version = value => typeof value === 'string' && value.trim().length > 0;
 // The caller must pin the same identity across all launches. The transport
 // must send one live PATCH (no dry-run, retries, redirects or cached replies)
 // and return only its authenticated response. Never infer success from GET.
+// The mark is an added key: Git keeps {state: ready}, so self-heal has nothing to undo.
 export async function consumeOnce(pin, patch, role) {
   try {
     if (typeof role !== 'string' || !Object.hasOwn(targets, role)) throw Error();
@@ -20,7 +21,7 @@ export async function consumeOnce(pin, patch, role) {
         { op: 'test', path: '/metadata/uid', value: uid },
         { op: 'test', path: '/metadata/resourceVersion', value: resourceVersion },
         { op: 'test', path: '/data', value: { state: 'ready' } },
-        { op: 'replace', path: '/data', value: { state: 'spent' } },
+        { op: 'add', path: '/data/spent', value: 'true' },
         { op: 'add', path: '/immutable', value: true },
       ],
     });
@@ -29,7 +30,7 @@ export async function consumeOnce(pin, patch, role) {
         meta.namespace !== namespace || meta.name !== name || meta.uid !== uid ||
         meta.deletionTimestamp != null || !version(meta.resourceVersion) ||
         meta.resourceVersion === resourceVersion || body.immutable !== true ||
-        !isDeepStrictEqual(body.data, { state: 'spent' })) throw Error();
+        !isDeepStrictEqual(body.data, { state: 'ready', spent: 'true' })) throw Error();
   } catch {
     throw Error('one-time permit failed');
   }

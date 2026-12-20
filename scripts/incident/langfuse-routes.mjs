@@ -76,6 +76,21 @@ export function pinnedRoutes(pins) {
   return { policies: result, hostAliases: [...aliases].map(([ip, hostnames]) => ({ ip, hostnames })) };
 }
 
+// What the cluster run applies. The hourly audit keeps its own dependencies; the
+// rehearsal's audit runs on loopback, so it gets no production destination.
+export function runPolicies(mode, drive) {
+  const result = mode === 'service' ? pinnedRoutes(drive).policies : structuredClone(policies);
+  const { egress } = result.find(p => p.metadata.name === capture[1]).spec;
+  if (mode !== 'service') {
+    egress.splice(0, 1);
+    return result;
+  }
+  const dns = protocol => ({ action: 'Allow', protocol, destination: {
+    namespaceSelector: "kubernetes.io/metadata.name == 'kube-system'", selector: "k8s-app == 'kube-dns'", ports: [53] } });
+  egress.unshift(dns('UDP'), dns('TCP'), to(['langfuse', 'langfuse-web'], 3000), to(['langfuse', 'langfuse-clickhouse'], 8123));
+  return result;
+}
+
 // Review fragment, not a Pod. Mount only on the dedicated receiving container.
 export function oauthProjection(namespace, app) {
   if (namespace !== admin || app !== store[1]) throw Error('wrong role');

@@ -11,28 +11,45 @@ const check = ok => { if (!ok) reject(); };
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const idPattern = /^[A-Za-z0-9_-]+$/;
 
+const caller = request => async (method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65536) => {
+  const r = await request({method, url, headers, body, maxBytes});
+  check(r && Number.isInteger(r.status) && r.headers && Buffer.isBuffer(r.body) && r.body.length <= maxBytes);
+  return r;
+};
+const json = r => { check(r.status === 200); return JSON.parse(r.body.toString('utf8')); };
+
+// Metadata reads only. Returns the quota check so the store can repeat it.
+async function inspect(call, size, extraReservedBytes) {
+  const root = json(await call('GET', `${base}/drive/v3/files/root?fields=mimeType%2Cshared%2Ctrashed`));
+  check(root?.mimeType === 'application/vnd.google-apps.folder' && root.shared === false && root.trashed === false);
+  const quota = async () => {
+    const q = json(await call('GET', `${base}/drive/v3/about?fields=storageQuota`))?.storageQuota;
+    check(typeof q?.limit === 'string' && /^\d+$/.test(q.limit) && typeof q.usage === 'string' && /^\d+$/.test(q.usage));
+    const limit = BigInt(q.limit), usage = BigInt(q.usage);
+    const projected = usage + BigInt(extraReservedBytes) + margin + BigInt(size);
+    check(projected <= 1_800_000_000_000n && limit - projected >= 4_000_000_000_000n);
+  };
+  await quota();
+  return quota;
+}
+
+// Before the store listens, so a refusal cannot cost the one-time permit.
+export async function inspectDrive(request) {
+  try {
+    check(typeof request === 'function');
+    await inspect(caller(request), maxSealed, 0);
+  } catch { reject(); }
+}
+
 export async function storeDirect(bytes, request, extraReservedBytes) {
   try {
     check(Buffer.isBuffer(bytes) && bytes.length > 68 && bytes.length <= maxSealed && bytes.subarray(0, 8).equals(Buffer.from('LFSEAL01')));
     check(typeof request === 'function' && Number.isSafeInteger(extraReservedBytes) && extraReservedBytes >= 0 && bytes.length <= 50 * 1024 ** 3);
     // Own the data throughout the asynchronous transfer.
     const data = Buffer.from(bytes), size = data.length, sha = hash(data);
-    const call = async (method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65536) => {
-      const r = await request({method, url, headers, body, maxBytes});
-      check(r && Number.isInteger(r.status) && r.headers && Buffer.isBuffer(r.body) && r.body.length <= maxBytes);
-      return r;
-    };
-    const json = r => { check(r.status === 200); return JSON.parse(r.body.toString('utf8')); };
-    const root = json(await call('GET', `${base}/drive/v3/files/root?fields=mimeType%2Cshared%2Ctrashed`));
-    check(root?.mimeType === 'application/vnd.google-apps.folder' && root.shared === false && root.trashed === false);
-    const quota = async () => {
-      const q = json(await call('GET', `${base}/drive/v3/about?fields=storageQuota`))?.storageQuota;
-      check(typeof q?.limit === 'string' && /^\d+$/.test(q.limit) && typeof q.usage === 'string' && /^\d+$/.test(q.usage));
-      const limit = BigInt(q.limit), usage = BigInt(q.usage);
-      const projected = usage + BigInt(extraReservedBytes) + margin + BigInt(size);
-      check(projected <= 1_800_000_000_000n && limit - projected >= 4_000_000_000_000n);
-    };
-    await quota(); await quota();
+    const call = caller(request);
+    const quota = await inspect(call, size, extraReservedBytes);
+    await quota();
     const start = await call('POST', `${base}/upload/drive/v3/files?uploadType=resumable`, {
       'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'application/octet-stream', 'x-upload-content-length': String(size),
     }, Buffer.from(JSON.stringify({name: 'BOXP-1285.bin', mimeType: 'application/octet-stream'})));

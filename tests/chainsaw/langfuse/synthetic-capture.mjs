@@ -40,7 +40,7 @@ async function admittedCapture({ hashes, sample, count, dir, credentials, root, 
       patches++;
       return { status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
         metadata: { name: 'langfuse-events-boxp-1285', namespace: 'langfuse', uid: pin.uid, resourceVersion: '11' },
-        immutable: true, data: { state: 'spent' } } };
+        immutable: true, data: { state: 'ready', spent: 'true' } } };
     } });
     child = fork(new URL(pod ? './pod-audit.mjs' : './audit-minio.mjs', import.meta.url), [], {
       cwd: dir, env: { RESTIC_TEST_TMPDIR: root }, timeout: 300000,

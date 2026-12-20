@@ -27,7 +27,7 @@ export async function syntheticAudit(sdkRoot) {
   // Only the checked-in audit function runs. ClickHouse and subsequent steps are simulated.
   const source = readFileSync(new URL('../../../argoproj/langfuse/files/retention.mjs', import.meta.url), 'utf8');
   const audit = source.match(/^async function audit\(\) \{[\s\S]*?^\}/m)[0];
-  const run = Function('process', 'report', 'chQuery', 'BUCKET', 'S3Client', 'ListObjectsV2Command',
+  const run = Function('process', 'report', 'chQuery', 'BUCKET', 'AuditClient', 'ListObjectsV2Command',
     'GetObjectCommand', audit + '\nreturn audit()');
   let reads = 0, issued = 0, session, began, cpu;
   class Client extends sdk.S3Client {
