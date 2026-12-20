@@ -2,8 +2,8 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { maxSealed as bundleLimit } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 
-export const bundleLimit = 64 * 1024 * 1024;
 const hash = data => createHash('sha256').update(data).digest('hex');
 function check(ok) {
   if (!ok) throw new Error('invalid restic bundle');

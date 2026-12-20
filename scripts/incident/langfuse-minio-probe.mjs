@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { restoreEvents, compareEvents, decodeEvents } from './langfuse-events.mjs';
 import { expiryBaseline, compareExpiry, monitorScans, observationEnd, observeExpiry } from './langfuse-expiry.mjs';
+import { maxObjects } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 const Bucket = 'langfuse', endpoint = 'http://127.0.0.1:19000';
 
 
@@ -53,7 +54,7 @@ async function withServer(root, minio, sdkPath, run) {
         }] },
       })),
       lifecycle: () => send(new sdk.GetBucketLifecycleConfigurationCommand({ Bucket })),
-      all: () => send(new sdk.ListObjectsV2Command({ Bucket, MaxKeys: 201 })),
+      all: () => send(new sdk.ListObjectsV2Command({ Bucket, MaxKeys: maxObjects + 1 })),
       head: input => send(new sdk.HeadObjectCommand(input)),
       create: () => send(new sdk.CreateBucketCommand({ Bucket })),
       list: input => send(new sdk.ListObjectsV2Command({ ...input, MaxKeys: 50 })),
@@ -77,7 +78,7 @@ async function withServer(root, minio, sdkPath, run) {
   }
 }
 
-export async function probe(root, minio, sdkPath, long, acquire, deliver) {
+export async function probe(root, minio, sdkPath, long, acquire, deliver, count = 127) {
   let data;
   const acquired = Date.now();
   if (long) observationEnd(acquired, (Math.floor(acquired / 86400000) + 2) * 86400000);
@@ -85,7 +86,7 @@ export async function probe(root, minio, sdkPath, long, acquire, deliver) {
     await withServer(root, minio, sdkPath, async ({ start, dir, credentials }) => {
       const src = await start('source');
       await src.create();
-      data = await acquire({ src, count: 127, dir, credentials });
+      data = await acquire({ src, count, dir, credentials });
     });
     // The source has stopped and its entire working directory is gone.
     await deliver(data, acquired);

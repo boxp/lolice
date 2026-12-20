@@ -11,6 +11,7 @@ import { bindPod, podChannel } from '../../../argoproj/langfuse/files/langfuse-p
 import { roleLink } from '../../../scripts/incident/langfuse-channel.mjs';
 import { localPatch } from '../../../scripts/incident/langfuse-local.mjs';
 import { sendAudited } from '../../../scripts/incident/langfuse-audited.mjs';
+import { abortMs, maxArchive, maxBody, maxObjects, readMs } from '../../../argoproj/langfuse/files/langfuse-limits.mjs';
 import { witnessAudit } from '../../../scripts/incident/langfuse-witness.mjs';
 
 export async function syntheticAudit(sdkRoot) {
@@ -39,6 +40,7 @@ export async function syntheticAudit(sdkRoot) {
   const witness = witnessAudit({ ...sdk, S3Client: Client });
   const report = { retention_days: 30, raw_event_days: 1, lifecycle: ['events/:1d'], scan_limit_reached: false };
   await run({ env: { S3_ENDPOINT: endpoint, MINIO_ROOT_PASSWORD: credentials.secretAccessKey,
+    RETENTION_SCAN_OBJECTS: String(maxObjects), RETENTION_SCAN_MIB: String(maxBody / 1024 ** 2),
     SYNTHETIC_MARKER: 'marker', SYNTHETIC_CONTROL_MARKER: 'control' } }, report,
     async () => '{"data":[{"traces":1,"rows":1,"n":1}]}', Bucket, witness.S3Client,
     sdk.ListObjectsV2Command, sdk.GetObjectCommand);
@@ -48,7 +50,7 @@ export async function syntheticAudit(sdkRoot) {
   try {
     await sendAudited({ link: roleLink('capture', 'manager', ips),
       ...podChannel(capture.local, self.uid, self, peer),
-      maxRequest: 34 * 1024 ** 2, maxResponse: 1, timeoutMs: 30000 }, port, report, false, {
+      maxRequest: maxArchive, maxResponse: 1, timeoutMs: 180000 }, port, report, false, {
       now: () => Date.parse('2026-12-19T02:00Z'),
       auditRows: witness.rows(), sdk, pin, patch: localPatch({ path, deadline: performance.now() + 10000 }),
       issue: async (now, policy, signal) => {
@@ -75,9 +77,9 @@ export async function syntheticAudit(sdkRoot) {
     await denied(list('other'));
     await denied(new sdk.GetObjectCommand({ Bucket, Key: 'other' }));
     await denied(new sdk.PutObjectCommand({ Bucket, Key: 'events/forbidden', Body: 'fixture' }));
-    assert.ok(Date.now() < began + 14000);
+    assert.ok(Date.now() < began + abortMs);
     await limited.send(list('events/'), { abortSignal: AbortSignal.timeout(1000) });
-    await sleep(began + 17000 - Date.now());
+    await sleep(began + readMs + 2000 - Date.now());
     await denied(list('events/'));
     await denied(new sdk.HeadObjectCommand({ Bucket, Key: 'events/1' }));
   } finally { limited.destroy(); }

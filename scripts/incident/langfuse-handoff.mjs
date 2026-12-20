@@ -1,8 +1,6 @@
 import { decodeEvents } from './langfuse-events.mjs';
 import { createHash } from 'node:crypto';
-
-// captureEvents bounds the header and bodies independently.
-const maxArchive = 4 + 1024 ** 2 + 32 * 1024 ** 2;
+import { maxArchive } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 
 // Own and erase every consumed input chunk and the assembled archive.
 // Supply expectedDigest from a trusted source to verify the header as well.

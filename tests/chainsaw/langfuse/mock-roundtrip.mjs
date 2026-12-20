@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, symlinkSync, mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { maxArchive } from '../../../argoproj/langfuse/files/langfuse-limits.mjs';
 import { listenManager } from '../../../scripts/incident/langfuse-manager-server.mjs';
 import { listenTransfer, listenRestore } from '../../../scripts/incident/langfuse-roles.mjs';
 import { exchangeWhenReady, roleLink } from '../../../scripts/incident/langfuse-channel.mjs';
@@ -17,7 +18,7 @@ import { X509Certificate } from 'node:crypto';
 import { decodeEvents } from '../../../scripts/incident/langfuse-events.mjs';
 
 // Synthetic credentials and local HTTPS only. Hand off only the verified readback.
-export async function mockRoundtrip(input, { binary, root, smallFixture = false, corrupt = false, omitStore = false, onRestore, external, ips = rehearsalIPs }) {
+export async function mockRoundtrip(input, { binary, root, puts = 4, corrupt = false, omitStore = false, onRestore, external, ips = rehearsalIPs }) {
   const dir = mkdtempSync(join(root, 'events-test-'));
   const listeners = [];
   const roles = {};
@@ -48,7 +49,7 @@ export async function mockRoundtrip(input, { binary, root, smallFixture = false,
       peers[role] = await mountedPeers(mount, performance.now() + 120000,
         role, records[role].uid, roles[role].local);
     }
-    const roleOptions = role => ({ ips: bound.ips, timeoutMs: 120000, peer: peers[role] });
+    const roleOptions = role => ({ ips: bound.ips, timeoutMs: 180000, peer: peers[role] });
     const passwordFile = join(dir, 'synthetic');
     const secret = randomBytes(32).toString('hex');
     writeFileSync(passwordFile, secret, { mode: 0o600 });
@@ -91,7 +92,7 @@ export async function mockRoundtrip(input, { binary, root, smallFixture = false,
       };
     };
     listeners.push(await listenReceiver({ ...peers.store('transfer'), link: storeLink,
-      timeoutMs: 120000 }, { pin, patch }, checkedStore));
+      timeoutMs: 180000 }, { pin, patch }, checkedStore));
     listeners.push(await listenTransfer(roleOptions('transfer')));
     listeners.push(await listenRestore({ ...roleOptions('restore'), restore: async data => {
       restores++;
@@ -103,7 +104,7 @@ export async function mockRoundtrip(input, { binary, root, smallFixture = false,
       if (external) return external.send(manager.port);
       const link = roleLink('capture', 'manager', bound.ips);
       const client = { ...podChannel(roles.capture.local, records.capture.uid, records.capture, records.manager),
-        link, maxRequest: 34 * 1024 ** 2, maxResponse: 1, timeoutMs: 120000 };
+        link, maxRequest: maxArchive, maxResponse: 1, timeoutMs: 180000 };
       return exchangeWhenReady(client, manager.port, () => Buffer.from(input));
     };
     if (corrupt) {
@@ -117,7 +118,7 @@ export async function mockRoundtrip(input, { binary, root, smallFixture = false,
       assert.equal(restores, 1);
     }
     assert.deepEqual(drive.calls.filter(c => c.startsWith('POST ')), ['POST /token', 'POST /upload/drive/v3/files']);
-    assert.equal(drive.calls.filter(c => c.startsWith('PUT ')).length, corrupt || smallFixture ? 1 : 4);
+    assert.equal(drive.calls.filter(c => c.startsWith('PUT ')).length, corrupt ? 1 : puts);
     assert.equal(writes, 1);
     assert.equal(reads, 1);
     assert.equal(existsSync(join(dir, 'manager-work')), false);

@@ -98,7 +98,7 @@ async function audit() {
     forcePathStyle: true, credentials: { accessKeyId: 'minio', secretAccessKey: process.env.MINIO_ROOT_PASSWORD } });
   // Listing is ordered by key, so every page is read before choosing what to scan. Only the
   // newest SCAN_OBJECTS are kept, so memory stays bounded however many objects exist.
-  const SCAN_OBJECTS = 200;
+  const SCAN_OBJECTS = Number(process.env.RETENTION_SCAN_OBJECTS || 200);
   const listDeadline = Date.now() + 60_000;
   let objects = [], count = 0, oldest = Infinity, token;
   do {
@@ -116,7 +116,7 @@ async function audit() {
   result.s3 = { objects: count, oldest_age_hours: count && !truncated ? Math.max(0, (Date.now() - oldest) / 3600000) : null, truncated };
   if (marker) {
     let scanned = 0, matches = 0, bytes = 0;
-    const limit = 32 * 1024 * 1024, needle = Buffer.from(marker);
+    const limit = Number(process.env.RETENTION_SCAN_MIB || 32) * 1024 * 1024, needle = Buffer.from(marker);
     const scanDeadline = AbortSignal.timeout(60_000);
     for (const object of objects) {
       if (object.Size > limit - bytes) break;

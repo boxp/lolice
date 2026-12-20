@@ -1,10 +1,10 @@
 import { consumeOnce } from './langfuse-once.mjs';
 import { listenChannel } from './langfuse-channel.mjs';
+import { maxSealed as limit } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 
 // Every launch must use the same fixed store permit identity.
 export function listenReceiver(options, { pin, patch }, store) {
   let readback;
-  const limit = 64 * 1024 * 1024;
   return listenChannel({ ...options, maxRequest: limit, maxResponse: limit }, async bytes => {
     if (!bytes.length && readback) {
       const fetch = readback;

@@ -2,9 +2,9 @@
 // deadline-bound, no-retry ListObjectsV2/GetObject adapter with scoped STS.
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { maxBody, maxHeader, maxObjects } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 
 const bucket = 'langfuse', prefix = 'events/';
-const maxCount = 200, maxBytes = 32 * 1024 ** 2, maxHeader = 1024 ** 2;
 const digest = data => createHash('sha256').update(data).digest('hex');
 const text = value => typeof value === 'string' && !/[\x00-\x1f\x7f]/.test(value);
 function check(ok) {
@@ -12,7 +12,7 @@ function check(ok) {
 }
 
 function validateIndex(objects) {
-  check(Array.isArray(objects) && objects.length > 0 && objects.length <= maxCount);
+  check(Array.isArray(objects) && objects.length > 0 && objects.length <= maxObjects);
   let size = 0;
   const keys = new Set();
   for (const { Key, Size, ETag, LastModified } of objects) {
@@ -21,7 +21,7 @@ function validateIndex(objects) {
     keys.add(Key);
     check(Number.isSafeInteger(Size) && Size >= 0);
     size += Size;
-    check(size <= maxBytes && text(ETag) && /^"[^"]+"$/.test(ETag) &&
+    check(size <= maxBody && text(ETag) && /^"[^"]+"$/.test(ETag) &&
       Number.isSafeInteger(LastModified) && LastModified >= 0);
   }
   return size;
@@ -38,7 +38,7 @@ async function listing(client) {
   for (;;) {
     const page = await client.list({ ...input });
     check(Array.isArray(page.Contents) && page.Contents.length > 0 &&
-      page.Contents.length <= maxCount - objects.length);
+      page.Contents.length <= maxObjects - objects.length);
     for (const { Key, Size, ETag, LastModified } of page.Contents)
       objects.push({ Key, Size, ETag, LastModified: LastModified.getTime() });
     const token = page.NextContinuationToken;
@@ -119,7 +119,7 @@ async function readObject(client, object, target) {
 }
 
 export async function captureEvents(client, audited) {
-  let bodies;
+  let whole, captured = false;
   try {
     const before = await listing(client);
     if (audited !== undefined) {
@@ -129,11 +129,13 @@ export async function captureEvents(client, audited) {
         check(expected && expected.Size === Size && expected.ETag === ETag && expected.LastModified === LastModified);
       }
     }
-    bodies = Buffer.alloc(validateIndex(before));
-    let offset = 0, headerBytes = 0;
+    // One allocation. The header length is known last, so it ends where bodies start.
+    const start = 4 + maxHeader;
+    whole = Buffer.alloc(start + validateIndex(before));
+    let offset = start, headerBytes = 0;
     const objects = [];
     for (const object of before) {
-      const row = await readObject(client, object, bodies.subarray(offset, offset + object.Size));
+      const row = await readObject(client, object, whole.subarray(offset, offset + object.Size));
       if (audited !== undefined) check(isDeepStrictEqual(row, audited.get(row.Key)));
       headerBytes += Buffer.byteLength(JSON.stringify(row));
       check(headerBytes <= maxHeader);
@@ -143,13 +145,15 @@ export async function captureEvents(client, audited) {
     check(isDeepStrictEqual(before, await listing(client)));
     const header = Buffer.from(JSON.stringify({ version: 1, objects }));
     check(header.length <= maxHeader);
-    const archive = Buffer.concat([Buffer.alloc(4), header, bodies]);
+    header.copy(whole, start - header.length);
+    const archive = whole.subarray(start - header.length - 4);
     archive.writeUInt32BE(header.length);
+    captured = true;
     return archive;
   } catch {
     throw Error('event capture failed');
   } finally {
-    bodies?.fill(0);
+    if (!captured) whole?.fill(0);
   }
 }
 

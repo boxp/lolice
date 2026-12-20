@@ -49,12 +49,15 @@ test('successful retention alone is insufficient', () => {
   assert.equal(auditPassed(complete, false), true);
   assert.equal(auditPassed(complete, true), false);
   assert.equal(auditPassed(complete), false);
+  const largest = structuredClone(complete);
+  largest.audit.s3.objects = largest.audit.marker_objects_s3.scanned = 500;
+  assert.equal(auditPassed(largest, false), true);
   for (const change of [
     x => { x.audit.s3.objects = 150; x.audit.marker_objects_s3 = { scanned: 143, unscanned: 7, matches: 6 }; },
     x => x.audit.s3.truncated = true, x => x.audit.s3.objects = 141,
     x => x.audit.marker_objects_s3.matches = 143, x => delete x.audit.control_rows_ch,
     x => x.lifecycle.push('other:1d'), x => x.scan_limit_reached = true, x => x.audit_error = '',
-    x => x.audit.s3.objects = x.audit.marker_objects_s3.scanned = 201,
+    x => x.audit.s3.objects = x.audit.marker_objects_s3.scanned = 501,
   ]) {
     const report = structuredClone(complete);
     change(report);

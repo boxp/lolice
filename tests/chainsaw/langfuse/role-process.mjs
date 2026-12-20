@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { supervise } from '../../../scripts/incident/langfuse-supervisor.mjs';
+import { maxArchive, maxSealed } from '../../../argoproj/langfuse/files/langfuse-limits.mjs';
 import { networkInterfaces } from 'node:os';
 import { createHash, randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -39,7 +40,7 @@ const exchangeRole = () => runRole({ role, env: process.env, deadline,
     if (role === 'capture') {
       const link = roleLink(role, 'manager', ips);
       const reply = await exchangeWhenReady({ ...opts.peer('manager'), link,
-        timeoutMs: opts.timeoutMs, maxRequest: 34 * 1024 ** 2, maxResponse: 1 }, link.port, async () => {
+        timeoutMs: opts.timeoutMs, maxRequest: maxArchive, maxResponse: 1 }, link.port, async () => {
         await consumeOnce(JSON.parse(process.argv[3]), localPatch({ path: 'permit.sock', deadline }), 'capture');
         return captureEvents({
           list: async () => ({ Contents: rows, IsTruncated: false }),
@@ -72,7 +73,7 @@ const exchangeRole = () => runRole({ role, env: process.env, deadline,
       } else {
         assert.equal(role, 'store');
         server = await listenChannel({ ...opts.peer('transfer'), link: roleLink('transfer',role,ips),
-          timeoutMs: opts.timeoutMs, maxRequest: 64 * 1024 ** 2, maxResponse: 64 * 1024 ** 2 }, async data => {
+          timeoutMs: opts.timeoutMs, maxRequest: maxSealed, maxResponse: maxSealed }, async data => {
           if (++calls === 1) {
             assert.equal(data.subarray(0,8).toString(), 'LFSEAL01');
             saved = data;

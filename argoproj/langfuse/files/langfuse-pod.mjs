@@ -1,6 +1,7 @@
 // Offline verifier. The caller obtains the reviewed Pod from the API before
 // and after checking the public line in Loki. Never use Loki as the trust anchor.
 import { X509Certificate } from 'node:crypto';
+import { maxObjects } from './langfuse-limits.mjs';
 
 const failure = () => Error('pod binding failed');
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
@@ -70,7 +71,7 @@ export function auditPassed(report, failed) {
   return failed === false && report?.retention_days === 30 && report.raw_event_days === 1 &&
     !Object.keys(report).some(k => k.endsWith('_error')) && report.scan_limit_reached === false &&
     Array.isArray(report.lifecycle) && report.lifecycle.length === 1 && report.lifecycle[0] === 'events/:1d' &&
-    s3?.truncated === false && count(s3.objects) && s3.objects > 0 && s3.objects <= 200 &&
+    s3?.truncated === false && count(s3.objects) && s3.objects > 0 && s3.objects <= maxObjects &&
     Number.isFinite(s3.oldest_age_hours) && s3.oldest_age_hours >= 0 &&
     scan?.unscanned === 0 && scan.scanned === s3.objects && count(scan.matches) &&
     scan.matches <= scan.scanned && count(audit.marker_rows_ch) && count(audit.control_rows_ch);
