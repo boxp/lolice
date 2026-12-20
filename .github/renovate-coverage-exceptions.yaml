@@ -32,6 +32,12 @@ exceptions:
     alternative: model の更新は kohako-stt の精度確認を伴う票で手動で行う。Renovate に datasource が無く自動の上流監視は無い (BOXP-314 の定期棚卸しは未稼働で、有効化は Owner 判断)。
     review: Renovate が Hugging Face を扱えるようになったとき、または model を image に焼き込むとき。
 
+  - path: argoproj/even-g2-lab/deployment-kohako-stt-haas.yaml
+    match: 'huggingface[.]co/sakasegawa/Haas-ja-v1[.]5-GGUF/'
+    reason: Hugging Face の model 名に含まれる版で、model 自体は commit と sha256 で固定している。Renovate に Hugging Face の datasource が無い。
+    alternative: model の更新は精度確認を伴う票で commit と sha256 を手動更新する。自動の上流監視は無い。
+    review: Renovate が Hugging Face を扱えるようになったとき、または model の取得方法を変えるとき。
+
   - path: argoproj/hermes-agent/configmap.yaml
     match: 'api\.openweathermap\.org/data/2\.5/'
     reason: OpenWeather の API の版 (path の /data/2.5/)。依存の固定ではない。
