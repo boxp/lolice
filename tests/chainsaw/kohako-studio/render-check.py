@@ -46,8 +46,9 @@ assert env['KOHAKO_ACCESS_AUD'] == 'bd491ea940b2fe8ced4ff62699c58a02bce6919da798
 assert env['KOHAKO_VERIFIER_ENABLED'] == 'true'
 # BOXP-1218 TD-01: verifier-only model comparison (6.2 Sol vs 6.3 Astra); the Hermes default stays as is.
 assert env['KOHAKO_VERIFY_MODELS'] == 'openai-codex:gpt-6.2-sol,openai-codex:gpt-6.3-astra'
-# BOXP-524: voice input reuses only the in-cluster whisper.cpp (even-g2-lab/kohako-stt); no external STT.
+# BOXP-524: keep in-cluster Whisper for Studio, watch and rollback.
 assert env['KOHAKO_STT_URL'] == 'http://kohako-stt.even-g2-lab.svc.cluster.local:8080'
+assert env['KOHAKO_HAAS_URL'] == 'http://kohako-stt-haas.even-g2-lab.svc.cluster.local:8080'
 bff_policy = get(studio, 'NetworkPolicy', 'kohako-studio-bff')['spec']
 assert [r['destination'] for r in bff_policy['egress'] if r['destination'].get('selector') == "app == 'kohako-stt'"] == [{'selector': "app == 'kohako-stt'", 'namespaceSelector': "kubernetes.io/metadata.name == 'even-g2-lab'", 'ports': [8080]}]
 ws = get(workspace, 'Deployment', 'codex-workspace')['spec']['template']['spec']

@@ -32,7 +32,10 @@ class HaasTest(unittest.TestCase):
         policy = get(items, 'NetworkPolicy', 'kohako-stt-haas-network-policy')['spec']
         self.assertEqual(policy['selector'], "app == 'kohako-stt-haas'")
         self.assertIn('Ingress', policy['types'])
-        self.assertEqual(policy.get('ingress', []), [])
+        self.assertEqual(policy['ingress'], [
+            {'action': 'Allow', 'protocol': 'TCP', 'source': {'namespaceSelector': "kubernetes.io/metadata.name == 'even-g2-lab'", 'selector': "app == 'even-g2-main'"}, 'destination': {'ports': [8080]}},
+            {'action': 'Allow', 'protocol': 'TCP', 'source': {'namespaceSelector': "kubernetes.io/metadata.name == 'kohako-studio'", 'selector': "app == 'kohako-studio' && component == 'bff'"}, 'destination': {'ports': [8080]}},
+        ])
 
     def test_verifier_removed_and_whisper_unchanged(self):
         studio = render('argoproj/kohako-studio')
@@ -46,8 +49,22 @@ class HaasTest(unittest.TestCase):
                     urls = [e['value'] for c in obj['spec']['template']['spec']['containers']
                             for e in c.get('env', []) if e['name'] == 'KOHAKO_STT_URL']
                     self.assertEqual(urls, ['http://kohako-stt.even-g2-lab.svc.cluster.local:8080'])
+                    containers = obj['spec']['template']['spec']['containers']
+                    targets = [(c['name'], e.get('value')) for c in containers
+                               for e in c.get('env', []) if e['name'] == 'KOHAKO_HAAS_URL']
+                    bff = 'kohako-bff' if obj['metadata']['name'] == 'even-g2-main' else 'bff'
+                    self.assertEqual(targets, [(bff, 'http://kohako-stt-haas.even-g2-lab.svc.cluster.local:8080')])
+                    if obj['metadata']['name'] == 'even-g2-main':
+                        self.assertNotIn('KOHAKO_STT_PARTIAL', [e['name'] for c in containers
+                                                               for e in c.get('env', [])])
 
         self.assertEqual(checked, {'kohako-studio-bff', 'even-g2-main'})
+
+    def test_haas_egress_is_scoped(self):
+        for path, name in [('argoproj/even-g2-lab', 'even-g2-main-network-policy'), ('argoproj/kohako-studio', 'kohako-studio-bff')]:
+            policy = get(render(path), 'NetworkPolicy', name)['spec']
+            rules = [r for r in policy['egress'] if r['destination'].get('selector') == "app == 'kohako-stt-haas'"]
+            self.assertEqual(rules, [{'action': 'Allow', 'protocol': 'TCP', 'source': {}, 'destination': {'selector': "app == 'kohako-stt-haas'", 'namespaceSelector': "kubernetes.io/metadata.name == 'even-g2-lab'", 'ports': [8080]}}])
 
     def test_bad_artifact_digest_cannot_publish_file(self):
         pod = get(render('argoproj/even-g2-lab'), 'Deployment', 'kohako-stt-haas')['spec']['template']['spec']

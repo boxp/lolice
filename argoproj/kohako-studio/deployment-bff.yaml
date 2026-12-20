@@ -109,6 +109,9 @@ spec:
             # audio is forwarded in memory only and never stored.
             - name: KOHAKO_STT_URL
               value: http://kohako-stt.even-g2-lab.svc.cluster.local:8080
+            # BOXP-1336: only explicitly marked home microphone requests use Haas.
+            - name: KOHAKO_HAAS_URL
+              value: http://kohako-stt-haas.even-g2-lab.svc.cluster.local:8080
             # BOXP-982 段1: 家の盤（閲覧のみ）。codex-workspace の 8091 から盤・票の Markdown を読む。外すと入口は出ない。
             - name: KOHAKO_KANBAN_BASE_URL
               value: http://codex-task-board-kanban.codex-workspace.svc.cluster.local:8091
