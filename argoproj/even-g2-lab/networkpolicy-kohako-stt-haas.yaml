@@ -9,8 +9,20 @@ metadata:
 spec:
   selector: app == 'kohako-stt-haas'
   types: [Ingress, Egress]
-  # Stage 1 verification is complete. No application traffic is authorized.
-  ingress: []
+  # BOXP-1336: only the two normal voice BFF pods may reach Haas.
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'even-g2-lab'
+        selector: app == 'even-g2-main'
+      destination: {ports: [8080]}
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'kohako-studio'
+        selector: app == 'kohako-studio' && component == 'bff'
+      destination: {ports: [8080]}
   egress:
     - action: Allow
       protocol: UDP
