@@ -10,7 +10,7 @@ import { bindPod } from '../../../argoproj/langfuse/files/langfuse-pod.mjs';
 
 const Bucket = 'langfuse';
 
-export function syntheticCapture(root, binary, pod = false) {
+export function syntheticCapture(root, binary, pod = false, { puts = pod ? 1 : 4, slow = false } = {}) {
   return async ({ src, count, dir, credentials }) => {
     const hashes = new Map();
     let sample;
@@ -22,35 +22,40 @@ export function syntheticCapture(root, binary, pod = false) {
         Metadata: { id: String(i) }, ContentType: 'application/json' });
     }
     await src.put({ Bucket, Key: 'other', Body: 'excluded' });
-    const data = await admittedCapture({ hashes, sample, count, dir, credentials, root, binary, pod });
+    const data = await admittedCapture({ hashes, sample, count, dir, credentials, root, binary, pod, puts, slow });
     await src.put({ Bucket, Key: 'events/compressed', Body: 'fixture', ContentEncoding: 'gzip' });
     await assert.rejects(captureEvents(src), /^Error: event capture failed$/);
     return data;
   };
 }
 
-async function admittedCapture({ hashes, sample, count, dir, credentials, root, binary, pod }) {
+async function admittedCapture({ hashes, sample, count, dir, credentials, root, binary, pod, puts, slow }) {
   const pin = { uid: 'fixture', resourceVersion: '10' };
   const manager = fixture('manager', '2');
   const self = bindPod(manager.args);
-  let patches = 0, deliveries = 0, permit, data, child;
+  let patches = 0, deliveries = 0, permit, data, child, duty;
   try {
     const path = '\0' + randomBytes(20).toString('hex');
-    permit = await servePermit({ path, pin, deadline: performance.now() + 90000, patch: async () => {
+    permit = await servePermit({ path, pin, deadline: performance.now() + 240000, patch: async () => {
       patches++;
       return { status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
         metadata: { name: 'langfuse-events-boxp-1285', namespace: 'langfuse', uid: pin.uid, resourceVersion: '11' },
         immutable: true, data: { state: 'spent' } } };
     } });
     child = fork(new URL(pod ? './pod-audit.mjs' : './audit-minio.mjs', import.meta.url), [], {
-      cwd: dir, env: { RESTIC_TEST_TMPDIR: root }, timeout: 100000,
+      cwd: dir, env: { RESTIC_TEST_TMPDIR: root }, timeout: 300000,
     });
     const exited = once(child, 'exit');
     const [capture] = await Promise.race([once(child, 'message'), exited.then(() => [])]);
     assert.ok(capture, 'capture must publish its identity');
-    await mockRoundtrip(null, { binary, root: dir, smallFixture: pod, external: {
+    await mockRoundtrip(null, { binary, root: dir, puts, external: {
       capture, manager, sample,
       async send(port) {
+        // Run 20 ms of every 100 ms to approximate the audit Pod's 200m CPU limit.
+        if (slow) duty = setInterval(() => {
+          child.kill('SIGSTOP');
+          setTimeout(() => child.kill('SIGCONT'), 80);
+        }, 100);
         child.send({ path, credentials, peer: self, port, count, pin });
         assert.deepEqual(await exited, [0, null]);
       },
@@ -73,6 +78,8 @@ async function admittedCapture({ hashes, sample, count, dir, credentials, root, 
     data?.fill(0);
     throw error;
   } finally {
+    clearInterval(duty);
+    if (child && child.exitCode === null) child.kill('SIGCONT');
     if (child && child.exitCode === null && !child.signalCode) child.kill();
     await permit?.close();
     manager.local.dispose();

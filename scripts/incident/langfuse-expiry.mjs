@@ -1,5 +1,6 @@
 // Isolated single-bucket observations only. Never print object identifiers.
 import { isDeepStrictEqual } from 'node:util';
+import { maxObjects } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 
 const day = 86400000;
 function check(ok) {
@@ -24,7 +25,7 @@ function index(page) {
 export async function expiryBaseline(page, expected, head) {
   try {
     const rows = index(page);
-    check(expected instanceof Set && expected.size > 0 && expected.size <= 200 &&
+    check(expected instanceof Set && expected.size > 0 && expected.size <= maxObjects &&
       rows.size === expected.size + 1 && rows.has('control'));
     let deadline;
     for (const [Key, { ETag, modified }] of rows) {

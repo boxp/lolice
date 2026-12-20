@@ -11,8 +11,7 @@
                                         "pod-observer" "pod-restore" "sts-local" "synthetic-audit" "synthetic-capture"]]]
                         n names :let [k (str n ".mjs")]]
                     [k (str dir "/" k)]))
-      label "boxp-1285-observer-probe"
-      code (into {} (for [[k path] paths] [(keyword k) (slurp path)]))]
+      label "boxp-1285-observer-probe"]
   ;; The running observer uses an immutable ConfigMap from #2034.
   (assert (empty? *command-line-args*) "Do not regenerate the live observer")
   (let [docs (yaml/parse-string (:out (proc/shell {:out :string} "kustomize build argoproj/codex-drive-backup")) :load-all true)
@@ -22,13 +21,11 @@
         pod (:spec resource)
         [init restic] (:initContainers pod) main (first (:containers pod))]
     (assert (= 3 (count items)))
-    (let [pinned {:langfuse-peers.mjs "44c13bf7ce8097d347d8f7c61e5d18323a4aaca57e94d5ba27daa3a4b2994aac"
-                  :langfuse-channel.mjs "300fc3730a1725635061786548e0760c7472ba82bd5a661ac37c99258e592961"}]
-      (assert (:immutable cm))
-      (doseq [[k sha] pinned]
-        (assert (= sha (first (str/split (:out (proc/shell {:in (get-in cm [:data k]) :out :string}
-                                                          "sha256sum")) #"\s+")))))
-      (assert (= (apply dissoc code (keys pinned)) (apply dissoc (:data cm) (keys pinned)))))
+    ;; The live Pod must keep this exact code until it has been withdrawn.
+    (assert (:immutable cm))
+    (assert (= (set (map keyword (keys paths))) (set (keys (:data cm)))))
+    (assert (= "69fece92fb266aed3f73a1aee5194349af16eeed53536a6ca4d6d2d32be13452"
+               (first (str/split (:out (proc/shell {:out :string} "sha256sum argoproj/codex-drive-backup/observer-code.yaml")) #"\s+"))))
     (assert (= {:order 1 :selector (str "app == '" label "'") :types ["Ingress" "Egress"]
                 :ingress [{:action "Deny"}] :egress [{:action "Deny"}]} (:spec policy)))
     (assert (= "-1" (get-in policy [:metadata :annotations :argocd.argoproj.io/sync-wave])))

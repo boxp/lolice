@@ -1,0 +1,12 @@
+// BOXP-1285. One bounded generation, far below the approved 50 GiB. Shared by the
+// audit gate, the capture, every hop and the restore, so they cannot disagree.
+const MiB = 1024 ** 2;
+export const maxObjects = 500;
+export const maxBody = 96 * MiB;
+export const maxHeader = MiB;
+export const maxArchive = 4 + maxHeader + maxBody;
+// Restic, bundle and seal overhead for data that does not compress.
+export const maxSealed = 104 * MiB;
+// Scoped reads: the policy expires after readMs, the client stops earlier.
+export const readMs = 60000;
+export const abortMs = 55000;

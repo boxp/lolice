@@ -9,7 +9,7 @@ bin=$(cd "${ENVTEST_BIN:?}" && pwd)
 work=$(mktemp -d "${TMPDIR:?}/api-race.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-env -i RESTIC_TEST_BINARY="${RESTIC_TEST_BINARY:?}" HOME="$PWD" TMPDIR="$PWD" KUBECONFIG=/dev/null PATH="$bin:$PATH" suite="$suite" \
+env -i MINIO_TEST_BINARY="${MINIO_TEST_BINARY:?}" MINIO_TEST_SDK="${MINIO_TEST_SDK:?}" RESTIC_TEST_BINARY="${RESTIC_TEST_BINARY:?}" HOME="$PWD" TMPDIR="$PWD" KUBECONFIG=/dev/null PATH="$bin:$PATH" suite="$suite" \
   unshare -Urnpf --kill-child bash -eu -o pipefail <<'ISOLATED'
 python3 - <<'PY'
 import socket,fcntl,struct

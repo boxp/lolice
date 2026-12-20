@@ -1,8 +1,8 @@
 import { checkOutgoing, exchange, listenChannel, roleLink } from './langfuse-channel.mjs';
 import { receiveOnce } from './langfuse-manager.mjs';
 import { decodeEvents } from './langfuse-events.mjs';
+import { maxArchive, maxSealed as limit } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 
-const limit = 64 * 1024 ** 2;
 const sealed = bytes => bytes.length > 68 && bytes.length <= limit &&
   bytes.subarray(0, 8).equals(Buffer.from('LFSEAL01'));
 
@@ -39,7 +39,7 @@ export function listenTransfer({ ips, peer, timeoutMs }) {
 
 export function listenRestore({ ips, peer, timeoutMs, restore }) {
   return listenChannel({ ...peer('manager'), link: roleLink('manager','restore',ips),
-    maxRequest: 34 * 1024 ** 2, maxResponse: 1, timeoutMs }, receiveOnce(async bytes => {
+    maxRequest: maxArchive, maxResponse: 1, timeoutMs }, receiveOnce(async bytes => {
     decodeEvents(bytes);
     await restore(bytes);
   }));

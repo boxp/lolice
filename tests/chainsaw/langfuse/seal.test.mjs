@@ -42,8 +42,8 @@ test('rejects wrong key, alteration, truncation and invalid input', () => {
   }
   failure(() => seal('not a buffer', key));
   failure(() => unseal('not a buffer', key));
-  failure(() => seal(Buffer.alloc(64 * 1024 * 1024 - 67), key));
-  failure(() => unseal(Buffer.alloc(64 * 1024 * 1024 + 1), key));
+  failure(() => seal(Buffer.alloc(104 * 1024 * 1024 - 67), key));
+  failure(() => unseal(Buffer.alloc(104 * 1024 * 1024 + 1), key));
 });
 
 test('rejects empty or multiline passwords and hides file errors', () => {

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { maxSealed } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 
 const base = 'https://www.googleapis.com';
 const width = 8 * 1024 * 1024;
@@ -12,7 +13,7 @@ const idPattern = /^[A-Za-z0-9_-]+$/;
 
 export async function storeDirect(bytes, request, extraReservedBytes) {
   try {
-    check(Buffer.isBuffer(bytes) && bytes.length > 68 && bytes.length <= 64 * 1024 ** 2 && bytes.subarray(0, 8).equals(Buffer.from('LFSEAL01')));
+    check(Buffer.isBuffer(bytes) && bytes.length > 68 && bytes.length <= maxSealed && bytes.subarray(0, 8).equals(Buffer.from('LFSEAL01')));
     check(typeof request === 'function' && Number.isSafeInteger(extraReservedBytes) && extraReservedBytes >= 0 && bytes.length <= 50 * 1024 ** 3);
     // Own the data throughout the asynchronous transfer.
     const data = Buffer.from(bytes), size = data.length, sha = hash(data);

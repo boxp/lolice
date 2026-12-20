@@ -34,8 +34,8 @@ for (const [fault, expected] of [
   assert.deepEqual(log, expected);
 });
 
-test('15 seconds maximum, no other actions or resources', () => {
-  const limit = { DateLessThan: { 'aws:CurrentTime': '2026-12-17T00:00:15Z' } };
+test('60 seconds maximum, no other actions or resources', () => {
+  const limit = { DateLessThan: { 'aws:CurrentTime': '2026-12-17T00:01:00Z' } };
   assert.deepEqual(policy(Date.parse('2026-12-17T00:00:00.999Z')), {
     Version: '2012-10-17', Statement: [
       { Effect: 'Allow', Action: ['s3:ListBucket'], Resource: ['arn:aws:s3:::langfuse'],

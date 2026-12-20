@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
+import { maxSealed as maxLength } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 
 const magic = Buffer.from('LFSEAL01', 'ascii');
 const headerLength = 52;
 const tagLength = 16;
-const maxLength = 64 * 1024 * 1024;
 
 function withKey(path, salt, operation) {
   let password;

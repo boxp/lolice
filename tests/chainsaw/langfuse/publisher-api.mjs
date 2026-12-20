@@ -31,9 +31,13 @@ async function launch(role, pod) {
     return [name, pod[group][field]];
   }));
   if (role === 'manager') env.RESTIC_TEST_BINARY = process.env.RESTIC_TEST_BINARY;
+  if (role === 'restore') {
+    env.MINIO_TEST_BINARY = process.env.MINIO_TEST_BINARY;
+    env.MINIO_TEST_SDK = process.env.MINIO_TEST_SDK;
+  }
   const args = [role];
   if (role === 'capture') args.push(readFileSync('capture-pin','utf8'));
-  const child = fork(new URL('./role-process.mjs', import.meta.url), args, { env, timeout: 30000 });
+  const child = fork(new URL('./role-process.mjs', import.meta.url), args, { env, timeout: role === 'restore' ? 340000 : 30000 });
   const exit = once(child, 'exit');
   children.set(role, { child, exit });
   const [line] = await once(child, 'message', { signal: AbortSignal.timeout(5000) });
@@ -141,13 +145,11 @@ try {
   ], { env: {}, timeout: 2500 });
   try {
     const { exit } = children.get('capture');
-    const listeners = [...children.entries()].filter(([role]) => role !== 'capture').map(([,c]) => c);
+    const listeners = [...children.entries()].filter(([role]) => role !== 'capture' && role !== 'restore').map(([,c]) => c);
     // Simulate kubelet's atomic projection. No start or readiness IPC.
     renameSync('manager-volume/..next','manager-volume/..data');
     assert.deepEqual(await exit, [0,null]);
-    for (const c of listeners) c.child.send('stop');
     for (const c of listeners) assert.deepEqual(await c.exit, [0,null]);
-    console.log('five independent roles exited after listener closure and key buffer disposal');
     await assert.rejects(request());
     console.log('127 synthetic events via restic and four routed mTLS links, one capture permit');
   } finally { await sidecar.close(); }
@@ -163,6 +165,8 @@ try {
   assert.equal(writes, 0);
   assert.ok(performance.now() < options.deadline);
   console.log('replaced Pod rejected before PATCH');
+  assert.deepEqual(await children.get('restore').exit, [0,null]);
+  console.log('five roles exited without a stop command; supervised MinIO verified and removed');
 } finally {
   for (const { child } of children.values()) if (child.exitCode === null) child.kill();
   await Promise.allSettled([...children.values()].map(c => c.exit));

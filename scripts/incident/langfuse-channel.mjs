@@ -132,6 +132,16 @@ export async function listenChannel(options, handler) {
   const link = checkLink(options, true);
   if (typeof handler !== 'function') throw failure();
   const sockets = new Set();
+  // One owner waits for this role's fixed number of business replies.
+  // A local flush is not confirmation that the peer received the reply.
+  let replies = 0, goal, waiter;
+  function afterReplies(count) {
+    if (!link || waiter || ![1,2].includes(count) || closing || replies > count) throw failure();
+    goal = count;
+    waiter = Promise.withResolvers();
+    if (replies === goal) waiter.resolve();
+    return waiter.promise;
+  }
   let server;
   try {
     server = tls.createServer({ ...tlsOptions(options), requestCert: true,
@@ -143,7 +153,9 @@ export async function listenChannel(options, handler) {
       receive(socket, options.maxRequest, data => {
         Promise.resolve().then(() => handler(data)).then(result => {
           if (!Buffer.isBuffer(result) || result.length > options.maxResponse || socket.destroyed) { socket.destroy(); return; }
-          socket.end(frame(result));
+          socket.end(frame(result), error => {
+            if (!error && !closing && ++replies === goal) waiter.resolve();
+          });
         }, () => socket.destroy());
       });
     });
@@ -163,13 +175,14 @@ export async function listenChannel(options, handler) {
   let closing, deadline;
   const stopped = Promise.withResolvers();
   const close = () => closing ??= new Promise(resolve => {
+    waiter?.reject(failure());
     clearTimeout(deadline);
     for (const socket of sockets) socket.destroy();
     server.close(() => { stopped.resolve(); resolve(); });
   });
   // Fixed-role listeners also expire if no client ever connects.
   if (link) deadline = setTimeout(close, options.timeoutMs);
-  return { stopped: stopped.promise, port: server.address().port, get closed() { return !server.listening; }, close };
+  return { afterReplies, stopped: stopped.promise, port: server.address().port, get closed() { return !server.listening; }, close };
 }
 
 export async function exchange(options, port, payload) {
