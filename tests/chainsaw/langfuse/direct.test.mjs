@@ -14,6 +14,8 @@ function fixture(fault = '') {
     const json = value => ({status: 200, headers: {}, body: Buffer.from(JSON.stringify(value))});
     if (fault === 'throw') throw Error('secret details');
     if (fault === 'redirect') return {status: 307, headers: {location: 'https://evil.example/'}, body: Buffer.alloc(0)};
+    if (fault === 'unseen' && u.pathname.endsWith('/root') || fault === 'missing' && u.pathname.endsWith('/about'))
+      return {status: 404, headers: {}, body: Buffer.from('{}')};
     if (u.pathname.endsWith('/root')) return json({mimeType: 'application/vnd.google-apps.folder', shared: fault === 'root' ? undefined : false, trashed: false});
     if (u.pathname.endsWith('/about')) return json({storageQuota: fault === 'quota' && calls.length === 3 ? {limit: '9000000000'} : {limit: fault === 'free' ? '4100000000000' : '6000000000000', usage: fault === 'used' ? '1700000000000' : '1'}});
     if (req.method === 'POST') return {status: 200, headers: {location: fault === 'session' ? 'https://evil.example/upload/drive/v3/files?uploadType=resumable&upload_id=x' : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=x'}, body: Buffer.alloc(0)};
@@ -21,10 +23,10 @@ function fixture(fault = '') {
       chunks.push(req.body);
       const end = chunks.reduce((n, x) => n + x.length, 0);
       if (end < input.length) return {status: 308, headers: {range: fault === 'range' ? 'bytes=0-0' : `bytes=0-${end - 1}`}, body: Buffer.alloc(0)};
-      return json({id: 'fixture_1'});
+      return {...json({id: 'fixture_1'}), status: fault === 'unseen' ? 201 : 200};
     }
     const data = Buffer.concat(chunks);
-    if (!u.searchParams.has('alt')) return json({id: 'fixture_1', name: 'BOXP-1285.bin', size: String(data.length), shared: false, trashed: false, sha256Checksum: fault === 'sha' ? 'bad' : createHash('sha256').update(data).digest('hex')});
+    if (!u.searchParams.has('alt')) return json({id: 'fixture_1', name: 'BOXP-1285.bin', size: String(data.length), shared: fault === 'public', trashed: false, sha256Checksum: fault === 'sha' ? 'bad' : createHash('sha256').update(data).digest('hex')});
     const [a, z] = req.headers.range.slice(6).split('-').map(Number);
     return {status: 206, headers: {'content-range': `bytes ${a}-${z}/${data.length}`}, body: fault === 'download' ? Buffer.alloc(z-a+1) : data.subarray(a,z+1)};
   };
@@ -42,11 +44,15 @@ test('stores sequential chunks and reads back once', async () => {
   assert.equal(puts[1].headers['content-range'], `bytes ${width}-${input.length - 1}/${input.length}`);
   assert.equal(f.calls.filter(x => new URL(x.url).pathname.endsWith('/about')).length, 2);
 });
+test('a root the drive.file scope cannot read is allowed, and 201 completes the upload', async () => {
+  const f = fixture('unseen');
+  assert.deepEqual(await (await storeDirect(input, f.request, 0))(), input);
+});
 test('rejects invalid preflight, session, ranges and metadata without retry', async () => {
-  for (const fault of ['free', 'used', 'root', 'quota', 'session', 'range', 'sha', 'throw', 'redirect']) {
+  for (const fault of ['free', 'used', 'root', 'missing', 'quota', 'session', 'range', 'sha', 'public', 'throw', 'redirect']) {
     const f = fixture(fault);
     await assert.rejects(storeDirect(input, f.request, 0), {message: 'transfer rejected'});
-    if (['free', 'used', 'root', 'quota'].includes(fault)) assert.equal(f.calls.filter(x => x.method === 'POST').length, 0);
+    if (['free', 'used', 'root', 'missing', 'quota'].includes(fault)) assert.equal(f.calls.filter(x => x.method === 'POST').length, 0);
     if (fault === 'session') assert.equal(f.calls.filter(x => x.method === 'PUT').length, 0);
   }
 });

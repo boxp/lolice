@@ -104,7 +104,7 @@ test('an unsuitable hour publishes nothing and reports a skip', async () => {
 test('Drive inspection only reads metadata and refuses a shared root or a tight quota', async () => {
   const run = async (root, quota) => {
     const calls = [];
-    const reply = body => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(body)) });
+    const reply = body => ({ status: body ? 200 : 404, headers: {}, body: Buffer.from(JSON.stringify(body ?? {})) });
     await inspectDrive(async ({ method, url }) => {
       calls.push(method + ' ' + new URL(url).pathname);
       return reply(url.includes('/root') ? root : { storageQuota: quota });
@@ -114,6 +114,8 @@ test('Drive inspection only reads metadata and refuses a shared root or a tight 
   const folder = { mimeType: 'application/vnd.google-apps.folder', shared: false, trashed: false };
   const quota = { limit: '5500000000000', usage: '1000000000000' };
   assert.deepEqual(await run(folder, quota), ['GET /drive/v3/files/root', 'GET /drive/v3/about']);
+  // The drive.file scope may hide the root. The created file is still checked.
+  assert.deepEqual(await run(null, quota), ['GET /drive/v3/files/root', 'GET /drive/v3/about']);
   await assert.rejects(run({ ...folder, shared: true }, quota));
   await assert.rejects(run(folder, { ...quota, usage: '1790000000000' }));
   await assert.rejects(run(folder, { limit: quota.limit }));

@@ -51,3 +51,25 @@ for (const fault of ['redirect-POST', 'lost-POST', 'redirect-PUT', 'lost-PUT'])
     if (fault.endsWith('PUT')) expected.push('PUT /upload/drive/v3/files');
     assert.deepEqual(drive.calls, expected);
   });
+
+test('drive.file: an unreadable root passes over TLS, any other refusal stops before the upload', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'store-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tls = identities(dir, ['google']).google;
+  const data = Buffer.concat([Buffer.from('LFSEAL01'), Buffer.alloc(8 * 1024 ** 2 + 256, 3)]);
+  const open = async fault => {
+    const drive = await mockDrive(fault, tls);
+    t.after(() => drive.close());
+    const store = dedicatedStore(() => ({ client_id: 'fixture', client_secret: 'synthetic',
+      token: '{"refresh_token":"fixture"}' }), { ca: tls.ca, port: drive.port });
+    return { drive, store };
+  };
+  const { drive, store } = await open('unseen-root');
+  assert.deepEqual(await (await store(data))(), data);
+  assert.equal(drive.calls.filter(c => c.startsWith('POST /upload')).length, 1);
+  for (const fault of ['missing-about', 'denied-root']) {
+    const { drive, store } = await open(fault);
+    await assert.rejects(store(data));
+    assert.ok(!drive.calls.some(c => c.includes('/upload/')));
+  }
+});

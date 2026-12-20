@@ -33,6 +33,10 @@ export async function mockDrive(fault, tls) {
       if (calls.filter(c => c.startsWith(req.method + ' ')).length === 1) return req.socket.destroy();
       return res.writeHead(500).end();
     }
+    // The drive.file scope may not read the root: Google answers 404.
+    if (fault === 'unseen-root' && path.endsWith('/root') || fault === 'missing-about' && path.endsWith('/about'))
+      return res.writeHead(404).end('{}');
+    if (fault === 'denied-root' && path.endsWith('/root')) return res.writeHead(403).end('{}');
     if (path === '/drive/v3/files/root')
       return json({ mimeType: 'application/vnd.google-apps.folder', shared: false, trashed: false });
     if (path === '/drive/v3/about')
@@ -50,6 +54,7 @@ export async function mockDrive(fault, tls) {
       if (req.headers['content-range'] !== `bytes ${start}-${end}/${total}`) return res.writeHead(400).end();
       chunks.push(body);
       if (end + 1 < total) return res.writeHead(308, { Range: 'bytes=0-' + end }).end();
+      if (fault === 'unseen-root') res.statusCode = 201;
       return json({ id: 'fixture_1' });
     }
     if (path !== '/drive/v3/files/fixture_1') return res.writeHead(404).end();

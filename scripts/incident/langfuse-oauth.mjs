@@ -18,7 +18,7 @@ function send({ method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65
       method, path: target.pathname + target.search,
       headers: { ...headers, host: target.hostname, 'content-length': String(body.length) },
     });
-    const timer = setTimeout(fail, 30000);
+    const timer = setTimeout(fail, 60000);
     function fail() {
       clearTimeout(timer);
       req.destroy();
@@ -28,7 +28,10 @@ function send({ method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65
     req.on('response', res => {
       res.on('error', fail);
       res.on('aborted', fail);
-      if (![200, 206, 308].includes(res.statusCode) ||
+      const allowed = res.statusCode === 201 ? method === 'PUT' : res.statusCode === 404 ?
+        method === 'GET' && target.origin === drive && target.pathname === '/drive/v3/files/root' :
+        [200, 206, 308].includes(res.statusCode);
+      if (!allowed ||
           (res.statusCode === 308 && (method !== 'PUT' || res.headers.location))) return fail();
       let size = 0;
       const chunks = [];
