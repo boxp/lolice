@@ -88,7 +88,7 @@ spec:
             # BOXP-1322: 声の候補の試聴ページ（本人だけ、/kohako/voice-lab）で配る HTML の SHA-256。中身は /data/voice-lab にだけ置き、
             # この値と一致する内容だけを受け取る。外すとページは 404 になり、保存済みのファイルも消える。
             - name: KOHAKO_VOICE_LAB_SHA256
-              value: 43dad4b11a5bdbde3dd1ecc8a07eda0b67763bd3073f87641f832554c7cec7bf
+              value: 634b2612c48f1b2483872c5bd68b90e4721d005aeba47d12350f82f2e180eec5
             - name: KOHAKO_NOTIFIER_ENABLED
               value: "true"
             - name: KOHAKO_NOTIFIER_USERNAME
