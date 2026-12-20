@@ -2,6 +2,8 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
 - aws-cost/resources.yaml
+# BOXP-1312: Cloudflare Workers AI の当日 neurons（専用の読取トークンはこの exporter だけが持つ）
+- workers-ai-usage/resources.yaml
 - lolice-dora/resources.yaml
 - aws-cost-rules.yaml
 - github.com/prometheus-operator/kube-prometheus?ref=v0.19.0
@@ -28,6 +30,8 @@ resources:
 - argocd-servicemonitor.yaml
 - ai-provider-quota-rules.yaml
 - ai-subscription-forecast-rules.yaml
+# BOXP-1314: 週枠の実測と推定の乖離・係数の無いモデル・推定の収集の停止
+- ai-quota-estimate-rules.yaml
 - agent-auth-expiry-rules.yaml
 - lolice-incident-rules.yaml
 - cloudflared-pod-monitor.yaml
@@ -70,6 +74,21 @@ configMapGenerator:
   namespace: monitoring
   files:
   - aws-cost/server.py
+- name: workers-ai-usage-metrics
+  namespace: monitoring
+  files:
+  - workers-ai-usage/server.py
+- name: grafana-dashboard-workers-ai-usage
+  namespace: monitoring
+  files:
+  - workers-ai-usage.json=dashboards/workers-ai-usage.json
+  options:
+    disableNameSuffixHash: true
+    labels:
+      app.kubernetes.io/component: grafana
+      app.kubernetes.io/name: grafana
+      app.kubernetes.io/part-of: kube-prometheus
+      app.kubernetes.io/version: 13.0.2
 - name: grafana-dashboard-local-llm-gpu-overview
   namespace: monitoring
   files:

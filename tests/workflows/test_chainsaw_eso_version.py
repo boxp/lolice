@@ -38,7 +38,7 @@ if name == 'helm' and args[0] == 'pull':
 elif name == 'kubectl' and args[0] == 'apply':
     sys.stdin.read()
 elif name == 'curl':
-    content = '{"object":{"sha":"3d73af9026d331c8f939192cf76d7114dd39d8b7"}}' if '/git/ref/tags/' in ' '.join(args) else 'kind: CustomResourceDefinition\\n'
+    content = '{"object":{"sha":"803c55c4f03d8800ec228b9c24dd302c23df2ec1"}}' if '/git/ref/tags/' in ' '.join(args) else 'kind: CustomResourceDefinition\\n'
     if '-o' in args:
         pathlib.Path(args[args.index('-o') + 1]).write_text(content)
     else:

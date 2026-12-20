@@ -43,6 +43,8 @@ EXPECTED_CONTAINERS = {
     'novel-board-runner', 'task-board-event-dispatcher', 'ai-ops-metrics',
     'incident-watch', 'task-board-dashboard',
     'pi-web-trial',  # BOXP-1254: Pi Web trial supervisor (no secrets, no socket, RuntimeDefault)
+    'kohako-talk-relay',  # BOXP-1326: proactive talk trial relay (one Haiku call a day, no socket, RuntimeDefault)
+    'clef2-auth-proxy',  # BOXP-1315: Workers AI key holder for the review-loop trial (no socket, RuntimeDefault)
 }
 EXPECTED_INIT = {'fetch-ssh-keys', 'prepare-task-board-langfuse-dirs', 'install-docker-cli'}
 

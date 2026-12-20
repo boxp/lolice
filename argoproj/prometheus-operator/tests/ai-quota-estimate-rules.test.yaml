@@ -1,0 +1,156 @@
+rule_files:
+  - __RULE_FILE__
+evaluation_interval: 1m
+# 期待値は仕様（Obsidian Projects/model-usage-attribution/quota-estimate-spec.md 2 章 7）から書いた。
+tests:
+  # 12/19 JST 09〜11 時の例（旧係数、Astra 未推定）: under が 30 分続いたら鳴る。29 分では鳴らない。
+  - name: 乖離が 30 分続いたら鳴る
+    interval: 1m
+    input_series:
+      - series: 'ai_quota_estimate_status{job="codex-workspace-ai-ops-metrics",pod="a",provider="codex",name="primary",status="under"}'
+        values: '1x60'
+      - series: 'ai_quota_estimate_status{job="codex-workspace-ai-ops-metrics",pod="a",provider="codex",name="primary",status="ok"}'
+        values: '0x60'
+      - series: 'ai_quota_estimate_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics",pod="a"}'
+        values: '0+60x60'
+      - series: 'ai_quota_measured_increase_percent{job="codex-workspace-ai-ops-metrics",pod="a",provider="codex",name="primary"}'
+        values: '9x60'
+      - series: 'ai_quota_estimate_percent{job="codex-workspace-ai-ops-metrics",pod="a",provider="codex",name="primary",bound="low"}'
+        values: '0.36x60'
+      - series: 'ai_quota_estimate_percent{job="codex-workspace-ai-ops-metrics",pod="a",provider="codex",name="primary",bound="high"}'
+        values: '0.40x60'
+      - series: 'ai_quota_estimate_under_cause{job="codex-workspace-ai-ops-metrics",pod="a",provider="codex",name="primary",cause="unestimated_model"}'
+        values: '1x60'
+      - series: 'ai_quota_estimate_source_up{job="codex-workspace-ai-ops-metrics",pod="a"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: AiOpsQuotaEstimateDivergence
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: AiOpsQuotaEstimateDivergence
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              component: ai-ops
+              definition_version: quota-estimate/v1-draft
+              notify_hermes: "true"
+              provider: codex
+              name: primary
+              status: under
+            exp_annotations:
+              summary: 週枠の実測と推定が大きく食い違っている
+              description: codex/primary の直近 6 時間（1 時間遅れ）で、status=under （under = 推定で説明できない消費、over = 推定が実測を大きく超える）。 実測 9 pt、 推定 0.4〜0.4 pt、 原因の目安 unestimated_model。 係数の無いモデル（ai_quota_unestimated_tokens）・Langfuse の記録の遅れや欠け・係数のずれ・二重計上を Grafana「AI Ops 票ごとの枠負担」で確かめる。
+              runbook_next_actions: 許可された次 action = 画面と票の記録で原因を確かめる・Notes への記録・係数や対象モデルの修正の提案。禁止 = 担当モデルの自動変更、進行中の票の停止や再開、枠のリセットや新しい課金、閾値を緩めて通知を消すこと。
+      - eval_time: 31m
+        alertname: AiOpsQuotaEstimateStale
+        exp_alerts: []
+  # 境目で鳴る・止むを繰り返さない: 30 分続いて鳴った後に ok へ戻っても 2 時間は鳴らしたまま。その後に止む。
+  # リセットを跨いだ窓（reset）は乖離として鳴らさない。
+  - name: 解消後も 2 時間は鳴らしたまま、reset は鳴らさない
+    interval: 1m
+    input_series:
+      - series: 'ai_quota_estimate_status{job="codex-workspace-ai-ops-metrics",pod="a",provider="codex",name="primary",status="over"}'
+        values: '1x40 0x200'
+      - series: 'ai_quota_estimate_status{job="codex-workspace-ai-ops-metrics",pod="a",provider="claude",name="shared_7d",status="reset"}'
+        values: '1x240'
+      - series: 'ai_quota_estimate_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics",pod="a"}'
+        values: '0+60x240'
+      - series: 'ai_quota_estimate_source_up{job="codex-workspace-ai-ops-metrics",pod="a"}'
+        values: '1x240'
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: AiOpsQuotaEstimateDivergence
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              component: ai-ops
+              definition_version: quota-estimate/v1-draft
+              notify_hermes: "true"
+              provider: codex
+              name: primary
+              status: over
+            exp_annotations:
+              summary: 週枠の実測と推定が大きく食い違っている
+              description: codex/primary の直近 6 時間（1 時間遅れ）で、status=over （under = 推定で説明できない消費、over = 推定が実測を大きく超える）。 実測 不明 pt、 推定 不明〜不明 pt、 原因の目安 なし。 係数の無いモデル（ai_quota_unestimated_tokens）・Langfuse の記録の遅れや欠け・係数のずれ・二重計上を Grafana「AI Ops 票ごとの枠負担」で確かめる。
+              runbook_next_actions: 許可された次 action = 画面と票の記録で原因を確かめる・Notes への記録・係数や対象モデルの修正の提案。禁止 = 担当モデルの自動変更、進行中の票の停止や再開、枠のリセットや新しい課金、閾値を緩めて通知を消すこと。
+      - eval_time: 170m
+        alertname: AiOpsQuotaEstimateDivergence
+        exp_alerts: []
+  # 収集が止まると（最後の書き出しから 40 分超）、残った古い判定では鳴らさず、停止を知らせる。
+  - name: 収集の停止
+    interval: 1m
+    input_series:
+      - series: 'ai_quota_estimate_status{job="codex-workspace-ai-ops-metrics",pod="a",provider="codex",name="primary",status="under"}'
+        values: '_x45 1x75'
+      - series: 'ai_quota_estimate_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics",pod="a"}'
+        values: '0x120'
+      - series: 'ai_quota_estimate_source_up{job="codex-workspace-ai-ops-metrics",pod="a"}'
+        values: '1x120'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: AiOpsQuotaEstimateDivergence
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: AiOpsQuotaEstimateStale
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: AiOpsQuotaEstimateStale
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              component: ai-ops
+              definition_version: quota-estimate/v1-draft
+              notify_hermes: "true"
+            exp_annotations:
+              summary: 週枠の推定の収集が止まっている
+              description: 推定の収集（codex-cron の quota-estimate job）が 40 分以上更新されないか、Langfuse / Prometheus を読めていない。この間の乖離は不明で、「異常なし」とは読まない。
+              runbook_next_actions: 許可された次 action = codex-cron の実行記録（~/.codex-cron/runs/quota-estimate）と ai_quota_estimate_metrics_file_age_seconds を確かめる・記録。禁止 = 収集の連打、閾値を緩めること。
+  - name: 読み取りの失敗と、系列が無いとき
+    interval: 1m
+    input_series:
+      - series: 'ai_quota_estimate_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics",pod="a"}'
+        values: '0+60x60'
+      - series: 'ai_quota_estimate_source_up{job="codex-workspace-ai-ops-metrics",pod="a"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: AiOpsQuotaEstimateStale
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              component: ai-ops
+              definition_version: quota-estimate/v1-draft
+              notify_hermes: "true"
+            exp_annotations:
+              summary: 週枠の推定の収集が止まっている
+              description: 推定の収集（codex-cron の quota-estimate job）が 40 分以上更新されないか、Langfuse / Prometheus を読めていない。この間の乖離は不明で、「異常なし」とは読まない。
+              runbook_next_actions: 許可された次 action = codex-cron の実行記録（~/.codex-cron/runs/quota-estimate）と ai_quota_estimate_metrics_file_age_seconds を確かめる・記録。禁止 = 収集の連打、閾値を緩めること。
+  # モデルの追加・改名: 係数の無いモデルが 24 時間で 100 万トークン以上、1 時間続いたら鳴る。100 万未満は鳴らさない。
+  - name: 係数の無いモデル
+    interval: 1m
+    input_series:
+      - series: 'ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",pod="a",provider="codex",model="gpt-9-nova",state="unestimated"}'
+        values: '5000000x90'
+      - series: 'ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",pod="a",provider="claude",model="claude-haiku-5-5",state="unestimated"}'
+        values: '999999x90'
+      - series: 'ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",pod="a",provider="codex",model="gpt-6.3-astra",state="estimated"}'
+        values: '300000000x90'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: AiOpsQuotaModelUnestimated
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: AiOpsQuotaModelUnestimated
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              component: ai-ops
+              definition_version: quota-estimate/v1-draft
+              notify_hermes: "true"
+              provider: codex
+              model: gpt-9-nova
+            exp_annotations:
+              summary: 係数の無いモデルが使われている（週枠の推定に入らない）
+              description: codex の gpt-9-nova が直近 24 時間に 5M トークン使われたが、週枠の係数が無いため推定は「未推定」で、 推定の合計は実際より小さい。モデルの追加・改名の対応漏れの疑い。仕様 5 章の手順で係数を決めるまで、画面では 0 % ではなく未推定と出る。
+              runbook_next_actions: 許可された次 action = 係数を決めるための集計・quota-coefficients.edn の修正の提案と PR。禁止 = 根拠なしに係数を入れること、担当モデルの自動変更。

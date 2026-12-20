@@ -1,0 +1,127 @@
+# BOXP-1312: Cloudflare Workers AI の当日（UTC）neurons を Prometheus に出す（決まりは vault の Projects/workers-ai-usage/spec.md）。
+# - トークンは arch terraform/cloudflare/b0xp.io/workers-ai-usage が作る専用のもの（Account Analytics Read のみ）。
+#   持つのはこの Pod だけ。Runner と Hermes は既存の Grafana 読取経路で指標だけを読む。
+# - /metrics には数値・対象日・取得時刻・失敗の種類だけを出す（モデル名・本文・応答の文面は出さない）。
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: workers-ai-usage-cloudflare
+  namespace: monitoring
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: parameterstore
+    kind: ClusterSecretStore
+  target:
+    name: workers-ai-usage-cloudflare
+    creationPolicy: Owner
+  data:
+    - secretKey: cloudflare-api-token
+      remoteRef: {key: /lolice/workers-ai-usage/cloudflare-api-token}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workers-ai-usage-metrics
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: workers-ai-usage-metrics}
+  template:
+    metadata:
+      labels: {app: workers-ai-usage-metrics}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: metrics
+          image: docker.io/python:3.15-alpine
+          imagePullPolicy: IfNotPresent
+          command: [python, /app/server.py]
+          env:
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            - {name: PORT, value: "9467"}
+            - {name: INTERVAL_SECONDS, value: "300"}
+            - {name: CLOUDFLARE_ACCOUNT_ID, value: 1984a4314b3e75f3bedce97c7a8e0c81}
+            - {name: CLOUDFLARE_API_TOKEN_FILE, value: /secret/cloudflare-api-token}
+          ports:
+            - {name: metrics, containerPort: 9467}
+          readinessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          volumeMounts:
+            - {name: token, mountPath: /secret, readOnly: true}
+            - {name: server, mountPath: /app, readOnly: true}
+      volumes:
+        # SSM にまだ値が無いとき（arch の apply 前）も起動し、reason="config" として欠測を見せる。
+        - name: token
+          secret: {secretName: workers-ai-usage-cloudflare, optional: true}
+        - name: server
+          configMap: {name: workers-ai-usage-metrics}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: workers-ai-usage-metrics
+  namespace: monitoring
+  labels: {app: workers-ai-usage-metrics}
+spec:
+  selector: {app: workers-ai-usage-metrics}
+  ports:
+    - {name: metrics, port: 9467, targetPort: metrics}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: workers-ai-usage-metrics
+  namespace: monitoring
+  labels: {app.kubernetes.io/part-of: kube-prometheus}
+spec:
+  selector:
+    matchLabels: {app: workers-ai-usage-metrics}
+  endpoints:
+    - {port: metrics, interval: 60s}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workers-ai-usage-metrics
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels: {app: workers-ai-usage-metrics}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: prometheus}
+      ports:
+        - {protocol: TCP, port: 9467}
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # api.cloudflare.com（GraphQL Analytics API の読取だけ）。クラスター内・LAN へは出さない。
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+      ports:
+        - {protocol: TCP, port: 443}

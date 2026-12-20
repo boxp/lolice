@@ -483,6 +483,10 @@ spec:
             - name: delivery-metrics-app
               mountPath: /opt/delivery-metrics
               readOnly: true
+            # BOXP-1314: 週枠消費の推定と実測の照合（cron の command job が 10 分ごとに動かす。Grafana は上の proxy 経由で読むだけ）
+            - name: quota-estimate-app
+              mountPath: /opt/quota-estimate
+              readOnly: true
         # BOXP-944 TD-02/CD-03: Crystal701 telop relay. Every hour at :50 (06-22 JST) it asks golyat-4
         # for the paper and sends it to the kohako-home BFF one-line entry (POST telop/generate), which
         # writes with Codex Sol in the Owner's home conversation. Only this container gets the
@@ -526,6 +530,46 @@ spec:
               mountPath: /home/boxp
             - name: kohako-bff-telop
               mountPath: /var/run/secrets/kohako-bff-telop
+              readOnly: true
+        # BOXP-1326: kohako-home proactive talk trial (7 days). It asks the home BFF for material (POST talk/material)
+        # and, only when the BFF hands some out (at most once a day), calls Claude Haiku once on the existing
+        # subscription login and returns the answer (POST talk/decision). The BFF decides everything else.
+        # Only this container gets the audience-bound kohako-bff-talk token. The trial period is set on the BFF
+        # (KOHAKO_TALK_START_AT); outside it this container only gets 401 or "off". Remove it after the trial.
+        # Spec: vault Projects/kohako-home-proactive-talk/spec.md
+        - name: kohako-talk-relay
+          image: ghcr.io/boxp/arch/codex-workspace:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/bin/tini
+            - --
+            - bb
+            - /opt/codex-workspace/kohako-talk/relay.bb
+            - loop
+          env:
+            - name: HOME
+              value: /home/boxp
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: false
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "64Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          volumeMounts:
+            # Claude subscription login (~/.claude), same as the other agent containers
+            - name: home
+              mountPath: /home/boxp
+            - name: kohako-bff-talk
+              mountPath: /var/run/secrets/kohako-bff-talk
               readOnly: true
         # BOXP-1254: Pi Web trial (pi-web.b0xp.io, BOXP-714). It used to be started by hand in a
         # tmux session of an agent container and was gone after every Pod re-creation (502 at
@@ -876,6 +920,44 @@ spec:
               mountPath: /etc/envoy/envoy.yaml
               subPath: envoy.yaml
               readOnly: true
+        # BOXP-1315 (CD-05): the only holder of the Workers AI key for the review-loop
+        # trial's Clef 2 predictions. The task-board runner posts identifier-free features
+        # to http://127.0.0.1:13010/clef-2; this proxy forwards only that POST to
+        # Workers AI clef-2, caps the body at 4KB and the requests at 30 a day.
+        # Loopback only, no admin interface, no access log.
+        - name: clef2-auth-proxy
+          image: docker.io/envoyproxy/envoy@sha256:4d496918618a7ebd6c71ae8285e31ebff092f3a0a5ad642d50decf4a54eb2456
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/envoy"]
+          args: ["-c", "/etc/envoy/envoy.yaml", "--concurrency", "1", "--log-level", "warn", "--disable-hot-restart"]
+          env:
+            - name: CLEF2_CLOUDFLARE_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: codex-workspace-clef2-trial
+                  key: cloudflare-api-token
+                  # A missing key must not stop the workspace Pod: the relay then only gets 401s.
+                  optional: true
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: clef2-auth-proxy-config
+              mountPath: /etc/envoy/envoy.yaml
+              subPath: envoy.yaml
+              readOnly: true
         # BOXP-803: Grafana MCP for the agents in this Pod, same version and flags as the
         # Hermes sidecar (read-only). It holds no key: it reaches Grafana through
         # grafana-auth-proxy. Clients connect to http://127.0.0.1:13001/mcp.
@@ -1140,6 +1222,9 @@ spec:
             # BOXP-924: Kubernetes 外の配信の指標（数値と列挙だけ）
             - name: DELIVERY_METRICS_FILE
               value: /home/boxp/.codex-task-board/ai-ops/delivery.prom
+            # BOXP-1314: 週枠消費の推定・実測の照合・未推定のモデル（数値と列挙・モデル名だけ）
+            - name: QUOTA_ESTIMATE_METRICS_FILE
+              value: /home/boxp/.codex-task-board/ai-ops/quota-estimate.prom
             # BOXP-570: ticket titles for the Grafana ticket usage dashboard (all ticket files + run dirs)
             - name: TICKET_RUNS_DIR
               value: /home/boxp/.codex-task-board/runs
@@ -1323,6 +1408,9 @@ spec:
         - name: grafana-auth-proxy-config
           configMap:
             name: codex-workspace-grafana-auth-proxy
+        - name: clef2-auth-proxy-config
+          configMap:
+            name: codex-workspace-clef2-auth-proxy
         - name: kohako-bff-verifier
           projected:
             sources:
@@ -1354,6 +1442,14 @@ spec:
             sources:
               - serviceAccountToken:
                   audience: kohako-bff-telop
+                  expirationSeconds: 3600
+                  path: token
+        # BOXP-1326: token for the proactive talk trial entry only (audience-bound, kohako-talk-relay only).
+        - name: kohako-bff-talk
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: kohako-bff-talk
                   expirationSeconds: 3600
                   path: token
         - name: home
@@ -1404,6 +1500,9 @@ spec:
         - name: delivery-metrics-app
           configMap:
             name: codex-workspace-delivery-metrics
+        - name: quota-estimate-app
+          configMap:
+            name: codex-workspace-quota-estimate
         - name: obsidian-git-mirror-app
           configMap:
             name: codex-workspace-obsidian-git-mirror

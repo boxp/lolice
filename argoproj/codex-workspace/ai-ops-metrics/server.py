@@ -23,6 +23,10 @@ BOXP-924: also serves the non-Kubernetes delivery exposition (ai-ops/delivery.pr
 delivery_metrics.bb collect: numbers and fixed enums only, no titles, SHAs or URLs) with
 delivery_metrics_file_present / _age_seconds.
 
+BOXP-1314: also serves the quota estimate exposition (ai-ops/quota-estimate.prom written by
+quota_estimate.bb collect: estimated vs measured window usage, judgement enums, unestimated tokens
+by model name; no tickets, titles or bodies) with ai_quota_estimate_metrics_file_present / _age_seconds.
+
 BOXP-570: also serves ai_ops_ticket_title_info{ticket,title} so the authenticated Grafana
 dashboard can show each ticket ID with its current title. Every ticket file and every ticket
 with a run directory is listed (so no ticket in the Langfuse usage drops out of the selector),
@@ -55,6 +59,7 @@ AGENT_AUTH_PATH = os.environ.get("AI_AGENT_AUTH_METRICS_FILE", "")
 WAIT_PATH = os.environ.get("AI_WAIT_METRICS_FILE", "")
 OBSIDIAN_GIT_MIRROR_PATH = os.environ.get("OBSIDIAN_GIT_MIRROR_METRICS_FILE", "")
 DELIVERY_PATH = os.environ.get("DELIVERY_METRICS_FILE", "")
+QUOTA_ESTIMATE_PATH = os.environ.get("QUOTA_ESTIMATE_METRICS_FILE", "")
 PREPAID_DIR = os.environ.get("AI_PREPAID_DIR", "")
 PORT = int(os.environ.get("PORT", "9464"))
 MAX_BYTES = 1024 * 1024
@@ -929,6 +934,9 @@ class Handler(BaseHTTPRequestHandler):
         if DELIVERY_PATH:
             delivery_body, delivery_present, delivery_age = read_exposition(DELIVERY_PATH)
             out += delivery_body + file_metrics("delivery_metrics", "delivery", delivery_present, delivery_age)
+        if QUOTA_ESTIMATE_PATH:
+            quota_body, quota_present, quota_age = read_exposition(QUOTA_ESTIMATE_PATH)
+            out += quota_body + file_metrics("ai_quota_estimate_metrics", "quota estimate", quota_present, quota_age)
         if PREPAID_DIR:
             out += prepaid_metrics(PREPAID_DIR)
         if TICKETS_DIR:

@@ -754,6 +754,16 @@ spec:
               chown 1000:10000 "$plugin_dir" "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
               chmod 2775 "$plugin_dir"
               chmod 0644 "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
+              # BOXP-1317: boxp-prompt-cache plugin (llm_request middleware: Task Board notification turns share
+              # one Codex prompt-cache bucket; only prompt_cache_key and two headers change, the request body and
+              # transcript do not). Switch: BOXP_WEBHOOK_SHARED_PROMPT_CACHE. Spec: vault
+              # Projects/hermes-webhook-prompt-cache/spec.md.
+              plugin_dir=/opt/data/plugins/boxp-prompt-cache
+              mkdir -p "$plugin_dir"
+              cp /bootstrap-plugins/boxp-prompt-cache/plugin.yaml /bootstrap-plugins/boxp-prompt-cache/__init__.py "$plugin_dir/"
+              chown 1000:10000 "$plugin_dir" "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
+              chmod 2775 "$plugin_dir"
+              chmod 0644 "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
               # BOXP-553: install the notification channel plugin.
               plugin_dir=/opt/data/plugins/boxp-notify
               mkdir -p "$plugin_dir"
@@ -856,7 +866,8 @@ spec:
                                  ("boxp-notify", "BOXP-553: notification channel."),
                                  ("kohako-location", "BOXP-1198: last known position for home and Even AI."),
                                  ("kohako-attachments", "BOXP-1289: read home attachment text on demand."),
-                                 ("kohako-phone-relay", "BOXP-1304: phone status and media keys through the home BFF.")] + (
+                                 ("kohako-phone-relay", "BOXP-1304: phone status and media keys through the home BFF."),
+                                 ("boxp-prompt-cache", "BOXP-1317: Task Board notification turns share one Codex prompt-cache bucket.")] + (
                                  # BOXP-786: added only while the switch is exactly "true" (PYHIKAE removes it otherwise).
                                  [("kohako-hikae", "BOXP-786: notes kept across compaction and recall.")]
                                  if os.environ.get("KOHAKO_HIKAE_ENABLED") == "true" else []):
@@ -1262,6 +1273,9 @@ spec:
             - name: kohako-phone-relay-plugin
               mountPath: /bootstrap-plugins/kohako-phone-relay
               readOnly: true
+            - name: boxp-prompt-cache-plugin
+              mountPath: /bootstrap-plugins/boxp-prompt-cache
+              readOnly: true
             - name: kohako-hikae-plugin
               mountPath: /bootstrap-plugins/kohako-hikae
               readOnly: true
@@ -1288,6 +1302,10 @@ spec:
             # TELEGRAM_HOME_CHANNEL / TELEGRAM_HOME_CHANNEL_THREAD_ID that `deliver: telegram` uses.
             - name: BOXP_NOTIFY_ENABLED
               value: "1"
+            # BOXP-1317: boxp-prompt-cache acts only while this is exactly "true"; "false" turns it off
+            # (rollback) without touching config.yaml. Spec: vault Projects/hermes-webhook-prompt-cache/spec.md.
+            - name: BOXP_WEBHOOK_SHARED_PROMPT_CACHE
+              value: "true"
             - name: BOXP_NOTIFY_TELEGRAM_MODE
               value: fallback
             - name: BOXP_NOTIFY_TELEGRAM_MODE_ALERTMANAGER
@@ -1609,6 +1627,9 @@ spec:
         - name: kohako-phone-relay-plugin
           configMap:
             name: hermes-agent-kohako-phone-relay-plugin
+        - name: boxp-prompt-cache-plugin
+          configMap:
+            name: hermes-agent-boxp-prompt-cache-plugin
         - name: kohako-hikae-plugin
           configMap:
             name: hermes-agent-kohako-hikae-plugin

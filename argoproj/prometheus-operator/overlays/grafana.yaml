@@ -49,6 +49,9 @@ spec:
             # BOXP-853: kohako-hikae の使用状況と異常
             - mountPath: /grafana-dashboard-definitions/0/kohako-hikae
               name: grafana-dashboard-kohako-hikae
+            # BOXP-1312: Cloudflare Workers AI の当日 neurons
+            - mountPath: /grafana-dashboard-definitions/0/workers-ai-usage
+              name: grafana-dashboard-workers-ai-usage
             # BOXP-699: onitiku Discord 宛て通知の停止 (mute timing と対象ルール 2 件)
             - mountPath: /etc/grafana/provisioning/alerting
               name: grafana-alerting-provisioning
@@ -78,6 +81,9 @@ spec:
         - name: grafana-dashboard-kohako-hikae
           configMap:
             name: grafana-dashboard-kohako-hikae
+        - name: grafana-dashboard-workers-ai-usage
+          configMap:
+            name: grafana-dashboard-workers-ai-usage
         - name: grafana-alerting-provisioning
           configMap:
             name: grafana-alerting-provisioning

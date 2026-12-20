@@ -79,6 +79,13 @@ Alertmanager は label `notify_hermes="true"` を持つアラートの写しを 
 
 S3 の使用タイプ別（BOXP-598）: `aws_cost_s3_usage_type_day_usd{usage_type,days_ago}` は直近 14 日の日額、`aws_cost_s3_usage_type_day_quantity` は同じ使用量（単位は使用タイプごと、例 `TimedStorage-ByteHrs` は GB-月）。`aws_cost_s3_usage_available` が 0 または系列が無いときは不明で、0 円ではありません。費用上位 10 種以外は `Other` にまとめ、`Other` の使用量は出しません。
 
+## Cloudflare Workers AI の当日 neurons（BOXP-1312）
+
+- `workers-ai-usage/` の exporter が Cloudflare GraphQL Analytics API を 5 分ごとに読み、UTC の当日 00:00 から取得時刻までの neurons を `cloudflare_workers_ai_neurons_utc_day{date,basis="graphql_analytics"}` として出します。取得時刻は `cloudflare_workers_ai_neurons_fetched_timestamp_seconds`、成否は `cloudflare_workers_ai_usage_last_attempt_success`、失敗の種類は `cloudflare_workers_ai_usage_last_error_info{reason}` です。
+- 画面は `/d/workers-ai-usage/`。値は分析値で、課金値ではありません。一度も取れていないとき、または UTC の日付が変わってからまだ取れていないときは値を出しません（0 にはしません）。
+- トークンは arch `terraform/cloudflare/b0xp.io/workers-ai-usage` が作る専用のもの（Account Analytics Read のみ）で、SSM `/lolice/workers-ai-usage/cloudflare-api-token` から ExternalSecret でこの Pod にだけ渡します。Runner と Hermes には渡さず、両者は既存の Grafana 読取経路で上の指標を読みます。
+- 決まりは vault の `Projects/workers-ai-usage/spec.md`、テストは `tests/workflows/test_workers_ai_usage_metrics.py` です。
+
 ## 監視の入口（BOXP-623）
 
 Grafana の `監視の入口：アラートと監視の健全性`（`/d/alert-entry/`）が運用の入口です。判定の正本は PrometheusRule、通知の正本は Alertmanager（メール / Hermes）のままで、この画面は読むだけです。Grafana が止まっても通知は届きます。

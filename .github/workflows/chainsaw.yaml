@@ -459,7 +459,7 @@ jobs:
 
           # 2. ArgoCD CRD インストール（Application CR に必要）
           echo "=== ArgoCD CRD インストール ==="
-          curl -sL "https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.6/manifests/install.yaml" \
+          curl -sL "https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/manifests/install.yaml" \
             | yq 'select(.kind == "CustomResourceDefinition")' \
             | kubectl apply --server-side --force-conflicts -f -
           kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
@@ -811,7 +811,7 @@ jobs:
     permissions:
       contents: read
     env:
-      BABASHKA_VERSION: 1.13.231
+      BABASHKA_VERSION: 1.13.232
     steps:
       - name: Checkout code
         uses: actions/checkout@v7

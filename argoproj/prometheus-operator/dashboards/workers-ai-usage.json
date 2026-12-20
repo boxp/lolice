@@ -1,0 +1,138 @@
+{
+  "title": "AI / Cloudflare Workers AI 当日 neurons",
+  "uid": "workers-ai-usage",
+  "tags": ["ai-ops", "cloudflare"],
+  "timezone": "UTC",
+  "refresh": "1m",
+  "editable": false,
+  "graphTooltip": 1,
+  "schemaVersion": 39,
+  "version": 1,
+  "time": {"from": "now-2d", "to": "now"},
+  "templating": {
+    "list": [
+      {"current": {"selected": true, "text": "default", "value": "default"}, "hide": 0, "label": "Data source", "name": "datasource", "query": "prometheus", "regex": "", "type": "datasource"}
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "指標の意味と限界",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 5},
+      "options": {
+        "mode": "markdown",
+        "content": "BOXP-1312。Cloudflare GraphQL Analytics API から 5 分ごとに読む、**UTC の当日 00:00 から取得時刻まで**の Workers AI neurons。\n\n- **分析値であり課金値ではない**（Cloudflare は GraphQL の値を課金の計測に使わないと明記。適応サンプリングで推定を含みうる）。反映遅延は公式記載なし（未確認）で、直近の数分は入っていないことがある。\n- 無料枠は 1 日 10,000 neurons、00:00 UTC にリセット（橙 8,000 / 赤 10,000）。\n- **「欠測」は 0 ではない**: 一度も取得できていない・UTC の日付が変わってから未取得のときは値を出さない。取得から 15 分を超えたら古い値として読む。\n- 決まりは vault の Projects/workers-ai-usage/spec.md。Runner・Hermes も同じ指標（`cloudflare_workers_ai_neurons_utc_day`）を Grafana 経由で読む。"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "当日 neurons（UTC）",
+      "description": "対象日はラベル date（UTC）。分析値・課金値ではない。",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 0, "y": 5, "w": 6, "h": 5},
+      "targets": [
+        {"expr": "cloudflare_workers_ai_neurons_utc_day and on(date) (time() - cloudflare_workers_ai_neurons_day_start_timestamp_seconds < 86400)", "refId": "A", "legendFormat": "{{date}} UTC", "datasource": {"type": "prometheus", "uid": "${datasource}"}, "instant": true, "range": false}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 1,
+          "noValue": "欠測（0 ではない）",
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 8000}, {"color": "red", "value": 10000}]}
+        },
+        "overrides": []
+      },
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "value_and_name", "colorMode": "value"}
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "取得時刻（UTC）",
+      "description": "当日値を読んだ時刻（集計範囲の終わり）。",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 6, "y": 5, "w": 6, "h": 5},
+      "targets": [
+        {"expr": "(cloudflare_workers_ai_neurons_fetched_timestamp_seconds and on(date) (time() - cloudflare_workers_ai_neurons_day_start_timestamp_seconds < 86400)) * 1000", "refId": "A", "legendFormat": "{{date}}", "datasource": {"type": "prometheus", "uid": "${datasource}"}, "instant": true, "range": false}
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "dateTimeIso", "noValue": "未取得", "thresholds": {"mode": "absolute", "steps": [{"color": "text", "value": null}]}},
+        "overrides": []
+      },
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "value", "colorMode": "value"}
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "取得からの経過",
+      "description": "15 分（900 秒）を超えたら古い値。",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 12, "y": 5, "w": 4, "h": 5},
+      "targets": [
+        {"expr": "(time() - cloudflare_workers_ai_neurons_fetched_timestamp_seconds) and on(date) (time() - cloudflare_workers_ai_neurons_day_start_timestamp_seconds < 86400)", "refId": "A", "legendFormat": "経過", "datasource": {"type": "prometheus", "uid": "${datasource}"}, "instant": true, "range": false}
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "s", "noValue": "未取得", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 900}]}},
+        "overrides": []
+      },
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "value", "colorMode": "value"}
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "最後の試行",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 16, "y": 5, "w": 4, "h": 5},
+      "targets": [
+        {"expr": "cloudflare_workers_ai_usage_last_attempt_success", "refId": "A", "legendFormat": "成否", "datasource": {"type": "prometheus", "uid": "${datasource}"}, "instant": true, "range": false}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "不明（exporter 停止・未試行）",
+          "mappings": [{"type": "value", "options": {"0": {"text": "失敗", "color": "red"}, "1": {"text": "成功", "color": "green"}}}],
+          "thresholds": {"mode": "absolute", "steps": [{"color": "text", "value": null}]}
+        },
+        "overrides": []
+      },
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "value", "colorMode": "value"}
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "失敗の種類",
+      "description": "config・auth・forbidden・rate_limited・schema・graphql・network・http。",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 20, "y": 5, "w": 4, "h": 5},
+      "targets": [
+        {"expr": "cloudflare_workers_ai_usage_last_error_info", "refId": "A", "legendFormat": "{{reason}}", "datasource": {"type": "prometheus", "uid": "${datasource}"}, "instant": true, "range": false}
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "none", "noValue": "なし", "mappings": [{"type": "value", "options": {"1": {"text": "発生中", "color": "red"}}}], "thresholds": {"mode": "absolute", "steps": [{"color": "text", "value": null}]}},
+        "overrides": []
+      },
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "value_and_name", "colorMode": "value"}
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "当日 neurons の推移（UTC 日ごと）",
+      "description": "系列が途切れている間は欠測（0 ではない）。",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 0, "y": 10, "w": 24, "h": 8},
+      "targets": [
+        {"expr": "cloudflare_workers_ai_neurons_utc_day", "refId": "A", "legendFormat": "{{date}} UTC", "datasource": {"type": "prometheus", "uid": "${datasource}"}}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {"spanNulls": false, "thresholdsStyle": {"mode": "line"}},
+          "thresholds": {"mode": "absolute", "steps": [{"color": "transparent", "value": null}, {"color": "red", "value": 10000}]}
+        },
+        "overrides": []
+      },
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}
+    }
+  ]
+}

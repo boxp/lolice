@@ -20,6 +20,8 @@ resources:
   - kubeconfig.yaml
   - dashboard-configmap.yaml
   - grafana-auth-proxy-envoy.yaml
+  # BOXP-1315: Clef 2 relay for the review-loop trial (key holder, 1 route, 30/day).
+  - clef2-auth-proxy-envoy.yaml
   - external-secret-langfuse-ingest-key.yaml
   - external-secret.yaml
   - external-secret-kohako-home-apply.yaml
@@ -70,3 +72,8 @@ configMapGenerator:
       - delivery-metrics/delivery.clj
       - delivery-metrics/delivery_metrics.bb
       - delivery-metrics/dora.clj
+  # BOXP-1314: 週枠消費の推定と実測の照合。正本は scripts/ai-ops-dashboard/（CI が写しとの一致を確かめる）。
+  - name: codex-workspace-quota-estimate
+    files:
+      - quota-estimate/quota_estimate.bb
+      - quota-estimate/quota-coefficients.edn
