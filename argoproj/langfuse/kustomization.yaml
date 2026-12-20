@@ -20,6 +20,7 @@ resources:
   - cloudflared.yaml
   - retention-cronjob.yaml
   - usage-view-job.yaml
+  - boxp-1285.yaml
 
 configMapGenerator:
   - name: langfuse-clickhouse-config

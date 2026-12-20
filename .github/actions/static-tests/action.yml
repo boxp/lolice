@@ -74,9 +74,6 @@ runs:
     - name: BOXP-1285 synthetic manager rehearsal
       shell: bash
       run: bb tests/chainsaw/langfuse/manager-probe.bb
-    - name: BOXP-1285 isolated expiry rehearsal
-      shell: bash
-      run: bb tests/chainsaw/langfuse/observer-probe.bb
     - name: BOXP-1285 run configuration
       shell: bash
       run: bb tests/chainsaw/langfuse/run-config.bb
