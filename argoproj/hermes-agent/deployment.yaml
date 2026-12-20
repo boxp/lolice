@@ -755,8 +755,8 @@ spec:
               chmod 2775 "$plugin_dir"
               chmod 0644 "$plugin_dir/plugin.yaml" "$plugin_dir/__init__.py"
               # BOXP-1317: boxp-prompt-cache plugin (llm_request middleware: Task Board notification turns share
-              # one Codex prompt-cache bucket; only prompt_cache_key and two headers change, the request body and
-              # transcript do not). Switch: BOXP_WEBHOOK_SHARED_PROMPT_CACHE. Spec: vault
+              # one Codex prompt-cache bucket, and the skill text is sent as its own developer message; the transcript
+              # does not change). Switches: BOXP_WEBHOOK_SHARED_PROMPT_CACHE, BOXP_WEBHOOK_SKILL_AS_DEVELOPER. Spec: vault
               # Projects/hermes-webhook-prompt-cache/spec.md.
               plugin_dir=/opt/data/plugins/boxp-prompt-cache
               mkdir -p "$plugin_dir"
@@ -1305,6 +1305,10 @@ spec:
             # BOXP-1317: boxp-prompt-cache acts only while this is exactly "true"; "false" turns it off
             # (rollback) without touching config.yaml. Spec: vault Projects/hermes-webhook-prompt-cache/spec.md.
             - name: BOXP_WEBHOOK_SHARED_PROMPT_CACHE
+              value: "true"
+            # Stage 2: the route's skill text goes out as its own developer message so the cache can match it
+            # (same text, event stays in the user message). "false" alone rolls back to stage 1.
+            - name: BOXP_WEBHOOK_SKILL_AS_DEVELOPER
               value: "true"
             - name: BOXP_NOTIFY_TELEGRAM_MODE
               value: fallback
