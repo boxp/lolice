@@ -3992,3 +3992,12 @@ spec:
     - name: tools
       mountPath: /tools
   enableServiceLinks: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: boxp-1285-store-pin
+  namespace: codex-drive-backup
+immutable: true
+data:
+  pin: '{"uid":"f562df40-72a0-41c1-82c5-9d55d7c1aa14","resourceVersion":"800742920"}'
