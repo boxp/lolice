@@ -102,3 +102,14 @@ bb tests/chainsaw/langfuse/manager-probe.bb
 - BOXP-1285 の実退避が許可使用から2秒以内に失敗したのも、同じ Location 照合で止まったと考えるのが最も整合する（同じ正規表現が当時からあった）。
 - CD-03 に従い固定（capture）はせず withdrawn へ。予行は承認された1回を使ったので、照合を直した再予行・実退避には本人の新しい承認が要る。
 - 本 PR: `run.json` を `withdrawn` にし、両 namespace の `boxp-1285.yaml` とその kustomization 参照を削除（`run-config.bb` OK、kustomize 出力に一時構成0件）。監査 CronJob は #2099 で `serviceAccountName: default` 済みで、取得パッチはそもそも入れていない。
+
+## 再予行のための一時構成の再作成（CD-04、2026-12-21 UTC）
+
+- 本人選択①（reply_id=fd5b7d04）で、#2101（Location 構造照合）入りの main から #2094 相当の一時構成だけを再作成する。予行は追加1回のみ、実退避は本票通算で最大1回（枠加算なし）、失敗時の再試行なし。
+- `run.json` を #2094 と同じ `prepare`・`service`・固定宛先 `172.217.112.4` に戻し、`run-config.bb --write` で両 namespace の `boxp-1285.yaml` を生成し直し、両 kustomization に参照を戻した。#2094 の生成物との差分は保存側コード ConfigMap `boxp-1285-code` の中身（#2101 の照合修正）だけで、langfuse 側は完全一致。名前・権限（SA2・Role3・RoleBinding3の名前限定7操作）・Calico 5件・Drive 資格投影（保存役のみ）は不変。
+- 固定宛先は 12/21 06:0x UTC に2ホストとも証明書検証に合格（送信内容なしの GET）。
+- CD-03 を今回の保存 Pod・今回の予行に適用する: 固定前に保存 Pod の UID 不変、Loki の `drive rehearsed` ちょうど1行・`rehearsal failed` 0行を確認。満たさなければ固定せず withdrawn。
+- 排他: BOXP-1182（Kubernetes 1.37.4 の7台逐次更新）が実施中で、langfuse MinIO のある golyat-3 も退避対象。予行中・実退避中の Pod 再作成を避けるため、BOXP-1182 の全台更新完了と Pod 安定を確認するまでマージしない。
+- TLA+/Lean: 不使用（構成の再生成のみで新しい規則なし。照合の仕様と試験は #2101 で扱った）。
+
+検証: `bb tests/chainsaw/langfuse/run-config.bb` OK、`bb tests/chainsaw/langfuse/manager-probe.bb` OK、`node --test --test-concurrency=1 tests/chainsaw/langfuse/*.test.mjs` 232件（成功224・失敗0・skip8）。
