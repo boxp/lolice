@@ -105,3 +105,26 @@ test('dedicated store over TLS: a failure keeps only the fixed stage and HTTP st
     assert.deepEqual(Object.keys(error).sort(), ['stage', 'status'], fault);
   }
 });
+
+// BOXP-1347 write rehearsal over the dedicated TLS transport (spec: 実Driveへの書込み予行).
+import { authorize } from '../../../scripts/incident/langfuse-oauth.mjs';
+import { rehearsalBytes, rehearseDrive } from '../../../scripts/incident/langfuse-direct.mjs';
+for (const [fault, expected] of Object.entries({
+  'fresh-file': null,
+  'delete-denied': { stage: 'delete', status: 403, created: true, deleted: false },
+}))
+  test('write rehearsal over TLS: ' + fault, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const tls = identities(dir, ['google']).google;
+    const drive = await mockDrive(fault, tls);
+    t.after(() => drive.close());
+    const request = await authorize({ client_id: 'fixture', client_secret: 'synthetic', token: '{"refresh_token":"fixture"}' },
+      { ca: tls.ca, port: drive.port });
+    const result = await rehearseDrive(rehearsalBytes(), request).then(() => null,
+      e => ({ stage: e.stage, status: e.status, created: e.created, deleted: e.deleted }));
+    assert.deepEqual(result, expected);
+    const tail = ['GET /drive/v3/files/fixture_1', 'GET /drive/v3/files/fixture_1', 'DELETE /drive/v3/files/fixture_1'];
+    assert.deepEqual(drive.calls, ['POST /token', 'GET /drive/v3/files/root', 'GET /drive/v3/about', 'GET /drive/v3/about',
+      'POST /upload/drive/v3/files', 'PUT /upload/drive/v3/files', ...tail, ...(expected ? [] : ['GET /drive/v3/files/fixture_1'])]);
+  });
