@@ -3,9 +3,10 @@
 import { openSync, closeSync, readSync, writeFileSync, constants } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { publicLine } from './langfuse-pod.mjs';
+import { publicWaitMs } from './langfuse-limits.mjs';
 
 async function publish() {
-  const deadline = performance.now() + 60000;
+  const deadline = performance.now() + publicWaitMs;
   while (performance.now() < deadline) {
     let fd;
     try {

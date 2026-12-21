@@ -1,4 +1,5 @@
 import { pinnedRoutes } from './langfuse-routes.mjs';
+import { driveRequestMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 import https from 'node:https';
 
 // Only an integer HTTP status may travel with the failure (BOXP-1347).
@@ -19,7 +20,7 @@ function send({ method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65
       method, path: target.pathname + target.search,
       headers: { ...headers, host: target.hostname, 'content-length': String(body.length) },
     });
-    const timer = setTimeout(fail, 60000);
+    const timer = setTimeout(fail, driveRequestMs);
     function fail(status) {
       clearTimeout(timer);
       req.destroy();
@@ -29,9 +30,12 @@ function send({ method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65
     req.on('response', res => {
       res.on('error', () => fail(res.statusCode));
       res.on('aborted', () => fail(res.statusCode));
-      const allowed = res.statusCode === 201 ? method === 'PUT' : res.statusCode === 404 ?
-        method === 'GET' && target.origin === drive && target.pathname === '/drive/v3/files/root' :
-        [200, 206, 308].includes(res.statusCode);
+      // 404 only for one file's metadata (an unreadable root, or a deleted rehearsal
+      // file); 204 only for DELETE of one file (BOXP-1347). Callers check the rest.
+      const file = target.origin === drive && /^\/drive\/v3\/files\/[A-Za-z0-9_-]+$/.test(target.pathname) &&
+        !target.searchParams.has('alt');
+      const allowed = res.statusCode === 201 ? method === 'PUT' : res.statusCode === 404 ? method === 'GET' && file :
+        res.statusCode === 204 ? method === 'DELETE' && file : [200, 206, 308].includes(res.statusCode);
       if (!allowed ||
           (res.statusCode === 308 && (method !== 'PUT' || res.headers.location))) return fail(res.statusCode);
       let size = 0;

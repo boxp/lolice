@@ -41,3 +41,55 @@ bb tests/chainsaw/langfuse/manager-probe.bb
 1. BOXP-1285 の `BOXP-1285.bin` が残っているかどうかと、その削除について、本人が回答する（エージェントは本人の Drive を探さない・消さない）。
 2. 一時構成（管理4役・保存許可・取得パッチ・Calico・Drive 資格の投影）は BOXP-1285 の許可が使用済みで撤去済み。再挑戦には、内容を具体的にまとめて本人の新しい承認が要る。
 3. 承認後に予行（模擬データ）を通してから、実退避は最大1回。失敗しても再試行しない。
+
+## 再挑戦: 一時構成の再作成と実Drive書込み予行（CD-02 承認、2026-12-21 UTC）
+
+本人回答: `BOXP-1285.bin` は Drive に残っていない。承認範囲は #2085 相当の一時構成（管理4役 Pod、SA2・Role3・RoleBinding3 の名前限定7操作、保存・取得の印各1回、次の定時監査1回の取得パッチ、役間限定 Calico 5件、Drive 資格は保存役だけ、終了後撤去）と、同じ Drive 保存先での合成ファイル1件の書込み・検査・そのファイルだけの削除の予行1回。
+
+### この PR（prepare・service）
+
+- `docs/project_docs/BOXP-1285/run.json` を #2067 と同じ `prepare`・`service`・固定宛先 `172.217.112.4` に戻し、`run-config.bb --write` で両 namespace の `boxp-1285.yaml` を生成し直した。名前・権限・通信制限・投影は #2067 と同一。旧印（UID bb72e96b / 6d20e186）は撤去済みで、新しく作られる印の UID・版を固定し直す（旧印の再利用ではない）。固定宛先は 12/21 04:5x UTC に2ホストとも証明書検証に合格（送信内容なしの GET）。
+- 保存役の書込み予行（新規）: `drive inspected` の直後・公開行の前に、`LFREHR01` + 乱数の 4096 バイトを固定名 `BOXP-1347-rehearsal.bin` で新規作成 → 属性（md5・非共有・大きさ、sha256 はあれば）→ 範囲取得で全量照合 → 返された ID だけ `DELETE`（204）→ 同じ ID が 404。保存役の固定値の投影がある起動では行わない。失敗時は作成 ID があればその削除を1回だけ試み、`boxp-1285 store rehearsal failed at=… status=… created=… deleted=…` を出して公開せずに終了1（保存許可は未使用、capture には進めない）。成功時は `boxp-1285 store drive rehearsed bytes=4096`。
+- 送信部（`langfuse-oauth.mjs`）: 204 は1ファイルへの DELETE、404 は1ファイルの属性 GET（従来の root と、削除後の確認）だけ許す。
+- 復元役が使う MinIO バイナリは、合成予行で検証済みの `a9e0dbb7` のまま（本番 MinIO は #2052 以降 `d55f7d1f`）。
+
+仕様: 同ノートの「BOXP-1347 実Driveへの書込み予行」。Lean・TLA+: 使わない（外部応答で決まる直列処理。規則は「作成 ID があれば削除を1回」だけで直接試験で確かめる。並行する書き手はいない）。
+
+### 段階
+
+| 段階 | 内容 | 次へ進む条件 | 失敗時 |
+|---|---|---|---|
+| prepare（本PR） | 管理4役が待機、保存役が読取確認と書込み予行 | `drive rehearsed` がちょうど1行・保存PodのUID不変・4 Podの実体と公開行が一致 | 固定せず withdrawn。合成ファイルが残れば本人へ報告 |
+| capture | 印を固定し、次の定時監査1回だけ取得 | 取得・保存・復元役への引渡し | 再試行せず withdrawn |
+| restore | 権限・経路を外し、隔離復元・全件照合・再起動・期限処理 | 検証結果が出る | withdrawn |
+| withdrawn | 一時構成の実体0件・正常性確認 | — | — |
+
+### 試験
+
+```
+node --test tests/chainsaw/langfuse/{rehearse,direct,drive-http,oauth}.test.mjs
+node --test --test-concurrency=1 tests/chainsaw/langfuse/*.test.mjs   # 219件: 成功211・失敗0・skip8
+bb tests/chainsaw/langfuse/run-config.bb
+bb tests/chainsaw/langfuse/manager-probe.bb
+```
+
+追加した試験（`rehearse.test.mjs` 8件、`drive-http.test.mjs` の TLS 予行2件）は実装前に失敗することを確かめた（関数未定義、送信部が 204 を拒否）。
+
+### マージ前の確認
+
+- 両 Application の同期・正常、StorageClass `langfuse-longhorn` の UID と3巻 Bound、MinIO Ready・再起動0、専用名の未使用、監査 CronJob の worker digest が `04f55e1f` と一致。
+- 反映は 01:05 UTC 以降・同日中に capture まで進められる時刻（管理4役の待機は最長6時間）。
+
+## 追補: #2094 レビューP2の反映（2026-12-21 UTC）
+
+- 最後の PUT の応答が失われた・拒否された場合は `created=unknown`（Drive 側に作成済みの可能性）と記録し、本人報告の対象にする（仕様 決まり6、例6・7）。
+- 保存Podの公開用コンテナの待機上限を 60 秒から 900 秒（`publicWaitMs = 15 × driveRequestMs`）へ。公開前の Drive 要求は最大14件×60秒のため（仕様 決まり7）。
+- Pod を跨ぐ予行1回の印は承認済み7操作の外なので追加しない。descheduler の DefaultEvictor は所有者のない Pod を退避しないため、自動の再作成経路は手動削除後の selfHeal のみ。残りは CD-03 の照合（UID・予行行ちょうど1件）で止める。
+- 変化はコード CM（`boxp-1285-code-68249ef619`）だけで、名前・権限・Calico・投影は不変。Lean・TLA+ は対象外（外部応答で決まる直列処理と定数の関係のみ、直接試験で確認）。
+
+```sh
+node --test tests/chainsaw/langfuse/rehearse.test.mjs   # 追加3件: 実装前に失敗→実装後に成功
+node --test --test-concurrency=1 tests/chainsaw/langfuse/*.test.mjs   # 222件: 成功214・失敗0・skip8
+bb tests/chainsaw/langfuse/run-config.bb
+bb tests/chainsaw/langfuse/manager-probe.bb
+```
