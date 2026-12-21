@@ -899,7 +899,8 @@ data:
       } catch {
         const failed = Object.assign(new Error('rehearsal rejected'), {
           stage: stages.has(at.stage) ? at.stage : 'input', status: Number.isInteger(at.status) ? at.status : 'none',
-          created: file !== undefined, deleted });
+          // The final PUT may have created the file even when no ID came back (spec 決まり6).
+          created: file !== undefined ? true : at.stage === 'complete' ? 'unknown' : false, deleted });
         if (file !== undefined && failed.stage !== 'delete' && failed.stage !== 'gone') {
           try { failed.deleted = (await caller(request, track())('DELETE', file)).status === 204; } catch { failed.deleted = false; }
         }
@@ -1761,7 +1762,7 @@ data:
           const status = Number.isInteger(error?.status) ? error.status : 'none';
           const deleted = [true, false, 'unknown'].includes(error?.deleted) ? error.deleted : 'unknown';
           console.log('boxp-1285 store rehearsal failed at=' + storeStage(error?.stage) + ' status=' + status +
-            ' created=' + (error?.created === true) + ' deleted=' + deleted);
+            ' created=' + ([true, 'unknown'].includes(error?.created) ? error.created : false) + ' deleted=' + deleted);
           throw error;
         }
         console.log('boxp-1285 store drive rehearsed bytes=4096');
@@ -1796,6 +1797,7 @@ data:
     process.exit(verified && empty ? 0 : 1);
   langfuse-oauth.mjs: |
     import { pinnedRoutes } from './langfuse-routes.mjs';
+    import { driveRequestMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
     import https from 'node:https';
 
     // Only an integer HTTP status may travel with the failure (BOXP-1347).
@@ -1816,7 +1818,7 @@ data:
           method, path: target.pathname + target.search,
           headers: { ...headers, host: target.hostname, 'content-length': String(body.length) },
         });
-        const timer = setTimeout(fail, 60000);
+        const timer = setTimeout(fail, driveRequestMs);
         function fail(status) {
           clearTimeout(timer);
           req.destroy();
@@ -2811,6 +2813,11 @@ data:
     export const abortMs = 55000;
     // The four management Pods wait this long for a passing hourly audit.
     export const managementMs = 6 * 3600000;
+    // BOXP-1347: one Drive request's limit, and the publication wait that covers the
+    // store's 14 serial Drive requests before it publishes (inspect 3, rehearsal 10,
+    // one cleanup DELETE) with one request to spare.
+    export const driveRequestMs = 60000;
+    export const publicWaitMs = 15 * driveRequestMs;
   langfuse-handoff.mjs: |
     import { decodeEvents } from './langfuse-events.mjs';
     import { createHash } from 'node:crypto';
@@ -3132,9 +3139,10 @@ data:
     import { openSync, closeSync, readSync, writeFileSync, constants } from 'node:fs';
     import { setTimeout as sleep } from 'node:timers/promises';
     import { publicLine } from './langfuse-pod.mjs';
+    import { publicWaitMs } from './langfuse-limits.mjs';
 
     async function publish() {
-      const deadline = performance.now() + 60000;
+      const deadline = performance.now() + publicWaitMs;
       while (performance.now() < deadline) {
         let fd;
         try {

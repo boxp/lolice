@@ -115,7 +115,7 @@ subjects:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: boxp-1285-code-d8d9c6f529
+  name: boxp-1285-code-68249ef619
   namespace: langfuse
 immutable: true
 data:
@@ -2030,6 +2030,11 @@ data:
     export const abortMs = 55000;
     // The four management Pods wait this long for a passing hourly audit.
     export const managementMs = 6 * 3600000;
+    // BOXP-1347: one Drive request's limit, and the publication wait that covers the
+    // store's 14 serial Drive requests before it publishes (inspect 3, rehearsal 10,
+    // one cleanup DELETE) with one request to spare.
+    export const driveRequestMs = 60000;
+    export const publicWaitMs = 15 * driveRequestMs;
   langfuse-scoped.mjs: |
     // The trusted audit process supplies the issuer and SDK in-process.
     // No endpoint overrides, credentials from the environment or production entrypoint.

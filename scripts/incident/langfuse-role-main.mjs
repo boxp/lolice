@@ -120,7 +120,7 @@ try {
       const status = Number.isInteger(error?.status) ? error.status : 'none';
       const deleted = [true, false, 'unknown'].includes(error?.deleted) ? error.deleted : 'unknown';
       console.log('boxp-1285 store rehearsal failed at=' + storeStage(error?.stage) + ' status=' + status +
-        ' created=' + (error?.created === true) + ' deleted=' + deleted);
+        ' created=' + ([true, 'unknown'].includes(error?.created) ? error.created : false) + ' deleted=' + deleted);
       throw error;
     }
     console.log('boxp-1285 store drive rehearsed bytes=4096');

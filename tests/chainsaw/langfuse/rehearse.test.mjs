@@ -26,6 +26,8 @@ function fixture(fault = '') {
       return {status: 200, headers: {location: 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=r'}, body: Buffer.alloc(0)};
     }
     if (req.method === 'PUT') {
+      if (fault === 'putCut') throw new Error('socket closed');
+      if (fault === 'put500') throw Object.assign(new Error('Drive request failed'), {status: 500});
       stored = Buffer.from(req.body);
       return {...json({id}), status: 201};
     }
@@ -121,4 +123,25 @@ test('only the fixed 4096-byte synthetic input is accepted', async () => {
     assert.deepEqual({stage: error.stage, created: error.created, deleted: error.deleted}, {stage: 'input', created: false, deleted: false});
     assert.equal(f.calls.length, 0);
   }
+});
+
+// 追補 決まり6: the final PUT was sent but no ID came back, so the file may exist.
+test('example 6: final PUT cut off is created=unknown and nothing is deleted', async () => {
+  const f = fixture('putCut');
+  assert.deepEqual(await outcome(f), {stage: 'complete', status: 'none', created: 'unknown', deleted: false});
+  assert.equal(methods(f).filter(m => m === 'DELETE').length, 0);
+});
+
+test('example 7: final PUT answered 500 is created=unknown and nothing is deleted', async () => {
+  const f = fixture('put500');
+  assert.deepEqual(await outcome(f), {stage: 'complete', status: 500, created: 'unknown', deleted: false});
+  assert.equal(methods(f).filter(m => m === 'DELETE').length, 0);
+});
+
+// 追補 決まり7: the publication wait covers 14 serial Drive requests at their limit, plus one.
+test('publication waits longer than the worst serial Drive requests before it', async () => {
+  const { driveRequestMs, publicWaitMs } = await import('../../../argoproj/langfuse/files/langfuse-limits.mjs');
+  assert.equal(driveRequestMs, 60000);
+  assert.equal(publicWaitMs, 900000);
+  assert.ok(publicWaitMs > 14 * driveRequestMs);
 });

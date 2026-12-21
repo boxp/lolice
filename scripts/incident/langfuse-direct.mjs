@@ -152,7 +152,8 @@ export async function rehearseDrive(bytes, request) {
   } catch {
     const failed = Object.assign(new Error('rehearsal rejected'), {
       stage: stages.has(at.stage) ? at.stage : 'input', status: Number.isInteger(at.status) ? at.status : 'none',
-      created: file !== undefined, deleted });
+      // The final PUT may have created the file even when no ID came back (spec 決まり6).
+      created: file !== undefined ? true : at.stage === 'complete' ? 'unknown' : false, deleted });
     if (file !== undefined && failed.stage !== 'delete' && failed.stage !== 'gone') {
       try { failed.deleted = (await caller(request, track())('DELETE', file)).status === 204; } catch { failed.deleted = false; }
     }

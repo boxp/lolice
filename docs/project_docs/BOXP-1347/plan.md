@@ -79,3 +79,17 @@ bb tests/chainsaw/langfuse/manager-probe.bb
 
 - 両 Application の同期・正常、StorageClass `langfuse-longhorn` の UID と3巻 Bound、MinIO Ready・再起動0、専用名の未使用、監査 CronJob の worker digest が `04f55e1f` と一致。
 - 反映は 01:05 UTC 以降・同日中に capture まで進められる時刻（管理4役の待機は最長6時間）。
+
+## 追補: #2094 レビューP2の反映（2026-12-21 UTC）
+
+- 最後の PUT の応答が失われた・拒否された場合は `created=unknown`（Drive 側に作成済みの可能性）と記録し、本人報告の対象にする（仕様 決まり6、例6・7）。
+- 保存Podの公開用コンテナの待機上限を 60 秒から 900 秒（`publicWaitMs = 15 × driveRequestMs`）へ。公開前の Drive 要求は最大14件×60秒のため（仕様 決まり7）。
+- Pod を跨ぐ予行1回の印は承認済み7操作の外なので追加しない。descheduler の DefaultEvictor は所有者のない Pod を退避しないため、自動の再作成経路は手動削除後の selfHeal のみ。残りは CD-03 の照合（UID・予行行ちょうど1件）で止める。
+- 変化はコード CM（`boxp-1285-code-68249ef619`）だけで、名前・権限・Calico・投影は不変。Lean・TLA+ は対象外（外部応答で決まる直列処理と定数の関係のみ、直接試験で確認）。
+
+```sh
+node --test tests/chainsaw/langfuse/rehearse.test.mjs   # 追加3件: 実装前に失敗→実装後に成功
+node --test --test-concurrency=1 tests/chainsaw/langfuse/*.test.mjs   # 222件: 成功214・失敗0・skip8
+bb tests/chainsaw/langfuse/run-config.bb
+bb tests/chainsaw/langfuse/manager-probe.bb
+```

@@ -1,4 +1,5 @@
 import { pinnedRoutes } from './langfuse-routes.mjs';
+import { driveRequestMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 import https from 'node:https';
 
 // Only an integer HTTP status may travel with the failure (BOXP-1347).
@@ -19,7 +20,7 @@ function send({ method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65
       method, path: target.pathname + target.search,
       headers: { ...headers, host: target.hostname, 'content-length': String(body.length) },
     });
-    const timer = setTimeout(fail, 60000);
+    const timer = setTimeout(fail, driveRequestMs);
     function fail(status) {
       clearTimeout(timer);
       req.destroy();
