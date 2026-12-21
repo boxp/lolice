@@ -36,6 +36,9 @@ function memoryStore() {
   };
 }
 
+const storeStages = ['token', 'root', 'quota', 'start', 'session', 'chunk', 'complete', 'meta', 'readback', 'input'];
+const storeStage = value => storeStages.includes(value) ? value : 'input';
+
 function driveStore() {
   const pins = JSON.parse(process.env.DRIVE_PINS);
   const read = () => Object.fromEntries(['client_id', 'client_secret', 'token'].map(name =>
@@ -61,10 +64,23 @@ async function listen(options, drive) {
   return listenReceiver({ ...options.peer('transfer'), link: roleLink('transfer', 'store', options.ips), timeoutMs },
     { pin, patch }, async bytes => {
       say('permit spent');
-      const fetch = await save(bytes);
+      let fetch;
+      try { fetch = await save(bytes); } catch (error) {
+        // Fixed stage names and an HTTP status number only (BOXP-1347).
+        console.log('boxp-1285 store failed at=' + storeStage(error?.stage) + ' status=' +
+          (Number.isInteger(error?.status) ? error.status : 'none'));
+        throw error;
+      }
       console.log('boxp-1285 store sealed bytes=' + bytes.length + ' sha256=' +
         createHash('sha256').update(bytes).digest('hex'));
-      return async () => { say('read back'); return fetch(); };
+      return async () => {
+        say('read back');
+        try { return await fetch(); } catch (error) {
+          console.log('boxp-1285 store failed at=' + storeStage(error?.stage) + ' status=' +
+            (Number.isInteger(error?.status) ? error.status : 'none'));
+          throw error;
+        }
+      };
     });
 }
 

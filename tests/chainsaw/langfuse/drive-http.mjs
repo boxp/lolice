@@ -59,9 +59,14 @@ export async function mockDrive(fault, tls) {
     }
     if (path !== '/drive/v3/files/fixture_1') return res.writeHead(404).end();
     const bytes = Buffer.concat(chunks);
-    if (url.searchParams.get('alt') !== 'media')
-      return json({ id: 'fixture_1', name: 'BOXP-1285.bin', size: String(bytes.length), shared: false,
-        trashed: false, sha256Checksum: createHash('sha256').update(bytes).digest('hex') });
+    if (url.searchParams.get('alt') !== 'media') {
+      // Like Google Drive: MD5 always, SHA-256 possibly not yet for a just-created file.
+      const meta = { id: 'fixture_1', name: 'BOXP-1285.bin', size: String(bytes.length), shared: false,
+        trashed: false, md5Checksum: createHash('md5').update(bytes).digest('hex'),
+        sha256Checksum: createHash('sha256').update(bytes).digest('hex') };
+      if (fault === 'fresh-file') delete meta.sha256Checksum;
+      return json(meta);
+    }
     const [a, z] = req.headers.range.slice(6).split('-').map(Number);
     res.writeHead(206, { 'Content-Range': `bytes ${a}-${z}/${bytes.length}` }).end(bytes.subarray(a, z + 1));
   };
