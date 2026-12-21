@@ -33,6 +33,10 @@ spec:
                       - key: kubernetes.io/hostname
                         operator: NotIn
                         values: ["golyat-4"]
+          # BOXP-1347: name the default account explicitly. Under ServerSideApply, removing a temporary
+          # serviceAccountName (BOXP-1285 capture) left the deprecated, unowned serviceAccount alias behind,
+          # which kept pointing Jobs at a deleted account. Owning this field makes withdrawal reset it.
+          serviceAccountName: default
           automountServiceAccountToken: false
           restartPolicy: Never
           containers:
