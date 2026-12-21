@@ -39,7 +39,7 @@
     (doseq [item items]
       (assert (= item (by-id (id item))) (str "kustomize changed " (id item))))
     (doseq [{:keys [kind metadata] :as item} rendered
-            :when (and (str/includes? (str (:name metadata)) "1285") (not= "boxp-1285-observer-probe" (:name metadata)))]
+            :when (str/includes? (str (:name metadata)) "1285")]
       (assert (some #(= (id item) (id %)) items) (str "unplanned " kind " " (:name metadata))))
     (when (= ns "langfuse")
       (assert (= (boolean (:patch plan)) (str/includes? (pr-str (retention rendered)) "1285")) "the hourly audit does not match the plan")
