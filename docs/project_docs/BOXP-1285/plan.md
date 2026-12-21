@@ -575,6 +575,9 @@ TMPDIR=<作業域> ENVTEST_BIN=... MINIO_TEST_BINARY=... MINIO_TEST_SDK=... REST
 - 4 Podの実体（前後2回）とLokiの公開行・終了文を照合し、`langfuse-pins.mjs` で `run.json` を capture に固定した。照合値 `04ed0ad4…`。
 - 00:17 UTCの監査は128件を全件走査（未走査0）。
 - この capture は毎時20〜45分に反映する。管理4 Podの待機期限を考えると、最後に使える監査は06:17 UTC（反映は05:45 UTCまで）。間に合わなければ反映せず、Podを作り直して固定からやり直す。
+- 初回CIのChainsawで、取得フックが定時監査を止める問題が見つかった。2万件を置くCIでは、観測側（witness）が取得上限500件を超えた時点で例外を投げ、既存の監査ごと失敗していた。本番は128件のため影響はなかったが、「フックは監査の報告と終了を変えない」という約束に反していた。そこで、観測が監査を拒んだ場合は同じ監査を観測なしで1回やり直し、その結果で報告と終了コードを決め、取得は必ずskipさせるようにした（`retention.mjs` の `runSteps`）。witnessは管理側のコードにも入っているため変更しない。
+- 取得側のコードConfigMapはimmutableのため、内容ハッシュ付きの名前にした。管理側の `boxp-1285-code` は名前・内容とも変えない（待機中の4 Podを置き換えない）。
+- Chainsawのseed Jobは、retentionコンテナだけで動かす（apiサイドカーは完了印を待つため）。retention Jobのreportは最後のJSON行から読む。
 
 ## 実退避までの残り手順
 

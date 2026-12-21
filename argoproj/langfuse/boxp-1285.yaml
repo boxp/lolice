@@ -115,7 +115,7 @@ subjects:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: boxp-1285-code
+  name: boxp-1285-code-d8d9c6f529
   namespace: langfuse
 immutable: true
 data:
@@ -1091,9 +1091,9 @@ data:
     const sdk = require('@aws-sdk/client-s3');
     const { S3Client, PutBucketLifecycleConfigurationCommand, GetBucketLifecycleConfigurationCommand, ListObjectsV2Command, GetObjectCommand } = sdk;
     // BOXP-1285: set only while the reviewed one-time capture is deployed. It observes the audit's
-    // reads and never changes what this job reports or how it exits.
+    // reads and never changes what this job reports or how it exits: see runSteps.
     const capture = process.env.CAPTURE_MODULE ? (await import(process.env.CAPTURE_MODULE)).prepare(sdk) : null;
-    const AuditClient = capture?.S3Client ?? S3Client;
+    let AuditClient = capture?.S3Client ?? S3Client;
 
     const DAYS = Number(process.env.RETENTION_DAYS || 30);
     const EVENT_DAYS = Number(process.env.RAW_EVENT_DAYS || 1);
@@ -1228,17 +1228,33 @@ data:
     const steps = [audit, enforceLifecycle, deleteTraces];
     if (process.env.FORCE_OPTIMIZE === 'true' || new Date().getUTCHours() === 18) steps.push(optimize);
 
-    let failed = false;
-    for (const step of steps) {
-      try {
-        await step();
-      } catch (e) {
-        failed = true;
-        report[`${step.name}_error`] = step === audit ? 'audit failed' : e.message;
+    // BOXP-1285: the capture's observer refuses an audit it cannot vouch for (over its limits,
+    // malformed pages). That audit is then repeated unobserved, so the report and the exit are
+    // the same as without the hook, and the capture is told it was not observed.
+    async function runSteps(steps) {
+      let failed = false, observed = true;
+      for (const step of steps) {
+        try {
+          await step();
+        } catch (e) {
+          if (step === audit && AuditClient !== S3Client) {
+            observed = false;
+            AuditClient = S3Client;
+            try {
+              await audit();
+              continue;
+            } catch { /* reported below like any failed audit */ }
+          }
+          failed = true;
+          report[`${step.name}_error`] = step === audit ? 'audit failed' : e.message;
+        }
       }
+      return { failed, observed };
     }
+
+    const { failed, observed } = await runSteps(steps);
     console.log(JSON.stringify(report));
-    if (capture) await capture.finish(report, failed, { accessKeyId: 'minio', secretAccessKey: process.env.MINIO_ROOT_PASSWORD });
+    if (capture) await capture.finish(report, failed || !observed, { accessKeyId: 'minio', secretAccessKey: process.env.MINIO_ROOT_PASSWORD });
     process.exit(failed ? 1 : 0);
   langfuse-startup.mjs: |
     // Offline rehearsal. The API process never receives a role's private key.
