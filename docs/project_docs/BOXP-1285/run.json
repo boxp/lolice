@@ -1,8 +1,23 @@
 {
-  "phase": "prepare",
+  "phase": "capture",
   "mode": "service",
   "drive": {
     "oauth2.googleapis.com": "172.217.112.4",
     "www.googleapis.com": "172.217.112.4"
+  },
+  "pins": {
+    "permit": {
+      "uid": "bb72e96b-a745-4147-a6d8-b90033d95c86",
+      "resourceVersion": "801315593"
+    },
+    "store": {
+      "uid": "6d20e186-a0ba-47c1-8c6a-29dd326686ae",
+      "resourceVersion": "801315943"
+    },
+    "peers": {
+      "uid": "a096ef4a-0b0a-4343-b9c5-194334a992ec",
+      "resourceVersion": "801315942"
+    },
+    "digest": "04ed0ad4c790a1bc2b98bd1cc7dd9e28fe30472a0907e609c978fa16e66434a1"
   }
 }
