@@ -1,0 +1,189 @@
+# BOXP-1285 の一時構成。docs/project_docs/BOXP-1285/run.json から生成する。直接編集しない:
+#   bb tests/chainsaw/langfuse/run-config.bb --write
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: langfuse-retention
+spec:
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: boxp-1285-capture
+        spec:
+          serviceAccountName: boxp-1285-capture
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+          - name: retention
+            image: docker.io/langfuse/langfuse-worker:4.99.0@sha256:04f55e1f702e55c7eef32fe8a1652448114cf7961964a0ac7f392f6ac1d0a3db
+            env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.namespace
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: status.podIP
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.uid
+            - name: CAPTURE_MODULE
+              value: /code/scripts/incident/langfuse-capture.mjs
+            - name: CAPTURE_MODE
+              value: service
+            - name: CAPTURE_PERMIT
+              value: '{"uid":"bb72e96b-a745-4147-a6d8-b90033d95c86","resourceVersion":"801315593"}'
+            - name: RETENTION_SCAN_OBJECTS
+              value: '500'
+            - name: RETENTION_SCAN_MIB
+              value: '96'
+            volumeMounts:
+            - name: permit
+              mountPath: /run/boxp-1285
+              readOnly: true
+            - name: code
+              mountPath: /code
+              readOnly: true
+            - name: handoff
+              mountPath: /run/handoff
+            resources:
+              requests:
+                cpu: 50m
+                memory: 256Mi
+              limits:
+                cpu: '1'
+                memory: 768Mi
+          - name: api
+            image: docker.io/langfuse/langfuse-worker:4.99.0@sha256:04f55e1f702e55c7eef32fe8a1652448114cf7961964a0ac7f392f6ac1d0a3db
+            workingDir: /tmp
+            command:
+            - node
+            - /code/scripts/incident/langfuse-capture-api.mjs
+            env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: status.podIP
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.uid
+            - name: CAPTURE_PERMIT
+              value: '{"uid":"bb72e96b-a745-4147-a6d8-b90033d95c86","resourceVersion":"801315593"}'
+            - name: CAPTURE_PEERS
+              value: '{"uid":"a096ef4a-0b0a-4343-b9c5-194334a992ec","resourceVersion":"801315942"}'
+            - name: CAPTURE_DIGEST
+              value: 04ed0ad4c790a1bc2b98bd1cc7dd9e28fe30472a0907e609c978fa16e66434a1
+            resources:
+              requests:
+                cpu: 10m
+                memory: 64Mi
+              limits:
+                cpu: 200m
+                memory: 192Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                - ALL
+            volumeMounts:
+            - name: code
+              mountPath: /code
+              readOnly: true
+            - name: handoff
+              mountPath: /run/handoff
+              readOnly: true
+            - name: permit
+              mountPath: /run/boxp-1285
+            - name: api
+              mountPath: /run/api
+              readOnly: true
+          volumes:
+          - name: code
+            configMap:
+              name: boxp-1285-code
+              items:
+              - key: langfuse-identity.mjs
+                path: argoproj/langfuse/files/langfuse-identity.mjs
+              - key: langfuse-limits.mjs
+                path: argoproj/langfuse/files/langfuse-limits.mjs
+              - key: langfuse-pod.mjs
+                path: argoproj/langfuse/files/langfuse-pod.mjs
+              - key: retention.mjs
+                path: argoproj/langfuse/files/retention.mjs
+              - key: langfuse-api.mjs
+                path: scripts/incident/langfuse-api.mjs
+              - key: langfuse-audited.mjs
+                path: scripts/incident/langfuse-audited.mjs
+              - key: langfuse-capture-api.mjs
+                path: scripts/incident/langfuse-capture-api.mjs
+              - key: langfuse-capture.mjs
+                path: scripts/incident/langfuse-capture.mjs
+              - key: langfuse-channel.mjs
+                path: scripts/incident/langfuse-channel.mjs
+              - key: langfuse-events.mjs
+                path: scripts/incident/langfuse-events.mjs
+              - key: langfuse-expiry.mjs
+                path: scripts/incident/langfuse-expiry.mjs
+              - key: langfuse-issuer.mjs
+                path: scripts/incident/langfuse-issuer.mjs
+              - key: langfuse-local.mjs
+                path: scripts/incident/langfuse-local.mjs
+              - key: langfuse-minio-probe.mjs
+                path: scripts/incident/langfuse-minio-probe.mjs
+              - key: langfuse-once.mjs
+                path: scripts/incident/langfuse-once.mjs
+              - key: langfuse-peers.mjs
+                path: scripts/incident/langfuse-peers.mjs
+              - key: langfuse-scoped.mjs
+                path: scripts/incident/langfuse-scoped.mjs
+              - key: langfuse-sidecar.mjs
+                path: scripts/incident/langfuse-sidecar.mjs
+              - key: langfuse-startup.mjs
+                path: scripts/incident/langfuse-startup.mjs
+              - key: langfuse-synthetic-source.mjs
+                path: scripts/incident/langfuse-synthetic-source.mjs
+              - key: langfuse-witness.mjs
+                path: scripts/incident/langfuse-witness.mjs
+          - name: handoff
+            emptyDir:
+              medium: Memory
+              sizeLimit: 1Mi
+          - name: permit
+            emptyDir:
+              medium: Memory
+              sizeLimit: 1Mi
+          - name: api
+            projected:
+              defaultMode: 288
+              sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                  - key: ca.crt
+                    path: ca.crt
