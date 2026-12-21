@@ -78,5 +78,5 @@ export async function authorize({ client_id, client_secret, token }, fixture, ad
           authorization: 'Bearer ' + value.access_token } }, fixture, pins);
       } catch (error) { throw failure(error?.status); }
     };
-  } catch { throw failure(); }
+  } catch (error) { throw failure(error?.status); }
 }

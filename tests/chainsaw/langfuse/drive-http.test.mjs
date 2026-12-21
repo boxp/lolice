@@ -93,7 +93,7 @@ test('dedicated store over TLS: a failure keeps only the fixed stage and HTTP st
   const tls = identities(dir, ['google']).google;
   const data = Buffer.concat([Buffer.from('LFSEAL01'), Buffer.alloc(256, 5)]);
   const expected = { 'denied-root': ['root', 403], 'redirect-POST': ['start', 307], 'lost-PUT': ['complete', 'none'],
-    'bad-token': ['token', 'none'] };
+    'bad-token': ['token', 403], 'token-scope': ['token', 'none'] };
   for (const [fault, [stage, status]] of Object.entries(expected)) {
     const drive = await mockDrive(fault === 'bad-token' ? 'ok' : fault, tls);
     t.after(() => drive.close());

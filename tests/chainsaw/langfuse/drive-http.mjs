@@ -23,7 +23,7 @@ export async function mockDrive(fault, tls) {
       if (req.headers.authorization || new URLSearchParams(body.toString()).get('refresh_token') !== 'fixture')
         return res.writeHead(403).end();
       return json({ access_token: 'synthetic', token_type: 'Bearer', expires_in: 3600,
-        scope: 'https://www.googleapis.com/auth/drive.file' });
+        scope: 'https://www.googleapis.com/auth/' + (fault === 'token-scope' ? 'drive' : 'drive.file') });
     }
     if (req.headers.authorization !== 'Bearer synthetic') return res.writeHead(403).end();
     if (path === '/unexpected') return res.writeHead(400).end();
