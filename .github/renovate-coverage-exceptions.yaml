@@ -10,9 +10,16 @@
 exceptions:
   - path: argoproj/*/.argocd-source-*.yaml
     match: '.'
-    reason: Argo CD Image Updater が書き戻す image の固定 (自前 image の build ごとの tag / commit)。
-    alternative: argoproj/argocd-image-updater/imageupdaters/ の ImageUpdater が registry の新 tag を追う。Renovate で二重に追わない。
-    review: その app を Image Updater の対象から外すとき。
+    reason: >-
+      Argo CD Image Updater が書き戻す image の固定 (自前 image の build ごとの tag / commit)。
+      local-llm だけは Image Updater の対象ではなく、自前 image (ghcr.io/boxp/arch/llama-sycl) を latest + digest で
+      手動固定している (BOXP-1070 / BOXP-1174。この行は検査の候補にならないので項目を分けられない、BOXP-1343)。
+    alternative: >-
+      argoproj/argocd-image-updater/imageupdaters/ の ImageUpdater が registry の新 tag を追う。Renovate で二重に追わない。
+      local-llm は ImageUpdater が無く digest の自動監視も無い: 上流の llama.cpp は boxp/arch の docker/llama-sycl/Dockerfile の
+      LLAMA_REF を Renovate が追い (Dependency Dashboard の承認制)、LLAMA_REF を上げて image を build した後に digest を手動で更新する。
+      週次の Renovate coverage audit が見直し条件を確認する。
+    review: その app を Image Updater の対象から外すとき。local-llm は Image Updater の対象にするとき、または digest 固定をやめるとき。
 
   - path: .github/workflows/chainsaw.yaml
     match: 'CALICO_VERSION: '
@@ -29,7 +36,7 @@ exceptions:
   - path: argoproj/even-g2-lab/deployment-kohako-stt.yaml
     match: 'huggingface\.co/'
     reason: Hugging Face 上の model file を commit と sha256 で固定している。Renovate に Hugging Face の datasource が無い。
-    alternative: model の更新は kohako-stt の精度確認を伴う票で手動で行う。Renovate に datasource が無く自動の上流監視は無い (BOXP-314 の定期棚卸しは未稼働で、有効化は Owner 判断)。
+    alternative: model の更新は kohako-stt の精度確認を伴う票で手動で行う。Renovate に datasource が無く自動の上流監視は無い。週次の Renovate coverage audit が見直し条件を確認する。
     review: Renovate が Hugging Face を扱えるようになったとき、または model を image に焼き込むとき。
 
   - path: argoproj/even-g2-lab/deployment-kohako-stt-haas.yaml
@@ -53,7 +60,7 @@ exceptions:
   - path: argoproj/kohako-studio/configmap-tts-launcher.yaml
     match: 'latest_version='
     reason: AivisSpeech の音声 model の版を launcher に渡す値で、model の配布元は Renovate の datasource で追えない。
-    alternative: model の更新は kohako-studio の音声確認を伴う票で手動で行う。Renovate に datasource が無く自動の上流監視は無い (BOXP-314 の定期棚卸しは未稼働で、有効化は Owner 判断)。
+    alternative: model の更新は kohako-studio の音声確認を伴う票で手動で行う。Renovate に datasource が無く自動の上流監視は無い。週次の Renovate coverage audit が見直し条件を確認する。
     review: model の取得方法を変えるとき。
 
   - path: argoproj/prometheus-operator/lolice-dora/collector.bb
