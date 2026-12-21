@@ -22,6 +22,9 @@ resources:
   - usage-view-job.yaml
   - boxp-1285.yaml
 
+patches:
+  - path: boxp-1285-retention.yaml
+
 configMapGenerator:
   - name: langfuse-clickhouse-config
     files:

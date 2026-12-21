@@ -113,3 +113,13 @@ bb tests/chainsaw/langfuse/manager-probe.bb
 - TLA+/Lean: 不使用（構成の再生成のみで新しい規則なし。照合の仕様と試験は #2101 で扱った）。
 
 検証: `bb tests/chainsaw/langfuse/run-config.bb` OK、`bb tests/chainsaw/langfuse/manager-probe.bb` OK、`node --test --test-concurrency=1 tests/chainsaw/langfuse/*.test.mjs` 232件（成功224・失敗0・skip8）。
+
+## 再予行の結果と固定（capture、2026-12-21 UTC）
+
+- #2102 を BOXP-1182（7台逐次更新）の Done と全 Node Ready・cordon なし・MinIO と両 namespace の Pod 安定を確かめてから 12:17:38 UTC にマージ（`93d2e594`）。4役 Pod は 12:21:28 に起動（待機期限 18:21 UTC）。
+- CD-03 の照合: 保存 Pod `boxp-1285-store` の UID `b574e266-a3f5-43f1-a85c-1fe3cbeda765` は公開行の uid と一致し、再起動0・再作成なし。Loki（namespace codex-drive-backup, 12:15–12:25 UTC）で `drive inspected`（12:21:31）→ `drive rehearsed bytes=4096`（12:21:37）がちょうど1行、`rehearsal failed` は0行。#2101 の Location 構造照合で、実 Google API の作成・検査・そのIDだけの削除が通った。予行は CD-04 の1回を消費した。
+- 4 Pod の実体（前後2回、20秒間隔）と Loki の公開行（Pod・コンテナ・ノード・ログファイル名）を `langfuse-pins.mjs` に渡し、`run.json` を capture に固定した。印: permit `ef528bcc…`/801617026、store `a64cd8d4…`/801616302、peers `606d2b8a…`/801616301。照合値 `5f291438…`。4 Pod とも golyat-2、2コンテナとも再起動0、公開用コンテナは終了0。
+- 生成物の #2085 との差分は、印の UID・resourceVersion、照合値、取得側コード ConfigMap 名（`boxp-1285-code-68249ef619`、#2102 で配備済み）だけ。監査 CronJob のイメージは同じ worker `04f55e1f`、予定・コマンド・既存の環境変数とマウントは変えない（`run.test.mjs` 12件成功）。
+- 反映時刻: 毎時20〜45分。管理4役の待機期限から、使える最後の定時監査は 17:17 UTC（反映は 16:45 UTC まで）。間に合わなければ反映せず withdrawn。復元 Pod の起動 12:21 は 01:05 UTC 以降で、取得を同日中に行えば翌々日 00:00 UTC の期限処理まで寿命48時間に収まる。
+- 実退避は本票通算で最大1回、失敗しても再試行しない（CD-04）。
+- Lean・TLA+: 不使用（固定値の差替えのみで新しい規則なし）。
