@@ -176,5 +176,141 @@
         (is (= 1 (count (:ingress (:spec np)))))
         (is (every? #(contains? #{[53] [443]} (get-in % [:destination :ports])) (:egress (:spec np))))))))
 
+(deftest compaction-lock-rules
+  (let [key (str vol "locks/lock-0123456789abcdef.lck")
+        body (fn [m] (.getBytes (json/generate-string m) "UTF-8"))
+        valid {"Name" "lock-0123456789abcdef" "Type" 2 "Acquired" false}
+        now 2000000
+        base {:packs {"p" 100} :durable {} :pending {} :open nil :uploading {} :last-req 0}]
+    (with-redefs [ps/now-ms (constantly now)]
+      (doseq [[m t expected] [[valid (- now 601000) true]
+                              [(assoc valid "Type" 1 "Acquired" true) (- now 600001) true]
+                              [valid 0 false]
+                              [valid -1 false]
+                              [valid (- now 600000) false]
+                              [valid (+ now 1) false]
+                              [valid nil false]
+                              [(assoc valid "Name" "wrong") (- now 601000) false]
+                              [(assoc valid "Type" 3) (- now 601000) false]
+                              [(assoc valid "Acquired" "false") (- now 601000) false]]]
+        (reset! ps/state (assoc base :meta {key {:bytes (body m) :t t}}))
+        (is (= expected (ps/compaction-due?)) (str m " at " t)))
+      (reset! ps/state (assoc base :meta {key {:bytes (body valid) :t (- now 601000)}
+                                         (str vol "other/locks/ignored") {}}))
+      (is (ps/compaction-due?))
+      (swap! ps/state assoc-in [:meta (str "backupstore/volumes/aa/bb/other/locks/lock-0123456789abcdef.lck")]
+             {:bytes (body valid) :t (- now 1000)})
+      (is (false? (ps/compaction-due?)))
+      (doseq [bad [(str (json/generate-string valid) "junk")
+                   (str "{\"Type\":0," (subs (json/generate-string valid) 1))
+                   (json/generate-string (assoc valid "Unknown" true))]]
+        (reset! ps/state (assoc base :meta {key {:bytes (.getBytes bad) :t 1}}))
+        (is (false? (ps/compaction-due?))))
+      (doseq [guard [{:last-req (- now 30000)} {:open {}} {:uploading {"p" {}}}]]
+        (reset! ps/state (merge base guard))
+        (is (not (ps/compaction-due?))))
+      (reset! ps/state (assoc base :meta {key {:bytes (.getBytes "not json") :t (- now 601000)}}))
+      (is (false? (ps/compaction-due?))))))
+
+(deftest compaction-only-one-candidate
+  (let [deleted (atom [])]
+    (reset! ps/state {:packs {"a" 100 "b" 100} :durable {k1 {:pack "b" :len 1}} :pdel []})
+    (with-redefs [ps/persist-deletes! (fn [] nil)
+                  ps/delete-file! #(swap! deleted conj %)
+                  ps/event! (fn [& _])]
+      (ps/compact!)
+      (is (= ["packs/a.pack"] @deleted))
+      (is (= {"b" 100} (:packs @ps/state))))))
+
+(deftest compaction-preserves-referenced-block
+  (let [root (java.nio.file.Files/createTempDirectory
+               (.toPath (clojure.java.io/file (or (System/getenv "RUN_WORKSPACE") (System/getProperty "java.io.tmpdir"))))
+               "pack-replay-" (make-array java.nio.file.attribute.FileAttribute 0))
+        dir (.toFile root) src (clojure.java.io/file dir "old.pack")
+        content (.getBytes "referenced-block" "UTF-8")
+        sha (ps/sha256-hex content) events (atom []) segments (atom [])
+        files (atom {"old" src})]
+    (try
+      (clojure.java.io/copy content src)
+      (reset! ps/state {:packs {"old" 100} :durable {k1 {:pack "old" :off 0 :len (alength content) :sha sha}}
+                        :pdel [[k2 "old"]]})
+      (with-redefs [ps/work-file (fn [& parts] (let [f (apply clojure.java.io/file dir parts)]
+                                                  (clojure.java.io/make-parents f) f))
+                    ps/ensure-cached! #(get @files %)
+                    ps/put-file! (fn [_ _] (swap! events conj :pack))
+                    ps/write-segment! (fn [segment] (swap! events conj (if (get segment "del") :delete-index :index))
+                                        (swap! segments conj segment))
+                    ps/cache-put! (fn [id f] (swap! files assoc id f))
+                    ps/delete-file! (fn [_] (swap! events conj :old-delete))
+                    ps/event! (fn [& _])]
+        (ps/compact!)
+        (is (= [:delete-index :pack :index :old-delete] @events))
+        (is (= (seq content) (seq (ps/read-block k1))))
+        (let [replayed (ps/rebuild (map-indexed #(assoc %2 "seq" (inc %1))
+                                                (concat [{"pack" "old" "add" [[k1 0 (alength content) sha]]}]
+                                                        @segments)))]
+          (is (= (get-in @ps/state [:durable k1 :pack]) (get-in replayed [k1 :pack])))))
+      (finally (doseq [f (reverse (file-seq dir))] (.delete f))))))
+
+(deftest updated-lock-stops-after-precheck
+  (let [key (str vol "locks/lock-0123456789abcdef.lck")
+        bs (.getBytes (json/generate-string {"Name" "lock-0123456789abcdef" "Type" 1 "Acquired" true}))
+        now 2000000 calls (atom 0) compacted (atom 0) due ps/compaction-due?]
+    (reset! ps/state {:packs {"p" 100} :durable {} :pending {} :open nil :uploading {}
+                      :last-req 0 :pdel [] :meta {key {:bytes bs :t (- now 601000)}}})
+    (with-redefs [ps/now-ms (constantly now)
+                  ps/compaction-due? (fn [] (let [result (due)]
+                                              (when (= 1 (swap! calls inc))
+                                                (swap! ps/state assoc-in [:meta key :t] now))
+                                              result))
+                  ps/compact! #(swap! compacted inc)
+                  ps/scan-rclone-log! (fn []) ps/snapshot-stats (fn [] {})]
+      (ps/tick! (atom {:t now :stats {}}))
+      (is (= 2 @calls))
+      (is (zero? @compacted)))))
+
+(deftest exclusive-rechecks-and-releases
+  (let [calls (atom 0) compacted (atom 0)
+        sem (java.util.concurrent.Semaphore. ps/gate-permits true)]
+    (reset! ps/state {:open nil :pdel []})
+    (with-redefs [ps/gate sem
+                  ps/compaction-due? #(= 1 (swap! calls inc))
+                  ps/compact! #(swap! compacted inc)
+                  ps/scan-rclone-log! (fn [])
+                  ps/snapshot-stats (fn [] {})]
+      (ps/tick! (atom {:t (System/currentTimeMillis) :stats {}}))
+      (is (= 2 @calls))
+      (is (zero? @compacted))
+      (is (= ps/gate-permits (.availablePermits sem))))
+    (with-redefs [ps/gate sem ps/compaction-due? (constantly true)
+                  ps/compact! #(throw (ex-info "failure" {}))
+                  ps/scan-rclone-log! (fn []) ps/snapshot-stats (fn [] {})]
+      (ps/tick! (atom {:t (System/currentTimeMillis) :stats {}}))
+      (is (= ps/gate-permits (.availablePermits sem))))))
+
+(deftest fair-request-before-next-compaction
+  (let [order (atom []) entered (promise) proceed (promise)
+        tick #(ps/tick! (atom {:t (ps/now-ms) :stats {}}))]
+    (is (.isFair ps/gate))
+    (reset! ps/state {:packs {"a" 100 "b" 100} :durable {} :pdel []})
+    (with-redefs [ps/delete-file! (fn [_]
+                                    (swap! order conj :compact)
+                                    (deliver entered true)
+                                    (deref proceed 5000 false))
+                  ps/event! (fn [& _]) ps/scan-rclone-log! (fn [])
+                  ps/snapshot-stats (constantly {})]
+      (let [background (future (tick) (tick))]
+        (is (true? (deref entered 2000 false)))
+        (let [request (future (ps/with-request (swap! order conj :request)))]
+          (try
+            (loop [n 1000]
+              (when (and (pos? n) (not (.hasQueuedThreads ps/gate)))
+                (Thread/sleep 1) (recur (dec n))))
+            (is (.hasQueuedThreads ps/gate))
+            (finally (deliver proceed true)))
+          (is (not= :timeout (deref request 3000 :timeout)))
+          (is (not= :timeout (deref background 3000 :timeout)))
+          (is (= [:compact :request :compact] @order)))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
