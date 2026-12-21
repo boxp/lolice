@@ -93,3 +93,12 @@ node --test --test-concurrency=1 tests/chainsaw/langfuse/*.test.mjs   # 222件: 
 bb tests/chainsaw/langfuse/run-config.bb
 bb tests/chainsaw/langfuse/manager-probe.bb
 ```
+
+## 結果: 実Drive書込み予行は失敗し、撤去する（2026-12-21 UTC）
+
+- #2094 を 05:23 UTC にマージし、05:27:37 に4役 Pod が起動（保存Pod UID `d5d6693d`）。
+- Loki（codex-drive-backup, 05:20–06:00 UTC）の保存役: `drive inspected`（05:27:40）→ `rehearsal failed at=session status=200 created=false deleted=false`（05:27:42）。`drive rehearsed` は0行。
+- `at=session` は、開始要求が 200 で Location ヘッダ（文字列）を返した後、その Location が固定の正規表現（`https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=[A-Za-z0-9_-]+` 完全一致）に合わなかったことだけを意味する。この段階では PUT を一度も送っていないため、Drive 側にファイルは作られていない（resumable はアップロード完了時に作成）。削除の試行も不要だった。
+- BOXP-1285 の実退避が許可使用から2秒以内に失敗したのも、同じ Location 照合で止まったと考えるのが最も整合する（同じ正規表現が当時からあった）。
+- CD-03 に従い固定（capture）はせず withdrawn へ。予行は承認された1回を使ったので、照合を直した再予行・実退避には本人の新しい承認が要る。
+- 本 PR: `run.json` を `withdrawn` にし、両 namespace の `boxp-1285.yaml` とその kustomization 参照を削除（`run-config.bb` OK、kustomize 出力に一時構成0件）。監査 CronJob は #2099 で `serviceAccountName: default` 済みで、取得パッチはそもそも入れていない。
