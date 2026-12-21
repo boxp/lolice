@@ -96,7 +96,9 @@ test('each failure carries only a fixed stage and the HTTP status number', async
     assert.ok(error instanceof Error, fault);
     assert.equal(error.message, 'transfer rejected', fault);
     assert.deepEqual({stage: error.stage, status: error.status}, {stage, status}, fault);
-    assert.deepEqual(Object.keys(error).sort(), ['stage', 'status'], fault);
+    // Only a session failure also names the Location part (BOXP-1347 構造照合 決まり3).
+    assert.deepEqual(Object.keys(error).sort(), fault === 'session' ? ['part', 'stage', 'status'] : ['stage', 'status'], fault);
+    if (fault === 'session') assert.equal(error.part, 'origin');
     if (fault === 'start403') assert.equal(f.calls.filter(x => x.method === 'PUT').length, 0);
   }
   const f = fixture('download'); const read = await storeDirect(input, f.request, 0);

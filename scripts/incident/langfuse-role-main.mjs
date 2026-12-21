@@ -38,6 +38,8 @@ function memoryStore() {
 
 const storeStages = ['token', 'root', 'quota', 'start', 'session', 'chunk', 'complete', 'meta', 'readback', 'delete', 'gone', 'input'];
 const storeStage = value => storeStages.includes(value) ? value : 'input';
+// BOXP-1347: a session failure also names the fixed part of the Location that did not match.
+const storePart = error => storeStage(error?.stage) === 'session' && ['form', 'origin', 'path', 'type', 'id', 'extra'].includes(error?.part) ? ' part=' + error.part : '';
 
 function driveStore() {
   const pins = JSON.parse(process.env.DRIVE_PINS);
@@ -77,7 +79,7 @@ async function listen(options, drive) {
       try { fetch = await save(bytes); } catch (error) {
         // Fixed stage names and an HTTP status number only (BOXP-1347).
         console.log('boxp-1285 store failed at=' + storeStage(error?.stage) + ' status=' +
-          (Number.isInteger(error?.status) ? error.status : 'none'));
+          (Number.isInteger(error?.status) ? error.status : 'none') + storePart(error));
         throw error;
       }
       console.log('boxp-1285 store sealed bytes=' + bytes.length + ' sha256=' +
@@ -86,7 +88,7 @@ async function listen(options, drive) {
         say('read back');
         try { return await fetch(); } catch (error) {
           console.log('boxp-1285 store failed at=' + storeStage(error?.stage) + ' status=' +
-            (Number.isInteger(error?.status) ? error.status : 'none'));
+            (Number.isInteger(error?.status) ? error.status : 'none') + storePart(error));
           throw error;
         }
       };
@@ -120,7 +122,7 @@ try {
       const status = Number.isInteger(error?.status) ? error.status : 'none';
       const deleted = [true, false, 'unknown'].includes(error?.deleted) ? error.deleted : 'unknown';
       console.log('boxp-1285 store rehearsal failed at=' + storeStage(error?.stage) + ' status=' + status +
-        ' created=' + ([true, 'unknown'].includes(error?.created) ? error.created : false) + ' deleted=' + deleted);
+        ' created=' + ([true, 'unknown'].includes(error?.created) ? error.created : false) + ' deleted=' + deleted + storePart(error));
       throw error;
     }
     console.log('boxp-1285 store drive rehearsed bytes=4096');

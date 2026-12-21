@@ -20,6 +20,7 @@ export function dedicatedStore(readProjection, fixture, pins) {
       const failed = Error('Drive store failed');
       failed.stage = typeof error?.stage === 'string' ? error.stage : stage;
       failed.status = Number.isInteger(error?.status) ? error.status : 'none';
+      if (failed.stage === 'session' && typeof error?.part === 'string') failed.part = error.part;
       throw failed;
     }
   };
