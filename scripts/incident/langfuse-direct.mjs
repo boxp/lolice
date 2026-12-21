@@ -10,8 +10,11 @@ const margin = (3n * 50n + 2n) * 1024n ** 3n;
 // Never bodies, headers, IDs, URLs, credentials or exception text.
 const stages = new Set(['token', 'root', 'quota', 'start', 'session', 'chunk', 'complete', 'meta', 'readback', 'delete', 'gone', 'input']);
 const track = () => ({ stage: 'input', status: 'none' });
+// Only for a session failure: which fixed part of the Location did not match.
+const parts = new Set(['form', 'origin', 'path', 'type', 'id', 'extra']);
+const partOf = at => at?.stage === 'session' && parts.has(at.part) ? { part: at.part } : {};
 const rejected = at => Object.assign(new Error('transfer rejected'), {
-  stage: stages.has(at?.stage) ? at.stage : 'input', status: Number.isInteger(at?.status) ? at.status : 'none' });
+  stage: stages.has(at?.stage) ? at.stage : 'input', status: Number.isInteger(at?.status) ? at.status : 'none', ...partOf(at) });
 const reject = () => { throw new Error('transfer rejected'); };
 const check = ok => { if (!ok) reject(); };
 const hash = (bytes, algorithm = 'sha256') => createHash(algorithm).update(bytes).digest('hex');
@@ -60,6 +63,27 @@ export async function inspectDrive(request) {
   } catch { reject(); }
 }
 
+// BOXP-1347: the resumable session URL is checked by structure, not one fixed string.
+// The sender still pins the origin, so this adds no destination. Returns the PUT URL.
+const unreserved = /^[A-Za-z0-9._~-]*$/;
+function sessionURL(location, at) {
+  const fail = part => { at.part = part; reject(); };
+  let u;
+  try { u = new URL(location); } catch { fail('form'); }
+  if (u.protocol !== 'https:' || u.origin !== base || u.port || u.username || u.password || u.hash) fail('origin');
+  if (u.pathname !== '/upload/drive/v3/files') fail('path');
+  const p = u.searchParams, type = p.getAll('uploadType'), id = p.getAll('upload_id');
+  if (type.length !== 1 || type[0] !== 'resumable') fail('type');
+  if (id.length !== 1 || !id[0] || id[0].length > 4096 || !unreserved.test(id[0])) fail('id');
+  const seen = new Set();
+  for (const [name, value] of p) {
+    if (name === 'uploadType' || name === 'upload_id') continue;
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name) || seen.has(name) || value.length > 1024 || !unreserved.test(value)) fail('extra');
+    seen.add(name);
+  }
+  return `${base}/upload/drive/v3/files${u.search}`;
+}
+
 // One new file by fixed name, no parent. Returns its metadata URL once Drive's
 // own size, sharing and MD5 (and SHA-256 when present) match the local bytes.
 async function upload(call, at, data, name, onCreated = () => {}) {
@@ -70,8 +94,7 @@ async function upload(call, at, data, name, onCreated = () => {}) {
   }, Buffer.from(JSON.stringify({name, mimeType: 'application/octet-stream'})));
   check(start.status === 200 && typeof start.headers.location === 'string');
   at.stage = 'session';
-  const location = start.headers.location;
-  check(/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?uploadType=resumable&upload_id=[A-Za-z0-9_-]+$/.test(location));
+  const location = sessionURL(start.headers.location, at);
   let id;
   for (let a = 0; a < size; a += width) {
     const end = Math.min(size, a + width), z = end - 1;
@@ -151,7 +174,7 @@ export async function rehearseDrive(bytes, request) {
     deleted = true;
   } catch {
     const failed = Object.assign(new Error('rehearsal rejected'), {
-      stage: stages.has(at.stage) ? at.stage : 'input', status: Number.isInteger(at.status) ? at.status : 'none',
+      stage: stages.has(at.stage) ? at.stage : 'input', status: Number.isInteger(at.status) ? at.status : 'none', ...partOf(at),
       // The final PUT may have created the file even when no ID came back (spec 決まり6).
       created: file !== undefined ? true : at.stage === 'complete' ? 'unknown' : false, deleted });
     if (file !== undefined && failed.stage !== 'delete' && failed.stage !== 'gone') {
