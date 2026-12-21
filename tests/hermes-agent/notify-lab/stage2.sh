@@ -203,7 +203,9 @@ mark "A1 Alertmanager (stage 1) unchanged: firing, the same payload again, resol
 alert() { printf '{"version":"4","groupKey":"{}:{alertname=\\"Lab\\"}","status":"%s","receiver":"hermes","externalURL":"https://alertmanager.b0xp.io","alerts":[{"status":"%s","labels":{"alertname":"LabStage2Alert","severity":"critical","namespace":"lab","notify_hermes":"true"},"annotations":{"summary":"stage2 lab","description":"x"},"startsAt":"2026-11-14T03:00:00Z","endsAt":"%s","fingerprint":"bbbb000100000000"}]}' "$1" "$1" "$2"; }
 "$here/lab.sh" post "$name" alertmanager a1 "$(alert firing 0001-01-01T00:00:00Z)"
 journal_wait delivered "direct-alertmanager"
-"$here/lab.sh" post "$name" alertmanager a2 "$(alert firing 0001-01-01T00:00:00Z)"
+# Hermes v1.0.8 deduplicates GitLab-token deliveries by raw body even with a new
+# X-Request-ID. Vary JSON whitespace so boxp-notify sees the same alert twice.
+"$here/lab.sh" post "$name" alertmanager a2 " $(alert firing 0001-01-01T00:00:00Z)"
 journal_wait duplicate_dropped "direct-alertmanager"
 "$here/lab.sh" post "$name" alertmanager a3 "$(alert resolved 2026-11-14T03:05:00Z)"
 journal_wait delivered "direct-alertmanager" 2
