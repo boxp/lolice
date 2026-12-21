@@ -73,3 +73,35 @@ test('drive.file: an unreadable root passes over TLS, any other refusal stops be
     assert.ok(!drive.calls.some(c => c.includes('/upload/')));
   }
 });
+
+// BOXP-1347: expected values come from the spec note (langfuse-minio-preflight, 保存後の検査と失敗段階の記録).
+test('dedicated store over TLS: a just-created file without SHA-256 is stored and read back', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'store-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tls = identities(dir, ['google']).google;
+  const drive = await mockDrive('fresh-file', tls);
+  t.after(() => drive.close());
+  const store = dedicatedStore(() => ({ client_id: 'fixture', client_secret: 'synthetic',
+    token: '{"refresh_token":"fixture"}' }), { ca: tls.ca, port: drive.port });
+  const data = Buffer.concat([Buffer.from('LFSEAL01'), Buffer.alloc(256, 5)]);
+  assert.deepEqual(await (await store(data))(), data);
+});
+
+test('dedicated store over TLS: a failure keeps only the fixed stage and HTTP status', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'store-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tls = identities(dir, ['google']).google;
+  const data = Buffer.concat([Buffer.from('LFSEAL01'), Buffer.alloc(256, 5)]);
+  const expected = { 'denied-root': ['root', 403], 'redirect-POST': ['start', 307], 'lost-PUT': ['complete', 'none'],
+    'bad-token': ['token', 'none'] };
+  for (const [fault, [stage, status]] of Object.entries(expected)) {
+    const drive = await mockDrive(fault === 'bad-token' ? 'ok' : fault, tls);
+    t.after(() => drive.close());
+    const store = dedicatedStore(() => ({ client_id: 'fixture', client_secret: 'synthetic',
+      token: JSON.stringify({ refresh_token: fault === 'bad-token' ? 'other' : 'fixture' }) }), { ca: tls.ca, port: drive.port });
+    const error = await store(data).then(() => null, e => e);
+    assert.equal(error?.message, 'Drive store failed', fault);
+    assert.deepEqual({ stage: error.stage, status: error.status }, { stage, status }, fault);
+    assert.deepEqual(Object.keys(error).sort(), ['stage', 'status'], fault);
+  }
+});

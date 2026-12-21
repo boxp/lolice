@@ -6,20 +6,33 @@ const width = 8 * 1024 * 1024;
 // Account-wide usage bounds the protected repositories without listing them.
 // Cover all three broker slots at their maximum size and its 2 GiB reserve.
 const margin = (3n * 50n + 2n) * 1024n ** 3n;
+// BOXP-1347: a failure names only one fixed stage and the last HTTP status number.
+// Never bodies, headers, IDs, URLs, credentials or exception text.
+const stages = new Set(['token', 'root', 'quota', 'start', 'session', 'chunk', 'complete', 'meta', 'readback', 'input']);
+const track = () => ({ stage: 'input', status: 'none' });
+const rejected = at => Object.assign(new Error('transfer rejected'), {
+  stage: stages.has(at?.stage) ? at.stage : 'input', status: Number.isInteger(at?.status) ? at.status : 'none' });
 const reject = () => { throw new Error('transfer rejected'); };
 const check = ok => { if (!ok) reject(); };
-const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const hash = (bytes, algorithm = 'sha256') => createHash(algorithm).update(bytes).digest('hex');
 const idPattern = /^[A-Za-z0-9_-]+$/;
 
-const caller = request => async (method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65536) => {
-  const r = await request({method, url, headers, body, maxBytes});
+const caller = (request, at = track()) => async (method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65536) => {
+  at.status = 'none';
+  let r;
+  try { r = await request({method, url, headers, body, maxBytes}); } catch (error) {
+    if (Number.isInteger(error?.status)) at.status = error.status;
+    throw error;
+  }
+  if (Number.isInteger(r?.status)) at.status = r.status;
   check(r && Number.isInteger(r.status) && r.headers && Buffer.isBuffer(r.body) && r.body.length <= maxBytes);
   return r;
 };
 const json = r => { check(r.status === 200); return JSON.parse(r.body.toString('utf8')); };
 
 // Metadata reads only. Returns the quota check so the store can repeat it.
-async function inspect(call, size, extraReservedBytes) {
+async function inspect(call, size, extraReservedBytes, at = track()) {
+  at.stage = 'root';
   const answer = await call('GET', `${base}/drive/v3/files/root?fields=mimeType%2Cshared%2Ctrashed`);
   // The drive.file scope may not read the root (404). The created file's own
   // sharing is always checked in storeDirect before it counts as stored.
@@ -28,6 +41,7 @@ async function inspect(call, size, extraReservedBytes) {
     check(root?.mimeType === 'application/vnd.google-apps.folder' && root.shared === false && root.trashed === false);
   }
   const quota = async () => {
+    at.stage = 'quota';
     const q = json(await call('GET', `${base}/drive/v3/about?fields=storageQuota`))?.storageQuota;
     check(typeof q?.limit === 'string' && /^\d+$/.test(q.limit) && typeof q.usage === 'string' && /^\d+$/.test(q.usage));
     const limit = BigInt(q.limit), usage = BigInt(q.usage);
@@ -47,43 +61,52 @@ export async function inspectDrive(request) {
 }
 
 export async function storeDirect(bytes, request, extraReservedBytes) {
+  const at = track();
   try {
     check(Buffer.isBuffer(bytes) && bytes.length > 68 && bytes.length <= maxSealed && bytes.subarray(0, 8).equals(Buffer.from('LFSEAL01')));
     check(typeof request === 'function' && Number.isSafeInteger(extraReservedBytes) && extraReservedBytes >= 0 && bytes.length <= 50 * 1024 ** 3);
     // Own the data throughout the asynchronous transfer.
     const data = Buffer.from(bytes), size = data.length, sha = hash(data);
-    const call = caller(request);
-    const quota = await inspect(call, size, extraReservedBytes);
+    const call = caller(request, at);
+    const quota = await inspect(call, size, extraReservedBytes, at);
     await quota();
+    at.stage = 'start';
     const start = await call('POST', `${base}/upload/drive/v3/files?uploadType=resumable`, {
       'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'application/octet-stream', 'x-upload-content-length': String(size),
     }, Buffer.from(JSON.stringify({name: 'BOXP-1285.bin', mimeType: 'application/octet-stream'})));
     check(start.status === 200 && typeof start.headers.location === 'string');
+    at.stage = 'session';
     const location = start.headers.location;
     check(/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?uploadType=resumable&upload_id=[A-Za-z0-9_-]+$/.test(location));
     let id;
     for (let a = 0; a < size; a += width) {
       const end = Math.min(size, a + width), z = end - 1;
+      at.stage = end < size ? 'chunk' : 'complete';
       const r = await call('PUT', location, {'content-type': 'application/octet-stream', 'content-length': String(end - a), 'content-range': `bytes ${a}-${z}/${size}`}, data.subarray(a, end));
       if (end < size) check(r.status === 308 && r.headers.range === `bytes=0-${z}`);
       else { const result = json(r.status === 201 ? {...r, status: 200} : r); id = result?.id; check(typeof id === 'string' && id !== 'root' && idPattern.test(id)); }
     }
     const file = `${base}/drive/v3/files/${id}`;
-    const meta = json(await call('GET', `${file}?fields=id%2Cname%2Csize%2Cshared%2Ctrashed%2Csha256Checksum`));
-    check(meta?.id === id && meta.name === 'BOXP-1285.bin' && meta.size === String(size) && meta.shared === false && meta.trashed === false && meta.sha256Checksum === sha);
+    at.stage = 'meta';
+    const meta = json(await call('GET', `${file}?fields=id%2Cname%2Csize%2Cshared%2Ctrashed%2Cmd5Checksum%2Csha256Checksum`));
+    // Drive may not have SHA-256 yet for a just-created file (BOXP-1347). MD5 is always
+    // present for binary content; the readback below always checks the full SHA-256.
+    check(meta?.id === id && meta.name === 'BOXP-1285.bin' && meta.size === String(size) && meta.shared === false && meta.trashed === false &&
+      meta.md5Checksum === hash(data, 'md5') && (meta.sha256Checksum === undefined || meta.sha256Checksum === sha));
     let used = false;
     return async () => {
+      const back = track(); back.stage = 'readback';
       try {
         check(!used); used = true;
         const chunks = [];
         for (let a = 0; a < size; a += width) {
           const z = Math.min(size, a + width) - 1;
-          const r = await call('GET', `${file}?alt=media`, {range: `bytes=${a}-${z}`}, Buffer.alloc(0), z - a + 1);
+          const r = await caller(request, back)('GET', `${file}?alt=media`, {range: `bytes=${a}-${z}`}, Buffer.alloc(0), z - a + 1);
           check(r.status === 206 && r.headers['content-range'] === `bytes ${a}-${z}/${size}` && r.body.length === z - a + 1);
           chunks.push(r.body);
         }
         const result = Buffer.concat(chunks, size); check(hash(result) === sha); return result;
-      } catch { reject(); }
+      } catch { throw rejected(back); }
     };
-  } catch { reject(); }
+  } catch { throw rejected(at); }
 }
