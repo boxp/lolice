@@ -1,8 +1,4 @@
 {
-  "phase": "prepare",
-  "mode": "service",
-  "drive": {
-    "oauth2.googleapis.com": "172.217.112.4",
-    "www.googleapis.com": "172.217.112.4"
-  }
+  "phase": "withdrawn",
+  "mode": "service"
 }
