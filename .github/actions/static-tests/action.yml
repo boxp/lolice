@@ -152,6 +152,8 @@ runs:
       shell: bash
       run: |
         bb tests/quota-estimate/quota-estimate-test.bb
+        # BOXP-1371: 暫定値・倍率・再評価予約の整合（実測係数の無いモデルの予約もれ、二重補正）。catalog との照合は arch の CI。
+        bb scripts/ai-ops-dashboard/quota_estimate.bb check
         bash scripts/ai-ops-dashboard/ticket-usage-test.sh
         git diff --exit-code argoproj/prometheus-operator/dashboards/ai-ops-ticket-usage.json
         # 配備用の写し（kustomize は app の外のファイルを読めない）が正本と同じであること。
