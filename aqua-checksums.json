@@ -1,0 +1,24 @@
+{
+  "checksums": [
+    {
+      "id": "github_release/github.com/gitleaks/gitleaks/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz",
+      "checksum": "9991E0B2903DA4C8F6122B5C3186448B927A5DA4DEEF1FE45271C3793F4EE29C",
+      "algorithm": "sha256"
+    },
+    {
+      "id": "github_release/github.com/mikefarah/yq/v4.55.1/yq_linux_amd64",
+      "checksum": "575A6ECF89867EC26AF3B9DA1477F559E2C7FA5254E53A9D39E98847CB63D8C36B5ECD1CE1BCDFDE4D4F211361132DF8D9054B041881298B66D384D917E75366",
+      "algorithm": "sha512"
+    },
+    {
+      "id": "github_release/github.com/open-policy-agent/conftest/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz",
+      "checksum": "C3F6B2A753BD56E377A1E51A95AE3E057F926F2E9139F7D5B5DFBBAF810F7985",
+      "algorithm": "sha256"
+    },
+    {
+      "id": "registries/github_content/github.com/aquaproj/aqua-registry/v4.609.0/registry.yaml",
+      "checksum": "BCFE2CA3FDD5691AAE04A07F3FE2BE84A55A34332775BE7BFD45F6294975CBB2",
+      "algorithm": "sha256"
+    }
+  ]
+}
