@@ -265,6 +265,14 @@
       "groupName": "kube-prometheus"
     },
     {
+      "description": "Langfuse の web と worker は同じ版で動かす。別々の PR だと時間あたりの PR 数の上限で片方だけ先に入り、版がずれる (BOXP-459)",
+      "matchPackageNames": [
+        "docker.io/langfuse/langfuse",
+        "docker.io/langfuse/langfuse-worker"
+      ],
+      "groupName": "langfuse"
+    },
+    {
       "description": "ADR 検査のツールは SHA-256 の更新が必要なので手動で merge する",
       "matchFileNames": [
         ".regomark/tools.env"
