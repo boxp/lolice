@@ -20,8 +20,6 @@ resources:
   - kubeconfig.yaml
   - dashboard-configmap.yaml
   - grafana-auth-proxy-envoy.yaml
-  # BOXP-1315: Clef 2 relay for the review-loop trial (key holder, 1 route, 30/day).
-  - clef2-auth-proxy-envoy.yaml
   - external-secret-langfuse-ingest-key.yaml
   - external-secret.yaml
   - external-secret-kohako-home-apply.yaml
