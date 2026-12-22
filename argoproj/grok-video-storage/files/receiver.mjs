@@ -17,7 +17,6 @@ const QUERY_KEYS = ['X-Amz-Algorithm', 'X-Amz-Credential', 'X-Amz-Date', 'X-Amz-
 const SIGNED_HEADERS = 'content-type;host';
 const CONTENT_TYPE = 'video/mp4';
 const MAX_EXPIRES = 900;
-const MAX_FUTURE_MS = 60_000;
 const DRAIN_MS = 1000;
 
 const hmac = (key, s) => crypto.createHmac('sha256', key).update(s).digest();
@@ -96,7 +95,7 @@ export function createReceiver(o) {
     const issued = parseDate(date);
     const expires = q.get('X-Amz-Expires');
     if (!Number.isFinite(issued) || !/^[1-9]\d{0,2}$/.test(expires) || Number(expires) > MAX_EXPIRES) return null;
-    if (issued - now() > MAX_FUTURE_MS || now() > issued + Number(expires) * 1000) return null;
+    if (now() < issued || now() > issued + Number(expires) * 1000) return null;
     const scope = `${date.slice(0, 8)}/${region}/s3/aws4_request`;
     if (q.get('x-id') !== 'PutObject' || q.get('X-Amz-Algorithm') !== 'AWS4-HMAC-SHA256'
       || q.get('X-Amz-SignedHeaders') !== SIGNED_HEADERS || !same(q.get('X-Amz-Credential'), `${accessKeyId}/${scope}`)) return null;

@@ -152,7 +152,7 @@ test('規則に合わないPUTは403で、使用済みの印も動画も残さ�
     unsigned: target(id), flipped: flip, otherObject: good.replace(id, other), wrongKeyId: sign({ id, key: 'OTHER' }),
     getSignature: sign({ id, method: 'GET' }), otherHost: sign({ id, host: 'evil.example' }),
     expires901: sign({ id, expires: 901 }), expires0: sign({ id, expires: 0 }), expiresText: sign({ id, expires: '9e2' }), expiresNegative: sign({ id, expires: -1 }),
-    old: sign({ id, at: NOW - 901000 }), future: sign({ id, at: NOW + 61000 }),
+    old: sign({ id, at: NOW - 901000 }), future: sign({ id, at: NOW + 1000 }),
     hostOnly: sign({ id, signed: 'host' }), extraParam: sign({ id, extra: { partNumber: '1' } }), acl: sign({ id, extra: { acl: 'public-read' } }),
     noXid: sign({ id, extra: { 'x-id': undefined } }), duplicated: `${good}&X-Amz-Expires=900`, unsignedExtra: `${good}&a=b`,
     traversal: sign({ id, pathName: '/grok-video/grok-videos/../../x.mp4' }), otherPrefix: sign({ id, pathName: `/grok-video/other/${id}.mp4` }),
@@ -166,10 +166,10 @@ test('規則に合わないPUTは403で、使用済みの印も動画も残さ�
   assert.equal((await send(x.ext, { url: good, body: A })).code, 200);
 });
 
-test('期限の境界: 900秒ちょうどと未来60秒は受理', async (t) => {
+test('期限の境界: 発行時刻ちょうどから900秒ちょうどまで受理', async (t) => {
   const x = await start(t);
   assert.equal((await send(x.ext, { url: sign({ id: crypto.randomUUID(), at: NOW - 900000 }), body: A })).code, 200);
-  assert.equal((await send(x.ext, { url: sign({ id: crypto.randomUUID(), at: NOW + 60000 }), body: A })).code, 200);
+  assert.equal((await send(x.ext, { url: sign({ id: crypto.randomUUID(), at: NOW }), body: A })).code, 200);
   assert.equal((await send(x.ext, { url: sign({ id: crypto.randomUUID(), at: NOW - 2000, expires: 1 }), body: A })).code, 403);
 });
 
