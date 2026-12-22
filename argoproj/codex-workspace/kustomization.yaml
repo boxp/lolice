@@ -25,6 +25,7 @@ resources:
   - external-secret-langfuse-ingest-key.yaml
   - external-secret.yaml
   - external-secret-kohako-home-apply.yaml
+  - external-secret-grok-video.yaml
   - image-prepull-daemonset.yaml
   - deployment.yaml
   - service.yaml

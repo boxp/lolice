@@ -231,6 +231,13 @@ spec:
             - name: drive-broker-token
               mountPath: /var/run/secrets/drive-broker
               readOnly: true
+            # BOXP-1368: Grok Build の動画の保存先（設定と、内部から取り出すトークン）。
+            - name: grok-video-config
+              mountPath: /etc/grok
+              readOnly: true
+            - name: grok-video-read-token
+              mountPath: /var/run/secrets/grok-video-storage
+              readOnly: true
             - name: drive-cli
               mountPath: /opt/drive-broker/drive.sh
               subPath: drive.sh
@@ -806,6 +813,13 @@ spec:
             # Google のトークンは渡さない（broker だけが持つ）。値は表示/転記しない。
             - name: drive-broker-token
               mountPath: /var/run/secrets/drive-broker
+              readOnly: true
+            # BOXP-1368: Grok Build の動画の保存先（設定と、内部から取り出すトークン）。
+            - name: grok-video-config
+              mountPath: /etc/grok
+              readOnly: true
+            - name: grok-video-read-token
+              mountPath: /var/run/secrets/grok-video-storage
               readOnly: true
             - name: drive-cli
               mountPath: /opt/drive-broker/drive.sh
@@ -1425,6 +1439,21 @@ spec:
                   audience: drive-broker
                   expirationSeconds: 3600
                   path: token
+        # BOXP-1368: optional なので、Secret がまだなくても Pod は起動する。
+        - name: grok-video-config
+          secret:
+            secretName: codex-workspace-grok-video
+            optional: true
+            defaultMode: 0444
+            items:
+              - {key: managed_config.toml, path: managed_config.toml}
+        - name: grok-video-read-token
+          secret:
+            secretName: codex-workspace-grok-video
+            optional: true
+            defaultMode: 0444
+            items:
+              - {key: read-token, path: read-token}
         - name: drive-cli
           configMap:
             name: codex-workspace-drive

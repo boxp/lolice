@@ -112,6 +112,13 @@ spec:
         selector: app == 'drive-broker'
         namespaceSelector: kubernetes.io/metadata.name == 'drive-broker'
         ports: [8080]
+    # BOXP-1368: 保存した Grok Build の動画の取り出し（argoproj/grok-video-storage、読取トークンが要る）。
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: app == 'receiver'
+        namespaceSelector: kubernetes.io/metadata.name == 'grok-video-storage'
+        ports: [8081]
     # BOXP-679: headless browser verification of the Owner-only code-server (lean-reading).
     # Paired with the ingress rule in argoproj/lean-reading/networkpolicy.yaml.
     - action: Allow
