@@ -19,8 +19,8 @@
    :ci {:file ".github/workflows/adr.yaml" :job "adr" :step ".regomark/check.sh"}
    :cmd ".regomark/check.sh --docs"}
   {:id "studio-render"
-   :when {:paths ["argoproj/kohako-studio/**" "tests/chainsaw/kohako-studio/**"]}
-   :ci {:file ".github/workflows/chainsaw.yaml" :job "static-policy" :step "Studio render trial"}
+   :when {:paths ["argoproj/kohako-studio/**" "tests/kohako-studio/**"]}
+   :ci {:file ".github/workflows/chainsaw.yaml" :job "static-policy" :step "Studio render check"}
    :tools {"yq" {:via :aqua}}}
   {:id "alert-entry-dashboard" :ci {:file ".github/workflows/chainsaw.yaml" :job "static-policy" :step "Alert entry dashboard tests"}
    :tools {"yq" {:via :aqua}}}
