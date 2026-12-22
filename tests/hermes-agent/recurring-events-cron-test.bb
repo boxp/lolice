@@ -3,7 +3,7 @@
 ;; 評価器そのものの検査は boxp/arch tests/codex-workspace/recurring-events-assign-test.bb。kubectl は偽物で、本番に接続しない。
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
-(def dir (str (fs/path root "argoproj/hermes-agent/scripts/recurring-events")))
+(def src (str (fs/path root "argoproj/hermes-agent/scripts/recurring-events")))
 (def tmp (str (fs/create-temp-dir {:prefix "recurring-cron"})))
 (def failures (atom 0))
 (defn check [ok msg & [detail]]
@@ -14,7 +14,7 @@
 (let [bin (str (fs/path tmp "fake.bb"))
       _ (spit bin "(println (pr-str *command-line-args*)) (System/exit 3)")
       r (p/sh {:continue true :extra-env {"RECURRING_EVENTS_BIN" bin "RECURRING_EVENTS_GATE_VAULT" "/v" "RECURRING_EVENTS_CACHE" "/c"}}
-              "sh" (str dir "/recurring_events_gate.sh"))]
+              "sh" (str src "/recurring_events_gate.sh"))]
   (check (and (= 3 (:exit r)) (= "(\"--vault\" \"/v\" \"gate\" \"--cache\" \"/c\")" (str/trim (:out r)))) "gate wrapper passes through" r))
 
 ;; Pod 起動時に /opt/data/scripts へ置かれる
@@ -31,7 +31,7 @@
   (let [f (str (fs/path tmp "jobs.edn"))]
     (fs/delete-if-exists (fs/path tmp "calls"))
     (if jobs-text (spit f jobs-text) (fs/delete-if-exists f))
-    (let [r (apply p/sh {:continue true :extra-env {"CODEX_CRON_JOBS" f "PATH" (str tmp ":" (System/getenv "PATH"))}} (str dir "/register-job.sh") args)]
+    (let [r (apply p/sh {:continue true :extra-env {"CODEX_CRON_JOBS" f "PATH" (str tmp ":" (System/getenv "PATH"))}} (str src "/register-job.sh") args)]
       (assoc r :called (fs/exists? (fs/path tmp "calls"))))))
 (def on "{:jobs [{:id \"recurring-events-apply\" :enabled true}]}")
 (def off "{:jobs [{:id \"recurring-events-apply\" :enabled false}]}")
@@ -43,7 +43,7 @@
 (check (= 64 (:exit (register off "--other"))) "unknown option refused")
 
 ;; 静音: 8 時の job は成功も失敗も本人へ配送しない
-(let [s (slurp (str dir "/register-job.sh"))]
+(let [s (slurp (str src "/register-job.sh"))]
   (check (and (str/includes? s "schedule=\"0 8 * * *\", deliver=\"local\", failure_deliver=\"local\"")
               (str/includes? s "timezone=\"Asia/Tokyo\"")) "08:00 job delivers locally in JST"))
 
