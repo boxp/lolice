@@ -1,4 +1,4 @@
 kustomize:
   images:
-  - ghcr.io/boxp/arch/kohako-studio-bff=ghcr.io/boxp/arch/kohako-studio-bff:sha-195706d
+  - ghcr.io/boxp/arch/kohako-studio-bff=ghcr.io/boxp/arch/kohako-studio-bff:sha-e80af6c
   - ghcr.io/boxp/arch/kohako-studio-web=ghcr.io/boxp/arch/kohako-studio-web:sha-f56648a
