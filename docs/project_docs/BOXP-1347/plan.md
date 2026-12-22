@@ -123,3 +123,13 @@ bb tests/chainsaw/langfuse/manager-probe.bb
 - 反映時刻: 毎時20〜45分。管理4役の待機期限から、使える最後の定時監査は 17:17 UTC（反映は 16:45 UTC まで）。間に合わなければ反映せず withdrawn。復元 Pod の起動 12:21 は 01:05 UTC 以降で、取得を同日中に行えば翌々日 00:00 UTC の期限処理まで寿命48時間に収まる。
 - 実退避は本票通算で最大1回、失敗しても再試行しない（CD-04）。
 - Lean・TLA+: 不使用（固定値の差替えのみで新しい規則なし）。
+
+## 実退避（1回限り）の結果と restore への移行（2026-12-21 UTC）
+
+- #2104 を 12:33:23 UTC にマージ（`3c71b8cd`）。13:17 UTC の定時監査 Job `langfuse-retention-29964317` は Complete（retention・api とも終了0・再起動0）。Loki（namespace langfuse）で `capture=done stage=transfer`、`api stage=closed`（13:18:28）。
+- 保存役（UID `b574e266…` 不変・再起動0）: 13:18:01 `drive reinspected` → 13:18:14 `permit spent` → 13:18:20 `read back` → `sealed bytes=9584482 sha256=d551f493…` → 13:18:23 `delivered`、`finished verified=true empty=true after=delivered`。転送役・管理役も同じく `verified=true empty=true`、4役とも終了0・再起動0。
+- 復元役: 13:18:28 `delivered` → 13:18:29 `isolated` → 復元後の走査（first: 0件、next: finished=1 objects=313）。Pod は観測を続けている（寿命は 12:21 起動から48時間）。
+- 2つの印（permit `ef528bcc…`、store `a64cd8d4…`）は `spent: "true"` かつ immutable。実退避は CD-04 の1回を消費した。
+- このPRで `run.json` を restore にする。langfuse 側の一時構成と監査 CronJob への取得パッチを全て外し、codex-drive-backup 側は復元 Pod・それが参照するコード ConfigMap と peers ConfigMap、送受信を全拒否にした通信制限だけを残す。復元 Pod・コード・peers の定義は capture 時と完全一致（再作成なし）。
+- 次: 同期後に権限・印・Drive 投影・他3 Pod・監査パッチの消失、CronJob SA=default を確認。復元 Pod で再起動後の照合・期限処理（12/23 00:00 UTC）・作業域の空を確認してから withdrawn、取得から48時間以内（12/23 13:18 UTC まで）の廃棄を確認する。
+- Lean・TLA+: 不使用（既存の段階定義に沿った生成物の切替のみで新しい規則なし）。
