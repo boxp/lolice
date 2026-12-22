@@ -5,7 +5,10 @@
 (require '[cheshire.core :as json] '[clojure.string :as str] '[clojure.edn :as edn] '[babashka.process :as proc])
 (import '[java.time Instant ZoneId] '[java.time.format DateTimeFormatter])
 
-(def coeff (edn/read-string (slurp "scripts/ai-ops-dashboard/quota-coefficients.edn")))
+(load-file "scripts/ai-ops-dashboard/quota_estimate.bb")
+(def raw-coeff (edn/read-string (slurp "scripts/ai-ops-dashboard/quota-coefficients.edn")))
+;; 暫定値と別名の展開は収集と同じ関数を使う（画面と収集の係数がずれない）
+(def coeff (quota-estimate/resolve-cfg raw-coeff))
 (def ws (:windows coeff))
 (def path "argoproj/prometheus-operator/dashboards/ai-ops-ticket-usage.json")
 (def ch {:type "grafana-clickhouse-datasource" :uid "langfuse-clickhouse"})
@@ -32,8 +35,19 @@
 (def no-coef (str "(" (str/join " OR " (map unest-pred ws)) ")"))
 (defn num [n] (str (bigdec n)))
 (defn coef-of [mode [l h]] (case mode :low l :high h :mid (/ (+ (bigdec l) (bigdec h)) 2M)))
+;; 期間限定の倍率（仕様 5-3）: 記録の時刻が期間内のときだけ掛ける。係数の数字には混ぜない。
+(defn promo-factor [w mode]
+  (apply str (for [p (:promotions coeff) :when (= (:provider p) (:provider w))
+                   :let [[l h] (quota-estimate/promotion-factors p) f (if (= mode :low) l h)] :when (not= 1 f)]
+               (str " * if(" (quota-estimate/promotion-cond p) ", " (num f) ", 1)"))))
 ;; 係数あり → 係数、対象で係数なし → NULL（未推定。sum は NULL を飛ばし、全部 NULL なら NULL）、対象外 → 0（該当なし）
-(defn per-row [w mode] (str "multiIf(" (str/join ", " (mapcat (fn [[m c]] [(str "model = '" m "'") (num (coef-of mode c))]) (sort-by key (:coef w)))) ", " (target-pred w) ", NULL, 0) * total_tokens / 1e6"))
+(defn per-row [w mode]
+  (if (and (= mode :mid) (not= (promo-factor w :low) (promo-factor w :high)))
+    ;; 適用が未確認の倍率は下限だけに掛かるので、中央は下限と上限の平均で出す
+    (str (per-row w :low) " / 2 + " (per-row w :high) " / 2")
+    (str "multiIf(" (str/join ", " (mapcat (fn [[m c]] [(str "model = '" m "'") (num (coef-of mode c))]) (sort-by key (:coef w)))) ", " (target-pred w) ", NULL, 0) * total_tokens / 1e6" (promo-factor w mode))))
+(def provisional-models (sort (distinct (mapcat :provisional-models ws))))
+(def provisional-pred (if (seq provisional-models) (str "model IN (" (sql-list provisional-models) ")") "1 = 0"))
 ;; 週枠ごとに、係数のある行が無く未推定の行がある集まりは NULL（未推定）。対象外の行の 0 を足して未推定を 0 % に見せない（仕様 2-3）。
 (defn est-pred [w] (str "model IN (" (sql-list (sort (keys (:coef w)))) ")"))
 (defn est [w mode] (str "if(countIf(" (est-pred w) ") = 0 AND countIf(" (unest-pred w) ") > 0, NULL, sum(" (per-row w mode) "))"))
@@ -42,12 +56,14 @@
 (def col-mtok (q "トークン（百万）"))
 (def col-nocoef (q "未推定のトークン（百万）"))
 (def col-nocoef-models (q "未推定のモデル"))
+(def provisional-cols (str "sumIf(total_tokens, " provisional-pred ") / 1e6 AS " (q "暫定のトークン（百万）") ", arrayStringConcat(arraySort(groupUniqArrayIf(model, " provisional-pred ")), ', ') AS " (q "暫定のモデル")))
 (defn col-est [w] (q (str (:label w) " 推定（%）")))
 (defn col-range [w] (q (str (:label w) " 推定幅（%）")))
 (def burden-cols
   (str "uniqExact(trace_id) AS " (q "実行回数") ", "
        "sum(total_tokens) / 1e6 AS " col-mtok ", "
        (str/join ", " (for [w ws] (str (est w :mid) " AS " (col-est w) ", " (range-text w) " AS " (col-range w)))) ", "
+       provisional-cols ", "
        "sumIf(total_tokens, " no-coef ") / 1e6 AS " col-nocoef ", "
        "arrayStringConcat(arraySort(groupUniqArrayIf(model, " no-coef ")), ', ') AS " col-nocoef-models))
 (def first-window (first ws))
@@ -73,6 +89,7 @@
 ;; 長い題名が切れたり全文を確かめられなかったりするため。題名の列は本当の文字列なので、折り返しで全文が出る。
 ;; 題名の系列に無い票（(票なし) など）は、利用の「記録なし」と取り違えないよう「（題名なし）」と出す。
 (def unest-models-column (by-name "未推定のモデル" {"custom.width" 200 "noValue" "なし"}))
+(def provisional-models-column (by-name "暫定のモデル" {"custom.width" 200 "noValue" "なし"}))
 (def title-column (by-name "題名" {"custom.width" 420 "custom.wrapText" true "custom.inspect" true "noValue" "（題名なし）"}))
 ;; ---- 票の題名（認証済みの Grafana の中だけで、Prometheus の ai_ops_ticket_title_info から引く） ----
 ;; 題名は repo に置かない。すべての票ファイルと run のある票について、票ファイルの見出しから現在の題名を出す。
@@ -137,6 +154,7 @@
 **値の種類**
 - **実測**: 実際に記録された値です。トークン数は Langfuse の記録、週枠の使用率は Claude / Codex が返す値（1% 単位、アカウント全体）です。
 - **推定**: トークン数 × モデルごとの係数で計算した値です。Claude / Codex は票ごとの消費を返さないため、票ごとの枠消費はすべて推定です。「推定（%）」は中央値、「推定幅（%）」は係数の下限〜上限で計算した範囲です。
+- **暫定**: 推定のうち、実測で決めた係数がまだ無く、公式の価格比から計算した係数を使った分です。推定に含めていますが、実測由来ではありません。量は「暫定のトークン」、モデル名は「暫定のモデル」に出します。
 - **未推定**: その週枠を減らすはずなのに係数が決まっていないモデルの分です。0 % ではなく、推定の列は「未推定」、量は「未推定のトークン」、モデル名は「未推定のモデル」に出します。未推定がある行の推定は実際より小さい下限です。
 - **該当なし**: その週枠を減らさないモデル（例: Codex のモデルと Claude 共有週枠）は 0 % で、これは正しい値です。
 - **欠測**: モデル名やトークン数が記録されていない呼び出しで、「記録の欠けと未推定の量」に件数を出します。
@@ -149,18 +167,36 @@
 - 上の「票」「モデル」「経路」「提供元」は**上段（推定と記録）だけ**に効きます。下段「アカウント全体の実測」は常にアカウント全体の値で、選んだ票の実測ではありません。
 - 「集計間隔」は推移グラフの 1 点がまとめる時間の長さです。
 - 「(票なし)」は Hermes（Telegram・家の Web・Webhook・定期実行）など票番号のない利用で、どの票にも割り当てません。"))
-(def coef-table (str/join "\n" (for [w ws [m [l h]] (sort-by key (:coef w))] (str "| " (:label w) " | " m " | " (num l) "〜" (num h) " | " (:r2 w) " |"))))
+(def coef-table (str/join "\n" (for [w ws [m [l h]] (sort-by key (apply dissoc (:coef w) (keys (:aliases coeff)))) :let [p (get-in coeff [:provisional m])]]
+                               (str "| " (:label w) " | " m " | " (if p "暫定（公式価格比）" "実測由来") " | " (num l) "〜" (num h) " | " (if p (str (:base p) " の係数から計算") (:r2 w)) " |"))))
+(def provisional-lines (str/join "\n" (for [[m p] (sort-by key (:provisional coeff))] (str "- " m "（" (:since p) " から）: " (:base p) " の実測係数 × " (str/join "〜" (distinct (map num (:ratio p)))) "。" (:reason p) "。出典: " (:source p)))))
+(def applies-text {:unverified "適用は未確認のため、推定の下限だけに掛けています" :confirmed "適用を確認済みで、下限と上限の両方に掛けています" :not-applied "対象外と確認済みで、掛けていません"})
+(def alias-lines (str/join "、" (for [[a m] (sort-by key (:aliases coeff))] (str "`" a "` は " m))))
 (def period-lines (str/join "\n" (for [w ws :let [[f t] (:period w)]] (str "- " (:label w) ": " (jst-text f) " 〜 " (jst-text t) "（日本時間）の記録から " (:estimated-at w) " に算出。出典: " (:source w) "。"))))
+(def promotion-lines (str/join "\n" (for [p (:promotions coeff)] (str "- " (:label p) ": " (jst-text (:from p)) " 〜 " (jst-text (:to p)) "（日本時間）の記録に " (num (:factor p)) " 倍。" (applies-text (:applies p)) "。期間の外は通常の係数です。" (:note p) "。出典: " (:source p)))))
+(def reevaluate-lines (str/join "\n" (for [e (:reevaluate coeff)] (str "| " (:model e) " | " (if (get-in coeff [:provisional (:model e)]) "暫定" "未推定") " | " (:reason e) " | 直近 7 日で " (quot (:tokens-7d e) 1000000) " 百万トークン以上かつ " (:days e) " 日以上 | " (:owner e) "（" (:ticket e) "） |"))))
 (def target-lines (str/join "\n" (for [w ws] (str "- " (:label w) ": 提供元 " (:provider w) " のモデル" (when-let [p (:model-pattern w)] (str "のうち名前が `" p "` に合うもの")) "（係数表にあるモデルを含む）"))))
 (def basis (str
 "**係数**（100 万トークンで週枠の何 % が減るか）
 
-| 週枠 | モデル | 100 万トークンあたりの消費（%） | 当てはまりの良さ（R²、1 に近いほど良い） |
-|---|---|---|---|
+| 週枠 | モデル | 根拠 | 100 万トークンあたりの消費（%） | 当てはまりの良さ（R²、1 に近いほど良い） |
+|---|---|---|---|---|
 " coef-table "
 
-**求めた期間と出典**
+**求めた期間と出典**（実測由来の係数）
 " period-lines "
+
+**暫定の係数**（実測ではありません。実測がたまったら置き換えます）
+" provisional-lines "
+
+**期間限定の倍率**（係数には混ぜていません）
+" promotion-lines "
+
+**再評価の予約**（実測の係数が無いモデル。条件に届くと Hermes に 1 回通知します）
+
+| モデル | 今の扱い | 理由 | 再評価の条件 | 担当 |
+|---|---|---|---|---|
+" reevaluate-lines "
 
 - 数え方: キャッシュ読み込みを含む全トークン数に掛けています。期間外の値はこの係数をそのまま当てはめたもので、モデルの更新や使い方の変化でずれるため毎週見直します。
 
@@ -168,7 +204,8 @@
 " target-lines "
 
 - 対象でないモデルは、その週枠では 0 %（該当なし）です。
-- 新しいモデル・改名したモデルは、係数を決めるまで「未推定」に出て、24 時間で 100 万トークン以上が 1 時間続くと Hermes に通知します（「モデルの対応状況」）。
+- 新しいモデル・改名したモデルは、係数を決めるまで「未推定」に出ます。使えるモデルの一覧に、実測の係数も再評価の予約も無いモデルがあると、使われる前でも Hermes に通知します（「利用可能なモデルの対応状況」）。一覧に無いモデルは、24 時間で 100 万トークン以上が 1 時間続くと通知します（「モデルの対応状況」）。
+- 伏せ字で名前が欠けた記録のうち、次は正式名の分として数えます: " alias-lines "。
 
 **推定が実測より小さくなる理由**
 - Langfuse に届かない記録があります。Claude の親セッションは手元の記録より約 26% 少ないことが分かっています（BOXP-567）。Task Board の記録は run の終了後に送られるため、実行中の run はまだ入っていません。
@@ -186,10 +223,11 @@
               ;; 結合キーは Prometheus の label 名 w に合わせ、結合後に「週枠」へ改名する（organize は単一フレームでしか効かないため）
               (str "SELECT '" (:label w) "' AS w, " (est w :mid) " AS " (q "推定の合計（%）") ", " (range-text w) " AS " (q "推定幅（%）") ", "
                    "sumIf(" mid ", ticket != '') AS " (q "うち票に割り当てた分（%）") ", sumIf(" mid ", ticket = '') AS " (q "うち票なしの分（%）") ", "
+                   "sumIf(total_tokens, " (if (seq (:provisional-models w)) provisional-pred "1 = 0") ") / 1e6 AS " (q "暫定のトークン（百万）") ", "
                    "sumIf(total_tokens, " (unest-pred w) ") / 1e6 AS " col-nocoef
                    " FROM ai_ops_usage_v1 " where-all))))
 ;; 結合すると ClickHouse 側の列の表示名に refId が付く（例: 推定の合計（%） B）ため、結合後に元の名前へ戻す
-(def comparison-cols ["推定の合計（%）" "推定幅（%）" "うち票に割り当てた分（%）" "うち票なしの分（%）" "未推定のトークン（百万）"])
+(def comparison-cols ["推定の合計（%）" "推定幅（%）" "うち票に割り当てた分（%）" "うち票なしの分（%）" "暫定のトークン（百万）" "未推定のトークン（百万）"])
 (def comparison
   {:id 10 :type "table" :title "推定の合計と実測の比較（アカウント全体）"
    :description "選んだ期間について、全員分の推定の合計と、実際に週枠が増えた量を並べます。上の票やモデルの選択は効きません。「推定で説明できない分」が大きいほど、記録の欠けや係数のずれ・未推定のモデルが大きいことを示します。「未推定のトークン」が 0 でない週枠の推定は下限です。"
@@ -199,7 +237,7 @@
    :transformations [{:id "joinByField" :options {:byField "w" :mode "outer"}}
                      {:id "organize" :options {:excludeByName {"Time" true} :renameByName (into {"w" "週枠" "Value" "実測の増加（%）"} (for [n comparison-cols] [(str n " B") n]))}}
                      {:id "calculateField" :options {:mode "binary" :alias "推定で説明できない分（%）" :binary {:left "実測の増加（%）" :operator "-" :right "推定の合計（%）"} :replaceFields false}}
-                     {:id "organize" :options {:indexByName {"週枠" 0 "実測の増加（%）" 1 "推定の合計（%）" 2 "推定幅（%）" 3 "推定で説明できない分（%）" 4 "うち票に割り当てた分（%）" 5 "うち票なしの分（%）" 6 "未推定のトークン（百万）" 7}}}]
+                     {:id "organize" :options {:indexByName {"週枠" 0 "実測の増加（%）" 1 "推定の合計（%）" 2 "推定幅（%）" 3 "推定で説明できない分（%）" 4 "うち票に割り当てた分（%）" 5 "うち票なしの分（%）" 6 "暫定のトークン（百万）" 7 "未推定のトークン（百万）" 8}}}]
    :fieldConfig {:defaults (merge plain-color {:noValue "記録なし" :unit "none" :custom {:align "auto" :wrapHeaderText true :cellOptions {:type "auto"}}})
                  :overrides table-overrides}
    :options {:showHeader true :cellHeight "sm" :footer {:show false}}})
@@ -217,11 +255,12 @@
              (prom-table-target "C" (str "max by (provider,name) (ai_quota_estimate_percent" (str/replace job "}" ",bound=\"high\"}") ")"))
              (prom-table-target "D" (str "max by (provider,name,status) (ai_quota_estimate_status" job " == 1)"))
              (prom-table-target "E" (str "sum by (provider,name) (ai_quota_unestimated_tokens" job ") / 1e6"))
+             (prom-table-target "G" (str "sum by (provider,name) (ai_quota_provisional_tokens" job ") / 1e6"))
              (prom-table-target "F" (str "(0 * max by (provider,name) (ai_quota_estimate_status" job " == 1)) + on() group_left() ((time() - max(ai_quota_estimate_generated_timestamp_seconds" job ")) / 60)"))]
    :transformations [{:id "merge" :options {}}
                      {:id "organize" :options {:excludeByName {"Time" true "Value #D" true}
-                                               :renameByName {"provider" "提供元" "name" "週枠" "status" "判定" "Value #A" "実測の増加（%）" "Value #B" "推定の下限（%）" "Value #C" "推定の上限（%）" "Value #E" "未推定のトークン（百万）" "Value #F" "収集からの経過（分）"}
-                                               :indexByName {"name" 0 "provider" 1 "status" 2 "Value #A" 3 "Value #B" 4 "Value #C" 5 "Value #E" 6 "Value #F" 7}}}]
+                                               :renameByName {"provider" "提供元" "name" "週枠" "status" "判定" "Value #A" "実測の増加（%）" "Value #B" "推定の下限（%）" "Value #C" "推定の上限（%）" "Value #G" "暫定のトークン（百万）" "Value #E" "未推定のトークン（百万）" "Value #F" "収集からの経過（分）"}
+                                               :indexByName {"name" 0 "provider" 1 "status" 2 "Value #A" 3 "Value #B" 4 "Value #C" 5 "Value #G" 6 "Value #E" 7 "Value #F" 8}}}]
    :fieldConfig {:defaults (merge plain-color {:noValue "なし" :unit "none" :custom {:align "auto" :wrapHeaderText true :cellOptions {:type "auto"}}})
                  :overrides (vec (concat table-overrides
                                          [(by-name "判定" {"mappings" (value-map status-text) "custom.width" 260})
@@ -232,10 +271,10 @@
                                           (by-name "推定の上限（%）" {"noValue" "未推定"})
                                           (by-name "収集からの経過（分）" {"decimals" 0})]))}
    :options {:showHeader true :cellHeight "sm" :footer {:show false}}})
-(def coverage-text {"estimated" "推定あり" "unestimated" "未推定（係数なし）" "missing" "欠測（モデル名なし）" "untracked" "週枠の観測なし"})
+(def coverage-text {"estimated" "推定あり（実測由来）" "provisional" "暫定（公式価格比）" "unestimated" "未推定（係数なし）" "missing" "欠測（モデル名なし）" "untracked" "週枠の観測なし"})
 (def coverage
   {:id 13 :type "table" :title "モデルの対応状況（直近 24 時間）"
-   :description "Langfuse に記録されたモデルごとに、週枠の推定に係数があるかを示します。新規・改名などの未調査モデルは、24 時間で 100 万トークン以上が 1 時間続くと Hermes に通知します（AiOpsQuotaModelUnestimated）。調査済みの claude-sonnet-5-5 と claude-haiku-5-5 は各 7 日で利用 2 日以上かつ 1 億トークン以上、gpt-5.6-luna は 7 日で 2000 万以上に到達したときだけ再評価を通知します。"
+   :description "Langfuse に記録されたモデルごとに、週枠の推定に係数があるかを示します。新規・改名などの未調査モデルは、24 時間で 100 万トークン以上が 1 時間続くと Hermes に通知します（AiOpsQuotaModelUnestimated）。再評価を予約したモデル（「推定の根拠と限界」の表）は、予約の条件に届いたときだけ 1 回通知します（AiOpsQuotaModelReevaluation）。「暫定」は推定に入りますが、実測で決めた係数ではありません。"
    :datasource prom
    :targets [(prom-table-target "A" (str "max by (provider,model,state) (ai_quota_model_tokens_24h" job ") / 1e6"))]
    :transformations [{:id "organize" :options {:excludeByName {"Time" true}
@@ -246,18 +285,21 @@
    :options {:showHeader true :cellHeight "sm" :footer {:show false} :sortBy [{:displayName "状態" :desc true}]}})
 
 ;; ---- 利用可能なモデルの対応状況（仕様 5-1、BOXP-1314 TD-01） ----
-(def coefficient-text {"estimated" "推定あり" "unestimated" "未推定（係数なし）" "untracked" "週枠の観測なし"})
+(def reservation-text {"reserved" "予約あり" "missing" "予約なし（要対応）" "not_needed" "不要（実測の係数あり）"})
+(def coefficient-text {"estimated" "推定あり（実測由来）" "provisional" "暫定（公式価格比）" "unestimated" "未推定（係数なし）" "untracked" "週枠の観測なし"})
 (def recorded-text {"yes" "記録あり" "no" "記録なし"})
 (def available
   {:id 14 :type "table" :title "利用可能なモデルの対応状況（使われる前の対応漏れ）"
-   :description "Task Board の runner と委譲の定義から読んだ、いま使えるモデルの一覧です。係数（推定・票別の表・通知はすべて同じ係数表を使います）と、直近 24 時間の Langfuse の記録（計測）の有無を並べます。「未推定」は係数が決まっておらず、使われると推定に入りません（調査済み保留の通知条件は「モデルの対応状況」を参照）。表が空なら一覧を読めておらず、対応状況は不明です。"
+   :description "Task Board の runner と委譲の定義、モデルの一覧表（Task Board と Novel Board の現行モデル）から読んだ、いま使えるモデルの一覧です。係数（推定・票別の表・通知はすべて同じ係数表を使います）と、直近 24 時間の Langfuse の記録（計測）の有無を並べます。「未推定」は係数が決まっておらず、使われると推定に入りません。実測の係数が無いのに再評価の予約も無いモデルは「予約なし（要対応）」と出し、使われる前でも通知します（AiOpsQuotaModelUnreserved）。表が空なら一覧を読めておらず、対応状況は不明です。"
    :datasource prom
-   :targets [(prom-table-target "A" (str "max by (provider,model,coefficient,recorded) (ai_quota_available_model" job ")"))]
-   :transformations [{:id "organize" :options {:excludeByName {"Time" true "Value" true}
-                                               :renameByName {"provider" "提供元" "model" "モデル" "coefficient" "係数" "recorded" "直近 24 時間の記録"}
-                                               :indexByName {"model" 0 "provider" 1 "coefficient" 2 "recorded" 3}}}]
+   :targets [(prom-table-target "A" (str "max by (provider,model,coefficient,recorded) (ai_quota_available_model" job ")"))
+             (prom-table-target "B" (str "max by (provider,model,reservation) (ai_quota_available_reservation" job ")"))]
+   :transformations [{:id "merge" :options {}}
+                     {:id "organize" :options {:excludeByName {"Time" true "Value #A" true "Value #B" true}
+                                               :renameByName {"provider" "提供元" "model" "モデル" "coefficient" "係数" "reservation" "再評価の予約" "recorded" "直近 24 時間の記録"}
+                                               :indexByName {"model" 0 "provider" 1 "coefficient" 2 "reservation" 3 "recorded" 4}}}]
    :fieldConfig {:defaults (merge plain-color {:noValue "一覧を読めていない（不明）" :unit "none" :custom {:align "auto" :wrapHeaderText true :cellOptions {:type "auto"}}})
-                 :overrides [(by-name "係数" {"mappings" (value-map coefficient-text)}) (by-name "直近 24 時間の記録" {"mappings" (value-map recorded-text)})]}
+                 :overrides [(by-name "係数" {"mappings" (value-map coefficient-text)}) (by-name "再評価の予約" {"mappings" (value-map reservation-text)}) (by-name "直近 24 時間の記録" {"mappings" (value-map recorded-text)})]}
    :options {:showHeader true :cellHeight "sm" :footer {:show false} :sortBy [{:displayName "係数" :desc true}]}})
 
 (def ps
@@ -267,18 +309,18 @@
           "選んだ期間に各票が使ったトークン数（実測）と、それで減った週枠の推定です。票番号を押すと、その票だけの表示に切り替えられます。"
           (str "SELECT " ticket-expr " AS " (q "票") ", arrayStringConcat(arraySort(groupUniqArray(model)), ', ') AS " (q "使ったモデル") ", " burden-cols
                " FROM ai_ops_usage_v1 " where-selected " GROUP BY " (q "票") " ORDER BY " (col-est first-window) " DESC, " col-mtok " DESC LIMIT 200")
-          :overrides [ticket-links title-column (by-name "使ったモデル" {"custom.width" 220}) unest-models-column] :titles true :sort (str (:label first-window) " 推定（%）"))
+          :overrides [ticket-links title-column (by-name "使ったモデル" {"custom.width" 220}) provisional-models-column unest-models-column] :titles true :sort (str (:label first-window) " 推定（%）"))
    (table 4 "モデル × 経路ごとの枠負担"
           "票の中で、どのモデルがどの経路（親の作業・委譲した子・レビュー・Hermes など）で週枠を減らしたかの内訳です。票を 1 つ選ぶと、その票の担当モデルを見直す材料になります。"
           (str "SELECT " ticket-expr " AS " (q "票") ", model AS " (q "モデル") ", route AS " (q "経路") ", " burden-cols
                " FROM ai_ops_usage_v1 " where-selected " GROUP BY " (q "票") ", " (q "モデル") ", " (q "経路") " ORDER BY " (col-est first-window) " DESC, " col-mtok " DESC LIMIT 200")
-          :overrides [ticket-links title-column (by-name "経路" {"custom.width" 220}) unest-models-column] :titles true :sort (str (:label first-window) " 推定（%）"))
+          :overrides [ticket-links title-column (by-name "経路" {"custom.width" 220}) provisional-models-column unest-models-column] :titles true :sort (str (:label first-window) " 推定（%）"))
    (table 5 "モデル別の枠負担"
           "モデルごとの合計です。「1 回あたりのトークン（万）」はそのモデルの実行 1 回の平均の大きさです（1 万トークン単位）。"
           (str "SELECT model AS " (q "モデル") ", uniqExactIf(ticket, ticket != '') AS " (q "票の数") ", " burden-cols
                ", sum(total_tokens) / 1e4 / nullIf(uniqExact(trace_id), 0) AS " (q "1 回あたりのトークン（万）")
                " FROM ai_ops_usage_v1 " where-selected " GROUP BY " (q "モデル") " ORDER BY " (col-est first-window) " DESC, " col-mtok " DESC")
-          :overrides [unest-models-column])
+          :overrides [provisional-models-column unest-models-column])
    {:id 6 :type "timeseries" :title "推定した週枠消費の推移"
     :description "集計間隔ごとに、選んだ票・モデルが減らした週枠の推定（中央値）です。週枠ごとに別の線で、積み上げていません（1 点が集計間隔 1 つ分）。"
     :datasource ch :interval "$bin" :maxDataPoints 2016
@@ -306,7 +348,7 @@
    coverage
    available
    (text 11 "推定の根拠と限界" basis)])
-(def sizes [[24 21] [24 1] [24 11] [24 11] [12 9] [12 9] [24 5] [24 1] [24 9] [24 5] [24 6] [24 8] [24 8] [24 24]])
+(def sizes [[24 21] [24 1] [24 11] [24 11] [12 9] [12 9] [24 5] [24 1] [24 9] [24 5] [24 6] [24 8] [24 9] [24 32]])
 (defn pack [sizes] (loop [ss sizes x 0 y 0 h 0 out []] (if-let [[w hh] (first ss)] (let [wrap (> (+ x w) 24) x (if wrap 0 x) y (if wrap (+ y h) y) h (if wrap 0 h)] (recur (rest ss) (+ x w) y (max h hh) (conj out {:x x :y y :w w :h hh}))) out)))
 (def all-value {:text "すべて" :value ["$__all"]})
 (def vars
