@@ -142,6 +142,11 @@ runs:
         diff -u argoproj/drive-broker/client/drive.sh argoproj/codex-workspace/drive/drive.sh
         diff -u argoproj/drive-broker/client/SKILL.md argoproj/hermes-agent/scripts/drive/SKILL.md
 
+    # BOXP-1368: Grok Build の動画の受け口（仕様の例、実物の CLI が作った署名の見本、Lean モデルの全操作列）。外部へは接続しない。
+    - name: grok-video-storage receiver tests
+      shell: bash
+      run: node --test tests/grok-video-storage/receiver.test.mjs
+
     # BOXP-1314: 週枠消費の推定・未推定・乖離の判定（仕様の例から書いた期待値）と、票別 dashboard の生成と検査。
     - name: AI quota estimate tests
       shell: bash

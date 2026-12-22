@@ -1,0 +1,11 @@
+# 動画と「使用済み」の印。受け口は合計 4 GiB で受付を止める。自動削除とバックアップはない。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: videos
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 5Gi
