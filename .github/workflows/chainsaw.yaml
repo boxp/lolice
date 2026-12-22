@@ -15,6 +15,7 @@ jobs:
       has_tests: ${{ steps.detect.outputs.has_tests }}
       renovate_config_changed: ${{ steps.detect.outputs.renovate_config_changed }}
       calico_upgrade: ${{ steps.detect.outputs.calico_upgrade }}
+      studio_render: ${{ steps.detect.outputs.studio_render }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -64,7 +65,9 @@ jobs:
                       continue
                   components.add(parts[1])
               elif len(parts) >= 3 and parts[0] == 'tests' and parts[1] == 'chainsaw':
-                  components.add(parts[2])
+                  # 撤去した suite の削除差分では起動しない (実行する対象が無い)。
+                  if os.path.isdir(f'tests/chainsaw/{parts[2]}'):
+                      components.add(parts[2])
               elif len(parts) == 3 and parts[:2] == ['tests', 'workflows'] and parts[2].startswith('test_') and filepath.endswith('.py'):
                   continue  # unittest discover でのみ実行。実行用ヘルパーは下の全件対象。
               elif filepath.startswith('tests/workflows/') or filepath in {
@@ -99,6 +102,13 @@ jobs:
             if grep -Fxq '.github/actions/static-tests/action.yml' /tmp/changed_files.txt; then
               echo "BOXP-1274 old-only calico-upgrade (static list formerly in chainsaw.yaml)"
             fi
+          fi
+
+          # Studio の描画検査はクラスタに触れないので static-policy だけで走らせる (BOXP-1274)。
+          if grep -qE '^(argoproj|tests)/kohako-studio/' /tmp/changed_files.txt; then
+            echo "studio_render=true" >> $GITHUB_OUTPUT
+          else
+            echo "studio_render=false" >> $GITHUB_OUTPUT
           fi
 
           if grep -qx 'renovate.json' /tmp/changed_files.txt; then
@@ -145,9 +155,9 @@ jobs:
           conftest --version
           yq --version
 
-      - name: Studio render trial
-        if: contains(fromJSON(needs.detect.outputs.components), 'kohako-studio')
-        run: bash tests/chainsaw/kohako-studio/run-static.sh
+      - name: Studio render check
+        if: needs.detect.outputs.studio_render == 'true'
+        run: bash tests/kohako-studio/render-check.sh
 
       - name: Install Babashka
         uses: DeLaGuardo/setup-clojure@13.8.0
