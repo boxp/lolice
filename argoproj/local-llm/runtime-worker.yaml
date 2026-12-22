@@ -33,7 +33,7 @@ spec:
       containers:
         - name: api-transport
           # Already deployed workspace digest; no API keys or workspace volume.
-          image: ghcr.io/boxp/arch/codex-workspace@sha256:808099c4ea761e91766338bd76a7b9980b80dd81bc8a72d88ada875ee931f8a0
+          image: ghcr.io/boxp/arch/codex-workspace@sha256:650bbe318943ac7ceb73ca4b3a2df53adccc45cfe62a3a2f0f6b32f72039ff89
           command: [python3, -B, /code/runtime_api_worker.py]
           env:
             - name: PYTHONUNBUFFERED
@@ -62,7 +62,7 @@ spec:
         # BOXP-484: durable llama/SD switcher. It reaches the API only through
         # the file transport above, so it deliberately has no identity volume.
         - name: sd-switch
-          image: ghcr.io/boxp/arch/codex-workspace@sha256:808099c4ea761e91766338bd76a7b9980b80dd81bc8a72d88ada875ee931f8a0
+          image: ghcr.io/boxp/arch/codex-workspace@sha256:650bbe318943ac7ceb73ca4b3a2df53adccc45cfe62a3a2f0f6b32f72039ff89
           command: [python3, -B, /code/runtime_switch_worker.py]
           env:
             - name: PYTHONUNBUFFERED
