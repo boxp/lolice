@@ -66,17 +66,22 @@ function send(port, { method = 'PUT', url, headers = {}, body }) {
     q.end(body);
   });
 }
-// 宣言した長さの途中で切断する。
-function cut(port, url, body) {
+// 宣言した長さの途中で切断する。切る時機は経過時間ではなく、応答が届くか使用済みの印が新しくできた時（遅い環境でも結果が変わらないように）。
+function cut(x, url, body) {
   return new Promise((ok) => {
-    const s = net.connect(port, '127.0.0.1');
+    const before = files(x, 'claims').length;
+    const deadline = Date.now() + 10_000;
+    const s = net.connect(x.ext, '127.0.0.1');
     let got = '';
     s.on('data', (c) => { got += c; });
     s.on('close', () => ok(got ? Number(got.split(' ')[1]) : 'cut'));
     s.on('error', () => {});
     s.write(`PUT ${url} HTTP/1.1\r\nHost: ${HOST}\r\nContent-Type: video/mp4\r\nContent-Length: ${body.length}\r\n\r\n`);
     s.write(body.subarray(0, 100));
-    setTimeout(() => s.destroy(), 25);
+    const wait = setInterval(() => {
+      if (!got && files(x, 'claims').length === before && Date.now() < deadline) return;
+      clearInterval(wait); s.destroy();
+    }, 2);
   });
 }
 const read = (x, id, token = TOKEN) => send(x.int, { method: 'GET', url: `/videos/${id}.mp4`, headers: token ? { authorization: `Bearer ${token}` } : {} });
@@ -116,7 +121,7 @@ test('Lean モデルの全操作列と一致する', async (t) => {
     for (const e of evs.split(' ')) {
       if (e === 'putA') got.push((await send(x.ext, { url, body: A })).code);
       if (e === 'putB') got.push((await send(x.ext, { url, body: B })).code);
-      if (e === 'putCut') got.push(await cut(x.ext, url, A));
+      if (e === 'putCut') got.push(await cut(x, url, A));
       if (e === 'putBad') got.push((await send(x.ext, { url: sign({ id, secret: 'wrong' }), body: A })).code);
       if (e === 'extGet') got.push((await send(x.ext, { method: 'GET', url: sign({ id, method: 'GET' }) })).code);
       if (e === 'restart') { await x.stop(); x = await start(null, {}, x.dir); got.push('-'); }
@@ -240,7 +245,7 @@ test('ログと応答に署名・鍵・URLを出さない', async (t) => {
   for (const q of [{ url, body: A }, { url, body: A }, { url: `${url}x`, body: A }, { method: 'GET', url }, { url: `/${'a'.repeat(20000)}?${url.split('?')[1]}`, body: A }]) {
     bodies.push(await send(x.ext, q).then((r) => JSON.stringify(r.headers) + r.body, () => ''));
   }
-  await cut(x.ext, sign({ id: crypto.randomUUID() }), A);
+  await cut(x, sign({ id: crypto.randomUUID() }), A);
   await new Promise((ok) => setTimeout(ok, 50));
   const all = x.logs.join('\n') + bodies.join('\n');
   assert.ok(x.logs.some((l) => l.includes('stored')));
