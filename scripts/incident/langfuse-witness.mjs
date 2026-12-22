@@ -1,6 +1,7 @@
 // Closed rehearsal only. Supply this client to the audit step alone. Observe
 // the existing stream without issuing another request or retaining the body.
 import { auditIndex, auditRow } from './langfuse-events.mjs';
+import { maxObjects } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 
 export function witnessAudit(sdk) {
   const listed = new Map(), requested = new Set(), rows = [], tokens = new Set();
@@ -37,7 +38,7 @@ export function witnessAudit(sdk) {
         if (!Array.isArray(page.Contents) || !page.Contents.length ||
             typeof page.IsTruncated !== 'boolean') throw invalid();
         for (const item of page.Contents) {
-          if (listed.size >= 200 || listed.has(item.Key)) throw invalid();
+          if (listed.size >= maxObjects || listed.has(item.Key)) throw invalid();
           listed.set(item.Key, item);
         }
         next = page.NextContinuationToken;

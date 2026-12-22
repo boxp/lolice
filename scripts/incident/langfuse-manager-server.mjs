@@ -2,9 +2,9 @@
 import { checkOutgoing, exchange, listenChannel, roleLink } from './langfuse-channel.mjs';
 import { manageTransfer, receiveOnce } from './langfuse-manager.mjs';
 import { decodeEvents } from './langfuse-events.mjs';
+import { maxArchive as archive, maxSealed as sealed } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 
 export async function listenManager({ ips, peer, timeoutMs, binary, parent, passwordFile }) {
-  const archive = 34 * 1024 ** 2, sealed = 64 * 1024 ** 2;
   const outgoing = (role, maxRequest, maxResponse) => {
     const link = roleLink('manager', role, ips);
     const options = { ...peer(role), link, maxRequest, maxResponse, timeoutMs };

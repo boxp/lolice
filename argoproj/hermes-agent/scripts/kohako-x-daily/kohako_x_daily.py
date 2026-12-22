@@ -201,13 +201,13 @@ def prune(digest_dir, today_jst):
 
 def _default_search(**kw):
     sys.path.insert(0, "/opt/hermes")
-    from tools.x_search_tool import x_search_tool
+    from plugins.web.xai.x_search import x_search_tool
     return x_search_tool(**kw)
 
 
 def _default_resolve_source():
     sys.path.insert(0, "/opt/hermes")
-    from tools.x_search_tool import _resolve_xai_bearer
+    from plugins.web.xai.x_search import _resolve_xai_bearer
     return _resolve_xai_bearer()[2]
 
 

@@ -46,9 +46,16 @@ spec:
               原因の目安 {{ with printf "max by (cause) (ai_quota_estimate_under_cause{provider=%q,name=%q})" $labels.provider $labels.name | query }}{{ . | first | label "cause" }}{{ else }}なし{{ end }}。
               係数の無いモデル（ai_quota_unestimated_tokens）・Langfuse の記録の遅れや欠け・係数のずれ・二重計上を Grafana「AI Ops 票ごとの枠負担」で確かめる。
             runbook_next_actions: 許可された次 action = 画面と票の記録で原因を確かめる・Notes への記録・係数や対象モデルの修正の提案。禁止 = 担当モデルの自動変更、進行中の票の停止や再開、枠のリセットや新しい課金、閾値を緩めて通知を消すこと。
+        # 再評価を予約したモデルは到達時の AiOpsQuotaModelReevaluation、一覧にあり予約の無いモデルは AiOpsQuotaModelUnreserved が
+        # 知らせるので除く（同じモデルを二重に知らせない）。ここに残るのは一覧にも予約にも無い名前（改名・別経路）。
         - alert: AiOpsQuotaModelUnestimated
           expr: |
             max by (provider, model) (ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",state="unestimated"}) >= 1000000
+            unless on (provider, model)
+            (
+              max by (provider, model) (ai_quota_reevaluation_reserved{job="codex-workspace-ai-ops-metrics"})
+              or max by (provider, model) (ai_quota_available_reservation{job="codex-workspace-ai-ops-metrics",reservation="missing"})
+            )
           for: 1h
           keep_firing_for: 6h
           labels:
@@ -62,10 +69,47 @@ spec:
               {{ $labels.provider }} の {{ $labels.model }} が直近 24 時間に {{ $value | humanize }} トークン使われたが、週枠の係数が無いため推定は「未推定」で、
               推定の合計は実際より小さい。モデルの追加・改名の対応漏れの疑い。仕様 5 章の手順で係数を決めるまで、画面では 0 % ではなく未推定と出る。
             runbook_next_actions: 許可された次 action = 係数を決めるための集計・quota-coefficients.edn の修正の提案と PR。禁止 = 根拠なしに係数を入れること、担当モデルの自動変更。
+        # BOXP-1371: 使えるモデルの一覧にあり、実測の係数も再評価の予約も無い。使用量 0 でも知らせる（モデル更新の対応漏れ）。
+        - alert: AiOpsQuotaModelUnreserved
+          expr: |
+            max by (provider, model) (ai_quota_available_reservation{job="codex-workspace-ai-ops-metrics",reservation="missing"}) == 1
+          for: 30m
+          keep_firing_for: 1h
+          labels:
+            severity: info
+            component: ai-ops
+            definition_version: quota-estimate/v1-draft
+            notify_hermes: "true"
+          annotations:
+            summary: 週枠の係数も再評価の予約も無いモデルが使える状態になっている
+            description: >-
+              {{ $labels.provider }} の {{ $labels.model }} が利用可能なモデルの一覧にあるが、quota-coefficients.edn に実測の係数も
+              再評価の予約（:reevaluate）も無い。モデルの追加・改名の対応漏れ。使われると推定に入らない。
+            runbook_next_actions: 許可された次 action = 仕様 5-3 の標準手順で、実測係数・暫定値・未推定のどれかと再評価の予約を quota-coefficients.edn に足す PR。禁止 = 根拠なしに係数を入れること、担当モデルの自動変更。
+        # BOXP-1329: 収集側が初回到達時だけ時刻を出す。収集停止時も15分で失効。
+        # 専用経路でモデルと到達時刻ごとに分け、短い発火が終わっても解除通知は送らない。
+        - alert: AiOpsQuotaModelReevaluation
+          expr: |
+            (max by (provider, model) (ai_quota_model_reevaluation_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}) > 0)
+            > time() - 900
+          labels:
+            severity: info
+            component: ai-ops
+            definition_version: quota-estimate/v1-draft
+            notify_hermes: "true"
+            reached_at: '{{ $value | printf "%.0f" }}'
+          annotations:
+            summary: '{{ $labels.model }} の週枠係数を再評価する時期です'
+            description: >-
+              再評価を予約した {{ $labels.provider }}/{{ $labels.model }} が直近7日の再評価条件
+              （quota-coefficients.edn の :reevaluate）に到達しました。係数はまだ未推定か暫定（実測ではない）です。
+            runbook_next_actions: 仕様5章に沿って寄与と誤差を再評価し、根拠を記録する。係数の自動追加・担当変更は禁止。
         - alert: AiOpsQuotaEstimateStale
           expr: |
             (time() - max(ai_quota_estimate_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}) > 2400)
             or (max(ai_quota_estimate_source_up{job="codex-workspace-ai-ops-metrics"}) == 0)
+            or (max(ai_quota_reevaluation_source_up{job="codex-workspace-ai-ops-metrics"}) == 0)
+            or (max(ai_quota_available_sources_unread{job="codex-workspace-ai-ops-metrics"}) > 0)
             or absent(ai_quota_estimate_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics"})
           for: 30m
           labels:
@@ -75,5 +119,5 @@ spec:
             notify_hermes: "true"
           annotations:
             summary: 週枠の推定の収集が止まっている
-            description: 推定の収集（codex-cron の quota-estimate job）が 40 分以上更新されないか、Langfuse / Prometheus を読めていない。この間の乖離は不明で、「異常なし」とは読まない。
+            description: 推定の収集（codex-cron の quota-estimate job）が 40 分以上更新されないか、Langfuse / Prometheus を読めていないか、利用可能なモデルの一覧の一部を読めていない（ai_quota_available_sources_unread）。この間の乖離や係数の対応漏れは不明で、「異常なし」とは読まない。
             runbook_next_actions: 許可された次 action = codex-cron の実行記録（~/.codex-cron/runs/quota-estimate）と ai_quota_estimate_metrics_file_age_seconds を確かめる・記録。禁止 = 収集の連打、閾値を緩めること。

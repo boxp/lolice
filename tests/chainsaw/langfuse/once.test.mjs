@@ -12,13 +12,13 @@ const request = {
     { op: 'test', path: '/metadata/uid', value: pin.uid },
     { op: 'test', path: '/metadata/resourceVersion', value: '111' },
     { op: 'test', path: '/data', value: { state: 'ready' } },
-    { op: 'replace', path: '/data', value: { state: 'spent' } },
+    { op: 'add', path: '/data/spent', value: 'true' },
     { op: 'add', path: '/immutable', value: true },
   ],
 };
 const ack = () => ({ status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
   metadata: { name, namespace: 'langfuse', uid: pin.uid, resourceVersion: '112' },
-  immutable: true, data: { state: 'spent' } } });
+  immutable: true, data: { state: 'ready', spent: 'true' } } });
 
 function fixture(store = false) {
   const calls = [];
@@ -94,7 +94,7 @@ test('reject missing pins before transport and invalid responses before listing'
     r => r.body.metadata.name = 'other', r => r.body.metadata.namespace = 'other',
     r => r.body.metadata.uid = 'other', r => r.body.metadata.resourceVersion = '111',
     r => delete r.body.metadata.resourceVersion, r => r.body.immutable = false,
-    r => r.body.data.state = 'ready', r => r.body.data.extra = 'unexpected',
+    r => delete r.body.data.spent, r => r.body.data.state = 'other', r => r.body.data.extra = 'unexpected',
     r => r.body.metadata.deletionTimestamp = 'pending',
   ]) {
     const response = ack();
@@ -125,7 +125,7 @@ test('serial replay of Lean traces through depth four', { skip: !process.env.ONC
 test('store permit checks the fixed target and rejects invalid acknowledgements', async () => {
   const storeAck = () => ({ status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
     metadata: { namespace: 'codex-drive-backup', name: 'langfuse-store-boxp-1285', uid: pin.uid, resourceVersion: '112' },
-    immutable: true, data: { state: 'spent' } } });
+    immutable: true, data: { state: 'ready', spent: 'true' } } });
   let calls = 0;
   await consumeOnce(pin, async input => {
     calls++;

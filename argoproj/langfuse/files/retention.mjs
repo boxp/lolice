@@ -12,7 +12,12 @@
 import { createRequire } from 'node:module';
 
 const require = createRequire('/app/worker/');
-const { S3Client, PutBucketLifecycleConfigurationCommand, GetBucketLifecycleConfigurationCommand, ListObjectsV2Command, GetObjectCommand } = require('@aws-sdk/client-s3');
+const sdk = require('@aws-sdk/client-s3');
+const { S3Client, PutBucketLifecycleConfigurationCommand, GetBucketLifecycleConfigurationCommand, ListObjectsV2Command, GetObjectCommand } = sdk;
+// BOXP-1285: set only while the reviewed one-time capture is deployed. It observes the audit's
+// reads and never changes what this job reports or how it exits: see runSteps.
+const capture = process.env.CAPTURE_MODULE ? (await import(process.env.CAPTURE_MODULE)).prepare(sdk) : null;
+let AuditClient = capture?.S3Client ?? S3Client;
 
 const DAYS = Number(process.env.RETENTION_DAYS || 30);
 const EVENT_DAYS = Number(process.env.RAW_EVENT_DAYS || 1);
@@ -94,11 +99,11 @@ async function audit() {
   };
   if (process.env.SYNTHETIC_CONTROL_MARKER) result.control_rows_ch = await countBody(process.env.SYNTHETIC_CONTROL_MARKER);
   if (marker) result.marker_rows_ch = await countBody(marker);
-  const s3 = new S3Client({ region: 'auto', endpoint: process.env.S3_ENDPOINT || 'http://langfuse-minio:9000',
+  const s3 = new AuditClient({ region: 'auto', endpoint: process.env.S3_ENDPOINT || 'http://langfuse-minio:9000',
     forcePathStyle: true, credentials: { accessKeyId: 'minio', secretAccessKey: process.env.MINIO_ROOT_PASSWORD } });
   // Listing is ordered by key, so every page is read before choosing what to scan. Only the
   // newest SCAN_OBJECTS are kept, so memory stays bounded however many objects exist.
-  const SCAN_OBJECTS = 200;
+  const SCAN_OBJECTS = Number(process.env.RETENTION_SCAN_OBJECTS || 200);
   const listDeadline = Date.now() + 60_000;
   let objects = [], count = 0, oldest = Infinity, token;
   do {
@@ -116,7 +121,7 @@ async function audit() {
   result.s3 = { objects: count, oldest_age_hours: count && !truncated ? Math.max(0, (Date.now() - oldest) / 3600000) : null, truncated };
   if (marker) {
     let scanned = 0, matches = 0, bytes = 0;
-    const limit = 32 * 1024 * 1024, needle = Buffer.from(marker);
+    const limit = Number(process.env.RETENTION_SCAN_MIB || 32) * 1024 * 1024, needle = Buffer.from(marker);
     const scanDeadline = AbortSignal.timeout(60_000);
     for (const object of objects) {
       if (object.Size > limit - bytes) break;
@@ -147,14 +152,31 @@ async function optimize() {
 const steps = [audit, enforceLifecycle, deleteTraces];
 if (process.env.FORCE_OPTIMIZE === 'true' || new Date().getUTCHours() === 18) steps.push(optimize);
 
-let failed = false;
-for (const step of steps) {
-  try {
-    await step();
-  } catch (e) {
-    failed = true;
-    report[`${step.name}_error`] = step === audit ? 'audit failed' : e.message;
+// BOXP-1285: the capture's observer refuses an audit it cannot vouch for (over its limits,
+// malformed pages). That audit is then repeated unobserved, so the report and the exit are
+// the same as without the hook, and the capture is told it was not observed.
+async function runSteps(steps) {
+  let failed = false, observed = true;
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (e) {
+      if (step === audit && AuditClient !== S3Client) {
+        observed = false;
+        AuditClient = S3Client;
+        try {
+          await audit();
+          continue;
+        } catch { /* reported below like any failed audit */ }
+      }
+      failed = true;
+      report[`${step.name}_error`] = step === audit ? 'audit failed' : e.message;
+    }
   }
+  return { failed, observed };
 }
+
+const { failed, observed } = await runSteps(steps);
 console.log(JSON.stringify(report));
+if (capture) await capture.finish(report, failed || !observed, { accessKeyId: 'minio', secretAccessKey: process.env.MINIO_ROOT_PASSWORD });
 process.exit(failed ? 1 : 0);

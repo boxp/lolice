@@ -1,6 +1,6 @@
 """BOXP-1317: the boxp-prompt-cache plugin is installed, enabled and switched on as the spec says
-(vault Projects/hermes-webhook-prompt-cache/spec.md: the switch is the gateway container's
-BOXP_WEBHOOK_SHARED_PROMPT_CACHE, exactly "true" to act, "false" to roll back)."""
+(vault Projects/hermes-webhook-prompt-cache/spec.md: the switches are the gateway container's
+BOXP_WEBHOOK_SHARED_PROMPT_CACHE and BOXP_WEBHOOK_SKILL_AS_DEVELOPER, exactly "true" to act, "false" to roll back)."""
 from pathlib import Path
 import unittest
 
@@ -9,6 +9,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / 'argoproj/hermes-agent'
 NAME = 'boxp-prompt-cache'
+SWITCHES = ('BOXP_WEBHOOK_SHARED_PROMPT_CACHE', 'BOXP_WEBHOOK_SKILL_AS_DEVELOPER')
 
 
 class PromptCacheWiringTest(unittest.TestCase):
@@ -22,11 +23,13 @@ class PromptCacheWiringTest(unittest.TestCase):
     def test_switch_is_on_for_the_gateway_only(self):
         gateway = next(c for c in self.pod['containers'] if c['name'] == 'hermes-agent')
         env = {e['name']: e.get('value') for e in gateway.get('env', [])}
-        self.assertEqual(env.get('BOXP_WEBHOOK_SHARED_PROMPT_CACHE'), 'true')
+        for switch in SWITCHES:
+            self.assertEqual(env.get(switch), 'true', switch)
         for container in self.pod['containers'] + self.pod.get('initContainers', []):
             if container['name'] != 'hermes-agent':
                 names = [e['name'] for e in container.get('env', [])]
-                self.assertNotIn('BOXP_WEBHOOK_SHARED_PROMPT_CACHE', names, container['name'])
+                for switch in SWITCHES:
+                    self.assertNotIn(switch, names, container['name'])
 
     def test_configmap_carries_exactly_the_plugin_files(self):
         gen = next(g for g in self.kustomization['configMapGenerator']

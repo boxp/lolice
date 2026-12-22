@@ -85,6 +85,10 @@ spec:
             # ServiceAccount token issued for audience kohako-bff-notifier.
             - name: KOHAKO_DATA_DIR
               value: /data
+            # BOXP-1322: 声の候補の試聴ページ（本人だけ、/kohako/voice-lab）で配る HTML の SHA-256。中身は /data/voice-lab にだけ置き、
+            # この値と一致する内容だけを受け取る。外すとページは 404 になり、保存済みのファイルも消える。
+            - name: KOHAKO_VOICE_LAB_SHA256
+              value: c2cbb16073ed18ef72f034b4053693af5a360fe615261e98d0abc4360bb84c40
             - name: KOHAKO_NOTIFIER_ENABLED
               value: "true"
             - name: KOHAKO_NOTIFIER_USERNAME
@@ -95,6 +99,13 @@ spec:
               value: "true"
             - name: KOHAKO_TELOP_USERNAME
               value: system:serviceaccount:codex-workspace:codex-workspace
+            # BOXP-1326: 家のコハコが自分から話しかける試行の開始時刻。ここからちょうど 7 日で自動的に終わる（長さは BFF の定数。
+            # 再起動では延びない。この値を新しくしない）。消すとすぐ止まる。判定の中継は codex-workspace の kohako-talk-relay
+            # （audience kohako-bff-talk の token だけを通す）。
+            - name: KOHAKO_TALK_START_AT
+              value: "2026-12-20T12:00:00+09:00"
+            - name: KOHAKO_TALK_USERNAME
+              value: system:serviceaccount:codex-workspace:codex-workspace
             # BOXP-522: local AivisSpeech Engine; the BFF resolves コハク／ノーマル by speaker UUID + style name.
             - name: KOHAKO_TTS_URL
               value: http://kohako-studio-tts.kohako-studio.svc.cluster.local:10101
@@ -102,6 +113,9 @@ spec:
             # audio is forwarded in memory only and never stored.
             - name: KOHAKO_STT_URL
               value: http://kohako-stt.even-g2-lab.svc.cluster.local:8080
+            # BOXP-1336: only explicitly marked home microphone requests use Haas.
+            - name: KOHAKO_HAAS_URL
+              value: http://kohako-stt-haas.even-g2-lab.svc.cluster.local:8080
             # BOXP-982 段1: 家の盤（閲覧のみ）。codex-workspace の 8091 から盤・票の Markdown を読む。外すと入口は出ない。
             - name: KOHAKO_KANBAN_BASE_URL
               value: http://codex-task-board-kanban.codex-workspace.svc.cluster.local:8091

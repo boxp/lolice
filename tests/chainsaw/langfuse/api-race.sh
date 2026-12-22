@@ -9,7 +9,7 @@ bin=$(cd "${ENVTEST_BIN:?}" && pwd)
 work=$(mktemp -d "${TMPDIR:?}/api-race.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-env -i RESTIC_TEST_BINARY="${RESTIC_TEST_BINARY:?}" HOME="$PWD" TMPDIR="$PWD" KUBECONFIG=/dev/null PATH="$bin:$PATH" suite="$suite" \
+env -i MINIO_TEST_BINARY="${MINIO_TEST_BINARY:?}" MINIO_TEST_SDK="${MINIO_TEST_SDK:?}" RESTIC_TEST_BINARY="${RESTIC_TEST_BINARY:?}" HOME="$PWD" TMPDIR="$PWD" KUBECONFIG=/dev/null PATH="$bin:$PATH" suite="$suite" \
   unshare -Urnpf --kill-child bash -eu -o pipefail <<'ISOLATED'
 python3 - <<'PY'
 import socket,fcntl,struct
@@ -45,7 +45,7 @@ test "$(reader "$name")" = 403
 test "$(reader other -X PATCH -d '[]')" = 403
 echo 'get and other patch denied'
 node "$suite/api-race.mjs"
-admin -n langfuse get cm "$name" -o json | jq -e '.immutable and .data.state=="spent"'
+admin -n langfuse get cm "$name" -o json | jq -e '.immutable and .data.spent=="true"'
 
 ns=codex-drive-backup
 store=langfuse-store-boxp-1285
@@ -73,7 +73,7 @@ check_counts(){
   test "$(wc -l < acks)" = 1
 }
 check_counts 2
-admin -n "$ns" get cm "$store" -o json | jq -e '.immutable and .data.state=="spent"'
+admin -n "$ns" get cm "$store" -o json | jq -e '.immutable and .data.spent=="true"'
 node "$suite/store-race.mjs"
 check_counts 3
 admin -n "$ns" delete cm "$store"
@@ -154,7 +154,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         fcntl.ioctl(sock, 0x8914, struct.pack('16sH22x', f'lo:{i}'.encode(), 0))
 REMOVE
 node -e "require('node:assert/strict').deepEqual(Object.keys(require('node:os').networkInterfaces()), ['lo'])"
-admin -n langfuse get cm "$name" -o json | jq -e '.immutable and .data.state=="spent"'
+admin -n langfuse get cm "$name" -o json | jq -e '.immutable and .data.spent=="true"'
 admin -n langfuse delete rolebinding consume
 denied publisher langfuse "$name"
 admin -n langfuse delete role consume

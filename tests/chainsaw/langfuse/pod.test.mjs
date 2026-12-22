@@ -49,12 +49,15 @@ test('successful retention alone is insufficient', () => {
   assert.equal(auditPassed(complete, false), true);
   assert.equal(auditPassed(complete, true), false);
   assert.equal(auditPassed(complete), false);
+  const largest = structuredClone(complete);
+  largest.audit.s3.objects = largest.audit.marker_objects_s3.scanned = 500;
+  assert.equal(auditPassed(largest, false), true);
   for (const change of [
     x => { x.audit.s3.objects = 150; x.audit.marker_objects_s3 = { scanned: 143, unscanned: 7, matches: 6 }; },
     x => x.audit.s3.truncated = true, x => x.audit.s3.objects = 141,
     x => x.audit.marker_objects_s3.matches = 143, x => delete x.audit.control_rows_ch,
     x => x.lifecycle.push('other:1d'), x => x.scan_limit_reached = true, x => x.audit_error = '',
-    x => x.audit.s3.objects = x.audit.marker_objects_s3.scanned = 201,
+    x => x.audit.s3.objects = x.audit.marker_objects_s3.scanned = 501,
   ]) {
     const report = structuredClone(complete);
     change(report);
@@ -77,7 +80,7 @@ test('both pins and a full scan precede the one-shot PATCH, then deliver on that
       patches++;
       return { status: 200, body: { apiVersion: 'v1', kind: 'ConfigMap', immutable: true,
         metadata: { uid: 'pin', resourceVersion: '2', namespace: 'langfuse', name: 'langfuse-events-boxp-1285' },
-        data: { state: 'spent' } } };
+        data: { state: 'ready', spent: 'true' } } };
     },
     issue: async () => { issued++; return { accessKeyId: 'a', secretAccessKey: 'b', sessionToken: 'c' }; },
     sdk: {
@@ -281,24 +284,24 @@ test('management projection uses the earlier of its deadline and 900 seconds aft
   for (let i = 1; i < roles.length; i++) {
     const target = ['','capture','manager','transfer','manager'][i];
     const receive = deadline => mountedPeers(dir, deadline, roles[i], all[i].args.before.metadata.uid, all[i].local);
-    const peer = await receive(2699000);
+    const peer = await receive(21599000);
     assert.ok(peer(target));
     now = 1965475;
     assert.ok(peer(target));
     now = 1965476;
     assert.throws(() => peer(target));
     now = 1065476;
-    await assert.rejects(receive(2700000));
+    await assert.rejects(receive(21600000));
   }
   now = 2600000;
-  const peer = await mountedPeers(dir, 2699000, 'manager', all[1].args.before.metadata.uid, all[1].local);
+  const peer = await mountedPeers(dir, 21599000, 'manager', all[1].args.before.metadata.uid, all[1].local);
   now = 2698999;
   assert.ok(peer('capture'));
-  now = 2699000;
+  now = 21599000;
   assert.throws(() => peer('capture'));
   now = 1000;
   const uid = all[0].args.before.metadata.uid;
-  await assert.rejects(mountedPeers(dir, 2699000, 'capture', uid, all[0].local));
+  await assert.rejects(mountedPeers(dir, 21599000, 'capture', uid, all[0].local));
   await assert.rejects(projectedPeers(dir + '/..new/public', 900000, 'manager', all[1].args.before.metadata.uid, all[1].local));
   const pin = { uid: '87654321-1234-1234-1234-123456789abc', resourceVersion: '21' };
   let calls = 0;

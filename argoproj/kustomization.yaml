@@ -15,6 +15,7 @@ resources:
 - agent-egress-audit/application.yaml
 - codex-workspace/application.yaml
 - drive-broker/application.yaml
+- grok-video-storage/application.yaml
 - codex-drive-backup/application.yaml
 - codex-drive-backup/target-application.yaml
 - descheduler/application.yaml

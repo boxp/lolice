@@ -3,6 +3,7 @@ import { awaitListener, roleLink } from './langfuse-channel.mjs';
 import { isIPv4 } from 'node:net';
 import { identity } from '../../argoproj/langfuse/files/langfuse-identity.mjs';
 import { publicLine } from '../../argoproj/langfuse/files/langfuse-pod.mjs';
+import { managementMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 import { mountedRoutes, routedPeers } from './langfuse-peers.mjs';
 
 const mountPath = '/run/boxp-1285';
@@ -32,7 +33,7 @@ export async function runRole({ role, env, deadline, publish, run, directory = m
   if (namespace(role) !== ns || !validName ||
       !isIPv4(ip) || !ip.startsWith('192.178.') ||
       !Number.isFinite(deadline) || deadline <= performance.now() ||
-      deadline >= (capture ? 900000 : 2700000)) throw Error('invalid role inputs');
+      deadline >= (capture ? 900000 : managementMs)) throw Error('invalid role inputs');
   const local = identity(role);
   try {
     await publish(publicLine(role, uid, local.cert));
@@ -51,6 +52,6 @@ export async function awaitDownstream(role, { ips, peer }, deadline) {
   for (const target of targets[role]) {
     const link = roleLink(role, target, ips);
     await awaitListener({ ...peer(target), link, maxRequest: 0, maxResponse: 0,
-      timeoutMs: 120000 }, deadline);
+      timeoutMs: 300000 }, deadline);
   }
 }

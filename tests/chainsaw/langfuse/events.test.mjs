@@ -49,8 +49,8 @@ for (const [name, page, patch] of [
   ['duplicate', 1, { Contents: [item(0)] }],
   ['token missing', 0, { NextContinuationToken: undefined }],
   ['token cycle', 1, { IsTruncated: true, NextContinuationToken: 'next' }],
-  ['oversize', 0, { Contents: [{ ...item(0), Size: 32 * 1024 ** 2 }] }],
-  ['count overflow', 0, { Contents: Array.from({ length: 201 }, (_, i) => item(i)) }],
+  ['oversize', 0, { Contents: [{ ...item(0), Size: 96 * 1024 ** 2 }] }],
+  ['count overflow', 0, { Contents: Array.from({ length: 501 }, (_, i) => item(i)) }],
   ['changed ETag', 2, { Contents: [{ ...item(0), ETag: '"other"' }] }],
   ['changed date', 3, { Contents: [{ ...item(1), LastModified: new Date(2000) }] }],
   ['addition', 3, { Contents: [item(1), item(2)] }],
@@ -140,10 +140,40 @@ test('audit scan order may differ, but each key needs exactly one complete witne
   assert.equal(decodeEvents(await captureEvents(source(), index)).length, 2);
 });
 
-test('200 objects at exactly 32 MiB from chunked audit through both listings', async () => {
+test('the archive is the audited set: later arrivals stay out, any audited change stops it', async () => {
+  const { auditIndex, auditRow } = await import('../../../scripts/incident/langfuse-events.mjs');
+  const response = object => ({ ...object, ContentLength: object.Size, Metadata: {}, ContentType: 'application/json',
+    Body: [Buffer.alloc(object.Size, 7)] });
+  const object = (n, at, extra) => ({ Key: 'events/' + n, Size: 3, ETag: `"${n}"`, LastModified: new Date(at), ...extra });
+  const audited = [object(1, 100000), object(2, 200000)];
+  const index = auditIndex(audited.map(row => {
+    const input = response(row), witness = auditRow(row, input);
+    input.Body.forEach(chunk => witness.update(chunk));
+    return witness.finish();
+  }), 2);
+  const run = async (first, second = first) => {
+    const pages = [first, second], read = [];
+    const archive = await captureEvents({
+      list: async () => ({ Contents: pages.shift(), IsTruncated: false }),
+      get: async ({ Key }) => { read.push(Key); return response(audited.find(row => row.Key === Key)); },
+    }, index);
+    assert.deepEqual(read, ['events/1', 'events/2']);
+    return decodeEvents(archive).map(row => row.Key);
+  };
+  for (const pages of [[[...audited, object(3, 200001)]], [audited, [object(3, 300000), ...audited]]])
+    assert.deepEqual(await run(...pages), ['events/1', 'events/2']);
+  for (const pages of [
+    [[audited[0]]], [[audited[0], object(3, 300000)]], [audited, [audited[1]]],
+    [[audited[0], object(2, 200000, { ETag: '"other"' })]], [[audited[0], object(2, 200001)]],
+    [[...audited, object(0, 140000)]],
+    [audited, [audited[0], object(2, 200000, { Size: 4 })]],
+  ]) await assert.rejects(run(...pages), /^Error: event capture failed$/);
+});
+
+test('500 objects at exactly 96 MiB from chunked audit through both listings', async () => {
   const { auditIndex, auditRow } = await import('../../../scripts/incident/langfuse-events.mjs');
   const block = Buffer.alloc(128 * 1024, 7);
-  const objects = Array.from({ length: 200 }, (_, n) => ({ ...item(n), Size: (n < 56 ? 2 : 1) * block.length }));
+  const objects = Array.from({ length: 500 }, (_, n) => ({ ...item(n), Size: (n < 268 ? 2 : 1) * block.length }));
   const response = object => ({ ...object, ContentLength: object.Size, Metadata: {}, ContentType: 'application/json',
     Body: object.Size === block.length ? [block] : [block, block] });
   const rows = objects.map(object => {
@@ -152,21 +182,21 @@ test('200 objects at exactly 32 MiB from chunked audit through both listings', a
     for (const chunk of input.Body) witness.update(chunk);
     return witness.finish();
   });
-  assert.throws(() => auditIndex([{ ...rows[0], Size: rows[0].Size + 1 }, ...rows.slice(1)], 200));
-  const index = auditIndex(rows.reverse(), 200);
+  assert.throws(() => auditIndex([{ ...rows[0], Size: rows[0].Size + 1 }, ...rows.slice(1)], 500));
+  const index = auditIndex(rows.reverse(), 500);
   let lists = 0, gets = 0;
   const archive = await captureEvents({
     list({ ContinuationToken = '0' }) {
       lists++;
       const start = Number(ContinuationToken);
-      return { Contents: objects.slice(start, start + 50), IsTruncated: start < 150,
-        NextContinuationToken: start < 150 ? String(start + 50) : undefined };
+      return { Contents: objects.slice(start, start + 50), IsTruncated: start < 450,
+        NextContinuationToken: start < 450 ? String(start + 50) : undefined };
     },
     get({ Key }) { gets++; return response(objects.find(o => o.Key === Key)); },
   }, index);
   try {
-    assert.deepEqual([lists, gets], [8, 200]);
-    assert.equal(decodeEvents(archive).reduce((sum, row) => sum + row.Body.length, 0), 32 * 1024 ** 2);
+    assert.deepEqual([lists, gets], [20, 500]);
+    assert.equal(decodeEvents(archive).reduce((sum, row) => sum + row.Body.length, 0), 96 * 1024 ** 2);
   } finally { archive.fill(0); }
 });
 
@@ -199,7 +229,7 @@ test('pipe bounds input and clears consumed chunks on stream failure', async () 
   const extra = Buffer.alloc(8, 42);
   await assert.rejects(withArchive([extra], 4, () => assert.fail('restore called')));
   assert.ok(extra.every(b => !b));
-  await assert.rejects(withArchive([], 33 * 1024 ** 2 + 5, () => assert.fail('restore called')));
+  await assert.rejects(withArchive([], 97 * 1024 ** 2 + 5, () => assert.fail('restore called')));
   const first = Buffer.alloc(4, 42);
   async function* broken() { yield first; throw Error('input failed'); }
   await assert.rejects(withArchive(broken(), 8, () => assert.fail('restore called')), /input failed/);
@@ -238,4 +268,18 @@ test('handoff refuses an absent digest even for a well-formed archive', async ()
   const archive = await captureEvents(source());
   await assert.rejects(withArchive([archive], archive.length, () => true), /digest/);
   assert.ok(archive.every(b => !b));
+});
+
+test('a failed capture leaves no body in its single allocation', async () => {
+  const alloc = Buffer.alloc, held = [];
+  Buffer.alloc = (...args) => { const b = alloc(...args); held.push(b); return b; };
+  const client = source();
+  let lists = 0;
+  const list = client.list;
+  client.list = input => { if (++lists > 2) throw Error('second listing'); return list(input); };
+  try { await assert.rejects(captureEvents(client), /^Error: event capture failed$/); }
+  finally { Buffer.alloc = alloc; }
+  const large = held.filter(b => b.length > 1024 ** 2);
+  assert.equal(large.length, 1);
+  assert.ok(large[0].every(b => !b));
 });

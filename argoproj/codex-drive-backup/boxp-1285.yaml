@@ -1,0 +1,3245 @@
+# BOXP-1285 の一時構成。docs/project_docs/BOXP-1285/run.json から生成する。直接編集しない:
+#   bb tests/chainsaw/langfuse/run-config.bb --write
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: boxp-1285-restore
+  namespace: codex-drive-backup
+  annotations:
+    argocd.argoproj.io/sync-wave: '-1'
+spec:
+  order: 10
+  selector: app == 'boxp-1285-restore'
+  types:
+  - Ingress
+  - Egress
+  ingress:
+  - action: Deny
+  egress:
+  - action: Deny
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: boxp-1285-code
+  namespace: codex-drive-backup
+immutable: true
+data:
+  langfuse-peers.mjs: |
+    // Closed rehearsal only. The projection must be authenticated independently:
+    // a peer-controlled file cannot establish trust, even with valid certificates.
+    import { createHash, X509Certificate } from 'node:crypto';
+    import { isIPv4 } from 'node:net';
+    import { isDeepStrictEqual } from 'node:util';
+    import { open, readdir, readlink } from 'node:fs/promises';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    import { bindPod, publicLine, podChannel } from '../../argoproj/langfuse/files/langfuse-pod.mjs';
+    import { managementMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+
+    const roles = ['capture', 'manager', 'transfer', 'store', 'restore'];
+    const failure = () => Error('invalid public projection');
+
+    function records(lines) {
+      if (lines.length !== roles.length) throw failure();
+      const peers = new Map(), seen = new Set();
+      for (const role of roles) {
+        const line = lines[peers.size];
+        const { uid, cert } = JSON.parse(line);
+        if (seen.has(uid) || typeof cert !== 'string' ||
+            publicLine(role, uid, Buffer.from(cert)) !== line) throw failure();
+        seen.add(uid);
+        peers.set(role, { role, uid, cert, fingerprint: new X509Certificate(cert).fingerprint256 });
+      }
+      return peers;
+    }
+
+    // Operator side. Only emit the canonical public fields, never the Pod objects.
+    export function packPublic(inputs) {
+      try {
+        const lines = inputs.map(input => {
+          const { role, uid, cert } = bindPod(input);
+          return publicLine(role, uid, Buffer.from(cert));
+        });
+        records(lines);
+        return lines.join('\n');
+      } catch { throw failure(); }
+    }
+
+    // Follow the volume's atomic symlink switch only between opens. Never combine
+    // reads from different revisions or fall back after a malformed publication.
+    async function snapshot(path) {
+      const file = await open(path, 'r');
+      try {
+        const info = await file.stat();
+        if (!info.isFile() || info.size > roles.length * 2049) throw failure();
+        const data = Buffer.alloc(info.size + 1);
+        const { bytesRead } = await file.read(data);
+        if (bytesRead !== info.size) throw failure();
+        return data.subarray(0, bytesRead).toString('utf8');
+      } finally { await file.close(); }
+    }
+
+    export function projectedPeers(path, deadline, role, uid, local) {
+      return awaitPeers(() => snapshot(path), deadline, role, uid, local);
+    }
+
+    async function awaitPeers(read, deadline, role, uid, local, mounted = false, route = null) {
+      try {
+        if (!Number.isFinite(deadline) || deadline >= (mounted ? managementMs : 900000)) throw failure();
+        while (performance.now() < deadline) {
+          const data = await read(deadline - performance.now());
+          const readAt = performance.now();
+          if (!data) {
+            await sleep(Math.min(250, Math.max(0, deadline - performance.now())));
+            continue;
+          }
+          const { peers, ips } = route ? parseRoutes(data) : { peers: records(data.split('\n')) };
+          if (route && ips[role] !== route.ip) throw failure();
+          const self = peers.get(role);
+          const expires = mounted ? Math.min(deadline, readAt + 900000) : deadline;
+          if (self.uid !== uid || self.cert !== local.cert.toString() || performance.now() >= expires)
+            throw failure();
+          const channel = peer => {
+            if (!peers.has(peer) || performance.now() >= expires) throw failure();
+            return podChannel(local, uid, self, peers.get(peer));
+          };
+          return route ? Object.freeze({ peer: channel, ips }) : channel;
+        }
+      } catch { throw failure(); }
+      throw failure();
+    }
+
+    const name = 'boxp-1285-public-peers', namespace = 'codex-drive-backup';
+    const path = '/api/v1/namespaces/' + namespace + '/configmaps/' + name;
+    const initial = { ticket: 'BOXP-1285' };
+    function checkedPin({ uid, resourceVersion }) {
+      if (typeof uid !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(uid) ||
+          typeof resourceVersion !== 'string' || !resourceVersion.trim()) throw failure();
+      return { uid, resourceVersion };
+    }
+
+    function extract(pin, { status, body }) {
+      const meta = body.metadata;
+      if (status !== 200 || body.apiVersion !== 'v1' || body.kind !== 'ConfigMap' ||
+          meta.name !== name || meta.namespace !== namespace || meta.uid !== pin.uid ||
+          meta.deletionTimestamp != null || body.binaryData != null ||
+          typeof meta.resourceVersion !== 'string' || !meta.resourceVersion.trim()) throw failure();
+      if (meta.resourceVersion === pin.resourceVersion && body.immutable === undefined &&
+          isDeepStrictEqual(body.data, initial)) return '';
+      const lines = body.data.public;
+      if (meta.resourceVersion === pin.resourceVersion || body.immutable !== true ||
+          typeof lines !== 'string' || !lines || Buffer.byteLength(lines) > 10245 ||
+          !isDeepStrictEqual(body.data, { ...initial, public: lines })) throw failure();
+      return lines;
+    }
+
+    // Only the independently verified publisher may write the dedicated object.
+    export async function publication(metadata, inputs, patch) {
+      return writePublic(metadata, packPublic(inputs), patch);
+    }
+
+    async function writePublic(metadata, lines, patch, deadline = 899999) {
+      try {
+        const pin = checkedPin(metadata);
+        const remaining = deadline - performance.now();
+        if (remaining < 1) throw failure();
+        const result = await patch({ remaining, method: 'PATCH', path, contentType: 'application/json-patch+json',
+          body: [
+            { op: 'test', path: '/metadata/uid', value: pin.uid },
+            { op: 'test', path: '/metadata/resourceVersion', value: pin.resourceVersion },
+            { op: 'test', path: '/data', value: { ...initial } },
+            { op: 'add', path: '/data/public', value: lines },
+            { op: 'add', path: '/immutable', value: true },
+          ] });
+        if (performance.now() >= deadline || extract(pin, result) !== lines) throw failure();
+      } catch { throw failure(); }
+    }
+
+    export async function readCapture(metadata, get, deadline, uid, local) {
+      const pin = checkedPin(metadata);
+      return awaitPeers(async remaining => extract(pin, await get({ method: 'GET', path, remaining })),
+        deadline, 'capture', uid, local);
+    }
+
+    // Kubernetes ConfigMap volume, mounted whole and read-only. Resolve once per
+    // poll. If kubelet has already removed that version, fail closed.
+    export async function mountedPeers(dir, deadline, role, uid, local) {
+      return mounted(dir, deadline, role, uid, local, null);
+    }
+
+    export async function mountedRoutes(dir, deadline, role, uid, local, ip) {
+      return mounted(dir, deadline, role, uid, local, { ip });
+    }
+
+    export async function routedPeers(file, deadline, role, uid, local, ip) {
+      if (role !== 'capture') throw failure();
+      return awaitPeers(async () => {
+        try {
+          const data = await snapshot(file);
+          if (!data) throw failure();
+          return data;
+        } catch (error) {
+          if (error.code === 'ENOENT') return '';
+          throw error;
+        }
+      }, deadline, role, uid, local, false, { ip });
+    }
+
+    async function mounted(dir, deadline, role, uid, local, route) {
+      if (!roles.includes(role) || role === 'capture') throw failure();
+      return awaitPeers(async () => {
+        const revision = await readlink(dir + '/..data');
+        if (!/^\.\.[a-zA-Z0-9_.-]+$/.test(revision)) throw failure();
+        const root = dir + '/' + revision;
+        const names = (await readdir(root)).sort();
+        if (await snapshot(root + '/ticket') !== initial.ticket) throw failure();
+        if (isDeepStrictEqual(names, ['ticket'])) return '';
+        if (!isDeepStrictEqual(names, ['public', 'ticket'])) throw failure();
+        const lines = await snapshot(root + '/public');
+        if (!lines) throw failure();
+        return lines;
+      }, deadline, role, uid, local, true, route);
+    }
+
+    const hashLines = lines => createHash('sha256').update(lines.join('\n')).digest('hex');
+
+    // Only the cluster Pod range is valid for addressed publications. Loopback
+    // fixtures continue to use the separate certificate-only rehearsal functions.
+    function checkedIP(ip) {
+      if (!isIPv4(ip) || !ip.startsWith('192.178.')) throw failure();
+      return ip;
+    }
+
+    function podIP({ spec, status }) {
+      if (spec.hostNetwork || !Array.isArray(status.podIPs) || status.podIPs.length !== 1 ||
+          status.podIPs[0].ip !== status.podIP) throw failure();
+      return checkedIP(status.podIP);
+    }
+
+    const routeLine = (line, ip) => JSON.stringify({ line, ip: checkedIP(ip) });
+
+    function parseRoutes(data) {
+      const ips = {};
+      const lines = data.split('\n').map((row, i) => {
+        const { line, ip } = JSON.parse(row);
+        if (typeof line !== 'string' || row !== routeLine(line, ip)) throw failure();
+        ips[roles[i]] = ip;
+        return line;
+      });
+      if (new Set(Object.values(ips)).size !== roles.length) throw failure();
+      return { peers: records(lines), ips: Object.freeze(ips) };
+    }
+
+    // Offline, after the operator has independently reviewed the four Pod specs.
+    export const managementDigest = inputs => reviewedDigest(inputs, false);
+    export const managementRouteDigest = inputs => reviewedDigest(inputs, true);
+
+    function reviewedDigest(inputs, routed) {
+      try {
+        if (inputs.length !== 4) throw failure();
+        const seen = new Set();
+        return hashLines(inputs.map((input, i) => {
+          const { role, uid, cert } = bindPod(input);
+          if (role !== roles[i+1] || seen.has(uid) ||
+              input.before.metadata.name !== 'boxp-1285-' + role) throw failure();
+          seen.add(uid);
+          const line = publicLine(role, uid, Buffer.from(cert));
+          if (!routed) return line;
+          const ip = podIP(input.before);
+          if (ip !== podIP(input.after)) throw failure();
+          return routeLine(line, ip);
+        }));
+      } catch { throw failure(); }
+    }
+
+    // Legacy rehearsal with all five lines supplied independently.
+    export async function publishChecked(options) {
+      try {
+        const { lines, localLine } = options;
+        if (typeof lines !== 'string' || Buffer.byteLength(lines) > 10245) throw failure();
+        const proposed = lines.split('\n');
+        records(proposed);
+        if (proposed[0] !== localLine) throw failure();
+        return await publishPinned({ ...options, digest: hashLines(proposed.slice(1)) });
+      } catch { throw failure(); }
+    }
+
+    // Only the capture line is local. The four remote lines come directly from
+    // fixed API paths and must match the previously reviewed digest.
+    export const publishPinned = options => publish(options, false);
+    export const publishRoutes = options => publish(options, true);
+
+    async function publish({ pin, uid, ip, localLine, digest, get, patch, deadline }, routed) {
+      try {
+        if (!Number.isFinite(deadline) || deadline >= 900000 ||
+            typeof localLine !== 'string' || Buffer.byteLength(localLine) > 2048 ||
+            typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) throw failure();
+        const proposed = [routed ? routeLine(localLine, ip) : localLine];
+        for (const role of roles.slice(1)) {
+          const remaining = deadline - performance.now();
+          if (remaining < 1) throw failure();
+          const name = 'boxp-1285-' + role;
+          const { status, body } = await get({ method: 'GET', remaining,
+            path: '/api/v1/namespaces/' + namespace + '/pods/' + name });
+          const meta = body.metadata;
+          if (status !== 200 || body.apiVersion !== 'v1' || body.kind !== 'Pod' ||
+              meta.namespace !== namespace || meta.name !== name || meta.deletionTimestamp != null ||
+              body.status.phase !== 'Running') throw failure();
+          const container = id => {
+            const matches = body.status.containerStatuses.filter(c => c.name === id);
+            if (matches.length !== 1 || matches[0].restartCount !== 0 ||
+                !/^(?:cri-o|containerd):\/\/[a-f0-9]{64}$/.test(matches[0].containerID)) throw failure();
+            return matches[0].state;
+          };
+          const end = container('boxp-1285-public').terminated;
+          if (!container(role).running || end?.exitCode !== 0 || end.reason !== 'Completed' ||
+              typeof end.message !== 'string' || Buffer.byteLength(end.message) > 2048 ||
+              JSON.parse(end.message).uid !== meta.uid) throw failure();
+          proposed.push(routed ? routeLine(end.message, podIP(body)) : end.message);
+        }
+        const data = proposed.join('\n');
+        const peers = routed ? parseRoutes(data).peers : records(proposed);
+        if (peers.get('capture').uid !== uid ||
+            hashLines(proposed.slice(1)) !== digest) throw failure();
+        await writePublic(pin, data, patch, deadline);
+        return data;
+      } catch { throw failure(); }
+    }
+  langfuse-restic.mjs: |
+    // Local restic boundary. The caller controls transfer, cleanup and execution policy.
+    import { spawnSync } from 'node:child_process';
+    import { createHash } from 'node:crypto';
+    import { mkdirSync, rmSync } from 'node:fs';
+    import { dirname, isAbsolute } from 'node:path';
+
+    const limit = 128 * 1024 * 1024;
+    const digest = data => createHash('sha256').update(data).digest('hex');
+    const validLength = n => Number.isSafeInteger(n) && n > 0 && n <= limit;
+    function paths({ binary, repository, passwordFile }) {
+      if (![binary, repository, passwordFile].every(p => typeof p === 'string' && isAbsolute(p) && !p.includes('\0')))
+        throw new Error('invalid local configuration');
+    }
+    function run({ binary, repository, passwordFile }, args, input, maxBuffer = 1024 * 1024) {
+      const result = spawnSync(binary, ['--no-cache', '--repo', repository, '--password-file', passwordFile, ...args], {
+        input, env: { TMPDIR: dirname(repository) }, maxBuffer, timeout: 120_000, killSignal: 'SIGKILL',
+      });
+      if (result.error || result.status !== 0) {
+        result.stdout?.fill(0);
+        throw new Error('restic operation failed');
+      }
+      return result.stdout;
+    }
+
+    export function saveRestic(payload, options) {
+      if (!Buffer.isBuffer(payload) || !validLength(payload.length)) throw new Error('invalid payload');
+      paths(options);
+      try { mkdirSync(options.repository, { mode: 0o700 }); }
+      catch { throw new Error('cannot create repository'); }
+      try {
+        run(options, ['init']);
+        run(options, ['backup', '--stdin', '--stdin-filename', 'payload'], payload);
+        return { sha256: digest(payload), length: payload.length };
+      } catch {
+        try { rmSync(options.repository, { recursive: true, force: true }); } catch { /* caller handles cleanup */ }
+        throw new Error('restic operation failed');
+      }
+    }
+
+    export function readRestic(options) {
+      paths(options);
+      if (!validLength(options.length) || typeof options.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(options.sha256))
+        throw new Error('invalid verification');
+      let payload;
+      try {
+        run(options, ['check', '--read-data', '--no-lock']);
+        const snapshots = JSON.parse(run(options, ['snapshots', '--json', '--no-lock']).toString('utf8'));
+        if (!Array.isArray(snapshots) || snapshots.length !== 1 || !/^[0-9a-f]{64}$/.test(snapshots[0].id))
+          throw new Error('invalid snapshots');
+        payload = run(options, ['dump', '--no-lock', snapshots[0].id, '/payload'], undefined, options.length + 1);
+        if (payload.length !== options.length || digest(payload) !== options.sha256) throw new Error('verification failed');
+        return payload;
+      } catch {
+        payload?.fill(0);
+        throw new Error('restic verification failed');
+      }
+    }
+  langfuse-expiry.mjs: |
+    // Isolated single-bucket observations only. Never print object identifiers.
+    import { isDeepStrictEqual } from 'node:util';
+    import { maxObjects } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+
+    const day = 86400000;
+    function check(ok) {
+      if (!ok) throw Error('isolated expiry mismatch');
+    }
+
+    function index(page) {
+      check(page?.IsTruncated === false && page.NextContinuationToken === undefined &&
+        Array.isArray(page.Contents) && page.KeyCount === page.Contents.length);
+      const rows = new Map();
+      for (const { Key, ETag, Size, LastModified } of page.Contents) {
+        const modified = LastModified?.getTime();
+        check(!rows.has(Key) && typeof ETag === 'string' && ETag.length > 0 &&
+          Number.isSafeInteger(Size) && Size >= 0 && Number.isSafeInteger(modified) && modified >= 0);
+        rows.set(Key, { ETag, Size, modified });
+      }
+      return rows;
+    }
+
+    // Call immediately after full content comparison. Use target PUT times,
+    // never the archived source timestamps, for the target's lifecycle.
+    export async function expiryBaseline(page, expected, head) {
+      try {
+        const rows = index(page);
+        check(expected instanceof Set && expected.size > 0 && expected.size <= maxObjects &&
+          rows.size === expected.size + 1 && rows.has('control'));
+        let deadline;
+        for (const [Key, { ETag, modified }] of rows) {
+          check(Key === 'control' || (Key.startsWith('events/') && expected.has(Key)));
+          const response = await head({ Bucket: 'langfuse', Key, IfMatch: ETag });
+          if (Key === 'control') {
+            check(response.Expiration === undefined);
+            continue;
+          }
+          const expires = (Math.floor(modified / day) + 2) * day;
+          check(deadline === undefined || deadline === expires);
+          deadline = expires;
+          check(response.Expiration === 'expiry-date="' + new Date(expires).toUTCString() + '", rule-id="expire-events"');
+        }
+        return { rows, deadline };
+      } catch {
+        throw Error('isolated expiry mismatch');
+      }
+    }
+
+    export function compareExpiry({ rows, deadline }, page, observedAt) {
+      try {
+        check(Number.isSafeInteger(observedAt) && Number.isSafeInteger(deadline) &&
+          [...rows.values()].every(row => row.modified <= observedAt));
+        const expected = observedAt < deadline ? rows : new Map([['control', rows.get('control')]]);
+        check(isDeepStrictEqual(index(page), expected));
+      } catch {
+        throw Error('isolated expiry mismatch');
+      }
+    }
+
+    const minute = 60000;
+    const hour = 60 * minute;
+
+    // Input is a single uninterrupted scrape series from the restarted process.
+    export function scanHistory(samples) {
+      check(Array.isArray(samples) && samples.length >= 2);
+      const first = samples[0];
+      let previous;
+      const active = new Set();
+      for (const sample of samples) {
+        const { elapsed, finished, objects } = sample;
+        check([elapsed, finished, objects].every(v => Number.isSafeInteger(v) && v >= 0));
+        if (previous) {
+          check(elapsed > previous.elapsed && elapsed - previous.elapsed <= 90000 &&
+            finished >= previous.finished && objects >= previous.objects);
+          const window = Math.floor((previous.elapsed - first.elapsed) / (10 * minute));
+          if (finished > previous.finished && elapsed - first.elapsed <= (window + 1) * 10 * minute)
+            active.add(window);
+        }
+        previous = sample;
+      }
+      const span = previous.elapsed - first.elapsed;
+      check(span >= hour && previous.objects > first.objects);
+      for (let i = 0; i < Math.floor(span / (10 * minute)); i++) check(active.has(i));
+    }
+
+    export function observationEnd(acquired, deadline) {
+      check(Number.isSafeInteger(acquired) && acquired >= 0 && Number.isSafeInteger(deadline) &&
+        deadline % day === 0 && deadline > acquired && deadline - acquired < 47 * hour);
+      return Math.min(acquired + 47 * hour, deadline + hour);
+    }
+
+    // Synthetic isolated rehearsal only. Enter during the final minute before expiry.
+    // The caller owns process termination and disposal independently of this check.
+    export async function observeExpiry(initial, { acquired, list, verifyControl, now = Date.now,
+      monotonic = () => performance.now(), wait = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+      const { rows, deadline } = initial;
+      const stop = observationEnd(acquired, deadline);
+      const start = now(), origin = monotonic();
+      check(start >= deadline - minute && start < deadline && rows.has('control') &&
+        rows.size > 1 && [...rows.values()].every(row => row.modified >= acquired));
+      let last = start, tick = origin;
+      function time() {
+        const at = now(), current = monotonic();
+        check(Number.isSafeInteger(at) && at >= last && at < stop && current >= tick &&
+          Math.abs((at - start) - (current - origin)) < 1000);
+        last = at;
+        tick = current;
+        return at;
+      }
+      let timer;
+      const limit = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error('isolated expiry mismatch')), stop - start);
+      });
+      const bounded = operation => Promise.race([operation(), limit]);
+      try {
+        const before = await bounded(list);
+        compareExpiry(initial, before, time());
+        check(last < deadline);
+        let remaining = rows;
+        while (true) {
+          const pause = Math.min(last < deadline ? deadline - last : minute, stop - last);
+          const due = last + pause;
+          while (last < due) {
+            const prior = last;
+            await bounded(() => wait(due - last));
+            check(time() > prior);
+          }
+          check(last >= deadline);
+          const page = await bounded(list);
+          time();
+          const next = index(page);
+          check(next.has('control'));
+          for (const [key, row] of next) check(isDeepStrictEqual(row, remaining.get(key)));
+          if (next.size === 1) {
+            compareExpiry(initial, page, last);
+            check(await bounded(verifyControl) === true);
+            time();
+            return;
+          }
+          remaining = next;
+        }
+      } catch {
+        throw Error('isolated expiry mismatch');
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    // read() is a timeout-bounded scrape of the isolated server only.
+    export async function monitorScans(read, clock = () => performance.now(),
+      wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+      const samples = [];
+      while (true) {
+        const { finished, objects } = await read();
+        const elapsed = Math.floor(clock());
+        const previous = samples.at(-1);
+        check(Number.isSafeInteger(elapsed) && (!previous ||
+          (elapsed > previous.elapsed && elapsed - previous.elapsed <= 90000 &&
+            finished >= previous.finished && objects >= previous.objects)));
+        samples.push({ elapsed, finished, objects });
+        if (elapsed - samples[0].elapsed >= hour) return scanHistory(samples);
+        await wait(minute);
+      }
+    }
+
+    // Check before spending the capture permit. Recheck actual PUT times at restore.
+    export function restoreWindow(acquired, maxRestoreMs) {
+      check(Number.isSafeInteger(acquired) && acquired >= 0 &&
+        Number.isSafeInteger(maxRestoreMs) && maxRestoreMs > 0);
+      const midnight = (Math.floor(acquired / day) + 1) * day;
+      check(acquired + maxRestoreMs < midnight);
+      observationEnd(acquired, midnight + day);
+      return midnight + day;
+    }
+  langfuse-direct.mjs: |
+    import { createHash, randomBytes } from 'node:crypto';
+    import { maxSealed } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+
+    const base = 'https://www.googleapis.com';
+    const width = 8 * 1024 * 1024;
+    // Account-wide usage bounds the protected repositories without listing them.
+    // Cover all three broker slots at their maximum size and its 2 GiB reserve.
+    const margin = (3n * 50n + 2n) * 1024n ** 3n;
+    // BOXP-1347: a failure names only one fixed stage and the last HTTP status number.
+    // Never bodies, headers, IDs, URLs, credentials or exception text.
+    const stages = new Set(['token', 'root', 'quota', 'start', 'session', 'chunk', 'complete', 'meta', 'readback', 'delete', 'gone', 'input']);
+    const track = () => ({ stage: 'input', status: 'none' });
+    // Only for a session failure: which fixed part of the Location did not match.
+    const parts = new Set(['form', 'origin', 'path', 'type', 'id', 'extra']);
+    const partOf = at => at?.stage === 'session' && parts.has(at.part) ? { part: at.part } : {};
+    const rejected = at => Object.assign(new Error('transfer rejected'), {
+      stage: stages.has(at?.stage) ? at.stage : 'input', status: Number.isInteger(at?.status) ? at.status : 'none', ...partOf(at) });
+    const reject = () => { throw new Error('transfer rejected'); };
+    const check = ok => { if (!ok) reject(); };
+    const hash = (bytes, algorithm = 'sha256') => createHash(algorithm).update(bytes).digest('hex');
+    const idPattern = /^[A-Za-z0-9_-]+$/;
+
+    const caller = (request, at = track()) => async (method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65536) => {
+      at.status = 'none';
+      let r;
+      try { r = await request({method, url, headers, body, maxBytes}); } catch (error) {
+        if (Number.isInteger(error?.status)) at.status = error.status;
+        throw error;
+      }
+      if (Number.isInteger(r?.status)) at.status = r.status;
+      check(r && Number.isInteger(r.status) && r.headers && Buffer.isBuffer(r.body) && r.body.length <= maxBytes);
+      return r;
+    };
+    const json = r => { check(r.status === 200); return JSON.parse(r.body.toString('utf8')); };
+
+    // Metadata reads only. Returns the quota check so the store can repeat it.
+    async function inspect(call, size, extraReservedBytes, at = track()) {
+      at.stage = 'root';
+      const answer = await call('GET', `${base}/drive/v3/files/root?fields=mimeType%2Cshared%2Ctrashed`);
+      // The drive.file scope may not read the root (404). The created file's own
+      // sharing is always checked in storeDirect before it counts as stored.
+      if (answer.status !== 404) {
+        const root = json(answer);
+        check(root?.mimeType === 'application/vnd.google-apps.folder' && root.shared === false && root.trashed === false);
+      }
+      const quota = async () => {
+        at.stage = 'quota';
+        const q = json(await call('GET', `${base}/drive/v3/about?fields=storageQuota`))?.storageQuota;
+        check(typeof q?.limit === 'string' && /^\d+$/.test(q.limit) && typeof q.usage === 'string' && /^\d+$/.test(q.usage));
+        const limit = BigInt(q.limit), usage = BigInt(q.usage);
+        const projected = usage + BigInt(extraReservedBytes) + margin + BigInt(size);
+        check(projected <= 1_800_000_000_000n && limit - projected >= 4_000_000_000_000n);
+      };
+      await quota();
+      return quota;
+    }
+
+    // Before the store listens, so a refusal cannot cost the one-time permit.
+    export async function inspectDrive(request) {
+      try {
+        check(typeof request === 'function');
+        await inspect(caller(request), maxSealed, 0);
+      } catch { reject(); }
+    }
+
+    // BOXP-1347: the resumable session URL is checked by structure, not one fixed string.
+    // The sender still pins the origin, so this adds no destination. Returns the PUT URL.
+    const unreserved = /^[A-Za-z0-9._~-]*$/;
+    function sessionURL(location, at) {
+      const fail = part => { at.part = part; reject(); };
+      let u;
+      try { u = new URL(location); } catch { fail('form'); }
+      if (u.protocol !== 'https:' || u.origin !== base || u.port || u.username || u.password || u.hash) fail('origin');
+      if (u.pathname !== '/upload/drive/v3/files') fail('path');
+      const p = u.searchParams, type = p.getAll('uploadType'), id = p.getAll('upload_id');
+      if (type.length !== 1 || type[0] !== 'resumable') fail('type');
+      if (id.length !== 1 || !id[0] || id[0].length > 4096 || !unreserved.test(id[0])) fail('id');
+      const seen = new Set();
+      for (const [name, value] of p) {
+        if (name === 'uploadType' || name === 'upload_id') continue;
+        if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name) || seen.has(name) || value.length > 1024 || !unreserved.test(value)) fail('extra');
+        seen.add(name);
+      }
+      return `${base}/upload/drive/v3/files${u.search}`;
+    }
+
+    // One new file by fixed name, no parent. Returns its metadata URL once Drive's
+    // own size, sharing and MD5 (and SHA-256 when present) match the local bytes.
+    async function upload(call, at, data, name, onCreated = () => {}) {
+      const size = data.length, sha = hash(data);
+      at.stage = 'start';
+      const start = await call('POST', `${base}/upload/drive/v3/files?uploadType=resumable`, {
+        'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'application/octet-stream', 'x-upload-content-length': String(size),
+      }, Buffer.from(JSON.stringify({name, mimeType: 'application/octet-stream'})));
+      check(start.status === 200 && typeof start.headers.location === 'string');
+      at.stage = 'session';
+      const location = sessionURL(start.headers.location, at);
+      let id;
+      for (let a = 0; a < size; a += width) {
+        const end = Math.min(size, a + width), z = end - 1;
+        at.stage = end < size ? 'chunk' : 'complete';
+        const r = await call('PUT', location, {'content-type': 'application/octet-stream', 'content-length': String(end - a), 'content-range': `bytes ${a}-${z}/${size}`}, data.subarray(a, end));
+        if (end < size) check(r.status === 308 && r.headers.range === `bytes=0-${z}`);
+        else { const result = json(r.status === 201 ? {...r, status: 200} : r); id = result?.id; check(typeof id === 'string' && id !== 'root' && idPattern.test(id)); }
+      }
+      onCreated(id);
+      const file = `${base}/drive/v3/files/${id}`;
+      at.stage = 'meta';
+      const meta = json(await call('GET', `${file}?fields=id%2Cname%2Csize%2Cshared%2Ctrashed%2Cmd5Checksum%2Csha256Checksum`));
+      // Drive may not have SHA-256 yet for a just-created file (BOXP-1347). MD5 is always
+      // present for binary content; the readback always checks the full SHA-256.
+      check(meta?.id === id && meta.name === name && meta.size === String(size) && meta.shared === false && meta.trashed === false &&
+        meta.md5Checksum === hash(data, 'md5') && (meta.sha256Checksum === undefined || meta.sha256Checksum === sha));
+      return file;
+    }
+
+    async function readAll(call, at, file, size, sha) {
+      at.stage = 'readback';
+      const chunks = [];
+      for (let a = 0; a < size; a += width) {
+        const z = Math.min(size, a + width) - 1;
+        const r = await call('GET', `${file}?alt=media`, {range: `bytes=${a}-${z}`}, Buffer.alloc(0), z - a + 1);
+        check(r.status === 206 && r.headers['content-range'] === `bytes ${a}-${z}/${size}` && r.body.length === z - a + 1);
+        chunks.push(r.body);
+      }
+      const result = Buffer.concat(chunks, size); check(hash(result) === sha); return result;
+    }
+
+    export async function storeDirect(bytes, request, extraReservedBytes) {
+      const at = track();
+      try {
+        check(Buffer.isBuffer(bytes) && bytes.length > 68 && bytes.length <= maxSealed && bytes.subarray(0, 8).equals(Buffer.from('LFSEAL01')));
+        check(typeof request === 'function' && Number.isSafeInteger(extraReservedBytes) && extraReservedBytes >= 0 && bytes.length <= 50 * 1024 ** 3);
+        // Own the data throughout the asynchronous transfer.
+        const data = Buffer.from(bytes), size = data.length, sha = hash(data);
+        const call = caller(request, at);
+        const quota = await inspect(call, size, extraReservedBytes, at);
+        await quota();
+        const file = await upload(call, at, data, 'BOXP-1285.bin');
+        let used = false;
+        return async () => {
+          const back = track(); back.stage = 'readback';
+          try {
+            check(!used); used = true;
+            return await readAll(caller(request, back), back, file, size, sha);
+          } catch { throw rejected(back); }
+        };
+      } catch { throw rejected(at); }
+    }
+
+    // BOXP-1347 write rehearsal: fixed synthetic content, unrelated to any data or key.
+    const rehearsalHeader = Buffer.from('LFREHR01'), rehearsalSize = 4096;
+    export const rehearsalBytes = () => Buffer.concat([rehearsalHeader, randomBytes(rehearsalSize - rehearsalHeader.length)]);
+
+    // The real store's path on a 4096-byte synthetic file, then DELETE of the ID it
+    // returned and a 404 for that ID. No listing, search or other ID. After an ID is
+    // received, any failure tries that one DELETE once; nothing is retried.
+    export async function rehearseDrive(bytes, request) {
+      const at = track();
+      let file, deleted = false;
+      try {
+        check(Buffer.isBuffer(bytes) && bytes.length === rehearsalSize && bytes.subarray(0, 8).equals(rehearsalHeader));
+        check(typeof request === 'function');
+        const data = Buffer.from(bytes), call = caller(request, at);
+        const quota = await inspect(call, data.length, 0, at);
+        await quota();
+        await upload(call, at, data, 'BOXP-1347-rehearsal.bin', id => { file = `${base}/drive/v3/files/${id}`; });
+        await readAll(call, at, file, data.length, hash(data));
+        at.stage = 'delete';
+        check((await call('DELETE', file)).status === 204);
+        deleted = 'unknown';
+        at.stage = 'gone';
+        check((await call('GET', `${file}?fields=id`)).status === 404);
+        deleted = true;
+      } catch {
+        const failed = Object.assign(new Error('rehearsal rejected'), {
+          stage: stages.has(at.stage) ? at.stage : 'input', status: Number.isInteger(at.status) ? at.status : 'none', ...partOf(at),
+          // The final PUT may have created the file even when no ID came back (spec 決まり6).
+          created: file !== undefined ? true : at.stage === 'complete' ? 'unknown' : false, deleted });
+        if (file !== undefined && failed.stage !== 'delete' && failed.stage !== 'gone') {
+          try { failed.deleted = (await caller(request, track())('DELETE', file)).status === 204; } catch { failed.deleted = false; }
+        }
+        throw failed;
+      }
+    }
+  langfuse-identity.mjs: |
+    // Offline rehearsal. Only cert may leave the role. Channel options are private.
+    import { X509Certificate, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+
+    const pairs = [
+      ['capture', 'manager'], ['manager', 'transfer'],
+      ['manager', 'restore'], ['transfer', 'store'],
+    ];
+    const san = role => 'DNS:localhost, DNS:' + role + '.boxp-1285.invalid';
+    const failure = () => new Error('invalid channel identity');
+
+    // DER encoders for the fixed certificate profile below, not a general ASN.1 API.
+    const der = (tag, ...parts) => {
+      const body = Buffer.concat(parts);
+      const length = body.length < 128 ? Buffer.of(body.length) :
+        body.length < 256 ? Buffer.of(0x81, body.length) : Buffer.of(0x82, body.length >> 8, body.length & 255);
+      return Buffer.concat([Buffer.of(tag), length, body]);
+    };
+    const seq = (...parts) => der(0x30, ...parts);
+    const oid = hex => der(0x06, Buffer.from(hex, 'hex'));
+    const algorithm = seq(oid('2a8648ce3d040302')); // ecdsa-with-SHA256
+    const utc = date => der(0x17, Buffer.from(date.toISOString().replace(/[-:T]/g, '').slice(2, 14) + 'Z'));
+    const extension = (id, value, critical = false) => seq(oid(id),
+      ...(critical ? [der(0x01, Buffer.of(0xff))] : []), der(0x04, value));
+
+    export function identity(role) {
+      if (!pairs.some(pair => pair.includes(role))) throw failure();
+      let key;
+      let disposed = false;
+      try {
+        let pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+        const name = seq(der(0x31, seq(oid('550403'), der(0x0c, Buffer.from(role)))));
+        const now = new Date();
+        const serial = randomBytes(16);
+        serial[0] = (serial[0] & 0x7f) || 1;
+        const extensions = der(0xa3, seq(
+          extension('551d13', seq(), true), // basicConstraints: CA false
+          extension('551d11', seq(der(0x82, Buffer.from('localhost')),
+            der(0x82, Buffer.from(role + '.boxp-1285.invalid')))),
+          extension('551d25', seq(oid('2b06010505070301'), oid('2b06010505070302'))),
+        ));
+        const tbs = seq(der(0xa0, der(0x02, Buffer.of(2))), der(0x02, serial), algorithm,
+          name, seq(utc(now), utc(new Date(now.getTime() + 86400000))), name,
+          pair.publicKey.export({ type: 'spki', format: 'der' }), extensions);
+        const signature = sign('sha256', tbs, pair.privateKey);
+        const certificate = seq(tbs, algorithm, der(0x03, Buffer.of(0), signature));
+        const cert = Buffer.from('-----BEGIN CERTIFICATE-----\n' +
+          certificate.toString('base64').match(/.{1,64}/g).join('\n') + '\n-----END CERTIFICATE-----\n');
+        return {
+          cert,
+          dispose() { disposed = true; pair = undefined; key?.fill(0); },
+          channel(peer, pem, fingerprint) {
+            if (disposed || role === peer || !pairs.some(pair => pair.includes(role) && pair.includes(peer)) ||
+                !Buffer.isBuffer(pem) || pem.length > 4096) throw failure();
+            const ca = Buffer.from(pem);
+            let remote;
+            try { remote = new X509Certificate(ca); } catch { throw failure(); }
+            if (!ca.equals(Buffer.from(remote.toString())) || remote.ca ||
+                remote.subjectAltName !== san(peer) || remote.fingerprint256 !== fingerprint) throw failure();
+            // Publishing the public record alone never requires a PEM private key.
+            key ??= Buffer.from(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+            pair = undefined;
+            return { ca, cert, key, peerFingerprint: fingerprint };
+          },
+        };
+      } catch {
+        key?.fill(0);
+        throw failure();
+      }
+    }
+  langfuse-bundle.mjs: |
+    // Only for an exclusively owned, quiescent repository freshly created by saveRestic.
+    import { createHash } from 'node:crypto';
+    import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+    import { dirname, join } from 'node:path';
+    import { maxSealed as bundleLimit } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+
+    const hash = data => createHash('sha256').update(data).digest('hex');
+    function check(ok) {
+      if (!ok) throw new Error('invalid restic bundle');
+    }
+    function validate(entries) {
+      const names = new Set();
+      const counts = new Map();
+      for (const [name, bytes] of entries) {
+        check(!names.has(name) && bytes.length > 0);
+        names.add(name);
+        const group = name.split('/')[0];
+        if (name !== 'config') {
+          const id = hash(bytes);
+          check(['keys', 'index', 'snapshots', 'data'].includes(group));
+          check(name === (group === 'data' ? 'data/' + id.slice(0, 2) : group) + '/' + id);
+        }
+        counts.set(group, (counts.get(group) ?? 0) + 1);
+      }
+      check(names.has('config') && counts.get('keys') === 1 && counts.get('snapshots') === 1 &&
+        counts.has('index') && counts.has('data'));
+    }
+
+    // BOXP1285 followed by repeated u8 path length, u32be size, ASCII path, file bytes.
+    const magic = Buffer.from('BOXP1285');
+    export function packRepository(root) {
+      const entries = [];
+      let total = magic.length;
+      function visit(relative) {
+        const path = join(root, relative);
+        const stat = lstatSync(path);
+        if (stat.isDirectory()) {
+          check(/^(?:|keys|snapshots|index|locks|data(?:\/[0-9a-f]{2})?)$/.test(relative));
+          for (const child of readdirSync(path).sort()) visit(join(relative, child));
+          return;
+        }
+        check(stat.isFile() && stat.nlink === 1 && entries.length < 1024 && relative.length <= 255);
+        total += 5 + relative.length + stat.size;
+        check(total <= bundleLimit);
+        const bytes = readFileSync(path);
+        check(bytes.length === stat.size);
+        entries.push([relative, bytes]);
+      }
+      visit('');
+      validate(entries);
+      const parts = [magic];
+      for (const [name, bytes] of entries) {
+        const header = Buffer.alloc(5);
+        header[0] = name.length;
+        header.writeUInt32BE(bytes.length, 1);
+        parts.push(header, Buffer.from(name), bytes);
+      }
+      return Buffer.concat(parts);
+    }
+
+    export function unpackRepository(bundle, expectedHash, target) {
+      check(Buffer.isBuffer(bundle) && bundle.length <= bundleLimit && hash(bundle) === expectedHash &&
+        bundle.subarray(0, magic.length).equals(magic));
+      const entries = [];
+      for (let pos = magic.length; pos < bundle.length;) {
+        check(entries.length < 1024 && pos + 5 <= bundle.length);
+        const start = pos + 5 + bundle[pos];
+        const end = start + bundle.readUInt32BE(pos + 1);
+        check(end <= bundle.length);
+        entries.push([bundle.toString('latin1', pos + 5, start), bundle.subarray(start, end)]);
+        pos = end;
+      }
+      validate(entries);
+      mkdirSync(target, { mode: 0o700 });
+      for (const [name, bytes] of entries) {
+        const path = join(target, name);
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+        writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 });
+      }
+    }
+  langfuse-seal.mjs: |
+    import { readFileSync } from 'node:fs';
+    import { maxSealed as maxLength } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+    import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
+
+    const magic = Buffer.from('LFSEAL01', 'ascii');
+    const headerLength = 52;
+    const tagLength = 16;
+
+    function withKey(path, salt, operation) {
+      let password;
+      let key;
+      try {
+        password = readFileSync(path);
+        let length = password.length;
+        if (length && password[length - 1] === 10) {
+          length--;
+          if (length && password[length - 1] === 13) length--;
+        }
+        if (!length || password.subarray(0, length).some(byte => byte === 10 || byte === 13)) {
+          throw new Error();
+        }
+        key = scryptSync(password.subarray(0, length), salt, 32, {
+          N: 65536, r: 8, p: 1, maxmem: 128 * 1024 * 1024,
+        });
+        return operation(key);
+      } finally {
+        password?.fill(0);
+        key?.fill(0);
+      }
+    }
+
+    export function seal(bundleBuffer, passwordFilePath) {
+      try {
+        if (!Buffer.isBuffer(bundleBuffer) || bundleBuffer.length > maxLength - headerLength - tagLength) throw new Error();
+        const header = Buffer.concat([magic, randomBytes(32), randomBytes(12)]);
+        return withKey(passwordFilePath, header.subarray(8, 40), key => {
+          const cipher = createCipheriv('aes-256-gcm', key, header.subarray(40));
+          cipher.setAAD(header);
+          return Buffer.concat([header, cipher.update(bundleBuffer), cipher.final(), cipher.getAuthTag()]);
+        });
+      } catch {
+        throw new Error('Seal operation failed');
+      }
+    }
+
+    export function unseal(cipherBuffer, passwordFilePath) {
+      let plaintext;
+      try {
+        if (!Buffer.isBuffer(cipherBuffer) || cipherBuffer.length < headerLength + tagLength ||
+            cipherBuffer.length > maxLength || !cipherBuffer.subarray(0, 8).equals(magic)) throw new Error();
+        const header = cipherBuffer.subarray(0, headerLength);
+        return withKey(passwordFilePath, header.subarray(8, 40), key => {
+          const cipher = createDecipheriv('aes-256-gcm', key, header.subarray(40));
+          cipher.setAAD(header);
+          cipher.setAuthTag(cipherBuffer.subarray(-tagLength));
+          plaintext = cipher.update(cipherBuffer.subarray(headerLength, -tagLength));
+          const final = cipher.final();
+          const result = Buffer.concat([plaintext, final]);
+          final.fill(0);
+          return result;
+        });
+      } catch {
+        throw new Error('Seal operation failed');
+      } finally {
+        plaintext?.fill(0);
+      }
+    }
+  langfuse-once.mjs: |
+    import { isDeepStrictEqual } from 'node:util';
+    import { captureEvents } from './langfuse-events.mjs';
+
+    const targets = { capture: ['langfuse', 'langfuse-events-boxp-1285'], store: ['codex-drive-backup', 'langfuse-store-boxp-1285'] };
+    const version = value => typeof value === 'string' && value.trim().length > 0;
+
+    // The caller must pin the same identity across all launches. The transport
+    // must send one live PATCH (no dry-run, retries, redirects or cached replies)
+    // and return only its authenticated response. Never infer success from GET.
+    // The mark is an added key: Git keeps {state: ready}, so self-heal has nothing to undo.
+    export async function consumeOnce(pin, patch, role) {
+      try {
+        if (typeof role !== 'string' || !Object.hasOwn(targets, role)) throw Error();
+        const [namespace, name] = targets[role];
+        const { uid, resourceVersion } = pin;
+        if (!version(uid) || !version(resourceVersion)) throw Error();
+        const { status, body } = await patch({
+          method: 'PATCH', path: `/api/v1/namespaces/${namespace}/configmaps/${name}`,
+          contentType: 'application/json-patch+json',
+          body: [
+            { op: 'test', path: '/metadata/uid', value: uid },
+            { op: 'test', path: '/metadata/resourceVersion', value: resourceVersion },
+            { op: 'test', path: '/data', value: { state: 'ready' } },
+            { op: 'add', path: '/data/spent', value: 'true' },
+            { op: 'add', path: '/immutable', value: true },
+          ],
+        });
+        const meta = body.metadata;
+        if (status !== 200 || body.kind !== 'ConfigMap' || body.apiVersion !== 'v1' ||
+            meta.namespace !== namespace || meta.name !== name || meta.uid !== uid ||
+            meta.deletionTimestamp != null || !version(meta.resourceVersion) ||
+            meta.resourceVersion === resourceVersion || body.immutable !== true ||
+            !isDeepStrictEqual(body.data, { state: 'ready', spent: 'true' })) throw Error();
+      } catch {
+        throw Error('one-time permit failed');
+      }
+    }
+
+    export async function captureOnce(pin, patch, client) {
+      try {
+        await consumeOnce(pin, patch, 'capture');
+        return await captureEvents(client);
+      } catch {
+        throw Error('one-time capture failed');
+      }
+    }
+  langfuse-audited.mjs: |
+    // Closed rehearsal. Pass the original report and failure flag in-process.
+    import { restoreWindow } from './langfuse-expiry.mjs';
+    import { exchangeWhenReady } from './langfuse-channel.mjs';
+    import { auditPassed } from '../../argoproj/langfuse/files/langfuse-pod.mjs';
+    import { auditIndex } from './langfuse-events.mjs';
+    import { issueService } from './langfuse-issuer.mjs';
+    import { scopedCapture, scopedCaptureLocal } from './langfuse-scoped.mjs';
+
+    export function sendAudited(...args) {
+      return send(scopedCaptureLocal, ...args);
+    }
+
+    // Only the existing audit process supplies root. Never send it to a helper.
+    export async function sendServiceAudit(channel, report, failed, { root, sdk, pin, patch, auditRows }) {
+      const link = channel.link;
+      if (link?.from !== 'capture' || link.to !== 'manager' || !link.host.startsWith('192.178.') ||
+          !root?.accessKeyId || !root.secretAccessKey) throw Error('invalid audit binding');
+      const issue = (now, policy, signal) => issueService(root, now, policy, signal);
+      return send(scopedCapture, channel, 8443, report, failed, { sdk, pin, patch, auditRows, issue });
+    }
+
+    async function send(capture, channel, port, report, failed, options) {
+      if (!auditPassed(report, failed)) throw Error('audit failed');
+      const audited = auditIndex(options.auditRows, report.audit.s3.objects);
+      const reply = await exchangeWhenReady(channel, port, () => {
+        // Use the full 900s audit Job budget as a conservative rehearsal allowance.
+        restoreWindow((options.now ?? Date.now)(), 900000);
+        return capture({ ...options, auditOK: true, audited });
+      });
+      if (!reply.equals(Buffer.of(1))) throw Error('missing acknowledgement');
+    }
+  langfuse-store.mjs: |
+    import { authorize } from './langfuse-oauth.mjs';
+    import { storeDirect } from './langfuse-direct.mjs';
+    import { maxSealed } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+
+    // Supply this callback only to listenReceiver, which consumes the pinned
+    // permit before invoking it. No credentials are read on listener startup.
+    export function dedicatedStore(readProjection, fixture, pins) {
+      let used = false;
+      return async bytes => {
+        let stage = 'input';
+        try {
+          if (used || !Buffer.isBuffer(bytes) || bytes.length <= 68 || bytes.length > maxSealed ||
+              !bytes.subarray(0, 8).equals(Buffer.from('LFSEAL01'))) throw Error();
+          used = true;
+          stage = 'token';
+          const request = await authorize(readProjection(), fixture, pins);
+          return await storeDirect(bytes, request, 0);
+        } catch (error) {
+          // Keep only the fixed stage and status number from storeDirect (BOXP-1347).
+          const failed = Error('Drive store failed');
+          failed.stage = typeof error?.stage === 'string' ? error.stage : stage;
+          failed.status = Number.isInteger(error?.status) ? error.status : 'none';
+          if (failed.stage === 'session' && typeof error?.part === 'string') failed.part = error.part;
+          throw failed;
+        }
+      };
+    }
+  langfuse-manager-server.mjs: |
+    // The manager sees only its own key, authenticated peer material and local restic.
+    import { checkOutgoing, exchange, listenChannel, roleLink } from './langfuse-channel.mjs';
+    import { manageTransfer, receiveOnce } from './langfuse-manager.mjs';
+    import { decodeEvents } from './langfuse-events.mjs';
+    import { maxArchive as archive, maxSealed as sealed } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+
+    export async function listenManager({ ips, peer, timeoutMs, binary, parent, passwordFile }) {
+      const outgoing = (role, maxRequest, maxResponse) => {
+        const link = roleLink('manager', role, ips);
+        const options = { ...peer(role), link, maxRequest, maxResponse, timeoutMs };
+        checkOutgoing(options);
+        return data => exchange(options, link.port, data);
+      };
+      const transfer = outgoing('transfer', sealed, sealed);
+      const restore = outgoing('restore', archive, 1);
+      const link = roleLink('capture', 'manager', ips);
+      const result = Promise.withResolvers();
+      // The caller may be waiting on the client's socket before observing completion.
+      result.promise.catch(() => {});
+      const listener = await listenChannel({ ...peer('capture'), link, maxRequest: archive,
+        maxResponse: 1, timeoutMs, signalReady: true }, receiveOnce(async input => {
+        try {
+          decodeEvents(input);
+          await manageTransfer(input, { binary, parent, passwordFile, transfer, restore });
+          result.resolve();
+        } catch (error) {
+          result.reject(error);
+          throw error;
+        }
+      }));
+      listener.stopped.then(() => result.reject(Error("manager closed before completion")));
+      return Object.assign(listener, { completed: result.promise });
+    }
+  langfuse-restore-pod.mjs: |
+    // Started only by the supervisor in the restore Pod, after every channel has
+    // closed. The Pod's policy has no egress; this rechecks for lingering TCP state.
+    import { assertNoTCP } from './langfuse-quiescent.mjs';
+    import { withArchive } from './langfuse-handoff.mjs';
+    import { restoreProbe } from './langfuse-minio-probe.mjs';
+
+    const [minio, sdkPath, mode, start, length, digest] = process.argv.slice(2);
+    const acquired = Number(start);
+    try {
+      if (process.argv.length !== 8 || !['short', 'long'].includes(mode) ||
+          !Number.isSafeInteger(acquired) || acquired > Date.now() || Date.now() >= acquired + 47 * 3600000)
+        throw Error();
+      assertNoTCP();
+      await withArchive(process.stdin, Number(length), data =>
+        restoreProbe(process.cwd(), minio, sdkPath, mode === 'long', data, acquired), digest);
+    } catch {
+      process.exitCode = 1;
+    }
+  langfuse-witness.mjs: |
+    // Closed rehearsal only. Supply this client to the audit step alone. Observe
+    // the existing stream without issuing another request or retaining the body.
+    import { auditIndex, auditRow } from './langfuse-events.mjs';
+    import { maxObjects } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+
+    export function witnessAudit(sdk) {
+      const listed = new Map(), requested = new Set(), rows = [], tokens = new Set();
+      let next, complete = false, failed = false;
+      const invalid = () => { failed = true; return Error('audit evidence unavailable'); };
+      class S3Client extends sdk.S3Client {
+        async send(command, options) {
+          try {
+            const input = command.input;
+            if (failed || input.Bucket !== 'langfuse') throw invalid();
+            if (command instanceof sdk.GetObjectCommand) {
+              const item = listed.get(input.Key);
+              if (!complete || !item || requested.has(input.Key)) throw invalid();
+              requested.add(input.Key);
+              const response = await super.send(command, options);
+              const body = response.Body;
+              let row;
+              try { row = auditRow(item, response); }
+              catch { body.destroy?.(); throw invalid(); }
+              async function* chunks() {
+                try {
+                  for await (const chunk of body) {
+                    row.update(chunk);
+                    yield chunk;
+                  }
+                  rows.push(row.finish());
+                } catch { throw invalid(); }
+              }
+              return { ...response, Body: { destroy: () => body.destroy?.(), [Symbol.asyncIterator]: chunks } };
+            }
+            if (!(command instanceof sdk.ListObjectsV2Command) || complete ||
+                input.Prefix !== 'events/' || input.ContinuationToken !== next) throw invalid();
+            const page = await super.send(command, options);
+            if (!Array.isArray(page.Contents) || !page.Contents.length ||
+                typeof page.IsTruncated !== 'boolean') throw invalid();
+            for (const item of page.Contents) {
+              if (listed.size >= maxObjects || listed.has(item.Key)) throw invalid();
+              listed.set(item.Key, item);
+            }
+            next = page.NextContinuationToken;
+            complete = !page.IsTruncated;
+            if (complete ? next != null : typeof next !== 'string' || !next || tokens.has(next)) throw invalid();
+            if (!complete) tokens.add(next);
+            return page;
+          } catch { throw invalid(); }
+        }
+      }
+      return { S3Client, rows() {
+        if (!complete || failed) throw invalid();
+        auditIndex(rows, listed.size);
+        return rows;
+      } };
+    }
+  langfuse-local.mjs: |
+    import net from 'node:net';
+    import { isDeepStrictEqual } from 'node:util';
+    import { consumeOnce } from './langfuse-once.mjs';
+
+    const failure = () => Error('local permit failed');
+    const validDeadline = deadline => Number.isFinite(deadline) && deadline < 900000 && performance.now() < deadline;
+    const limit = 65536;
+
+    // Each connection contains exactly one bounded JSON value, terminated by EOF.
+    function read(socket, deadline) {
+      return new Promise((resolve, reject) => {
+        let size = 0, chunks = [], done = false;
+        const timer = setTimeout(() => finish(true), Math.max(0, deadline - performance.now()));
+        function finish(error, value) {
+          if (done) return;
+          done = true; clearTimeout(timer);
+          if (error) reject(failure()); else resolve(value);
+        }
+        socket.on('data', chunk => {
+          size += chunk.length;
+          if (size > limit) return finish(true);
+          chunks.push(chunk);
+        });
+        socket.on('error', () => finish(true));
+        socket.on('close', () => finish(true));
+        socket.on('end', () => {
+          try {
+            if (!validDeadline(deadline)) throw failure();
+            const data = Buffer.concat(chunks).toString('utf8');
+            chunks = [];
+            finish(false, JSON.parse(data));
+          } catch { finish(true); }
+        });
+      });
+    }
+
+    export async function servePermit({ path, pin, patch, deadline }) {
+      try {
+        if (typeof path !== 'string' || !path || typeof patch !== 'function' || !validDeadline(deadline)) throw failure();
+        if (typeof pin?.uid !== 'string' || !pin.uid.trim() ||
+            typeof pin.resourceVersion !== 'string' || !pin.resourceVersion.trim()) throw failure();
+        const pinned = { uid: pin.uid, resourceVersion: pin.resourceVersion };
+        let used = false, closed = false;
+        const connections = new Set();
+        const server = net.createServer({ allowHalfOpen: true }, socket => {
+          connections.add(socket);
+          socket.on('close', () => connections.delete(socket));
+          socket.on('error', () => {});
+          (async () => {
+            try {
+              const input = await read(socket, deadline);
+              let ack;
+              await consumeOnce(pinned, async fixed => {
+                // Use the same canonical request for validation and transmission.
+                if (closed || used || !validDeadline(deadline) || !isDeepStrictEqual(input, fixed)) throw failure();
+                used = true;
+                const result = await patch({ ...fixed, remaining: deadline - performance.now() });
+                if (!validDeadline(deadline)) throw failure();
+                ack = result;
+                return result;
+              }, 'capture');
+              if (closed || socket.destroyed || !validDeadline(deadline)) throw failure();
+              const meta = ack.body.metadata;
+              const safe = { status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
+                metadata: { namespace: 'langfuse', name: 'langfuse-events-boxp-1285',
+                  uid: pinned.uid, resourceVersion: meta.resourceVersion },
+                immutable: true, data: { state: 'ready', spent: 'true' } } };
+              socket.end(JSON.stringify(safe));
+            } catch { socket.destroy(); }
+          })();
+        });
+        await new Promise((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(path, () => { server.removeListener('error', reject); resolve(); });
+        });
+        server.on('error', () => {});
+        if (!validDeadline(deadline)) {
+          await new Promise(resolve => server.close(resolve));
+          throw failure();
+        }
+        const timer = setTimeout(close, Math.ceil(deadline - performance.now()));
+        function close() {
+          return new Promise(resolve => {
+            if (closed) return resolve();
+            closed = true;
+            clearTimeout(timer);
+            for (const socket of connections) socket.destroy();
+            server.close(() => resolve());
+          });
+        }
+        return { close };
+      } catch { throw failure(); }
+    }
+
+    export function localPatch({ path, deadline }) {
+      if (typeof path !== 'string' || !path || !validDeadline(deadline)) throw failure();
+      let used = false;
+      return async input => {
+        if (used || !validDeadline(deadline)) throw failure();
+        used = true;
+        try {
+          const data = JSON.stringify(input);
+          if (typeof data !== 'string' || Buffer.byteLength(data) > limit) throw failure();
+          const socket = net.createConnection({ path, allowHalfOpen: true });
+          try {
+            const reply = read(socket, deadline);
+            socket.on('connect', () => { if (validDeadline(deadline)) socket.end(data); else socket.destroy(); });
+            const result = await reply;
+            if (!validDeadline(deadline)) throw failure();
+            return result;
+          } finally { socket.destroy(); }
+        } catch { throw failure(); }
+      };
+    }
+  langfuse-pod.mjs: |
+    // Offline verifier. The caller obtains the reviewed Pod from the API before
+    // and after checking the public line in Loki. Never use Loki as the trust anchor.
+    import { X509Certificate } from 'node:crypto';
+    import { maxObjects } from './langfuse-limits.mjs';
+
+    const failure = () => Error('pod binding failed');
+    const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+    const roles = ['capture', 'manager', 'transfer', 'store', 'restore'];
+
+    export function sameExecution(before, after, stream, container) {
+      return [before, after].every(pod => {
+        const { name, namespace, uid, deletionTimestamp } = pod.metadata;
+        const node = pod.spec.nodeName;
+        const statuses = pod.status.containerStatuses.filter(c => c.name === container);
+        const c = statuses[0];
+        const id = /^(?:cri-o|containerd):\/\/([a-f0-9]{64})$/.exec(c?.containerID)?.[1];
+        return uuid(uid) && uid === before.metadata.uid && !deletionTimestamp && !!node &&
+          statuses.length === 1 && !!id && c.restartCount === 0 &&
+          node === stream.node && stream.pod === name && stream.namespace === namespace &&
+          stream.container === container && stream.stream === 'stdout' &&
+          stream.filename === '/var/log/containers/' + name + '_' + namespace + '_' + container + '-' + id + '.log';
+      });
+    }
+
+    export function publicLine(role, uid, pem) {
+      try {
+        if (!roles.includes(role) || !uuid(uid) || !Buffer.isBuffer(pem) || pem.length > 4096) throw failure();
+        const cert = new X509Certificate(pem);
+        if (!pem.equals(Buffer.from(cert.toString())) || cert.ca || !cert.verify(cert.publicKey) ||
+            cert.subject !== 'CN=' + role || cert.subjectAltName !== 'DNS:localhost, DNS:' + role + '.boxp-1285.invalid' ||
+            cert.publicKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw failure();
+        return JSON.stringify({ role, uid, cert: cert.toString() });
+      } catch { throw failure(); }
+    }
+
+    export function bindPod({ role, before, after, stream, observed }) {
+      try {
+        const container = role === 'capture' ? 'retention' : role;
+        if (before.metadata.namespace !== (role === 'capture' ? 'langfuse' : 'codex-drive-backup') ||
+            !sameExecution(before, after, stream, container) ||
+            ![before, after].every(p => p.status.phase === 'Running' &&
+              p.status.containerStatuses.find(c => c.name === container).state.running) ||
+            !Array.isArray(observed) || observed.length !== 1 || typeof observed[0] !== 'string' ||
+            Buffer.byteLength(observed[0]) > 2048) throw failure();
+        const publisher = pod => {
+          const records = pod.status.containerStatuses.filter(c => c.name === 'boxp-1285-public');
+          const c = records[0], end = c?.state.terminated;
+          if (records.length !== 1 || c.restartCount !== 0 || end?.exitCode !== 0 ||
+              end.reason !== 'Completed' || end.message !== observed[0] ||
+              !/^(?:cri-o|containerd):\/\/[a-f0-9]{64}$/.test(c.containerID)) throw failure();
+          return c.containerID;
+        };
+        if (publisher(before) !== publisher(after)) throw failure();
+        const uid = before.metadata.uid;
+        const { cert } = JSON.parse(observed[0]);
+        if (typeof cert !== 'string' || publicLine(role, uid, Buffer.from(cert)) !== observed[0]) throw failure();
+        return Object.freeze({ role, uid, cert, fingerprint: new X509Certificate(cert).fingerprint256 });
+      } catch { throw failure(); }
+    }
+
+    // Both records must come from the trusted, fixed set, never from a peer.
+    export function podChannel(local, uid, self, peer) {
+      if (uid !== self.uid || uid === peer.uid || local.cert.toString() !== self.cert) throw failure();
+      return local.channel(peer.role, Buffer.from(peer.cert), peer.fingerprint);
+    }
+
+    const count = n => Number.isSafeInteger(n) && n >= 0;
+    export function auditPassed(report, failed) {
+      const audit = report?.audit;
+      const s3 = audit?.s3, scan = audit?.marker_objects_s3;
+      return failed === false && report?.retention_days === 30 && report.raw_event_days === 1 &&
+        !Object.keys(report).some(k => k.endsWith('_error')) && report.scan_limit_reached === false &&
+        Array.isArray(report.lifecycle) && report.lifecycle.length === 1 && report.lifecycle[0] === 'events/:1d' &&
+        s3?.truncated === false && count(s3.objects) && s3.objects > 0 && s3.objects <= maxObjects &&
+        Number.isFinite(s3.oldest_age_hours) && s3.oldest_age_hours >= 0 &&
+        scan?.unscanned === 0 && scan.scanned === s3.objects && count(scan.matches) &&
+        scan.matches <= scan.scanned && count(audit.marker_rows_ch) && count(audit.control_rows_ch);
+    }
+  langfuse-receiver.mjs: |
+    import { consumeOnce } from './langfuse-once.mjs';
+    import { listenChannel } from './langfuse-channel.mjs';
+    import { maxSealed as limit } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+
+    // Every launch must use the same fixed store permit identity.
+    export function listenReceiver(options, { pin, patch }, store) {
+      let readback;
+      return listenChannel({ ...options, maxRequest: limit, maxResponse: limit }, async bytes => {
+        if (!bytes.length && readback) {
+          const fetch = readback;
+          readback = undefined;
+          return fetch();
+        }
+        if (bytes.length <= 68 || !bytes.subarray(0, 8).equals(Buffer.from('LFSEAL01'))) throw Error();
+        await consumeOnce(pin, patch, 'store');
+        const fetch = await store(bytes);
+        if (typeof fetch !== 'function') throw Error();
+        readback = fetch;
+        return Buffer.of(1);
+      });
+    }
+  langfuse-quiescent.mjs: |
+    import { readFileSync } from 'node:fs';
+    import { networkInterfaces } from 'node:os';
+
+    // Linux, dedicated synthetic network namespace only. This is a snapshot,
+    // not a substitute for an enforced ingress/egress deny on a real Pod.
+    export function assertQuiescent() {
+      const interfaces = Object.keys(networkInterfaces());
+      if (interfaces.length !== 1 || interfaces[0] !== 'lo') throw Error('unexpected interface');
+      assertNoTCP();
+    }
+
+    // The synthetic Pod also has a CNI interface. Its separate Calico policy
+    // denies both directions. This check only detects lingering TCP state.
+    export function assertNoTCP() {
+      for (const family of ['tcp', 'tcp6']) {
+        const [header, ...rows] = readFileSync('/proc/self/net/' + family, 'utf8').trim().split('\n');
+        if (header.split(/\s+/)[3] !== 'st' ||
+            rows.some(row => row.trim().split(/\s+/)[3] !== '06')) // TCP_TIME_WAIT
+          throw Error('network not quiescent');
+      }
+    }
+  langfuse-startup.mjs: |
+    // Offline rehearsal. The API process never receives a role's private key.
+    import { awaitListener, roleLink } from './langfuse-channel.mjs';
+    import { isIPv4 } from 'node:net';
+    import { identity } from '../../argoproj/langfuse/files/langfuse-identity.mjs';
+    import { publicLine } from '../../argoproj/langfuse/files/langfuse-pod.mjs';
+    import { managementMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+    import { mountedRoutes, routedPeers } from './langfuse-peers.mjs';
+
+    const mountPath = '/run/boxp-1285';
+    const fields = { POD_NAME: 'metadata.name', POD_NAMESPACE: 'metadata.namespace',
+      POD_IP: 'status.podIP', POD_UID: 'metadata.uid' };
+    function namespace(role) {
+      if (role === 'capture') return 'langfuse';
+      if (['manager','transfer','store','restore'].includes(role)) return 'codex-drive-backup';
+      throw Error('invalid role');
+    }
+
+    export function roleInputs(role) {
+      namespace(role);
+      return {
+        env: Object.entries(fields).map(([name, fieldPath]) => ({
+          name, valueFrom: { fieldRef: { apiVersion: 'v1', fieldPath } },
+        })),
+        volumeMounts: [{ name: role === 'capture' ? 'permit' : 'peers', mountPath, readOnly: true }],
+      };
+    }
+
+    export async function runRole({ role, env, deadline, publish, run, directory = mountPath }) {
+      const { POD_NAME: name, POD_NAMESPACE: ns, POD_IP: ip, POD_UID: uid } = env;
+      const capture = role === 'capture';
+      const validName = capture ? /^langfuse-retention-[0-9]{8}-[a-z0-9]{5}$/.test(name)
+        : name === 'boxp-1285-' + role;
+      if (namespace(role) !== ns || !validName ||
+          !isIPv4(ip) || !ip.startsWith('192.178.') ||
+          !Number.isFinite(deadline) || deadline <= performance.now() ||
+          deadline >= (capture ? 900000 : managementMs)) throw Error('invalid role inputs');
+      const local = identity(role);
+      try {
+        await publish(publicLine(role, uid, local.cert));
+        const routes = capture
+          ? await routedPeers(directory + '/capture-local', deadline, role, uid, local, ip)
+          : await mountedRoutes(directory, deadline, role, uid, local, ip);
+        await run(routes);
+      } finally { local.dispose(); }
+    }
+
+    // Bind the upstream listener only after all of its dependencies authenticate.
+    export async function awaitDownstream(role, { ips, peer }, deadline) {
+      namespace(role);
+      const targets = { capture: ['manager'], manager: ['transfer','restore'],
+        transfer: ['store'], store: [], restore: [] };
+      for (const target of targets[role]) {
+        const link = roleLink(role, target, ips);
+        await awaitListener({ ...peer(target), link, maxRequest: 0, maxResponse: 0,
+          timeoutMs: 300000 }, deadline);
+      }
+    }
+  langfuse-role-main.mjs: |
+    // BOXP-1285. Entry point of one management Pod. Prints fixed text only.
+    import { createHash, randomBytes } from 'node:crypto';
+    import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    import { fileURLToPath } from 'node:url';
+    import { managementMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+    import { createPatch } from './langfuse-api.mjs';
+    import { placeFile } from './langfuse-capture.mjs';
+    import { roleLink } from './langfuse-channel.mjs';
+    import { inspectDrive, rehearsalBytes, rehearseDrive } from './langfuse-direct.mjs';
+    import { listenManager } from './langfuse-manager-server.mjs';
+    import { authorize } from './langfuse-oauth.mjs';
+    import { assertNoTCP } from './langfuse-quiescent.mjs';
+    import { listenReceiver } from './langfuse-receiver.mjs';
+    import { listenRestore, listenTransfer } from './langfuse-roles.mjs';
+    import { awaitDownstream, runRole } from './langfuse-startup.mjs';
+    import { dedicatedStore } from './langfuse-store.mjs';
+    import { supervise } from './langfuse-supervisor.mjs';
+
+    const { ROLE: role, MODE: mode, RUN_ROOT: root = '' } = process.env;
+    const work = root + '/work', timeoutMs = 480000, hour = 3600000;
+    const deadline = performance.now() + managementMs - 1000;
+    const service = mode === 'service';
+    let stage = 'start', archive, acquired, verified = role !== 'restore';
+
+    function say(next) {
+      stage = next;
+      console.log('boxp-1285 ' + role + ' ' + stage);
+    }
+
+    // The synthetic store keeps the sealed bytes in memory. No Drive projection exists.
+    function memoryStore() {
+      return async bytes => {
+        const saved = Buffer.from(bytes);
+        return async () => saved;
+      };
+    }
+
+    const storeStages = ['token', 'root', 'quota', 'start', 'session', 'chunk', 'complete', 'meta', 'readback', 'delete', 'gone', 'input'];
+    const storeStage = value => storeStages.includes(value) ? value : 'input';
+    // BOXP-1347: a session failure also names the fixed part of the Location that did not match.
+    const storePart = error => storeStage(error?.stage) === 'session' && ['form', 'origin', 'path', 'type', 'id', 'extra'].includes(error?.part) ? ' part=' + error.part : '';
+
+    function driveStore() {
+      const pins = JSON.parse(process.env.DRIVE_PINS);
+      const read = () => Object.fromEntries(['client_id', 'client_secret', 'token'].map(name =>
+        [name, readFileSync(root + '/run/drive-auth/' + name, 'utf8').trim()]));
+      return { inspect: async () => inspectDrive(await authorize(read(), undefined, pins)),
+        // BOXP-1347: one synthetic write, check and delete of that file, before listening.
+        async rehearse() {
+          let request;
+          try { request = await authorize(read(), undefined, pins); } catch (error) {
+            throw Object.assign(Error('rehearsal rejected'), { stage: 'token',
+              status: Number.isInteger(error?.status) ? error.status : 'none', created: false, deleted: false });
+          }
+          return rehearseDrive(rehearsalBytes(), request);
+        },
+        save: dedicatedStore(read, undefined, pins) };
+    }
+
+    async function listen(options, drive) {
+      if (role === 'transfer') return listenTransfer(options);
+      if (role === 'restore') return listenRestore({ ...options, restore(bytes) { archive = Buffer.from(bytes); } });
+      if (role === 'manager') {
+        const passwordFile = service ? root + '/run/restic/password' : work + '/synthetic-password';
+        if (!service) writeFileSync(passwordFile, randomBytes(32).toString('hex'), { flag: 'wx', mode: 0o600 });
+        return listenManager({ ...options, binary: root + '/tools/restic', parent: work, passwordFile });
+      }
+      // Reviewed after this Pod was created, so it arrives as a separate projection.
+      const pin = JSON.parse(readFileSync(root + '/run/store-pin/pin', 'utf8'));
+      if (drive) { await drive.inspect(); say('drive reinspected'); }
+      const save = drive?.save ?? memoryStore();
+      const patch = input => createPatch({ role: 'store', serviceIP: '10.96.0.1',
+        ca: readFileSync(root + '/run/api/ca.crt'), token: readFileSync(root + '/run/api/token', 'utf8').trim() })(input);
+      return listenReceiver({ ...options.peer('transfer'), link: roleLink('transfer', 'store', options.ips), timeoutMs },
+        { pin, patch }, async bytes => {
+          say('permit spent');
+          let fetch;
+          try { fetch = await save(bytes); } catch (error) {
+            // Fixed stage names and an HTTP status number only (BOXP-1347).
+            console.log('boxp-1285 store failed at=' + storeStage(error?.stage) + ' status=' +
+              (Number.isInteger(error?.status) ? error.status : 'none') + storePart(error));
+            throw error;
+          }
+          console.log('boxp-1285 store sealed bytes=' + bytes.length + ' sha256=' +
+            createHash('sha256').update(bytes).digest('hex'));
+          return async () => {
+            say('read back');
+            try { return await fetch(); } catch (error) {
+              console.log('boxp-1285 store failed at=' + storeStage(error?.stage) + ' status=' +
+                (Number.isInteger(error?.status) ? error.status : 'none') + storePart(error));
+              throw error;
+            }
+          };
+        });
+    }
+
+    async function restoreArchive() {
+      // Listener sockets may need up to a minute to leave the closing states.
+      for (let i = 0; ; i++) {
+        try { assertNoTCP(); break; } catch (error) { if (i === 90) throw error; }
+        await sleep(1000);
+      }
+      say('isolated');
+      const digest = createHash('sha256').update(archive).digest('hex');
+      const remaining = acquired + 47 * hour - Date.now();
+      if (remaining <= 0) return false;
+      const entry = fileURLToPath(new URL('./langfuse-restore-pod.mjs', import.meta.url));
+      return supervise(work, entry, service ? remaining : Math.min(remaining, hour / 4), { data: archive,
+        args: [root + '/tools/minio', process.env.SDK_ROOT ?? '/app/worker/', service ? 'long' : 'short',
+          String(acquired), String(archive.length), digest] });
+    }
+
+    try {
+      if (!['manager', 'transfer', 'store', 'restore'].includes(role) || !['synthetic', 'service'].includes(mode) ||
+          readdirSync(work).length) throw Error();
+      const drive = role === 'store' && service ? driveStore() : undefined;
+      if (drive) { await drive.inspect(); say('drive inspected'); }
+      // Only before the store's pin is projected, so a Pod made for the capture never rehearses.
+      if (drive && !existsSync(root + '/run/store-pin/pin')) {
+        try { await drive.rehearse(); } catch (error) {
+          const status = Number.isInteger(error?.status) ? error.status : 'none';
+          const deleted = [true, false, 'unknown'].includes(error?.deleted) ? error.deleted : 'unknown';
+          console.log('boxp-1285 store rehearsal failed at=' + storeStage(error?.stage) + ' status=' + status +
+            ' created=' + ([true, 'unknown'].includes(error?.created) ? error.created : false) + ' deleted=' + deleted + storePart(error));
+          throw error;
+        }
+        console.log('boxp-1285 store drive rehearsed bytes=4096');
+      }
+      await runRole({ role, env: process.env, deadline, directory: root + '/run/boxp-1285',
+        publish(line) {
+          console.log(line);
+          placeFile(root + '/run/public', 'public', line);
+          say('waiting');
+        },
+        async run(routes) {
+          // Publication precedes the capture, so this never overstates the remaining time.
+          acquired = Date.now();
+          const options = { ...routes, timeoutMs };
+          await awaitDownstream(role, options, deadline);
+          const server = await listen(options, drive);
+          say('listening');
+          try {
+            await server.afterReplies(role === 'store' || role === 'transfer' ? 2 : 1);
+            if (role === 'manager') await server.completed;
+          } finally { await server.close(); }
+          say('delivered');
+        } });
+      if (role === 'restore') verified = await restoreArchive();
+    } catch { verified = false; }
+    finally {
+      archive?.fill(0);
+      if (role === 'manager' && !service) rmSync(work + '/synthetic-password', { force: true });
+    }
+    const empty = readdirSync(work).length === 0;
+    console.log('boxp-1285 ' + role + ' finished verified=' + verified + ' empty=' + empty + ' after=' + stage);
+    process.exit(verified && empty ? 0 : 1);
+  langfuse-oauth.mjs: |
+    import { pinnedRoutes } from './langfuse-routes.mjs';
+    import { driveRequestMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+    import https from 'node:https';
+
+    // Only an integer HTTP status may travel with the failure (BOXP-1347).
+    const failure = status => Object.assign(Error('Drive request failed'), Number.isInteger(status) ? { status } : {});
+    const drive = 'https://www.googleapis.com';
+    const tokenURL = 'https://oauth2.googleapis.com/token';
+
+    // No redirect handler, connection pool, proxy or retry. The synthetic CA and
+    // loopback port are supplied together only by tests using dummy credentials.
+    function send({ method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65536 }, fixture, pins) {
+      const target = new URL(url);
+      return new Promise((resolve, reject) => {
+        const req = https.request({
+          hostname: fixture ? '127.0.0.1' : pins.get(target.hostname),
+          port: fixture ? fixture.port : 443,
+          servername: fixture ? 'localhost' : target.hostname,
+          ca: fixture?.ca, rejectUnauthorized: true, agent: false, autoSelectFamily: false,
+          method, path: target.pathname + target.search,
+          headers: { ...headers, host: target.hostname, 'content-length': String(body.length) },
+        });
+        const timer = setTimeout(fail, driveRequestMs);
+        function fail(status) {
+          clearTimeout(timer);
+          req.destroy();
+          reject(failure(status));
+        }
+        req.on('error', () => fail());
+        req.on('response', res => {
+          res.on('error', () => fail(res.statusCode));
+          res.on('aborted', () => fail(res.statusCode));
+          // 404 only for one file's metadata (an unreadable root, or a deleted rehearsal
+          // file); 204 only for DELETE of one file (BOXP-1347). Callers check the rest.
+          const file = target.origin === drive && /^\/drive\/v3\/files\/[A-Za-z0-9_-]+$/.test(target.pathname) &&
+            !target.searchParams.has('alt');
+          const allowed = res.statusCode === 201 ? method === 'PUT' : res.statusCode === 404 ? method === 'GET' && file :
+            res.statusCode === 204 ? method === 'DELETE' && file : [200, 206, 308].includes(res.statusCode);
+          if (!allowed ||
+              (res.statusCode === 308 && (method !== 'PUT' || res.headers.location))) return fail(res.statusCode);
+          let size = 0;
+          const chunks = [];
+          res.on('data', chunk => {
+            size += chunk.length;
+            if (size > maxBytes) return fail(res.statusCode);
+            chunks.push(chunk);
+          });
+          res.on('end', () => {
+            clearTimeout(timer);
+            if (!res.complete) return fail(res.statusCode);
+            resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) });
+          });
+        });
+        req.end(body);
+      });
+    }
+
+    export async function authorize({ client_id, client_secret, token }, fixture, addresses) {
+      try {
+        if (fixture && addresses !== undefined) throw failure();
+        // Snapshot only validated literals. Preserve SNI and Host without DNS fallback.
+        const pins = fixture ? null : new Map(pinnedRoutes(addresses).hostAliases.flatMap(
+          ({ ip, hostnames }) => hostnames.map(name => [name, ip])));
+        const refresh_token = JSON.parse(token).refresh_token;
+        if (![client_id, client_secret, refresh_token].every(v =>
+          typeof v === 'string' && /^[\x21-\x7e]+$/.test(v))) throw failure();
+        const body = Buffer.from(new URLSearchParams({
+          client_id, client_secret, refresh_token, grant_type: 'refresh_token',
+        }).toString());
+        const r = await send({ method: 'POST', url: tokenURL, body,
+          headers: { 'content-type': 'application/x-www-form-urlencoded' } }, fixture, pins);
+        const value = JSON.parse(r.body);
+        if (r.status !== 200 || value.scope !== drive + '/auth/drive.file' ||
+            value.token_type !== 'Bearer' || typeof value.access_token !== 'string' ||
+            !/^[A-Za-z0-9._~+/-]+=*$/.test(value.access_token) ||
+            !Number.isSafeInteger(value.expires_in) || value.expires_in <= 0) throw failure();
+        return async request => {
+          try {
+            const target = new URL(request.url);
+            if (target.origin !== drive || target.username || target.password || target.hash) throw failure();
+            return await send({ ...request, headers: { ...request.headers,
+              authorization: 'Bearer ' + value.access_token } }, fixture, pins);
+          } catch (error) { throw failure(error?.status); }
+        };
+      } catch (error) { throw failure(error?.status); }
+    }
+  langfuse-roles.mjs: |
+    import { checkOutgoing, exchange, listenChannel, roleLink } from './langfuse-channel.mjs';
+    import { receiveOnce } from './langfuse-manager.mjs';
+    import { decodeEvents } from './langfuse-events.mjs';
+    import { maxArchive, maxSealed as limit } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+
+    const sealed = bytes => bytes.length > 68 && bytes.length <= limit &&
+      bytes.subarray(0, 8).equals(Buffer.from('LFSEAL01'));
+
+    // An empty request can only read the object whose creation was acknowledged.
+    // Take each operation before awaiting the downstream response.
+    export function relayHandler(forward) {
+      let read;
+      const write = receiveOnce(async bytes => {
+        const reply = await forward(bytes);
+        if (!reply.equals(Buffer.of(1))) throw Error('missing acknowledgement');
+        read = async () => {
+          const data = await forward(Buffer.alloc(0));
+          if (!sealed(data)) throw Error('invalid sealed response');
+          return data;
+        };
+      });
+      return async bytes => {
+        if (sealed(bytes)) return write(bytes);
+        if (bytes.length || !read) throw Error('invalid transfer');
+        const fetch = read;
+        read = undefined;
+        return fetch();
+      };
+    }
+
+    export function listenTransfer({ ips, peer, timeoutMs }) {
+      const limits = { maxRequest: limit, maxResponse: limit, timeoutMs };
+      const link = roleLink('transfer', 'store', ips);
+      const downstream = { ...peer('store'), ...limits, link };
+      checkOutgoing(downstream);
+      return listenChannel({ ...peer('manager'), ...limits, link: roleLink('manager','transfer',ips) },
+        relayHandler(bytes => exchange(downstream, link.port, bytes)));
+    }
+
+    export function listenRestore({ ips, peer, timeoutMs, restore }) {
+      return listenChannel({ ...peer('manager'), link: roleLink('manager','restore',ips),
+        maxRequest: maxArchive, maxResponse: 1, timeoutMs }, receiveOnce(async bytes => {
+        decodeEvents(bytes);
+        await restore(bytes);
+      }));
+    }
+  langfuse-manager.mjs: |
+    import { seal, unseal } from './langfuse-seal.mjs';
+    import { createHash } from 'node:crypto';
+    import { mkdirSync, rmSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { saveRestic, readRestic } from './langfuse-restic.mjs';
+    import { packRepository, unpackRepository } from './langfuse-bundle.mjs';
+
+    function acknowledged(reply) {
+      if (!Buffer.isBuffer(reply) || !reply.equals(Buffer.of(1))) throw new Error('missing acknowledgement');
+    }
+
+    // The caller provides an exclusive disposable parent and authenticated peers.
+    // A nonempty transfer writes once. An empty transfer reads that same object.
+    export async function manageTransfer(input, { binary, passwordFile, parent, transfer, restore }) {
+      const work = join(parent, 'manager-work');
+      const options = { binary, passwordFile, repository: join(work, 'repository') };
+      let receipt, digest;
+      try {
+        mkdirSync(work, { mode: 0o700 });
+        try {
+          receipt = saveRestic(input, options);
+          const bundle = packRepository(options.repository);
+          digest = createHash('sha256').update(bundle).digest('hex');
+          let sealed;
+          try { sealed = seal(bundle, passwordFile); }
+          finally { bundle.fill(0); }
+          acknowledged(await transfer(sealed));
+        } finally {
+          rmSync(work, { recursive: true });
+        }
+      } finally {
+        input.fill(0);
+      }
+      const received = await transfer(Buffer.alloc(0));
+      mkdirSync(work, { mode: 0o700 });
+      try {
+        const bundle = unseal(received, passwordFile);
+        try { unpackRepository(bundle, digest, options.repository); }
+        finally { bundle.fill(0); }
+        const verified = readRestic({ ...options, ...receipt });
+        try { acknowledged(await restore(verified)); }
+        finally { verified.fill(0); }
+      } finally {
+        rmSync(work, { recursive: true });
+      }
+    }
+
+    // One receiver per process. The separate API permits still guard Pod replacement.
+    export function receiveOnce(handle) {
+      let accepted = false;
+      return async input => {
+        try {
+          if (accepted) throw Error('duplicate delivery');
+          accepted = true;
+          await handle(input);
+          return Buffer.of(1);
+        } finally { input.fill(0); }
+      };
+    }
+  langfuse-capture.mjs: |
+    // BOXP-1285. Loaded into the existing audit process by retention.mjs. The root
+    // credential never leaves that process, and a skipped hour publishes nothing.
+    import { linkSync, unlinkSync, writeFileSync } from 'node:fs';
+    import { auditPassed } from '../../argoproj/langfuse/files/langfuse-pod.mjs';
+    import { maxArchive } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+    import { sendAudited, sendServiceAudit } from './langfuse-audited.mjs';
+    import { roleLink } from './langfuse-channel.mjs';
+    import { restoreWindow } from './langfuse-expiry.mjs';
+    import { issueLoopback } from './langfuse-issuer.mjs';
+    import { localPatch } from './langfuse-local.mjs';
+    import { awaitDownstream, runRole } from './langfuse-startup.mjs';
+    import { witnessAudit } from './langfuse-witness.mjs';
+
+    const minute = 60000;
+
+    // Written once under its final name, so a reader never sees a partial file.
+    export function placeFile(directory, name, data) {
+      const pending = directory + '/.' + name;
+      writeFileSync(pending, data, { flag: 'wx', mode: 0o444 });
+      linkSync(pending, directory + '/' + name);
+      unlinkSync(pending);
+    }
+
+    export function prepare(sdk, env = process.env, now = Date.now, clock = () => performance.now()) {
+      const { CAPTURE_MODE: mode, CAPTURE_PERMIT, RUN_ROOT: root = '' } = env;
+      if (!['synthetic', 'service'].includes(mode)) throw Error('invalid capture mode');
+      const pin = JSON.parse(CAPTURE_PERMIT);
+      const handoff = root + '/run/handoff', permit = root + '/run/boxp-1285';
+      const witness = witnessAudit(sdk);
+      return { S3Client: witness.S3Client, async finish(report, failed, credentials) {
+        let stage = 'audit', result = 'skipped';
+        try {
+          if (!auditPassed(report, failed)) return;
+          stage = 'window';
+          restoreWindow(now(), 15 * minute);
+          if (clock() > 8 * minute) return;
+          stage = 'evidence';
+          const auditRows = witness.rows();
+          stage = 'publication';
+          const deadline = clock() + 6 * minute;
+          await runRole({ role: 'capture', env, deadline, directory: permit,
+            async publish(line) {
+              console.log(line);
+              result = 'failed';
+              placeFile(handoff, 'public', line);
+            },
+            async run({ peer, ips }) {
+              stage = 'listeners';
+              await awaitDownstream('capture', { peer, ips }, deadline);
+              stage = 'transfer';
+              const link = roleLink('capture', 'manager', ips);
+              const channel = { ...peer('manager'), link, maxRequest: maxArchive, maxResponse: 1,
+                timeoutMs: Math.floor(deadline - clock()) };
+              const options = { sdk, pin, auditRows, patch: localPatch({ path: permit + '/permit.sock', deadline }) };
+              if (mode === 'service')
+                await sendServiceAudit(channel, report, failed, { ...options, root: credentials });
+              else
+                await sendAudited(channel, link.port, report, failed, { ...options,
+                  issue: (at, policy, signal) => issueLoopback(credentials, at, policy, signal) });
+            } });
+          result = 'done';
+        } catch { /* The fixed line below is the only report. */ }
+        finally {
+          try { placeFile(handoff, 'done', result); } catch { /* The API container also has a deadline. */ }
+          console.log('boxp-1285 capture=' + result + ' stage=' + stage);
+        }
+      } };
+    }
+  langfuse-supervisor.mjs: |
+    import { spawn } from 'node:child_process';
+    import { once } from 'node:events';
+    import { mkdtempSync, rmSync } from 'node:fs';
+    import { join } from 'node:path';
+
+    // Linux only. All children of this synthetic worker stay in its process group.
+    export async function supervise(root, entry, limitMs, { data, args = [] } = {}) {
+      let dir, child, timer, aborted = false, delivery = true;
+      function stop() {
+        aborted = true;
+        if (!child?.pid) return;
+        try { process.kill(-child.pid, 'SIGKILL'); }
+        catch (e) { if (e.code !== 'ESRCH') throw e; }
+      }
+      try {
+        dir = mkdtempSync(join(root, 'isolated-'));
+        child = spawn(process.execPath, [entry, ...args], {
+          cwd: dir, detached: true, env: { HOME: dir, TMPDIR: dir }, stdio: [data === undefined ? 'ignore' : 'pipe', 'inherit', 'ignore'],
+        });
+        if (child.stdin) {
+          child.stdin.on('error', () => { delivery = false; });
+          child.stdin.end(data, error => { data.fill(0); if (error) delivery = false; });
+        }
+        process.once('SIGTERM', stop);
+        timer = setTimeout(stop, limitMs);
+        const [code] = await once(child, 'close');
+        return code === 0 && !aborted && delivery;
+      } finally {
+        clearTimeout(timer);
+        process.off('SIGTERM', stop);
+        try { stop(); } finally {
+          data?.fill(0);
+          if (dir) rmSync(dir, { recursive: true, force: true });
+        }
+      }
+    }
+  langfuse-channel.mjs: |
+    import { isIPv4 } from 'node:net';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    import tls from 'node:tls';
+    import { X509Certificate } from 'node:crypto';
+
+    const failure = () => new Error('channel failure');
+
+    // The address book must come from independently checked Pod records.
+    // Never resolve names or bind a wildcard. Legacy local fixtures omit link.
+    const links = new WeakSet();
+    const routes = [
+      ['capture', 'manager', 8443], ['manager', 'transfer', 8444],
+      ['manager', 'restore', 8445], ['transfer', 'store', 8446],
+    ];
+    export function roleLink(from, to, addresses) {
+      const route = routes.find(([a, b]) => a === from && b === to);
+      if (!route || !addresses || Reflect.ownKeys(addresses).length !== 5) throw failure();
+      const ips = Object.fromEntries(['capture', 'manager', 'transfer', 'restore', 'store']
+        .map(role => [role, Object.getOwnPropertyDescriptor(addresses, role)?.value]));
+      const values = Object.values(ips);
+      if (!isIPv4(ips.capture)) throw failure();
+      const prefix = ips.capture.startsWith('127.') ? '127.' : '192.178.';
+      if (new Set(values).size !== 5 || !values.every(ip => isIPv4(ip) && ip.startsWith(prefix)))
+        throw failure();
+      const link = Object.freeze({ from, to, source: ips[from], host: ips[to], port: route[2] });
+      links.add(link);
+      return link;
+    }
+
+    function checkLink(options, server, port) {
+      const { link } = options;
+      if (link === undefined) return;
+      if (!links.has(link) || (!server && port !== link.port)) throw failure();
+      const san = role => 'DNS:localhost, DNS:' + role + '.boxp-1285.invalid';
+      if (new X509Certificate(options.cert).subjectAltName !== san(server ? link.to : link.from) ||
+          new X509Certificate(options.ca).subjectAltName !== san(server ? link.from : link.to)) throw failure();
+      return link;
+    }
+
+    function validate(options) {
+      if (!options || !['ca', 'cert', 'key'].every(k => Buffer.isBuffer(options[k]) && options[k].length) ||
+          typeof options.peerFingerprint !== 'string' || !/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(options.peerFingerprint) ||
+          !['maxRequest', 'maxResponse'].every(k => Number.isSafeInteger(options[k]) && options[k] >= 0 && options[k] <= 0xffffffff) ||
+          !Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1 || options.timeoutMs > 2147483647)
+        throw failure();
+    }
+
+    function tlsOptions(options) {
+      return { ca: options.ca, cert: options.cert, key: options.key, minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', rejectUnauthorized: true };
+    }
+
+    function verify(socket, fingerprint) {
+      if (!socket.authorized) throw failure();
+      const peer = socket.getPeerCertificate(true);
+      if (!peer.raw) throw failure();
+      const cert = new X509Certificate(peer.raw);
+      if (!cert.checkHost('localhost', { subject: 'never', wildcards: false }) || cert.fingerprint256 !== fingerprint) throw failure();
+    }
+
+    function frame(data) {
+      const header = Buffer.alloc(4);
+      header.writeUInt32BE(data.length);
+      return Buffer.concat([header, data]);
+    }
+
+    // Consume only a single length-prefixed message and never buffer beyond the limit.
+    function receive(socket, limit, onMessage) {
+      let header = Buffer.alloc(0), length, chunks = [], size = 0, done = false;
+      socket.on('data', data => {
+        if (done) { socket.destroy(); return; }
+        if (length === undefined) {
+          const take = Math.min(4 - header.length, data.length);
+          header = Buffer.concat([header, data.subarray(0, take)]);
+          data = data.subarray(take);
+          if (header.length < 4) return;
+          length = header.readUInt32BE();
+          if (length > limit) { socket.destroy(); return; }
+        }
+        if (data.length > length - size) { socket.destroy(); return; }
+        if (data.length) { chunks.push(data); size += data.length; }
+        if (size === length) {
+          done = true;
+          onMessage(Buffer.concat(chunks, size));
+          chunks = [];
+        }
+      });
+    }
+
+    const readiness = 'boxp-1285-ready';
+
+    // A separate TLS negotiation cannot dispatch a zero-length storage read.
+    // Only a refusal before TCP connection can wait for a delayed projection.
+    export async function awaitListener(options, deadline) {
+      checkOutgoing(options);
+      const { host, source, port } = options.link;
+      if (!Number.isFinite(deadline)) throw failure();
+      const end = Math.min(deadline, performance.now() + options.timeoutMs);
+      while (performance.now() < end) {
+        const ready = await new Promise((resolve, reject) => {
+          let connected = false, acknowledged = false;
+          const socket = tls.connect({ ...tlsOptions(options), host, localAddress: source, port,
+            servername: 'localhost', ALPNProtocols: [readiness] });
+          const timer = setTimeout(() => socket.destroy(), Math.max(1, end - performance.now()));
+          socket.once('connect', () => { connected = true; });
+          socket.once('secureConnect', () => {
+            try {
+              verify(socket, options.peerFingerprint);
+              if (socket.alpnProtocol !== readiness) throw failure();
+            } catch { socket.destroy(); return; }
+            socket.on('data', bytes => {
+              if (acknowledged || !bytes.equals(Buffer.of(1))) return socket.destroy();
+              acknowledged = true;
+            });
+            socket.once('end', () => {
+              if (acknowledged && !socket.destroyed) resolve(true);
+            });
+          });
+          socket.once('error', error => {
+            if (!connected && error.code === 'ECONNREFUSED') resolve(false);
+            else reject(failure());
+          });
+          socket.once('close', () => { clearTimeout(timer); reject(failure()); });
+        });
+        if (ready && performance.now() < end) return;
+        await sleep(Math.min(100, Math.max(0, end - performance.now())));
+      }
+      throw failure();
+    }
+
+    export async function listenChannel(options, handler) {
+      validate(options);
+      const link = checkLink(options, true);
+      if (typeof handler !== 'function') throw failure();
+      const sockets = new Set();
+      // One owner waits for this role's fixed number of business replies.
+      // A local flush is not confirmation that the peer received the reply.
+      let replies = 0, goal, waiter;
+      function afterReplies(count) {
+        if (!link || waiter || ![1,2].includes(count) || closing || replies > count) throw failure();
+        goal = count;
+        waiter = Promise.withResolvers();
+        if (replies === goal) waiter.resolve();
+        return waiter.promise;
+      }
+      let server;
+      try {
+        server = tls.createServer({ ...tlsOptions(options), requestCert: true,
+          ...(link && { ALPNProtocols: [readiness] }) }, socket => {
+          socket.on('error', () => socket.destroy());
+          try { verify(socket, options.peerFingerprint); } catch { socket.destroy(); return; }
+          if (socket.alpnProtocol === readiness) { socket.end(Buffer.of(1)); return; }
+          if (options.signalReady === true) socket.write(Buffer.of(1));
+          receive(socket, options.maxRequest, data => {
+            Promise.resolve().then(() => handler(data)).then(result => {
+              if (!Buffer.isBuffer(result) || result.length > options.maxResponse || socket.destroyed) { socket.destroy(); return; }
+              socket.end(frame(result), error => {
+                if (!error && !closing && ++replies === goal) waiter.resolve();
+              });
+            }, () => socket.destroy());
+          });
+        });
+      } catch { throw failure(); }
+      server.on('connection', socket => {
+        sockets.add(socket);
+        const timer = setTimeout(() => socket.destroy(), options.timeoutMs);
+        socket.on('error', () => {});
+        socket.on('close', () => { clearTimeout(timer); sockets.delete(socket); });
+      });
+      server.on('tlsClientError', () => {});
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(link?.port ?? 0, link?.host ?? '127.0.0.1', resolve);
+      }).catch(() => { throw failure(); });
+      server.on('error', () => {});
+      let closing, deadline;
+      const stopped = Promise.withResolvers();
+      const close = () => closing ??= new Promise(resolve => {
+        waiter?.reject(failure());
+        clearTimeout(deadline);
+        for (const socket of sockets) socket.destroy();
+        server.close(() => { stopped.resolve(); resolve(); });
+      });
+      // Fixed-role listeners also expire if no client ever connects.
+      if (link) deadline = setTimeout(close, options.timeoutMs);
+      return { afterReplies, stopped: stopped.promise, port: server.address().port, get closed() { return !server.listening; }, close };
+    }
+
+    export async function exchange(options, port, payload) {
+      validate(options);
+      if (!Number.isInteger(port) || port < 1 || port > 65535 || !Buffer.isBuffer(payload) || payload.length > options.maxRequest) throw failure();
+      return connect(options, port, (socket, respond) => { respond(); socket.write(frame(payload)); });
+    }
+
+    // Wait for the server to authenticate this client too. No payload preparation
+    // on TLS client rejection, malformed readiness or a silent peer.
+    export async function exchangeWhenReady(options, port, prepare) {
+      validate(options);
+      if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof prepare !== 'function') throw failure();
+      let inFlight;
+      return connect(options, port, (socket, respond, reject) => {
+        socket.once('data', async bytes => {
+          if (!bytes.equals(Buffer.of(1)) || socket.destroyed) return reject();
+          socket.on('data', reject);
+          let payload;
+          try {
+            payload = await prepare();
+            if (socket.destroyed || !Buffer.isBuffer(payload) || !payload.length || payload.length > options.maxRequest)
+              throw failure();
+            inFlight = payload;
+            // Keep one bounded write in flight. Never copy the entire archive
+            // into another frame or queue it all in TLS before draining.
+            const header = Buffer.alloc(4);
+            header.writeUInt32BE(payload.length);
+            socket.write(header);
+            for (let offset = 0; offset < payload.length; offset += 65536) {
+              if (socket.destroyed) throw failure();
+              const chunk = payload.subarray(offset, offset + 65536);
+              if (offset + chunk.length === payload.length) {
+                socket.off('data', reject);
+                respond();
+              }
+              await new Promise((resolve, fail) => {
+                const closed = () => fail(failure());
+                socket.once('close', closed);
+                socket.write(chunk, error => {
+                  socket.off('close', closed);
+                  if (error) fail(error); else resolve();
+                });
+              });
+            }
+          } catch { reject(); }
+          finally {
+            if (Buffer.isBuffer(payload)) payload.fill(0);
+            inFlight = undefined;
+          }
+        });
+      }).finally(() => {
+        // Timeout may settle before the pending write's close callback.
+        inFlight?.fill(0);
+      });
+    }
+
+    function connect(options, port, start) {
+      return new Promise((resolve, reject) => {
+        let socket, settled = false;
+        const finish = (error, result) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          socket?.destroy();
+          if (error) reject(failure()); else resolve(result);
+        };
+        const timer = setTimeout(() => finish(true), options.timeoutMs);
+        try {
+          const link = checkLink(options, false, port);
+          socket = tls.connect({ ...tlsOptions(options), host: link?.host ?? '127.0.0.1',
+            localAddress: link?.source, port, servername: 'localhost' }, () => {
+            try { verify(socket, options.peerFingerprint); } catch { finish(true); return; }
+            const respond = () => receive(socket, options.maxResponse, result => finish(false, result));
+            start(socket, respond, () => finish(true));
+          });
+          socket.on('error', () => finish(true));
+          socket.on('close', () => finish(true));
+          socket.on('end', () => finish(true));
+        } catch { finish(true); }
+      });
+    }
+
+    // Validate the outgoing channel before advertising readiness to an upstream peer.
+    export function checkOutgoing(options) {
+      validate(options);
+      if (!options.link) throw failure();
+      checkLink(options, false, options.link.port);
+    }
+  langfuse-routes.mjs: |
+    // Review fixture only. No application, binding or external transfer permission.
+    import { BlockList, isIPv4 } from 'node:net';
+
+    const admin = 'codex-drive-backup';
+    const capture = ['langfuse', 'boxp-1285-capture'];
+    const manager = [admin, 'boxp-1285-manager'];
+    const restore = [admin, 'boxp-1285-restore'];
+    const store = [admin, 'boxp-1285-store'];
+    const transfer = [admin, 'boxp-1285-transfer'];
+
+    const peer = ([ns, app]) => ({
+      namespaceSelector: `kubernetes.io/metadata.name == '${ns}'`,
+      selector: `app == '${app}'`,
+    });
+    const tcp = destination => ({ action: 'Allow', protocol: 'TCP', destination });
+    const from = (src, port) => ({ ...tcp({ ports: [port] }), source: peer(src) });
+    const to = (dst, port) => tcp({ ...peer(dst), ports: [port] });
+    function policy(subject, ingress, egress) {
+      const [namespace, name] = subject;
+      return {
+        apiVersion: 'projectcalico.org/v3', kind: 'NetworkPolicy',
+        metadata: { name, namespace },
+        spec: {
+          order: 10, selector: peer(subject).selector, types: ['Ingress', 'Egress'],
+          ingress: [...ingress, { action: 'Deny' }],
+          egress: [...egress, { action: 'Deny' }],
+        },
+      };
+    }
+
+    function apiRules() {
+      return [
+        tcp({ nets: ['10.96.0.1/32'], ports: [443] }),
+        tcp({ nets: ['192.168.10.102/32', '192.168.10.103/32', '192.168.10.104/32'], ports: [6443] }),
+      ];
+    }
+
+    export const policies = [
+      policy(capture, [], [
+        to(['langfuse', 'langfuse-minio'], 9000), to(manager, 8443),
+        ...apiRules(),
+      ]),
+      policy(manager, [from(capture, 8443)], [to(transfer, 8444), to(restore, 8445)]),
+      policy(restore, [from(manager, 8445)], []),
+      policy(transfer, [from(manager, 8444)], [to(store, 8446)]),
+      policy(store, [from(transfer, 8446)], apiRules()),
+    ];
+
+    // The addresses are supplied by the caller after independently verifying the DNS mapping.
+    export function pinnedRoutes(pins) {
+      const hosts = ['oauth2.googleapis.com', 'www.googleapis.com'];
+      if (!pins || typeof pins !== 'object' || Array.isArray(pins) ||
+          Reflect.ownKeys(pins).length !== hosts.length ||
+          !hosts.every(host => Object.hasOwn(pins, host))) throw Error('invalid pins');
+
+      // Special-purpose, private, documentation, multicast and reserved IPv4 ranges.
+      const excluded = [
+        ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+        ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24],
+        ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
+        ['192.178.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
+        ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+      ];
+      const blocked = new BlockList();
+      for (const [base, bits] of excluded) blocked.addSubnet(base, bits);
+      const aliases = new Map();
+      for (const host of hosts) {
+        const ip = pins[host];
+        if (!isIPv4(ip) || blocked.check(ip)) throw Error('invalid IPv4');
+        if (!aliases.has(ip)) aliases.set(ip, []);
+        aliases.get(ip).push(host);
+      }
+      const result = structuredClone(policies);
+      result.find(p => p.metadata.namespace === admin && p.metadata.name === store[1]).spec.egress
+        .splice(-1, 0, tcp({ nets: [...aliases.keys()].map(ip => `${ip}/32`), ports: [443] }));
+      return { policies: result, hostAliases: [...aliases].map(([ip, hostnames]) => ({ ip, hostnames })) };
+    }
+
+    // What the cluster run applies. The hourly audit keeps its own dependencies; the
+    // rehearsal's audit runs on loopback, so it gets no production destination.
+    export function runPolicies(mode, drive) {
+      const result = mode === 'service' ? pinnedRoutes(drive).policies : structuredClone(policies);
+      const { egress } = result.find(p => p.metadata.name === capture[1]).spec;
+      if (mode !== 'service') {
+        egress.splice(0, 1);
+        return result;
+      }
+      const dns = protocol => ({ action: 'Allow', protocol, destination: {
+        namespaceSelector: "kubernetes.io/metadata.name == 'kube-system'", selector: "k8s-app == 'kube-dns'", ports: [53] } });
+      egress.unshift(dns('UDP'), dns('TCP'), to(['langfuse', 'langfuse-web'], 3000), to(['langfuse', 'langfuse-clickhouse'], 8123));
+      return result;
+    }
+
+    // Review fragment, not a Pod. Mount only on the dedicated receiving container.
+    export function oauthProjection(namespace, app) {
+      if (namespace !== admin || app !== store[1]) throw Error('wrong role');
+      const source = (name, keys) => ({ secret: { name, items: keys.map(key => ({ key, path: key })) } });
+      return {
+        volume: { name: 'drive-auth', projected: { defaultMode: 0o440, sources: [
+          source('drive-backup-client', ['client_id', 'client_secret']),
+          source('drive-backup-token', ['token']),
+        ] } },
+        mount: { name: 'drive-auth', mountPath: '/run/drive-auth', readOnly: true },
+      };
+    }
+  langfuse-minio-probe.mjs: |
+    import assert from 'node:assert/strict';
+    import { spawn } from 'node:child_process';
+    import { randomBytes, createHash } from 'node:crypto';
+    import { once } from 'node:events';
+    import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+    import { createRequire } from 'node:module';
+    import { join } from 'node:path';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    import { restoreEvents, compareEvents, decodeEvents } from './langfuse-events.mjs';
+    import { expiryBaseline, compareExpiry, monitorScans, observationEnd, observeExpiry } from './langfuse-expiry.mjs';
+    import { maxObjects } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+    const Bucket = 'langfuse', endpoint = 'http://127.0.0.1:19000';
+
+
+    // Synthetic fixtures only. The server and SDK are restricted to loopback.
+    async function withServer(root, minio, sdkPath, run) {
+      assert.equal(createHash('sha256').update(readFileSync(minio)).digest('hex'),
+        'e4b0a1df27ffead76ec3cff44236a3cdef93bb22af4191e47d4683476ff2791d');
+      const sdk = createRequire(sdkPath)('@aws-sdk/client-s3');
+      const dir = mkdtempSync(join(root, 'minio-test-'));
+      const credentials = { accessKeyId: 'minio', secretAccessKey: randomBytes(24).toString('hex') };
+      let server, client;
+      async function start(volume) {
+        server = spawn(minio, ['server', '--address', '127.0.0.1:19000', join(dir, volume)], {
+          stdio: 'ignore', cwd: dir, env: { HOME: dir, TMPDIR: dir, MINIO_BROWSER: 'off',
+            // Bind only to loopback in the isolated synthetic environment.
+            MINIO_PROMETHEUS_AUTH_TYPE: 'public', MINIO_SCANNER_CYCLE: '2s',
+            MINIO_ROOT_USER: credentials.accessKeyId, MINIO_ROOT_PASSWORD: credentials.secretAccessKey },
+        });
+        client = new sdk.S3Client({ endpoint, credentials, region: 'us-east-1', forcePathStyle: true, maxAttempts: 1 });
+        const send = command => client.send(command, { abortSignal: AbortSignal.timeout(5000) });
+        for (let i = 0; i < 100; i++) {
+          assert.equal(server.exitCode, null);
+          const ready = await fetch(endpoint + '/minio/health/ready', {
+            redirect: 'error', signal: AbortSignal.timeout(500),
+          }).catch(() => null);
+          // Only the synthetic server's bootstrap is polled. Its health
+          // endpoint can succeed before the S3 layer has initialized.
+          if (ready?.ok) {
+            try {
+              await send(new sdk.ListBucketsCommand({}));
+              break;
+            } catch (error) {
+              if (error.name !== 'XMinioServerNotInitialized') throw error;
+            }
+          }
+          assert.ok(i < 99, 'MinIO did not become ready');
+          await sleep(100);
+        }
+        return {
+          expireEvents: () => send(new sdk.PutBucketLifecycleConfigurationCommand({
+            Bucket, LifecycleConfiguration: { Rules: [{
+              ID: 'expire-events', Status: 'Enabled', Filter: { Prefix: 'events/' }, Expiration: { Days: 1 },
+            }] },
+          })),
+          lifecycle: () => send(new sdk.GetBucketLifecycleConfigurationCommand({ Bucket })),
+          all: () => send(new sdk.ListObjectsV2Command({ Bucket, MaxKeys: maxObjects + 1 })),
+          head: input => send(new sdk.HeadObjectCommand(input)),
+          create: () => send(new sdk.CreateBucketCommand({ Bucket })),
+          list: input => send(new sdk.ListObjectsV2Command({ ...input, MaxKeys: 50 })),
+          get: input => send(new sdk.GetObjectCommand(input)),
+          put: input => send(new sdk.PutObjectCommand(input)),
+        };
+      }
+      async function stop() {
+        client?.destroy();
+        if (server?.pid && server.exitCode === null && !server.signalCode) {
+          const ended = once(server, 'exit');
+          server.kill();
+          const timer = setTimeout(() => server.kill('SIGKILL'), 10000);
+          try { assert.deepEqual(await ended, [0, null]); } finally { clearTimeout(timer); }
+        }
+      }
+      try {
+        return await run({ start, stop, dir, credentials });
+      } finally {
+        try { await stop(); } finally { rmSync(dir, { recursive: true, force: true }); }
+      }
+    }
+
+    export async function probe(root, minio, sdkPath, long, acquire, deliver, count = 127) {
+      let data;
+      const acquired = Date.now();
+      if (long) observationEnd(acquired, (Math.floor(acquired / 86400000) + 2) * 86400000);
+      try {
+        await withServer(root, minio, sdkPath, async ({ start, dir, credentials }) => {
+          const src = await start('source');
+          await src.create();
+          data = await acquire({ src, count, dir, credentials });
+        });
+        // The source has stopped and its entire working directory is gone.
+        await deliver(data, acquired);
+      } finally { data?.fill(0); }
+    }
+
+    export async function restoreProbe(root, minio, sdkPath, long, payload, acquired) {
+      await withServer(root, minio, sdkPath, async ({ start, stop }) => {
+        const dst = await start('target');
+        await dst.create();
+        await dst.expireEvents();
+        await restoreEvents(payload, dst);
+        const keys = new Set(decodeEvents(payload).map(row => row.Key));
+        await assert.rejects(dst.put({ Bucket, Key: keys.values().next().value, Body: 'collision', IfNoneMatch: '*' }),
+          error => error.$metadata?.httpStatusCode === 412);
+        await compareEvents(payload, dst);
+        await scanProgress('restored');
+        await stop();
+        const restarted = await start('target');
+        await compareEvents(payload, restarted);
+        const { Rules } = await restarted.lifecycle();
+        assert.equal(Rules.length, 1);
+        assert.equal(Rules[0].Status, 'Enabled');
+        assert.equal(Rules[0].Filter.Prefix, 'events/');
+        assert.equal(Rules[0].Expiration.Days, 1);
+        payload.fill(0);
+        const control = randomBytes(32);
+        await restarted.put({ Bucket, Key: 'control', IfNoneMatch: '*', Body: control });
+        await scanProgress('restarted');
+        const initial = await expiryBaseline(await restarted.all(), keys, restarted.head);
+        assert.ok(Date.now() < initial.deadline);
+        compareExpiry(initial, await restarted.all(), Date.now());
+        const verifyControl = async () => {
+          const result = await restarted.get({ Bucket, Key: 'control', IfMatch: initial.rows.get('control').ETag });
+          return Buffer.from(await result.Body.transformToByteArray()).equals(control);
+        };
+        assert.ok(await verifyControl());
+        if (long) {
+          observationEnd(acquired, initial.deadline);
+          const origin = performance.now(), wall = Date.now();
+          function remaining() {
+            assert.ok(Math.abs(Date.now() - wall - (performance.now() - origin)) < 1000);
+            return initial.deadline - Date.now();
+          }
+          let samples = 0;
+          await monitorScans(async () => {
+            const counters = await sample();
+            if (samples++ % 10 === 0) console.log({ stage: 'hour', samples, ...counters });
+            return counters;
+          });
+          console.log('restarted scanner: one hour verified');
+          while (remaining() > 60000) {
+            await sleep(Math.min(60000, Math.max(1, remaining() - 30000)));
+            if (remaining() > 60000) {
+              const page = await restarted.all();
+              assert.ok(remaining() > 0);
+              compareExpiry(initial, page, Date.now());
+            }
+          }
+          await observeExpiry(initial, { acquired, list: restarted.all, verifyControl });
+          console.log('post-expiry list and control verified');
+        }
+      });
+    }
+
+    async function sample() {
+      const res = await fetch(endpoint + '/minio/v2/metrics/cluster', {
+        redirect: 'error', signal: AbortSignal.timeout(5000),
+      });
+      assert.equal(res.status, 200);
+      const lines = (await res.text()).split('\n');
+      function counter(name) {
+        const values = lines.filter(line => line.startsWith('minio_node_scanner_' + name + '{'));
+        assert.equal(values.length, 1);
+        const value = Number(values[0].split(' ').at(-1));
+        assert.ok(Number.isSafeInteger(value) && value >= 0);
+        return value;
+      }
+      return { finished: counter('bucket_scans_finished'), objects: counter('objects_scanned') };
+    }
+
+    async function scanProgress(stage) {
+      const first = await sample();
+      console.log({ stage, first });
+      const until = performance.now() + 90000;
+      while (performance.now() < until) {
+        await sleep(2000);
+        const next = await sample();
+        if (next.finished > first.finished) console.log({ stage, next });
+        if (next.finished > first.finished && next.objects > first.objects) {
+          return;
+        }
+      }
+      assert.fail('no scanner progress');
+    }
+  langfuse-issuer.mjs: |
+    // Fixed destinations only; credentials are supplied by the trusted process in memory.
+    import { createHash, createHmac } from 'node:crypto';
+    import { isDeepStrictEqual } from 'node:util';
+    import { policy } from './langfuse-scoped.mjs';
+
+    export function issueService(root, now, requestedPolicy, signal) {
+      return issue('http://10.100.21.89:9000', root, now, requestedPolicy, signal);
+    }
+
+    // For synthetic loopback rehearsals only.
+    export function issueLoopback(root, now, requestedPolicy, signal) {
+      return issue('http://127.0.0.1:19000', root, now, requestedPolicy, signal);
+    }
+
+    async function issue(endpoint, root, now, requestedPolicy, signal) {
+      if (!Number.isFinite(now) || !isDeepStrictEqual(requestedPolicy, policy(now))) throw Error('invalid policy');
+      const body = new URLSearchParams({
+        Action: 'AssumeRole', Version: '2011-06-15', DurationSeconds: '900',
+        RoleArn: 'arn:aws:iam::123456789012:role/BOXP1285', RoleSessionName: 'BOXP1285',
+        Policy: JSON.stringify(policy(now)),
+      }).toString();
+      const time = new Date(now).toISOString().replace(/[:-]|\.\d{3}/g, '');
+      const parts = [time.slice(0, 8), 'us-east-1', 'sts', 'aws4_request'];
+      const scope = parts.join('/');
+      const hash = data => createHash('sha256').update(data).digest('hex');
+      const mac = (key, data) => createHmac('sha256', key).update(data).digest();
+      const signed = 'host;x-amz-content-sha256;x-amz-date';
+      const headers = ['host:' + new URL(endpoint).host, 'x-amz-content-sha256:' + hash(body), 'x-amz-date:' + time];
+      const canonical = ['POST', '/', '', ...headers, '', signed, hash(body)].join('\n');
+      const key = parts.reduce(mac, 'AWS4' + root.secretAccessKey);
+      const signature = mac(key, ['AWS4-HMAC-SHA256', time, scope, hash(canonical)].join('\n')).toString('hex');
+      const res = await fetch(endpoint, { method: 'POST', redirect: 'error', signal, body, headers: {
+        'Content-Type': 'application/x-www-form-urlencoded', 'X-Amz-Date': time, 'X-Amz-Content-Sha256': hash(body),
+        Authorization: 'AWS4-HMAC-SHA256 Credential=' + root.accessKeyId + '/' + scope + ', SignedHeaders=' + signed + ', Signature=' + signature,
+      } });
+      if (!res.ok) throw new Error('STS');
+      const xml = await res.text();
+      const read = tag => {
+        const value = xml.match(new RegExp('<' + tag + '>([^<]+)</' + tag + '>'))?.[1];
+        if (!value) throw new Error('missing field');
+        return value;
+      };
+      return { accessKeyId: read('AccessKeyId'), secretAccessKey: read('SecretAccessKey'), sessionToken: read('SessionToken') };
+    }
+  langfuse-api.mjs: |
+    import https from 'node:https';
+
+    const paths = {
+      capture: '/api/v1/namespaces/langfuse/configmaps/langfuse-events-boxp-1285',
+      store: '/api/v1/namespaces/codex-drive-backup/configmaps/langfuse-store-boxp-1285',
+    };
+    const failure = () => Error('API patch failed');
+
+    // One instance represents one attempt. The caller supplies the cluster Service IP,
+    // CA and short-lived token; only the local TLS fixture may select another port.
+    export function createPatch(options = {}) {
+      const { role = 'capture' } = options;
+      if (typeof role !== 'string' || !Object.hasOwn(paths, role)) throw failure();
+      return transport(options, paths[role], 'PATCH');
+    }
+
+    const peers = '/api/v1/namespaces/codex-drive-backup/configmaps/boxp-1285-public-peers';
+    export const createPublisher = options => transport(options, peers, 'PATCH');
+    export const createPublicReader = options => transport(options, peers, 'GET');
+
+    function transport({ serviceIP, ca, token, timeoutMs = 10000, testOnly = false, port }, path, method) {
+      if ((testOnly ? serviceIP !== '127.0.0.1' :
+          serviceIP !== '10.96.0.1' || port !== undefined) ||
+          (testOnly && (!Number.isInteger(port) || port < 1 || port > 65535)) ||
+          !(typeof ca === 'string' || Buffer.isBuffer(ca)) || !ca.length ||
+          typeof token !== 'string' || !token.length || /[\r\n]/.test(token) ||
+          !Number.isInteger(timeoutMs) || timeoutMs < 1) throw failure();
+      let used = false;
+      return async input => {
+        if (used) throw failure();
+        used = method === 'PATCH';
+        try {
+          if (input?.method !== method || input.path !== path) throw failure();
+          let body, limit = timeoutMs;
+          const headers = { authorization: `Bearer ${token}`, accept: 'application/json' };
+          if (method === 'PATCH') {
+            if (input.contentType !== 'application/json-patch+json' || !Array.isArray(input.body)) throw failure();
+            body = JSON.stringify(input.body);
+            headers['content-type'] = input.contentType;
+            headers['content-length'] = Buffer.byteLength(body);
+          }
+          if (method === 'GET' || input.remaining !== undefined) {
+            if (!Number.isFinite(input.remaining) || input.remaining < 1) throw failure();
+            limit = Math.min(limit, input.remaining);
+          }
+          return await new Promise((resolve, reject) => {
+            let settled = false;
+            let timer;
+            const finish = (error, value) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              if (error) { req.destroy(); reject(failure()); } else resolve(value);
+            };
+            const req = https.request({ hostname: serviceIP, port: testOnly ? port : 443,
+              servername: 'kubernetes.default.svc', ca, rejectUnauthorized: true,
+              method, agent: false, path, headers }, res => {
+              if (res.statusCode !== 200 || !/^application\/json(?:\s*;|\s*$)/i.test(res.headers['content-type'] ?? '')) return finish(true);
+              const chunks = [];
+              let size = 0;
+              res.on('data', chunk => {
+                size += chunk.length;
+                if (size > 65536) return finish(true);
+                chunks.push(chunk);
+              });
+              res.on('error', () => finish(true));
+              res.on('aborted', () => finish(true));
+              res.on('end', () => {
+                try { finish(false, { status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); }
+                catch { finish(true); }
+              });
+            });
+            req.on('error', () => finish(true));
+            timer = setTimeout(() => finish(true), limit);
+            req.end(body);
+          });
+        } catch { throw failure(); }
+      };
+    }
+
+    export function createPodReader(options) {
+      const readers = new Map(['manager','transfer','store','restore'].map(role => {
+        const path = '/api/v1/namespaces/codex-drive-backup/pods/boxp-1285-' + role;
+        return [path, transport(options, path, 'GET')];
+      }));
+      return async input => {
+        const read = readers.get(input?.path);
+        if (!read) throw failure();
+        return read(input);
+      };
+    }
+  langfuse-limits.mjs: |
+    // BOXP-1285. One bounded generation, far below the approved 50 GiB. Shared by the
+    // audit gate, the capture, every hop and the restore, so they cannot disagree.
+    const MiB = 1024 ** 2;
+    export const maxObjects = 500;
+    export const maxBody = 96 * MiB;
+    export const maxHeader = MiB;
+    export const maxArchive = 4 + maxHeader + maxBody;
+    // Restic, bundle and seal overhead for data that does not compress.
+    export const maxSealed = 104 * MiB;
+    // Scoped reads: the policy expires after readMs, the client stops earlier.
+    export const readMs = 60000;
+    export const abortMs = 55000;
+    // The four management Pods wait this long for a passing hourly audit.
+    export const managementMs = 6 * 3600000;
+    // BOXP-1347: one Drive request's limit, and the publication wait that covers the
+    // store's 14 serial Drive requests before it publishes (inspect 3, rehearsal 10,
+    // one cleanup DELETE) with one request to spare.
+    export const driveRequestMs = 60000;
+    export const publicWaitMs = 15 * driveRequestMs;
+  langfuse-handoff.mjs: |
+    import { decodeEvents } from './langfuse-events.mjs';
+    import { createHash } from 'node:crypto';
+    import { maxArchive } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+
+    // Own and erase every consumed input chunk and the assembled archive.
+    // Supply expectedDigest from a trusted source to verify the header as well.
+    export async function withArchive(input, length, restore, expectedDigest) {
+      let archive;
+      try {
+        if (!Number.isSafeInteger(length) || length < 4 || length > maxArchive)
+          throw Error('invalid archive length');
+        archive = Buffer.alloc(length);
+        let offset = 0;
+        for await (const chunk of input) {
+          try {
+            if (!(chunk instanceof Uint8Array) || chunk.length > length - offset)
+              throw Error('invalid archive length');
+            archive.set(chunk, offset);
+            offset += chunk.length;
+          } finally {
+            if (chunk instanceof Uint8Array) chunk.fill(0);
+          }
+        }
+        if (offset !== length) throw Error('invalid archive length');
+        if (typeof expectedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(expectedDigest) ||
+             createHash('sha256').update(archive).digest('hex') !== expectedDigest)
+          throw Error('invalid archive digest');
+        decodeEvents(archive);
+        return await restore(archive);
+      } finally {
+        archive?.fill(0);
+      }
+    }
+  langfuse-scoped.mjs: |
+    // The trusted audit process supplies the issuer and SDK in-process.
+    // No endpoint overrides, credentials from the environment or production entrypoint.
+    import { consumeOnce } from './langfuse-once.mjs';
+    import { captureEvents } from './langfuse-events.mjs';
+    import { abortMs, readMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+
+    export function policy(now) {
+      const date = { DateLessThan: { 'aws:CurrentTime': new Date(now + readMs).toISOString().replace(/\.\d{3}Z$/, 'Z') } };
+      const arn = 'arn:aws:s3:::langfuse';
+      return { Version: '2012-10-17', Statement: [
+        { Effect: 'Allow', Action: ['s3:ListBucket'], Resource: [arn],
+          Condition: { ...date, StringEquals: { 's3:prefix': ['events/'] } } },
+        { Effect: 'Allow', Action: ['s3:GetObject'], Resource: [arn + '/events/*'], Condition: date },
+      ] };
+    }
+
+    export function scopedCapture(options) {
+      return capture(options, 'http://10.100.21.89:9000');
+    }
+
+    // Synthetic loopback rehearsals use a separate, explicitly selected path.
+    export function scopedCaptureLocal(options) {
+      return capture(options, 'http://127.0.0.1:19000');
+    }
+
+    async function capture({ auditOK, audited, pin, patch, issue, sdk, ...extra }, endpoint) {
+      let data;
+      try {
+        if (auditOK !== true || Object.hasOwn(extra, 'endpoint')) throw Error();
+        await consumeOnce(pin, patch, 'capture');
+        const now = Date.now();
+        const signal = AbortSignal.timeout(abortMs);
+        const credentials = await issue(now, policy(now), signal);
+        if (!['accessKeyId', 'secretAccessKey', 'sessionToken'].every(k =>
+          typeof credentials?.[k] === 'string' && credentials[k].trim().length)) throw Error();
+        const client = new sdk.S3Client({
+          endpoint, region: 'us-east-1', credentials,
+          forcePathStyle: true, followRegionRedirects: false, maxAttempts: 1,
+        });
+        try {
+          const send = command => {
+            signal.throwIfAborted();
+            return client.send(command, { abortSignal: signal });
+          };
+          data = await captureEvents({
+            list: input => send(new sdk.ListObjectsV2Command({ ...input, MaxKeys: 50 })),
+            get: input => send(new sdk.GetObjectCommand(input)),
+          }, audited);
+          signal.throwIfAborted();
+          if (Date.now() >= now + abortMs) throw Error();
+          return data;
+        } finally { client.destroy(); }
+      } catch {
+        data?.fill(0);
+        throw Error('scoped capture failed');
+      }
+    }
+  langfuse-events.mjs: |
+    // BOXP-1285. No credentials, transport or logging here. The caller supplies a
+    // deadline-bound, no-retry ListObjectsV2/GetObject adapter with scoped STS.
+    import { createHash } from 'node:crypto';
+    import { isDeepStrictEqual } from 'node:util';
+    import { maxBody, maxHeader, maxObjects } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
+
+    const bucket = 'langfuse', prefix = 'events/';
+    const digest = data => createHash('sha256').update(data).digest('hex');
+    const text = value => typeof value === 'string' && !/[\x00-\x1f\x7f]/.test(value);
+    function check(ok) {
+      if (!ok) throw Error('invalid event archive');
+    }
+
+    function validateIndex(objects) {
+      check(Array.isArray(objects) && objects.length > 0 && objects.length <= maxObjects);
+      let size = 0;
+      const keys = new Set();
+      for (const { Key, Size, ETag, LastModified } of objects) {
+        check(text(Key) && Key.startsWith(prefix) && Key.length > prefix.length &&
+          Buffer.byteLength(Key) <= 1024 && !keys.has(Key) && !Key.split('/').some(x => x === '.' || x === '..'));
+        keys.add(Key);
+        check(Number.isSafeInteger(Size) && Size >= 0);
+        size += Size;
+        check(size <= maxBody && text(ETag) && /^"[^"]+"$/.test(ETag) &&
+          Number.isSafeInteger(LastModified) && LastModified >= 0);
+      }
+      return size;
+    }
+
+    function validateAttributes({ ContentType, Metadata }) {
+      check(text(ContentType) && ContentType.length > 0 && Metadata && typeof Metadata === 'object' &&
+        !Array.isArray(Metadata) && Object.entries(Metadata).every(([k, v]) => text(k) && text(v)));
+    }
+
+    function selectAudited(objects, audited) {
+      const newest = Math.max(...[...audited.values()].map(row => row.LastModified));
+      const selected = objects.filter(({ Key, Size, ETag, LastModified }) => {
+        const row = audited.get(Key);
+        if (row) check(row.Size === Size && row.ETag === ETag && row.LastModified === LastModified);
+        // The audit listed everything, so only a later arrival can be unknown.
+        else check(LastModified > newest - 60000);
+        return row;
+      });
+      check(selected.length === audited.size);
+      return selected;
+    }
+
+    // With an audited index the listing may also hold objects that arrived later.
+    // They are left out, so the archive is exactly the audited set.
+    async function listing(client, audited) {
+      const cap = audited ? 2 * maxObjects : maxObjects;
+      const objects = [], seen = new Set();
+      const input = { Bucket: bucket, Prefix: prefix };
+      for (;;) {
+        const page = await client.list({ ...input });
+        check(Array.isArray(page.Contents) && page.Contents.length > 0 &&
+          page.Contents.length <= cap - objects.length);
+        for (const { Key, Size, ETag, LastModified } of page.Contents)
+          objects.push({ Key, Size, ETag, LastModified: LastModified.getTime() });
+        const token = page.NextContinuationToken;
+        if (page.IsTruncated === false) {
+          check(!token);
+          const selected = audited ? selectAudited(objects, audited) : objects;
+          validateIndex(selected);
+          return selected;
+        }
+        check(page.IsTruncated === true && text(token) && token.length && !seen.has(token));
+        seen.add(token);
+        input.ContinuationToken = token;
+      }
+    }
+
+    function validateResponse(object, response) {
+      const { ETag, LastModified, ContentLength, ContentType, Metadata } = response;
+      // MinIO lists milliseconds but sends HTTP Last-Modified at whole seconds.
+      const modified = LastModified.getTime();
+      check(ETag === object.ETag &&
+        (modified === object.LastModified || modified === Math.floor(object.LastModified / 1000) * 1000) &&
+        ContentLength === object.Size);
+      validateAttributes(response);
+      check(['ContentEncoding', 'CacheControl', 'ContentDisposition', 'ContentLanguage',
+        'Expires', 'ExpiresString', 'WebsiteRedirectLocation'].every(key => response[key] == null) &&
+        (response.TagCount == null || response.TagCount === 0));
+    }
+
+    // Feed the chunks already being scanned. Keep this evidence in-process only.
+    export function auditRow({ Key, Size, ETag, LastModified }, response) {
+      const object = { Key, Size, ETag, LastModified: LastModified.getTime() };
+      validateIndex([object]);
+      validateResponse(object, response);
+      const { ContentType, Metadata } = response;
+      const hash = createHash('sha256');
+      let bytes = 0;
+      return {
+        update(chunk) {
+          check(chunk instanceof Uint8Array && chunk.length <= Size - bytes);
+          hash.update(chunk);
+          bytes += chunk.length;
+        },
+        finish() {
+          check(bytes === Size);
+          return { ...object, ContentType, Metadata: { ...Metadata }, sha256: hash.digest('hex') };
+        },
+      };
+    }
+
+    export function auditIndex(rows, count) {
+      check(Array.isArray(rows) && rows.length === count);
+      validateIndex(rows);
+      for (const row of rows) {
+        check(isDeepStrictEqual(Object.keys(row).sort(),
+          ['ContentType', 'ETag', 'Key', 'LastModified', 'Metadata', 'Size', 'sha256']));
+        validateAttributes(row);
+        check(typeof row.sha256 === 'string' && /^[a-f0-9]{64}$/.test(row.sha256));
+      }
+      check(Buffer.byteLength(JSON.stringify({ version: 1, objects: rows })) <= maxHeader);
+      return new Map(structuredClone(rows).map(row => [row.Key, row]));
+    }
+
+    async function readObject(client, object, target) {
+      const response = await client.get({ Bucket: bucket, Key: object.Key, IfMatch: object.ETag });
+      const { Body, ContentType, Metadata } = response;
+      try {
+        validateResponse(object, response);
+        let offset = 0;
+        for await (const chunk of Body) {
+          check(chunk instanceof Uint8Array && chunk.length <= target.length - offset);
+          target.set(chunk, offset);
+          offset += chunk.length;
+        }
+        check(offset === target.length);
+        return { ...object, ContentType, Metadata, sha256: digest(target) };
+      } finally {
+        Body?.destroy?.();
+      }
+    }
+
+    export async function captureEvents(client, audited) {
+      let whole, captured = false;
+      try {
+        const before = await listing(client, audited);
+        // One allocation. The header length is known last, so it ends where bodies start.
+        const start = 4 + maxHeader;
+        whole = Buffer.alloc(start + validateIndex(before));
+        let offset = start, headerBytes = 0;
+        const objects = [];
+        for (const object of before) {
+          const row = await readObject(client, object, whole.subarray(offset, offset + object.Size));
+          if (audited !== undefined) check(isDeepStrictEqual(row, audited.get(row.Key)));
+          headerBytes += Buffer.byteLength(JSON.stringify(row));
+          check(headerBytes <= maxHeader);
+          objects.push(row);
+          offset += object.Size;
+        }
+        check(isDeepStrictEqual(before, await listing(client, audited)));
+        const header = Buffer.from(JSON.stringify({ version: 1, objects }));
+        check(header.length <= maxHeader);
+        header.copy(whole, start - header.length);
+        const archive = whole.subarray(start - header.length - 4);
+        archive.writeUInt32BE(header.length);
+        captured = true;
+        return archive;
+      } catch {
+        throw Error('event capture failed');
+      } finally {
+        if (!captured) whole?.fill(0);
+      }
+    }
+
+    // Authenticate the whole stream against the original digest before calling.
+    // Body views share the input buffer. Wipe it after the isolated comparison.
+    export function decodeEvents(archive) {
+      try {
+        check(Buffer.isBuffer(archive) && archive.length >= 4);
+        let offset = 4 + archive.readUInt32BE();
+        check(offset <= maxHeader + 4 && offset <= archive.length);
+        const { version, objects } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(archive.subarray(4, offset)));
+        check(version === 1 && validateIndex(objects) === archive.length - offset);
+        return objects.map(row => {
+          validateAttributes(row);
+          const { Key, Size, ContentType, Metadata } = row;
+          const Body = archive.subarray(offset, offset + Size);
+          offset += Size;
+          check(digest(Body) === row.sha256);
+          return { Key, ContentType, Metadata, Body };
+        });
+      } catch {
+        throw Error('invalid event archive');
+      }
+    }
+
+    // Only a separate, network-isolated MinIO adapter may be passed here.
+    // Never retry a partial restore. Discard the entire isolated instance.
+    export async function restoreEvents(archive, isolated) {
+      try {
+        const rows = decodeEvents(archive);
+        const page = await isolated.list({ Bucket: bucket });
+        check(page.IsTruncated === false && !page.NextContinuationToken &&
+          (page.Contents === undefined ? page.KeyCount === 0 : Array.isArray(page.Contents) && !page.Contents.length));
+        for (const row of rows)
+          await isolated.put({ Bucket: bucket, IfNoneMatch: '*', ...row });
+      } catch {
+        throw Error('isolated restore failed');
+      }
+    }
+
+    export async function compareEvents(archive, isolated) {
+      let copy;
+      try {
+        const expected = decodeEvents(archive);
+        copy = await captureEvents({
+          list: ({ Prefix, ...input }) => isolated.list(input),
+          get: input => isolated.get(input),
+        });
+        const actual = decodeEvents(copy);
+        check(isDeepStrictEqual(expected, actual));
+      } catch {
+        throw Error('isolated comparison failed');
+      } finally {
+        copy?.fill(0);
+      }
+    }
+  langfuse-public.mjs: |
+    // Run with cwd containing only the read-only public record and the kubelet
+    // termination file. The main container publishes by atomic rename.
+    import { openSync, closeSync, readSync, writeFileSync, constants } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    import { publicLine } from './langfuse-pod.mjs';
+    import { publicWaitMs } from './langfuse-limits.mjs';
+
+    async function publish() {
+      const deadline = performance.now() + publicWaitMs;
+      while (performance.now() < deadline) {
+        let fd;
+        try {
+          fd = openSync('input/public', constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        } catch (e) {
+          if (e.code !== 'ENOENT') throw e;
+          await sleep(250);
+          continue;
+        }
+        try {
+          const data = Buffer.alloc(2049);
+          const size = readSync(fd, data);
+          if (!size || size > 2048 || readSync(fd, Buffer.alloc(1))) throw Error();
+          const raw = data.subarray(0, size);
+          const { cert } = JSON.parse(raw.toString());
+          if (typeof cert !== 'string') throw Error();
+          const line = publicLine(process.env.ROLE, process.env.POD_UID, Buffer.from(cert));
+          if (!raw.equals(Buffer.from(line))) throw Error();
+          writeFileSync('termination', line, { flag: constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW });
+          return;
+        } finally { closeSync(fd); }
+      }
+      throw Error();
+    }
+    try { await publish(); } catch { process.exitCode = 1; }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: boxp-1285-public-peers
+  namespace: codex-drive-backup
+data:
+  ticket: BOXP-1285
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: boxp-1285-restore
+  namespace: codex-drive-backup
+  labels:
+    app: boxp-1285-restore
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  automountServiceAccountToken: false
+  activeDeadlineSeconds: 172800
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+          - key: kubernetes.io/arch
+            operator: In
+            values:
+            - amd64
+          - key: kubernetes.io/hostname
+            operator: NotIn
+            values:
+            - golyat-4
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+      - topologyKey: kubernetes.io/hostname
+        namespaces:
+        - codex-workspace
+        labelSelector:
+          matchLabels:
+            app: codex-workspace
+  containers:
+  - name: restore
+    image: docker.io/langfuse/langfuse-worker:4.99.0@sha256:04f55e1f702e55c7eef32fe8a1652448114cf7961964a0ac7f392f6ac1d0a3db
+    workingDir: /work
+    command:
+    - node
+    - /code/scripts/incident/langfuse-role-main.mjs
+    env:
+    - name: POD_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.name
+    - name: POD_NAMESPACE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.namespace
+    - name: POD_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.podIP
+    - name: POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: ROLE
+      value: restore
+    - name: MODE
+      value: service
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: '1'
+        memory: 2Gi
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop:
+        - ALL
+    volumeMounts:
+    - name: peers
+      mountPath: /run/boxp-1285
+      readOnly: true
+    - name: code
+      mountPath: /code
+      readOnly: true
+    - name: public
+      mountPath: /run/public
+    - name: work
+      mountPath: /work
+    - name: tools
+      mountPath: /tools
+      readOnly: true
+  - terminationMessagePolicy: File
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop:
+        - ALL
+    volumeMounts:
+    - name: code
+      mountPath: /code
+      readOnly: true
+    - name: public
+      mountPath: /tmp/input
+      readOnly: true
+    name: boxp-1285-public
+    command:
+    - node
+    - /code/argoproj/langfuse/files/langfuse-public.mjs
+    env:
+    - name: ROLE
+      value: restore
+    - name: POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    terminationMessagePath: /tmp/termination
+    workingDir: /tmp
+    image: docker.io/langfuse/langfuse-worker:4.99.0@sha256:04f55e1f702e55c7eef32fe8a1652448114cf7961964a0ac7f392f6ac1d0a3db
+    resources:
+      requests:
+        cpu: 10m
+        memory: 48Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+  volumes:
+  - name: code
+    configMap:
+      name: boxp-1285-code
+      items:
+      - key: langfuse-identity.mjs
+        path: argoproj/langfuse/files/langfuse-identity.mjs
+      - key: langfuse-limits.mjs
+        path: argoproj/langfuse/files/langfuse-limits.mjs
+      - key: langfuse-pod.mjs
+        path: argoproj/langfuse/files/langfuse-pod.mjs
+      - key: langfuse-public.mjs
+        path: argoproj/langfuse/files/langfuse-public.mjs
+      - key: langfuse-api.mjs
+        path: scripts/incident/langfuse-api.mjs
+      - key: langfuse-audited.mjs
+        path: scripts/incident/langfuse-audited.mjs
+      - key: langfuse-bundle.mjs
+        path: scripts/incident/langfuse-bundle.mjs
+      - key: langfuse-capture.mjs
+        path: scripts/incident/langfuse-capture.mjs
+      - key: langfuse-channel.mjs
+        path: scripts/incident/langfuse-channel.mjs
+      - key: langfuse-direct.mjs
+        path: scripts/incident/langfuse-direct.mjs
+      - key: langfuse-events.mjs
+        path: scripts/incident/langfuse-events.mjs
+      - key: langfuse-expiry.mjs
+        path: scripts/incident/langfuse-expiry.mjs
+      - key: langfuse-handoff.mjs
+        path: scripts/incident/langfuse-handoff.mjs
+      - key: langfuse-issuer.mjs
+        path: scripts/incident/langfuse-issuer.mjs
+      - key: langfuse-local.mjs
+        path: scripts/incident/langfuse-local.mjs
+      - key: langfuse-manager-server.mjs
+        path: scripts/incident/langfuse-manager-server.mjs
+      - key: langfuse-manager.mjs
+        path: scripts/incident/langfuse-manager.mjs
+      - key: langfuse-minio-probe.mjs
+        path: scripts/incident/langfuse-minio-probe.mjs
+      - key: langfuse-oauth.mjs
+        path: scripts/incident/langfuse-oauth.mjs
+      - key: langfuse-once.mjs
+        path: scripts/incident/langfuse-once.mjs
+      - key: langfuse-peers.mjs
+        path: scripts/incident/langfuse-peers.mjs
+      - key: langfuse-quiescent.mjs
+        path: scripts/incident/langfuse-quiescent.mjs
+      - key: langfuse-receiver.mjs
+        path: scripts/incident/langfuse-receiver.mjs
+      - key: langfuse-restic.mjs
+        path: scripts/incident/langfuse-restic.mjs
+      - key: langfuse-restore-pod.mjs
+        path: scripts/incident/langfuse-restore-pod.mjs
+      - key: langfuse-role-main.mjs
+        path: scripts/incident/langfuse-role-main.mjs
+      - key: langfuse-roles.mjs
+        path: scripts/incident/langfuse-roles.mjs
+      - key: langfuse-routes.mjs
+        path: scripts/incident/langfuse-routes.mjs
+      - key: langfuse-scoped.mjs
+        path: scripts/incident/langfuse-scoped.mjs
+      - key: langfuse-seal.mjs
+        path: scripts/incident/langfuse-seal.mjs
+      - key: langfuse-startup.mjs
+        path: scripts/incident/langfuse-startup.mjs
+      - key: langfuse-store.mjs
+        path: scripts/incident/langfuse-store.mjs
+      - key: langfuse-supervisor.mjs
+        path: scripts/incident/langfuse-supervisor.mjs
+      - key: langfuse-witness.mjs
+        path: scripts/incident/langfuse-witness.mjs
+  - name: peers
+    configMap:
+      name: boxp-1285-public-peers
+  - name: public
+    emptyDir:
+      medium: Memory
+      sizeLimit: 1Mi
+  - name: work
+    emptyDir:
+      medium: Memory
+      sizeLimit: 768Mi
+  - name: tools
+    emptyDir:
+      medium: Memory
+      sizeLimit: 192Mi
+  restartPolicy: Never
+  initContainers:
+  - name: stage
+    image: cgr.dev/chainguard/minio:latest@sha256:a9e0dbb756a51d4fdbf529f1b8918ef497578517cb964d9a1c57ab7978dacd4a
+    command:
+    - /usr/bin/cp
+    - /usr/bin/minio
+    - /tools/minio
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop:
+        - ALL
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi
+    volumeMounts:
+    - name: tools
+      mountPath: /tools
+  enableServiceLinks: false

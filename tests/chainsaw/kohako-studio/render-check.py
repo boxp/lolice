@@ -46,8 +46,9 @@ assert env['KOHAKO_ACCESS_AUD'] == 'bd491ea940b2fe8ced4ff62699c58a02bce6919da798
 assert env['KOHAKO_VERIFIER_ENABLED'] == 'true'
 # BOXP-1218 TD-01: verifier-only model comparison (6.2 Sol vs 6.3 Astra); the Hermes default stays as is.
 assert env['KOHAKO_VERIFY_MODELS'] == 'openai-codex:gpt-6.2-sol,openai-codex:gpt-6.3-astra'
-# BOXP-524: voice input reuses only the in-cluster whisper.cpp (even-g2-lab/kohako-stt); no external STT.
+# BOXP-524: keep in-cluster Whisper for Studio, watch and rollback.
 assert env['KOHAKO_STT_URL'] == 'http://kohako-stt.even-g2-lab.svc.cluster.local:8080'
+assert env['KOHAKO_HAAS_URL'] == 'http://kohako-stt-haas.even-g2-lab.svc.cluster.local:8080'
 bff_policy = get(studio, 'NetworkPolicy', 'kohako-studio-bff')['spec']
 assert [r['destination'] for r in bff_policy['egress'] if r['destination'].get('selector') == "app == 'kohako-stt'"] == [{'selector': "app == 'kohako-stt'", 'namespaceSelector': "kubernetes.io/metadata.name == 'even-g2-lab'", 'ports': [8080]}]
 ws = get(workspace, 'Deployment', 'codex-workspace')['spec']['template']['spec']
@@ -69,6 +70,12 @@ assert volume['projected']['sources'] == [{'serviceAccountToken': {'audience': '
 mounts = [(c['name'], m) for c in ws['containers'] + ws.get('initContainers', []) for m in c.get('volumeMounts', []) if m['name'] == 'kohako-bff-telop']
 assert mounts == [('kohako-telop-relay', {'name': 'kohako-bff-telop', 'mountPath': '/var/run/secrets/kohako-bff-telop', 'readOnly': True})]
 assert env['KOHAKO_TELOP_ENABLED'] == 'true' and env['KOHAKO_TELOP_USERNAME'] == 'system:serviceaccount:codex-workspace:codex-workspace'
+# BOXP-1326: the talk trial token goes only to kohako-talk-relay; the start time is fixed (7 days from it, in the BFF).
+volume = next(x for x in ws['volumes'] if x['name'] == 'kohako-bff-talk')
+assert volume['projected']['sources'] == [{'serviceAccountToken': {'audience': 'kohako-bff-talk', 'expirationSeconds': 3600, 'path': 'token'}}]
+mounts = [(c['name'], m) for c in ws['containers'] + ws.get('initContainers', []) for m in c.get('volumeMounts', []) if m['name'] == 'kohako-bff-talk']
+assert mounts == [('kohako-talk-relay', {'name': 'kohako-bff-talk', 'mountPath': '/var/run/secrets/kohako-bff-talk', 'readOnly': True})]
+assert env['KOHAKO_TALK_START_AT'] == '2026-12-20T12:00:00+09:00' and env['KOHAKO_TALK_USERNAME'] == 'system:serviceaccount:codex-workspace:codex-workspace'
 assert {'name': 'data', 'mountPath': '/data'} in bff['volumeMounts']
 assert bff_deploy['spec']['strategy'] == {'type': 'Recreate'}
 web_deploy = get(studio, 'Deployment', 'kohako-studio-web')

@@ -64,7 +64,7 @@ export async function servePermit({ path, pin, patch, deadline }) {
           const safe = { status: 200, body: { kind: 'ConfigMap', apiVersion: 'v1',
             metadata: { namespace: 'langfuse', name: 'langfuse-events-boxp-1285',
               uid: pinned.uid, resourceVersion: meta.resourceVersion },
-            immutable: true, data: { state: 'spent' } } };
+            immutable: true, data: { state: 'ready', spent: 'true' } } };
           socket.end(JSON.stringify(safe));
         } catch { socket.destroy(); }
       })();

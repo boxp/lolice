@@ -104,7 +104,7 @@ tests:
               notify_hermes: "true"
             exp_annotations:
               summary: 週枠の推定の収集が止まっている
-              description: 推定の収集（codex-cron の quota-estimate job）が 40 分以上更新されないか、Langfuse / Prometheus を読めていない。この間の乖離は不明で、「異常なし」とは読まない。
+              description: 推定の収集（codex-cron の quota-estimate job）が 40 分以上更新されないか、Langfuse / Prometheus を読めていないか、利用可能なモデルの一覧の一部を読めていない（ai_quota_available_sources_unread）。この間の乖離や係数の対応漏れは不明で、「異常なし」とは読まない。
               runbook_next_actions: 許可された次 action = codex-cron の実行記録（~/.codex-cron/runs/quota-estimate）と ai_quota_estimate_metrics_file_age_seconds を確かめる・記録。禁止 = 収集の連打、閾値を緩めること。
   - name: 読み取りの失敗と、系列が無いとき
     interval: 1m
@@ -124,7 +124,7 @@ tests:
               notify_hermes: "true"
             exp_annotations:
               summary: 週枠の推定の収集が止まっている
-              description: 推定の収集（codex-cron の quota-estimate job）が 40 分以上更新されないか、Langfuse / Prometheus を読めていない。この間の乖離は不明で、「異常なし」とは読まない。
+              description: 推定の収集（codex-cron の quota-estimate job）が 40 分以上更新されないか、Langfuse / Prometheus を読めていないか、利用可能なモデルの一覧の一部を読めていない（ai_quota_available_sources_unread）。この間の乖離や係数の対応漏れは不明で、「異常なし」とは読まない。
               runbook_next_actions: 許可された次 action = codex-cron の実行記録（~/.codex-cron/runs/quota-estimate）と ai_quota_estimate_metrics_file_age_seconds を確かめる・記録。禁止 = 収集の連打、閾値を緩めること。
   # モデルの追加・改名: 係数の無いモデルが 24 時間で 100 万トークン以上、1 時間続いたら鳴る。100 万未満は鳴らさない。
   - name: 係数の無いモデル
@@ -154,3 +154,92 @@ tests:
               summary: 係数の無いモデルが使われている（週枠の推定に入らない）
               description: codex の gpt-9-nova が直近 24 時間に 5M トークン使われたが、週枠の係数が無いため推定は「未推定」で、 推定の合計は実際より小さい。モデルの追加・改名の対応漏れの疑い。仕様 5 章の手順で係数を決めるまで、画面では 0 % ではなく未推定と出る。
               runbook_next_actions: 許可された次 action = 係数を決めるための集計・quota-coefficients.edn の修正の提案と PR。禁止 = 根拠なしに係数を入れること、担当モデルの自動変更。
+  - name: 予約は完全一致のみ、改名は100万ちょうどで1時間。一覧にあり予約の無いモデルは別の通知だけ
+    interval: 1m
+    input_series:
+      - series: 'ai_quota_reevaluation_reserved{job="codex-workspace-ai-ops-metrics",provider="claude",model="claude-sonnet-5-5"}'
+        values: '1x65'
+      - series: 'ai_quota_reevaluation_reserved{job="codex-workspace-ai-ops-metrics",provider="claude",model="claude-haiku-5-5"}'
+        values: '1x65'
+      - series: 'ai_quota_reevaluation_reserved{job="codex-workspace-ai-ops-metrics",provider="codex",model="gpt-5.6-luna"}'
+        values: '1x65'
+      - series: 'ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",provider="claude",model="claude-opus-6-0",state="unestimated"}'
+        values: '9000000x65'
+      - series: 'ai_quota_available_reservation{job="codex-workspace-ai-ops-metrics",provider="claude",model="claude-opus-6-0",reservation="missing"}'
+        values: '1x65'
+      - series: 'ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",provider="claude",model="claude-sonnet-5-5",state="unestimated"}'
+        values: '1399243x65'
+      - series: 'ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",provider="claude",model="claude-haiku-5-5",state="unestimated"}'
+        values: '100000000x65'
+      - series: 'ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",provider="codex",model="gpt-5.6-luna",state="unestimated"}'
+        values: '20000000x65'
+      - series: 'ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",provider="claude",model="claude-sonnet-5-6",state="unestimated"}'
+        values: '1000000x65'
+      - series: 'ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",provider="codex",model="gpt-5x6-luna",state="unestimated"}'
+        values: '1000000x65'
+      - series: 'ai_quota_model_tokens_24h{job="codex-workspace-ai-ops-metrics",provider="codex",model="gpt-new",state="unestimated"}'
+        values: '999999x65'
+    promql_expr_test:
+      - expr: 'count by (model) (ALERTS{alertname="AiOpsQuotaModelUnestimated",alertstate="firing"})'
+        eval_time: 60m
+        exp_samples:
+          - labels: '{model="claude-sonnet-5-6"}'
+            value: 1
+          - labels: '{model="gpt-5x6-luna"}'
+            value: 1
+  # BOXP-1371: 使われていなくても、係数も予約も無い利用可能なモデルを 30 分で知らせる。暫定＋予約・実測ありは知らせない。
+  - name: 予約の無い利用可能なモデル
+    interval: 1m
+    input_series:
+      - series: 'ai_quota_available_reservation{job="codex-workspace-ai-ops-metrics",provider="claude",model="claude-opus-6-0",reservation="missing"}'
+        values: '1x65'
+      - series: 'ai_quota_available_reservation{job="codex-workspace-ai-ops-metrics",provider="claude",model="claude-opus-5-6",reservation="reserved"}'
+        values: '1x65'
+      - series: 'ai_quota_available_reservation{job="codex-workspace-ai-ops-metrics",provider="claude",model="claude-opus-5-5",reservation="not_needed"}'
+        values: '1x65'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="AiOpsQuotaModelUnreserved",alertstate="firing"}'
+        eval_time: 29m
+        exp_samples: []
+      - expr: 'count by (model) (ALERTS{alertname="AiOpsQuotaModelUnreserved",alertstate="firing"})'
+        eval_time: 31m
+        exp_samples:
+          - labels: '{model="claude-opus-6-0"}'
+            value: 1
+  - name: モデルの一覧の一部を読めない
+    interval: 1m
+    input_series:
+      - series: 'ai_quota_estimate_generated_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x65'
+      - series: 'ai_quota_available_sources_unread{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x65'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="AiOpsQuotaEstimateStale",alertstate="firing"})'
+        eval_time: 31m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+  - name: 到達時だけ通知し、古い値や二重scrapeで再送せず再到達は別件
+    interval: 1m
+    input_series:
+      - series: 'ai_quota_model_reevaluation_timestamp_seconds{job="codex-workspace-ai-ops-metrics",provider="claude",model="claude-sonnet-5-5",pod="a"}'
+        values: '0x9 600x359 22200x9 0x10'
+      - series: 'ai_quota_model_reevaluation_timestamp_seconds{job="codex-workspace-ai-ops-metrics",provider="claude",model="claude-sonnet-5-5",pod="b"}'
+        values: '0x9 600x9 0x370'
+    promql_expr_test:
+      - expr: 'count by (model,reached_at) (ALERTS{alertname="AiOpsQuotaModelReevaluation",alertstate="firing"})'
+        eval_time: 11m
+        exp_samples:
+          - labels: '{model="claude-sonnet-5-5",reached_at="600"}'
+            value: 1
+      - expr: 'ALERTS{alertname="AiOpsQuotaModelReevaluation"}'
+        eval_time: 25m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="AiOpsQuotaModelReevaluation"}'
+        eval_time: 369m
+        exp_samples: []
+      - expr: 'count by (model,reached_at) (ALERTS{alertname="AiOpsQuotaModelReevaluation",alertstate="firing"})'
+        eval_time: 370m
+        exp_samples:
+          - labels: '{model="claude-sonnet-5-5",reached_at="22200"}'
+            value: 1

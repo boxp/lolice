@@ -2,9 +2,10 @@
 // No endpoint overrides, credentials from the environment or production entrypoint.
 import { consumeOnce } from './langfuse-once.mjs';
 import { captureEvents } from './langfuse-events.mjs';
+import { abortMs, readMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 
 export function policy(now) {
-  const date = { DateLessThan: { 'aws:CurrentTime': new Date(now + 15000).toISOString().replace(/\.\d{3}Z$/, 'Z') } };
+  const date = { DateLessThan: { 'aws:CurrentTime': new Date(now + readMs).toISOString().replace(/\.\d{3}Z$/, 'Z') } };
   const arn = 'arn:aws:s3:::langfuse';
   return { Version: '2012-10-17', Statement: [
     { Effect: 'Allow', Action: ['s3:ListBucket'], Resource: [arn],
@@ -28,7 +29,7 @@ async function capture({ auditOK, audited, pin, patch, issue, sdk, ...extra }, e
     if (auditOK !== true || Object.hasOwn(extra, 'endpoint')) throw Error();
     await consumeOnce(pin, patch, 'capture');
     const now = Date.now();
-    const signal = AbortSignal.timeout(14000);
+    const signal = AbortSignal.timeout(abortMs);
     const credentials = await issue(now, policy(now), signal);
     if (!['accessKeyId', 'secretAccessKey', 'sessionToken'].every(k =>
       typeof credentials?.[k] === 'string' && credentials[k].trim().length)) throw Error();
@@ -46,7 +47,7 @@ async function capture({ auditOK, audited, pin, patch, issue, sdk, ...extra }, e
         get: input => send(new sdk.GetObjectCommand(input)),
       }, audited);
       signal.throwIfAborted();
-      if (Date.now() >= now + 14000) throw Error();
+      if (Date.now() >= now + abortMs) throw Error();
       return data;
     } finally { client.destroy(); }
   } catch {

@@ -1,11 +1,13 @@
 #!/usr/bin/env bb
 ;; BOXP-1314: 週枠消費の推定・未推定・乖離の判定。期待値は仕様（Obsidian Projects/model-usage-attribution/quota-estimate-spec.md）
 ;; の規則と例から書いた（実装の出力は写していない）。実 Grafana・実 Prometheus は呼ばない。
+(require '[clj-yaml.core :as yaml])
 (require '[clojure.test :refer [deftest is testing run-tests]] '[clojure.edn :as edn] '[clojure.string :as str])
 (load-file "scripts/ai-ops-dashboard/quota_estimate.bb")
 (alias 'qe 'quota-estimate)
 
-(def cfg (edn/read-string (slurp "scripts/ai-ops-dashboard/quota-coefficients.edn")))
+(def raw (edn/read-string (slurp "scripts/ai-ops-dashboard/quota-coefficients.edn")))
+(def cfg (qe/resolve-cfg raw))
 (defn w [k] (first (filter #(= k (:key %)) (:windows cfg))))
 (defn approx= [a b] (< (abs (- a b)) 1e-9))
 
@@ -150,5 +152,213 @@
                               {:model "gpt-9-nova" :provider "(不明)" :tokens 1000000 :calls 1 :no-usage 0}])]
       (is (= 3 (:missing-calls (meta r))))
       (is (every? #(empty? (:unestimated (val %))) r)))))
+
+;; BOXP-1319: 全モデルの棚卸し（仕様 5-2 の表）。期待値は仕様の表から書いた。
+(deftest inventory-2026-12-19
+  (testing "仕様 5-2: Fable は直近 2 週の回帰で更新、Opus・Codex は据え置き"
+    (is (= [0.16 0.19] (get-in (w "shared") [:coef "claude-fable-5-2"])))
+    (is (= [0.16 0.19] (get-in (w "shared") [:coef "claude-fable-5-1"])) "同じ群は同じ係数")
+    (is (= [0.28 0.33] (get-in (w "fable") [:coef "claude-fable-5-2"])))
+    (is (= [0.28 0.33] (get-in (w "fable") [:coef "claude-fable-5-1"])))
+    (is (= [0.020 0.023] (get-in (w "shared") [:coef "claude-opus-5-5"])))
+    (is (= [0.0 0.003] (get-in (w "fable") [:coef "claude-opus-5-5"])))
+    (is (= [0.115 0.135] (get-in (w "codex") [:coef "gpt-6.3-astra"])))
+    (is (= [0.15 0.31] (get-in (w "codex") [:coef "gpt-6.2-sol"]))))
+  (testing "仕様 5-2: 寄与が誤差未満のモデルは係数を入れず未推定のまま（対象外の 0 にしない）"
+    (is (= :unestimated (qe/classify (w "shared") "claude-haiku-5-5" "claude")))
+    (is (= :unestimated (qe/classify (w "shared") "claude-sonnet-5-5" "claude")))
+    (is (= :unestimated (qe/classify (w "codex") "gpt-5.6-luna" "codex")))
+    (is (= :unestimated (qe/classify (w "codex") "gpt-6.[REDACTED:pinned]-sol" "codex")) "伏せ字で名前が欠けた記録も 0 にしない"))
+  (testing "仕様 5-2: 共有週枠の Fable 100 万トークンは 0.16〜0.19 %"
+    (let [e (get (qe/estimate cfg [{:model "claude-fable-5-2" :provider "claude" :tokens 1000000 :calls 1 :no-usage 0}]) "shared")]
+      (is (approx= (:low e) 0.16))
+      (is (approx= (:high e) 0.19)))))
+
+(deftest held-model-never-becomes-other
+  (let [usage (into {"claude-sonnet-5-5" 1000000}
+                    (for [i (range 10)] [(str "claude-new-" i) 2000000]))]
+    (is (= usage (qe/coverage-models cfg "claude" "unestimated" usage)))))
+
+(deftest reevaluation-rules
+  (doseq [[active obs expected] [[false :met [true true]] [true :met [true false]]
+                                  [true :unknown [true false]] [false :unknown [false false]]
+                                  [true :below [false false]] [false :below [false false]]]]
+    (is (= expected (qe/reevaluation-step active obs))))
+  (let [sonnet ["claude" "claude-sonnet-5-5"] luna ["codex" "gpt-5.6-luna"]]
+    (is (= :below (qe/reevaluation-observation cfg sonnet {:tokens 100000000 :days 1 :missing 0})))
+    (is (= :met (qe/reevaluation-observation cfg sonnet {:tokens 100000000 :days 2 :missing 0})))
+    (is (= :below (qe/reevaluation-observation cfg luna {:tokens 19999999 :days 1 :missing 0})))
+    (is (= :met (qe/reevaluation-observation cfg luna {:tokens 20000000 :days 1 :missing 0})))
+    (is (= :unknown (qe/reevaluation-observation cfg luna {:tokens 0 :days 0 :missing 1})))
+    (is (= :below (qe/reevaluation-observation cfg luna {:tokens 0 :days 0 :missing 0})))
+    (is (= :below (qe/reevaluation-observation (assoc-in cfg [:windows 2 :coef "gpt-5.6-luna"] [1 1]) luna {:tokens 20000000 :days 1 :missing 0})))))
+
+(deftest reevaluation-output-and-state
+  (let [key1 ["codex" "gpt-5.6-luna"]
+        rows {key1 {:tokens 20000000 :days 1 :missing 0}}
+        first-run (qe/reevaluation-result cfg {} rows true 1234)
+        text (qe/reevaluation-exposition first-run)
+        next-run (qe/reevaluation-result cfg (qe/read-reevaluation-state text) rows true 2345)
+        down (qe/reevaluation-result cfg (qe/read-reevaluation-state text) nil false 3456)]
+    (is (str/includes? text "ai_quota_model_tokens_7d{provider=\"codex\",model=\"gpt-5.6-luna\"} 20000000"))
+    (is (str/includes? text "ai_quota_model_reevaluation_timestamp_seconds{provider=\"codex\",model=\"gpt-5.6-luna\"} 1234"))
+    (is (= (count (:reevaluate raw)) (count (re-seq #"(?m)^ai_quota_model_tokens_7d\{" text))))
+    (is (str/includes? (qe/reevaluation-exposition next-run) "model=\"gpt-5.6-luna\"} 0"))
+    (is (true? (get-in down [:state key1])))
+    (is (str/includes? (qe/reevaluation-exposition down) "ai_quota_reevaluation_source_up 0"))))
+
+(deftest weekly-query-and-recovery
+  (let [sql (qe/weekly-sql 0 604800)]
+    (is (str/includes? sql "GROUP BY trace_id, observation_id"))
+    (is (str/includes? sql "start_time >= toDateTime64('1970-01-01 00:00:00'"))
+    (is (str/includes? sql "start_time < toDateTime64('1970-01-08 00:00:00'"))
+    (is (str/includes? sql "uniqExactIf(toDate(call_time, 'UTC'), total_tokens > 0)")))
+  (let [k ["claude" "claude-haiku-5-5"] rows {k {:tokens 100000000 :days 2 :missing 0}}
+        initial (qe/reevaluation-result cfg {} rows true 100)
+        active (:state initial)
+        outage (qe/reevaluation-result cfg active nil false 200)
+        unknown (qe/reevaluation-result cfg (:state outage) {k {:tokens 0 :days 0 :missing 1}} true 300)
+        still (qe/reevaluation-result cfg (:state unknown) rows true 400)
+        cleared (qe/reevaluation-result cfg (:state still) {} true 500)
+        again (qe/reevaluation-result cfg (:state cleared) rows true 600)]
+    (is (= 100 (get-in initial [:entries k :timestamp])))
+    (is (= 0 (get-in still [:entries k :timestamp])))
+    (is (true? (get-in unknown [:state k])))
+    (is (false? (get-in cleared [:state k])))
+    (is (= 600 (get-in again [:entries k :timestamp])))))
+
+;; Lean の全6遷移から両初期状態の深さ6までを再生する。
+(deftest replay-reevaluation
+  (let [table (map edn/read-string (str/split-lines (slurp "tests/quota-estimate/steps.edn")))]
+    (is (= 6 (count table)))
+    (letfn [(walk [a depth]
+              (when (pos? depth)
+                (doseq [[before obs after send] table :when (= a before)]
+                  (let [actual (qe/reevaluation-step a obs)]
+                    (is (= [after send] actual))
+                    (walk (first actual) (dec depth))))))]
+      (doseq [a [false true]] (walk a 6)))))
+
+(deftest incomplete-data
+  (let [k ["claude" "claude-sonnet-5-5"]]
+    (doseq [result [(qe/reevaluation-result cfg {k true} nil false 1)
+                    (qe/reevaluation-result cfg {k true} {k {:missing 1}} true 1)]]
+      (is (not (str/includes? (qe/reevaluation-exposition result)
+                              "ai_quota_model_tokens_7d{provider=\"claude\",model=\"claude-sonnet-5-5\"} 0")))))
+  (is (not (str/includes? (qe/weekly-sql 0 604800) "any(start_time) AS start_time"))))
+
+(deftest reevaluation-route
+  (let [secret (yaml/parse-string (slurp "argoproj/prometheus-operator/external-secret-alertmanager.yaml"))
+        am (yaml/parse-string (get-in secret [:spec :target :template :data :alertmanager.yaml]))
+        routes (get-in am [:route :routes])
+        find-route (fn [matcher] (first (filter #(= matcher (first (:matchers %))) routes)))
+        event (find-route "alertname = \"AiOpsQuotaModelReevaluation\"")
+        general (find-route "notify_hermes = \"true\"")]
+    (is (= "HermesNoResolved" (:receiver event)))
+    (is (not (:continue event)))
+    (is (= ["alertname" "provider" "model" "reached_at"] (:group_by event)))
+    (is (< (.indexOf routes event) (.indexOf routes general)))
+    (is (= "6h" (:repeat_interval general)))))
+
+
+;; ---- BOXP-1371: 暫定値・期間限定の倍率・再評価予約（仕様 5-3 の例） ----
+(def fx ;; 実データの更新で期待値が揺れないよう、仕様の例の係数だけを持つ表
+  {:windows [{:key "shared" :provider "claude" :prom {:provider "claude" :name "shared_7d"} :period ["2026-12-05T13:00:00Z" "2026-12-19T10:00:00Z"] :coef {"claude-opus-5-5" [0.020 0.023]}}
+             {:key "codex" :provider "codex" :prom {:provider "codex" :name "primary"} :period ["2026-12-12T06:00:00Z" "2026-12-19T01:00:00Z"] :coef {"gpt-6.3-astra" [0.1 0.2]}}]
+   :aliases {"claude-opus-[REDACTED:env]-6" "claude-opus-5-6"}
+   :provisional {"claude-opus-5-6" {:base "claude-opus-5-5" :ratio [1 1] :since "2026-12-22" :source "s" :reason "r"}}
+   :promotions [{:key "holiday" :provider "claude" :from "2026-12-21T19:00:00Z" :to "2027-01-04T00:00:00Z" :factor 0.5 :applies :unverified :source "s"}]
+   :reevaluate [{:provider "claude" :model "claude-opus-5-6" :tokens-7d 100000000 :days 2 :reason "r" :owner "claude-opus" :ticket "BOXP-1371"}]
+   :judge {:min-gap 3 :ratio 1.5}})
+(defn row [m p t & [promo]] {:model m :provider p :tokens t :calls 1 :no-usage 0 :promotion promo})
+(defn est-of [c k & rows] (get (qe/estimate (qe/resolve-cfg c) rows) k))
+(defn iso->s [s] (.getEpochSecond (java.time.Instant/parse s)))
+
+(deftest provisional-is-separate-from-measured
+  (let [c (qe/resolve-cfg fx) sh (first (:windows c)) e (est-of fx "shared" (row "claude-opus-5-6" "claude" 100000000))]
+    (is (= :provisional (qe/classify sh "claude-opus-5-6" "claude")))
+    (is (= :provisional (qe/classify sh "claude-opus-[REDACTED:env]-6" "claude")) "登録した別名")
+    (is (= :estimated (qe/classify sh "claude-opus-5-5" "claude")))
+    (is (= :unestimated (qe/classify sh "claude-sonnet-5-6" "claude")))
+    (is (= :unestimated (qe/classify sh "claude-opus-[REDACTED:env]-7" "claude")) "登録の無い伏せ字は推測で合算しない")
+    (is (approx= 2.0 (:low e))) (is (approx= 2.3 (:high e)))
+    (is (= {"claude-opus-5-6" 100000000} (:provisional e)))
+    (is (empty? (:unestimated e)))
+    (is (= {:status "under" :cause "provisional_model"} (qe/judge (:judge fx) e {:status "ok" :increase 9.0})))))
+
+(deftest promotion-boundaries-and-return
+  (let [c (qe/resolve-cfg fx) at #(qe/promotion-at c "claude" (iso->s %))]
+    (is (nil? (at "2026-12-21T18:59:59Z")))
+    (is (= "holiday" (at "2026-12-21T19:00:00Z")) "始端は含む（JST 12/22 04:00）")
+    (is (= "holiday" (at "2027-01-03T23:59:59Z")))
+    (is (nil? (at "2027-01-04T00:00:00Z")) "終端で通常係数へ戻る（JST 1/4 09:00）")
+    (is (nil? (qe/promotion-at c "codex" (iso->s "2026-12-25T00:00:00Z")))))
+  (doseq [[applies lo hi] [[:unverified 1.0 2.3] [:confirmed 1.0 1.15] [:not-applied 2.0 2.3]]]
+    (let [c (assoc-in fx [:promotions 0 :applies] applies)
+          e (est-of c "shared" (row "claude-opus-5-5" "claude" 100000000 "holiday"))
+          out (est-of c "shared" (row "claude-opus-5-5" "claude" 100000000))]
+      (is (approx= lo (:low e)) applies) (is (approx= hi (:high e)) applies)
+      (is (approx= (/ (+ lo hi) 2) (:mid e)))
+      (is (approx= 2.0 (:low out))) (is (approx= 2.3 (:high out)))))
+  (is (approx= 3.0 (:low (est-of fx "shared" (row "claude-opus-5-5" "claude" 100000000 "holiday") (row "claude-opus-5-5" "claude" 100000000)))) "境界を跨ぐ窓は記録ごと")
+  (is (approx= 10.0 (:low (est-of fx "codex" (row "gpt-6.3-astra" "codex" 100000000 "holiday")))) "Codex には掛けない")
+  (let [sql (qe/usage-sql (qe/resolve-cfg fx) 0 1)]
+    (is (str/includes? sql "start_time >= toDateTime64('2026-12-21 19:00:00', 6, 'UTC') AND start_time < toDateTime64('2027-01-04 00:00:00', 6, 'UTC')"))
+    (is (str/includes? sql "'claude-opus-[REDACTED:env]-6', 'claude-opus-5-6'"))))
+
+(deftest table-validation
+  (is (= [] (qe/table-errors raw)) "現行の表")
+  (is (= [] (qe/table-errors fx)))
+  (doseq [[why bad] {"実測と暫定の両方" (assoc-in fx [:windows 0 :coef "claude-opus-5-6"] [0.02 0.03])
+                     "暫定に予約なし" (assoc fx :reevaluate [])
+                     "基準に実測なし" (assoc-in fx [:provisional "claude-opus-5-6" :base] "claude-opus-9-9")
+                     "別 family の基準" (-> fx (assoc-in [:windows 0 :coef "claude-fable-5-2"] [0.1 0.2]) (assoc-in [:provisional "claude-opus-5-6" :base] "claude-fable-5-2"))
+                     "倍率の期間を含む回帰（二重補正）" (assoc-in fx [:windows 0 :period 1] "2026-12-23T00:00:00Z")
+                     "倍率の期間が逆" (assoc-in fx [:promotions 0 :to] "2026-12-20T00:00:00Z")
+                     "倍率の期間の重なり" (update fx :promotions conj (assoc (first (:promotions fx)) :key "b"))
+                     "適用の状態が不明" (assoc-in fx [:promotions 0 :applies] :maybe)
+                     "予約に担当なし" (update-in fx [:reevaluate 0] dissoc :owner)
+                     "実測済みの予約が残る" (update fx :reevaluate conj (assoc (first (:reevaluate fx)) :model "claude-opus-5-5"))
+                     "別名の先が不明" (assoc-in fx [:aliases "x"] "claude-unknown-1")}]
+    (is (seq (qe/table-errors bad)) why))
+  (is (= [] (qe/table-errors (-> fx (assoc-in [:windows 0 :period 1] "2026-12-23T00:00:00Z") (assoc-in [:windows 0 :promotions-removed] ["holiday"])))))
+  (testing "catalog のモデルは、実測係数か予約が必要（改名も別モデル）"
+    (is (= [] (qe/catalog-errors fx [{:model "claude-opus-5-5" :provider "claude"} {:model "claude-opus-5-6" :provider "claude"}])))
+    (is (= 1 (count (qe/catalog-errors fx [{:model "claude-opus-5-7" :provider "claude"}]))))))
+
+(deftest catalog-current-models-only
+  (let [dir (str (babashka.fs/create-temp-dir)) f (str dir "/model-catalog.edn") g (str dir "/broken.edn")]
+    (spit f (pr-str {:roles {"claude-opus" {:model "claude-opus-5-6" :previous "claude-opus-5-5" :history [{:model "claude-opus-5-5"}]}}}))
+    (spit g "{:roles")
+    (is (= {:models [{:model "claude-opus-5-6" :provider "claude"}] :unread 0} (qe/read-available-models f)) "旧版と履歴は数えない")
+    (is (= {:models [{:model "claude-opus-5-6" :provider "claude"}] :unread 2} (qe/read-available-models (str f ":" g ":" dir "/none.edn"))) "読めない分を黙って落とさない")
+    (babashka.fs/delete-tree dir)))
+
+(deftest reservation-output
+  (let [c (qe/resolve-cfg fx)
+        text (qe/exposition {:windows (qe/evaluate c [(row "claude-opus-5-6" "claude" 7 "holiday")] {}) :cfg c :coverage [(row "claude-opus-5-6" "claude" 7)] :unread 1
+                             :available [{:model "claude-opus-5-5" :provider "claude"} {:model "claude-opus-5-6" :provider "claude"} {:model "claude-sonnet-5-6" :provider "claude"}]
+                             :span 1 :lag 1 :end 1 :now 1})]
+    (doseq [s ["ai_quota_available_reservation{provider=\"claude\",model=\"claude-opus-5-5\",reservation=\"not_needed\"} 1"
+               "ai_quota_available_reservation{provider=\"claude\",model=\"claude-opus-5-6\",reservation=\"reserved\"} 1"
+               "ai_quota_available_reservation{provider=\"claude\",model=\"claude-sonnet-5-6\",reservation=\"missing\"} 1"
+               "ai_quota_reevaluation_reserved{provider=\"claude\",model=\"claude-opus-5-6\"} 1"
+               "ai_quota_provisional_tokens{provider=\"claude\",name=\"shared_7d\",model=\"claude-opus-5-6\"} 7"
+               "ai_quota_model_tokens_24h{provider=\"claude\",model=\"claude-opus-5-6\",state=\"provisional\"} 7"
+               "model=\"claude-opus-5-6\",coefficient=\"provisional\",recorded=\"yes\"} 1"
+               "ai_quota_available_sources_unread 1"]]
+      (is (str/includes? text s) s)))
+  (testing "暫定も到達時に再評価へ。実測係数が入れば対象から外れる"
+    (let [k ["claude" "claude-opus-5-6"] o #(qe/reevaluation-observation (qe/resolve-cfg %1) k %2)]
+      (is (= :met (o fx {:tokens 100000000 :days 2 :missing 0})))
+      (is (= :below (o fx {:tokens 99999999 :days 7 :missing 0})))
+      (is (= :unknown (o fx {:tokens 0 :days 0 :missing 1})))
+      (is (= :below (o (-> fx (dissoc :provisional) (assoc-in [:windows 0 :coef "claude-opus-5-6"] [0.02 0.03])) {:tokens 100000000 :days 2 :missing 0}))))))
+
+(deftest models-5-6-registered
+  (is (= :provisional (qe/classify (w "shared") "claude-opus-5-6" "claude")))
+  (is (= [0.02 0.023] (mapv double (get-in (w "shared") [:coef "claude-opus-5-6"]))))
+  (is (= :unestimated (qe/classify (w "shared") "claude-sonnet-5-6" "claude")) "別 family の価格比は使わない")
+  (is (= #{"claude-opus-5-6" "claude-sonnet-5-6" "claude-sonnet-5-5" "claude-haiku-5-5" "gpt-5.6-luna"} (set (map :model (:reevaluate raw))))))
 
 (let [{:keys [fail error]} (run-tests)] (System/exit (if (zero? (+ fail error)) 0 1)))

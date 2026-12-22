@@ -162,9 +162,10 @@
     },
     {
       "customType": "regex",
-      "description": "BOXP-852: kohako-studio の speech.cpp (zip の sha256 を同じ PR で更新する)",
+      "description": "BOXP-852/1335: speech.cpp (zip のファイル名の版と sha256 を同じ PR で更新する)",
       "managerFilePatterns": [
-        "/^argoproj/kohako-studio/configmap-drama3-launcher\\.yaml$/"
+        "/^argoproj/kohako-studio/configmap-drama3-launcher\\.yaml$/",
+        "/^argoproj/even-g2-lab/deployment-kohako-stt-haas\\.yaml$/"
       ],
       "matchStrings": [
         "speech\\.cpp/releases/download/v(?<currentValue>[0-9.]+)/"
@@ -262,6 +263,14 @@
         "https://github.com/prometheus-operator/kube-prometheus"
       ],
       "groupName": "kube-prometheus"
+    },
+    {
+      "description": "Langfuse の web と worker は同じ版で動かす。別々の PR だと時間あたりの PR 数の上限で片方だけ先に入り、版がずれる (BOXP-459)",
+      "matchPackageNames": [
+        "docker.io/langfuse/langfuse",
+        "docker.io/langfuse/langfuse-worker"
+      ],
+      "groupName": "langfuse"
     },
     {
       "description": "ADR 検査のツールは SHA-256 の更新が必要なので手動で merge する",

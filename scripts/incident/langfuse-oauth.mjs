@@ -1,7 +1,9 @@
 import { pinnedRoutes } from './langfuse-routes.mjs';
+import { driveRequestMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 import https from 'node:https';
 
-const failure = () => Error('Drive request failed');
+// Only an integer HTTP status may travel with the failure (BOXP-1347).
+const failure = status => Object.assign(Error('Drive request failed'), Number.isInteger(status) ? { status } : {});
 const drive = 'https://www.googleapis.com';
 const tokenURL = 'https://oauth2.googleapis.com/token';
 
@@ -18,28 +20,34 @@ function send({ method, url, headers = {}, body = Buffer.alloc(0), maxBytes = 65
       method, path: target.pathname + target.search,
       headers: { ...headers, host: target.hostname, 'content-length': String(body.length) },
     });
-    const timer = setTimeout(fail, 30000);
-    function fail() {
+    const timer = setTimeout(fail, driveRequestMs);
+    function fail(status) {
       clearTimeout(timer);
       req.destroy();
-      reject(failure());
+      reject(failure(status));
     }
-    req.on('error', fail);
+    req.on('error', () => fail());
     req.on('response', res => {
-      res.on('error', fail);
-      res.on('aborted', fail);
-      if (![200, 206, 308].includes(res.statusCode) ||
-          (res.statusCode === 308 && (method !== 'PUT' || res.headers.location))) return fail();
+      res.on('error', () => fail(res.statusCode));
+      res.on('aborted', () => fail(res.statusCode));
+      // 404 only for one file's metadata (an unreadable root, or a deleted rehearsal
+      // file); 204 only for DELETE of one file (BOXP-1347). Callers check the rest.
+      const file = target.origin === drive && /^\/drive\/v3\/files\/[A-Za-z0-9_-]+$/.test(target.pathname) &&
+        !target.searchParams.has('alt');
+      const allowed = res.statusCode === 201 ? method === 'PUT' : res.statusCode === 404 ? method === 'GET' && file :
+        res.statusCode === 204 ? method === 'DELETE' && file : [200, 206, 308].includes(res.statusCode);
+      if (!allowed ||
+          (res.statusCode === 308 && (method !== 'PUT' || res.headers.location))) return fail(res.statusCode);
       let size = 0;
       const chunks = [];
       res.on('data', chunk => {
         size += chunk.length;
-        if (size > maxBytes) return fail();
+        if (size > maxBytes) return fail(res.statusCode);
         chunks.push(chunk);
       });
       res.on('end', () => {
         clearTimeout(timer);
-        if (!res.complete) return fail();
+        if (!res.complete) return fail(res.statusCode);
         resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) });
       });
     });
@@ -72,7 +80,7 @@ export async function authorize({ client_id, client_secret, token }, fixture, ad
         if (target.origin !== drive || target.username || target.password || target.hash) throw failure();
         return await send({ ...request, headers: { ...request.headers,
           authorization: 'Bearer ' + value.access_token } }, fixture, pins);
-      } catch { throw failure(); }
+      } catch (error) { throw failure(error?.status); }
     };
-  } catch { throw failure(); }
+  } catch (error) { throw failure(error?.status); }
 }

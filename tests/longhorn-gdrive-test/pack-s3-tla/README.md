@@ -48,3 +48,33 @@ Run: `TLA2TOOLS_JAR=/path/to/tla2tools.jar ./run-tlc.sh` (Java 11+). Not run in 
 | `PackS3.cfg` (3 blocks, 4 packs) | Not finished within 10 minutes (stopped); not claimed |
 | Mutation: delete records apply to any pack (no pack check) | Invariant violated at depth 12: b1 deleted from pack 1, re-added in pack 2, the stale delete record removes it |
 | Mutation: commit without the gate | R1 violated at depth 4 |
+
+## BOXP-1361　圧縮時に要求を通す条件
+
+`CompactGate.tla` は §7.2-6 の排他だけを切り出す。候補が常にある状態で、
+予備判定後のロック更新と占有中の要求到着を許す。全巻のロックを
+安全・稼働中・不明に集約し、無通信時間と送信状態を quiet で表す。
+Protected は処理中の安全条件、Yield は待機要求が残る間の再取得禁止、
+Progress は待機要求がいずれ通ること。最後の性質は再判定・処理終了・
+要求処理が実行可能なままならいずれ実行されるという弱公平性を仮定する。
+要求は代表1件。実時間、I/O の期限、待ち行列の長さ、ロック本文の解析は扱わない。
+永続化と停止復帰の R1〜R3 は上記 PackS3 で独立に検査する。
+
+2026-12-21、tla2tools v1.8.0、Java 21 で
+`java -cp "$TLA2TOOLS_JAR" tlc2.TLC -workers 1 CompactGate.tla` を実行。
+生成124、異なる40状態、深さ7で違反なし。再判定を省く変異で Protected、
+解放後も処理を続ける変異で Yield の違反を検出した。
+
+逐次規則はリポジトリ直下から次のコマンドで照合できる（Lean 4.36.0）。
+
+```sh
+lean --run tests/longhorn-gdrive-test/pack-s3-lean/Compaction.lean | bb tests/longhorn-gdrive-test/pack-s3-lean/replay.bb
+bb tests/longhorn-gdrive-test/pack-s3-test.bb
+bb tests/codex-drive-backup/codex-pack-test.bb
+```
+
+Lean は要求優先・ロックによる停止・一度に最大1個を証明する。
+候補2個から要求有無とロックによる停止有無の全256列（深さ4）について
+各ステップ後の残数を実装と比較する。要求の順番は逐次リプレイが与える。
+実際のスレッド間の順序はこの照合の対象外で、別の bb 試験で要求を
+圧縮中に待たせ、次の圧縮より先に通る一例を確かめる。

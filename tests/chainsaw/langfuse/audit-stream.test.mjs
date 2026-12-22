@@ -14,7 +14,7 @@ import { witnessAudit } from '../../../scripts/incident/langfuse-witness.mjs';
 // evaluate the cron entrypoint, use real environment variables or load AWS.
 const source = readFileSync(new URL('../../../argoproj/langfuse/files/retention.mjs', import.meta.url), 'utf8');
 const audit = source.match(/^async function audit\(\) \{[\s\S]*?^\}/m)[0];
-const run = Function('process', 'report', 'chQuery', 'BUCKET', 'S3Client', 'ListObjectsV2Command',
+const run = Function('process', 'report', 'chQuery', 'BUCKET', 'AuditClient', 'ListObjectsV2Command',
   'GetObjectCommand', audit + '\nreturn audit()');
 process.chdir(tmpdir());
 class List { constructor(input) { this.input = input; } }
@@ -34,7 +34,7 @@ test('existing audit stream gates the socket permit and authenticated delivery',
     patches++;
     return { status: 200, body: { apiVersion: 'v1', kind: 'ConfigMap', immutable: true,
       metadata: { namespace: 'langfuse', name: 'langfuse-events-boxp-1285', uid: 'test', resourceVersion: '2' },
-      data: { state: 'spent' } } };
+      data: { state: 'ready', spent: 'true' } } };
   } });
   t.after(async () => { await permit.close(); server.close(); a.local.dispose(); b.local.dispose(); });
   for (const fault of ['missing-token','short','unscanned','later-step','too-early','date-crossing',null]) {
@@ -135,4 +135,44 @@ test('duplicate GET is refused before the audit client reads it again', async ()
   await assert.rejects(client.send(get), /audit evidence unavailable/);
   assert.equal(reads, 1);
   assert.throws(witness.rows);
+});
+
+// BOXP-1285: the hook must not change what the job reports or how it exits. When
+// its observer refuses the audit (over the capture limits, malformed pages), the
+// audit is repeated unobserved and the capture is marked as not observed.
+const runSteps = source.match(/^async function runSteps\(steps\) \{[\s\S]*?^\}/m)?.[0];
+const steps = (env, report, chQuery, observedClient, plainClient) => Function('process', 'report', 'chQuery',
+  'BUCKET', 'AuditClient', 'S3Client', 'ListObjectsV2Command', 'GetObjectCommand',
+  audit + '\n' + runSteps + '\nreturn runSteps([audit])')({ env }, report, chQuery, 'langfuse',
+  observedClient, plainClient, List, Get);
+
+test('a refused observation repeats the audit unobserved and leaves the report unchanged', async () => {
+  assert.ok(runSteps, 'runSteps is defined');
+  const many = n => Array.from({ length: n }, (_, i) => ({ Key: 'events/x' + String(i).padStart(4, '0'),
+    ETag: '"t"', Size: 3, LastModified: new Date(i) }));
+  const ch = async () => '{"data":[{"traces":1,"rows":1,"n":0}]}';
+  for (const [name, n, chQuery, expected] of [['over-limit', 501, ch, { failed: false, observed: false }],
+    ['within-limit', 2, ch, { failed: false, observed: true }],
+    ['clickhouse-down', 2, async () => { throw Error('down'); }, { failed: true, observed: false }]]) {
+    const items = many(n);
+    let reads = 0;
+    class Client {
+      send(cmd) {
+        if (!(cmd instanceof Get)) return { Contents: items, IsTruncated: false };
+        reads++;
+        return { ...items.find(x => x.Key === cmd.input.Key), ContentLength: 3, ContentType: 'application/json',
+          Metadata: {}, Body: [Buffer.from('abc')] };
+      }
+    }
+    const plain = {}, observed = {};
+    const plainResult = await steps({ SYNTHETIC_MARKER: 'marker' }, plain, chQuery, Client, Client);
+    const witness = witnessAudit({ S3Client: Client, ListObjectsV2Command: List, GetObjectCommand: Get });
+    const result = await steps({ SYNTHETIC_MARKER: 'marker' }, observed, chQuery, witness.S3Client, Client);
+    for (const report of [plain, observed]) delete report.audit?.s3?.oldest_age_hours; // clock-dependent
+    assert.deepEqual(observed, plain, name);
+    assert.equal(result.failed, plainResult.failed, name);
+    assert.deepEqual(result, expected, name);
+    if (expected.observed) assert.equal(witness.rows().length, n, name);
+    else if (name === 'over-limit') assert.throws(witness.rows, /audit evidence unavailable/, name);
+  }
 });

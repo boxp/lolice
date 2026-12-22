@@ -2261,14 +2261,15 @@ def _id(trace, key):
 
 
 def _usage(usage):
-    """Exclusive buckets: Hermes reports input/output plus cache and reasoning subsets when known."""
+    """Exclusive buckets. Hermes v1.0.0 sends prompt_tokens including the cache buckets and input_tokens already without
+    them, so the inclusive total comes first; subtracting from input_tokens counted the cache twice (BOXP-1317)."""
     if not isinstance(usage, dict):
         return None
     get = lambda *names: next((int(usage[n]) for n in names if isinstance(usage.get(n), (int, float))), 0)
     cached = get("cache_read_tokens", "cached_tokens", "cache_read_input_tokens")
     written = get("cache_write_tokens", "cache_creation_input_tokens")
     reasoning = get("reasoning_tokens")
-    raw_input = get("input_tokens", "prompt_tokens")
+    raw_input = get("prompt_tokens", "input_tokens")
     raw_output = get("output_tokens", "completion_tokens")
     details = {"input": max(raw_input - cached - written, 0), "output": max(raw_output - reasoning, 0)}
     for name, value in (("input_cached_tokens", cached), ("input_cache_creation", written), ("output_reasoning_tokens", reasoning)):

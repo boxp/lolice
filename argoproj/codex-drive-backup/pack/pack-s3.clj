@@ -683,6 +683,9 @@
 
 (defn compact! []
   (let [{:keys [dead repack]} (compaction-plan (:packs @state) (:durable @state) (:compact-ratio config))
+        ;; Process one old pack per exclusive section, including dead packs.
+        repack (when (empty? dead) (take 1 repack))
+        dead (take 1 dead)
         before {:packs (count (:packs @state)) :pack_bytes (reduce + 0 (vals (:packs @state)))}]
     (when (or (seq dead) (seq repack))
       (persist-deletes!)
@@ -717,13 +720,24 @@
                          :bytes_before (:pack_bytes before) :bytes_after (reduce + 0 (vals (:packs @state)))
                          :repacked (count repack) :removed (count dead)}))))
 
+;; Longhorn engine v1.12.2 backupstore/lock.go: renew every 60s, expire
+;; after 150s by FileTime. Only ignore the exact Go json.Marshal(FileLock)
+;; wire format after 10 minutes. Unknown formats and timestamps block.
+(def lock-grace-ms (* 10 60 1000))
+(defn stale-valid-lock? [key {:keys [bytes t]} now]
+  (and (integer? t) (pos? t) (< t (- now lock-grace-ms))
+       (bytes? bytes)
+       (when-let [[_ name] (re-matches #"\{\"Name\":\"(lock-[0-9a-f]{16})\",\"Type\":[12],\"Acquired\":(?:true|false)\}"
+                                      (String. ^bytes bytes "UTF-8"))]
+         (str/ends-with? key (str "/locks/" name ".lck")))))
+
 (defn compaction-due? []
-  (let [s @state
-        {:keys [dead repack]} (compaction-plan (:packs s) (:durable s) (:compact-ratio config))]
-    (and (or (seq dead) (seq repack))
-         (> (- (now-ms) (:last-req s 0)) (:compact-idle-ms config))
+  (let [s @state now (now-ms)]
+    (and (> (- now (:last-req s 0)) (:compact-idle-ms config))
          (nil? (:open s)) (empty? (:uploading s))
-         (not-any? lock-key? (keys (:meta s))))))
+         (every? (fn [[k v]] (or (not (lock-key? k)) (stale-valid-lock? k v now))) (:meta s))
+         (let [{:keys [dead repack]} (compaction-plan (:packs s) (:durable s) (:compact-ratio config))]
+           (boolean (or (seq dead) (seq repack)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; background loop
