@@ -21,3 +21,9 @@
 - 保管期間: 自動削除なし。合計 4 GiB で受付が止まる。バックアップはない。
 - 入口を閉じるとき: cloudflared を 0 台にする。
 - 鍵の交換: arch の keepers.rotation を変えて apply する。
+
+## 追補: Opt out でアップロード先を送らせる設定（2026-12-22）
+
+Opt out の本番で、保存先の設定だけでは生成前に「保存先なし」と断られた。模擬 API で比べると、
+`tools.disable_zdr_incompatible_tools = true` がない時は CLI がアップロード先を送らず、ある時だけ送る。
+この1行を `/etc/grok/managed_config.toml` に足す。環境変数で同じ設定にした実生成は、専用の保存先に届いた。
