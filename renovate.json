@@ -16,6 +16,18 @@
   "customManagers": [
     {
       "customType": "regex",
+      "description": "BOXP-1379: push 前ローカル検証の道具 (aqua.yaml)。aqua-checksums.json の更新が必要なので自動 merge しない",
+      "managerFilePatterns": [
+        "/^aqua\\.yaml$/"
+      ],
+      "matchStrings": [
+        "- name: (?<depName>[^@\\s]+)@(?<currentValue>v\\S+)",
+        "ref: (?<currentValue>v\\S+) # renovate: depName=(?<depName>\\S+)"
+      ],
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
       "description": "BOXP-1008: Argo CD 本体の upstream 版（argoproj/argocd/vendor/argo-cd/ はこの版の manifests/base の取り込み）。版だけ上がった PR は vendor 検査で落ちるので、PR ブランチで scripts/argocd-upstream/vendor.sh を実行して commit してから merge する",
       "managerFilePatterns": [
         "/^argoproj/argocd/upstream\\.env$/"
@@ -226,6 +238,30 @@
     }
   ],
   "packageRules": [
+    {
+      "description": "BOXP-1379: aqua.yaml は aqua update-checksum を PR ブランチで実行してから手動で merge する。conftest は CI の CONFTEST_VERSION と同じ PR で上げる",
+      "matchFileNames": [
+        "aqua.yaml"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "BOXP-1379: conftest は CI と aqua.yaml を同じ版にする",
+      "matchPackageNames": [
+        "open-policy-agent/conftest"
+      ],
+      "groupName": "conftest"
+    },
+    {
+      "description": "BOXP-1379: gitleaks は gitleaks-action の既定の版に合わせるので、単独では上げない",
+      "matchFileNames": [
+        "aqua.yaml"
+      ],
+      "matchPackageNames": [
+        "gitleaks/gitleaks"
+      ],
+      "enabled": false
+    },
     {
       "description": "BOXP-1078: 完了済みの1回限りの Job はテンプレートを変えられず、版を上げると Argo CD の差分計算が失敗する（lolice#1808 で codex-drive-backup が ComparisonError）。実際に動いた版のまま固定する",
       "matchFileNames": [
