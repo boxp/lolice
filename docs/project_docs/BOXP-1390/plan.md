@@ -6,9 +6,10 @@
 
 ## 変更
 
-`argoproj/ark-discord-bot/deployment.yaml` の `spec.replicas` を `1` から `0` にする。これ以外のリソースは変えない。
+- `argoproj/ark-discord-bot/deployment.yaml` の `spec.replicas` を `1` から `0` にする。
+- Bot 専用の ImageUpdater に `forceUpdate: true` を足す。`replicas: 0` だとイメージが Application の `status.summary.images` から消えてタグの追従が止まり、最新 10 件しか残さない ECR から固定中のタグが消えて再開できなくなるため（stable-diffusion と同じ対処）。
 
-- Application、Namespace、ConfigMap、ExternalSecret、RBAC、ImageUpdater、ECR のイメージは残す。
+- Application、Namespace、ConfigMap、ExternalSecret、RBAC、ECR のイメージは残す。
 - ark-server、palserver、palserver-2、他の Bot、Discord の設定・権限、監視ルールは変えない。
 - `replicas` を Git に書いたままにするので、手動で 1 に増やしても Argo CD の selfHeal が 0 に戻す。HPA はこの namespace に無い。
 
@@ -32,4 +33,4 @@
 4. Loki の `{namespace="ark-discord-bot"}` に `Connected to Discord as` と `Bot is now ready to receive messages` が出ることを確認する。
 5. Discord で `!ark status` に応答することを確認する。
 
-イメージは `.argocd-source-ark-discord-bot.yaml` のタグで起動する。停止中は Image Updater がタグを進めない可能性があり、ECR は最新 10 件しか残さない（boxp/arch の `terraform/aws/ark-discord-bot/ecr.tf`）。再開前にそのタグが ECR にあるかを確かめ、無ければ再開 PR で現存する最新のタグに書き換える。
+イメージは `.argocd-source-ark-discord-bot.yaml` のタグで起動する。停止中も Image Updater がタグを追従させる。念のため再開前にそのタグが ECR にあるかを確かめ、無ければ再開 PR で現存する最新のタグに書き換える。`forceUpdate` は再開後も残してよい。
