@@ -1,0 +1,17 @@
+# BOXP-1361: 案Bの反映前に取得した ark 12/21 分を別名で復元する（spec §6-4a）。
+# 本番 PVC に接続しない。検査合格後にこの検証用 Volume だけを GitOps で片付ける。
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: ark-drive-verify-1361
+  namespace: longhorn-system
+spec:
+  fromBackup: "s3://codex@us-east-1/?backup=backup-224452b790604d0f&volume=pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43"
+  backupTargetName: codex-drive
+  size: "53687091200"
+  numberOfReplicas: 1
+  diskSelector:
+    - usb-ssd
+  frontend: blockdev
+  accessMode: rwo
+  dataEngine: v1
