@@ -64,9 +64,10 @@ spec:
             capabilities:
               drop: ["ALL"]
           # golyat-3 の余りだけを使う（CPU は weight が小さいので本番の Pod が先）。GPU は使わない。
+          # ディスクは空き約 77GB（2026-12-23）。使い過ぎたらこの Pod だけが止まり、ノードの空き不足（本番の Pod の追い出し）には届かない量にする。
           resources:
-            requests: {cpu: 250m, memory: 6Gi}
-            limits: {memory: 14Gi}
+            requests: {cpu: 250m, memory: 6Gi, ephemeral-storage: 10Gi}
+            limits: {memory: 14Gi, ephemeral-storage: 28Gi}
           volumeMounts:
             - name: home
               mountPath: /license/UnityEntitlementLicense.xml
@@ -93,7 +94,7 @@ spec:
             name: kohako-check
         - name: work
           emptyDir:
-            sizeLimit: 40Gi
+            sizeLimit: 25Gi
         - name: dshm
           emptyDir:
             medium: Memory
