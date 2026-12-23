@@ -406,7 +406,7 @@ spec:
               mountPath: /app
               readOnly: true
         - name: docker
-          image: docker.io/docker:29.10.1-dind
+          image: docker.io/docker:29.10.2-dind
           imagePullPolicy: IfNotPresent
           args:
             - dockerd
