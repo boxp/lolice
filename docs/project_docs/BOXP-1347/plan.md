@@ -133,3 +133,12 @@ bb tests/chainsaw/langfuse/manager-probe.bb
 - このPRで `run.json` を restore にする。langfuse 側の一時構成と監査 CronJob への取得パッチを全て外し、codex-drive-backup 側は復元 Pod・それが参照するコード ConfigMap と peers ConfigMap、送受信を全拒否にした通信制限だけを残す。復元 Pod・コード・peers の定義は capture 時と完全一致（再作成なし）。
 - 次: 同期後に権限・印・Drive 投影・他3 Pod・監査パッチの消失、CronJob SA=default を確認。復元 Pod で再起動後の照合・期限処理（12/23 00:00 UTC）・作業域の空を確認してから withdrawn、取得から48時間以内（12/23 13:18 UTC まで）の廃棄を確認する。
 - Lean・TLA+: 不使用（既存の段階定義に沿った生成物の切替のみで新しい規則なし）。
+
+## 隔離復元の期限処理と全撤去（withdrawn、2026-12-23 UTC）
+
+- #2106 を 12/21 13:34:35 UTC にマージ（`faf8ccf3`）。langfuse 側の一時構成・監査 CronJob の取得パッチ・権限・印・Drive 投影・他3 Pod の消失と、CronJob の SA=default を確認した。
+- 復元役（UID `81724910…` 不変・再起動0）の Loki（namespace codex-drive-backup）: 再起動後の全件照合を通過 → 12/21 14:20:50 `restarted scanner: one hour verified`（samples=61）→ 12/23 00:00:00 `post-expiry list and control verified` → `boxp-1285 restore finished verified=true empty=true after=isolated`。Pod は終了0で Succeeded。
+- 期限後の一覧は対照1件だけで本文も一致し、作業域は空。消失の証拠は一覧上までで、物理消去は主張しない（仕様ノートのとおり）。
+- このPRで `run.json` を withdrawn にし、残っていた復元 Pod・コード ConfigMap・peers ConfigMap・通信制限の定義を削除する。langfuse 側は #2106 で撤去済みのため変更なし。
+- 次: 同期後に両 namespace の boxp-1285 名の実体0件、両 Application の Synced/Healthy、撤去後の定時監査 Complete を確認する（廃棄期限 12/23 13:18 UTC）。
+- Lean・TLA+: 不使用（構成の削除のみで新しい規則なし）。
