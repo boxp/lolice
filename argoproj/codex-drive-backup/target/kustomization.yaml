@@ -13,4 +13,3 @@ resources:
   - volume-ark-server-data-claim.yaml
   - volume-hermes-agent-data.yaml
   - volume-etcd-snapshots.yaml
-  - ark-verify-1361-volume.yaml

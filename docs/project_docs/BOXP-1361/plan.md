@@ -21,3 +21,5 @@
 1. 03:45〜22:00 UTC に日次・世代整理・BOXP-1358 と競合せず、保持期限（12/24 02:00 UTC の日次で整理予定）まで余裕があることを確認する。対象が Completed・削除中でなく、他のバックアップと復元がなく、codex-pack Ready、codex-drive 利用可、usb-ssd に 50 GiB の余裕がある場合だけ隔離復元を開始する。
 2. ark-drive-verify-1361 が restoreRequired=false、復元エラーなし、detached になったら別PRで読取専用の検査を行う。fsck clean と inode 数・使用量の妥当性を確認する。異常時は停止して報告する。
 3. 合格を記録後、今回の検証資源だけを後続PRで外す。本番PVCと保持世代には触れない。
+
+結果（2026-12-23）: 復元は 07:11 UTC にエラーなしで完了し、07:32 UTC の読取検査は `code=done state=clean used_inodes=470 used_bytes=5646397440` で合格した。検証用資源は外した。他の巻・他の世代は確かめていない。
