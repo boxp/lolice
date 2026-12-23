@@ -1,0 +1,66 @@
+;; scripts/prepush-check が走らせる検査の表（BOXP-1379）。scripts/prepush-check の正本は boxp/arch。
+;; 実行内容は CI の step の run を読んで使う。:cmd は、action で動く検査と、速い版にする検査だけ。
+;; static-tests は composite action の step を全部走らせる（増えた step も自動で対象）。
+;; :skip は作業環境で数秒を超えるか、手元に無い pip・docker が要るもの。:heavy で案内する。
+{:checks
+ [{:id "render-and-rego"
+   :ci {:file ".github/workflows/chainsaw.yaml" :job "static-policy" :step "Render manifests and run Rego policy (conftest test)"}
+   :tools {"kustomize" {:via :path :version-cmd "kustomize version" :ci-version [".github/workflows/chainsaw.yaml" "KUSTOMIZE_VERSION: v([0-9.]+)"]}
+           "yq" {:via :aqua}
+           "conftest" {:via :aqua :ci-version [".github/workflows/chainsaw.yaml" "CONFTEST_VERSION: ([0-9.]+)"]}}}
+  {:id "rego-unit"
+   :ci {:file ".github/workflows/chainsaw.yaml" :job "static-policy" :step "Rego policy unit tests (conftest verify)"}
+   :tools {"conftest" {:via :aqua :ci-version [".github/workflows/chainsaw.yaml" "CONFTEST_VERSION: ([0-9.]+)"]}}}
+  {:id "gitleaks"
+   :ci {:file ".github/workflows/gitleaks.yaml" :job "gitleaks" :uses "gitleaks/gitleaks-action"}
+   :cmd "gitleaks detect --redact --no-banner --exit-code=2 --log-opts=\"--no-merges --first-parent $PREPUSH_BASE..HEAD\""
+   :tools {"gitleaks" {:via :aqua}}}
+  {:id "adr"
+   :ci {:file ".github/workflows/adr.yaml" :job "adr" :step ".regomark/check.sh"}
+   :cmd ".regomark/check.sh --docs"}
+  {:id "studio-render"
+   :when {:paths ["argoproj/kohako-studio/**" "tests/kohako-studio/**"]}
+   :ci {:file ".github/workflows/chainsaw.yaml" :job "static-policy" :step "Studio render check"}
+   :tools {"yq" {:via :aqua}}}
+  {:id "alert-entry-dashboard" :ci {:file ".github/workflows/chainsaw.yaml" :job "static-policy" :step "Alert entry dashboard tests"}
+   :tools {"yq" {:via :aqua}}}
+  {:id "kohako-hikae-dashboard" :ci {:file ".github/workflows/chainsaw.yaml" :job "static-policy" :step "kohako-hikae dashboard (BOXP-853)"}}
+  {:id "hermes-default-plugins"
+   :when {:workflow-paths ".github/workflows/hermes-default-plugins.yaml"}
+   :ci {:file ".github/workflows/hermes-default-plugins.yaml" :job "check" :step "bb scripts/hermes-default-plugins-check.bb"}}
+  {:id "static-tests" :each true
+   :ci {:file ".github/actions/static-tests/action.yml"}
+   :skip #{"Hermes bootstrap unit tests" "Hermes plugin unit tests" "Nature Remo wakeup routine tests"
+           "longhorn-gdrive-test pack-s3 adapter tests" "longhorn-gdrive-test R-0 bandwidth tests"
+           "longhorn-gdrive-test consent page tests" "codex-drive-backup consent page tests"
+           "obsidian-git-mirror tests" "drive-broker tests"
+           "lolice DORA collector tests"}}]
+ :heavy
+ [{:id "Chainsaw" :how "CI で確認（kind が要る）。対象は tests/chainsaw/<component> のある component"
+   :when {:paths ["argoproj/**" "tests/chainsaw/**"]}}
+  {:id "Hermes の Python テスト" :how "PyYAML と aiohttp を入れた環境で python3 -B -m unittest discover -s tests/hermes-agent -p 'test_*.py'"
+   :when {:paths ["argoproj/hermes-agent/**" "tests/hermes-agent/**"]}}
+  {:id "Nature Remo wakeup" :how "bb tests/hermes-agent/nature-remo-wakeup-test.bb"
+   :when {:paths ["argoproj/hermes-agent/**" "tests/hermes-agent/nature-remo-wakeup-test.bb"]}}
+  {:id "longhorn の Drive 試験" :how "tests/longhorn-gdrive-test/ の pack-s3・d1・d2・d3・r0-bandwidth・consent の各 -test.bb を bb で実行"
+   :when {:paths ["argoproj/longhorn*/**" "tests/longhorn-gdrive-test/**"]}}
+  {:id "codex-drive-backup の同意ページ" :how "bb tests/codex-drive-backup/consent-test.bb"
+   :when {:paths ["argoproj/codex-drive-backup/**" "argoproj/codex-workspace/drive-backup/**" "tests/codex-drive-backup/**"]}}
+  {:id "obsidian-git-mirror" :how "bash tests/obsidian-git-mirror/mirror-test.sh"
+   :when {:paths ["argoproj/codex-workspace/obsidian-git-mirror/**" "tests/obsidian-git-mirror/**"]}}
+  {:id "drive-broker" :how "bb tests/drive-broker/broker-test.bb && bb tests/drive-broker/transfer-test.bb（写しの一致も CI が見る）"
+   :when {:paths ["argoproj/drive-broker/**" "argoproj/*/drive/**" "argoproj/hermes-agent/scripts/drive/**" "tests/drive-broker/**"]}}
+  {:id "DORA・障害記録" :how ".github/actions/static-tests/action.yml の lolice DORA collector tests の各行"
+   :when {:paths ["scripts/incident/**" "argoproj/**/incident/**" "argoproj/prometheus-operator/lolice-dora/**"
+                  "argoproj/prometheus-operator/dashboards/lolice-dora.json" "argoproj/codex-workspace/delivery-metrics/**"
+                  "argoproj/hermes-agent/**" "tests/incident/**" "tests/lolice-dora/**" "tests/delivery-metrics/**"]}}
+  {:id "Argo CD の取り込み" :how "bash tests/argocd-upstream/test.sh && scripts/argocd-upstream/vendor.sh --check"
+   :when {:paths ["argoproj/argocd/**" "scripts/argocd-upstream/**" "tests/argocd-upstream/**"]}}
+  {:id "workflow の単体テスト" :how "python3 -B -m unittest discover -s tests/workflows"
+   :when {:paths [".github/**" "tests/workflows/**" "tests/chainsaw/**"]}}
+  {:id "Grafana キーの境界" :how "CI で確認（PyYAML と docker が要る）"
+   :when {:paths ["argoproj/codex-workspace/**" "tests/codex-workspace/**"]}}
+  {:id "Lean" :how "lean で chainsaw.yaml の「Lean models」の各行"
+   :when {:paths ["tests/**/lean/**" "tests/**/*steps.txt"]}}
+  {:id "renovate-coverage" :how "scripts/renovate-coverage/run.sh"
+   :when {:paths [".github/**" "**/*.env" "argoproj/**" "aqua.yaml" "scripts/**" "tests/**" "renovate.json"]}}]}

@@ -79,4 +79,11 @@
 (check (str/includes? prompt "未登録であることだけを理由に result=silent にしません") "prompt forbids silence for registration alone")
 (check (str/includes? prompt "検収・継続操作・状態変更・再 queue・helper の限定実行は一切せず") "prompt keeps report-only without intervention")
 (check (str/includes? prompt "（report-only の票は対象外）") "continuation excludes report-only tickets")
+;; BOXP-1317: the turn reads only the runbook parts it needs (spec rules 9-11, examples 19-22).
+(check (str/includes? prompt "`bb /opt/data/scripts/supervision_reconcile.bb runbook --ids {ticket_id}`") "prompt reads the runbook through the bounded command for this ticket")
+(check (not (str/includes? prompt "は read_file で /opt/data/kohako-task-supervision.md を読み、")) "prompt no longer asks for a full runbook read")
+(check (str/includes? prompt "コマンドが失敗したときだけ、従来どおり read_file で /opt/data/kohako-task-supervision.md を読みます") "prompt falls back to read_file only when the command fails")
+(check (str/includes? prompt "registered: false") "prompt maps registered: false to report-only")
+(check (str/includes? prompt "supervision=unregistered なら未登録が確定なので runbook は読まず report-only とします") "an unregistered ticket still skips the runbook")
+(check (str/includes? prompt "明示登録を確認できなければ（runbook を読めない場合も）report-only とします") "an unreadable runbook still means report-only")
 (println "All Task Board filter tests passed")

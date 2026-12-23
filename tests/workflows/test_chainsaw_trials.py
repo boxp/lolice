@@ -24,6 +24,7 @@ class TrialTest(unittest.TestCase):
                 cwd=ROOT, env=dict(os.environ, GITHUB_OUTPUT=str(output)),
                 capture_output=True, text=True, check=True)
             values = dict(line.split('=', 1) for line in output.read_text().splitlines())
+            self.studio_render = values.get('studio_render')
             return json.loads(values['components']), values['calico_upgrade'], result.stdout + result.stderr
 
     def test_static_only_and_mixed(self):
@@ -31,8 +32,22 @@ class TrialTest(unittest.TestCase):
             components, calico, log = self.detect(path)
             self.assertEqual((components, calico), ([], 'false'))
             self.assertIn('BOXP-1274', log)
-        self.assertEqual(self.detect(LIST, 'argoproj/calico/x', 'argoproj/kohako-studio/x')[:2],
-                         (['kohako-studio'], 'true'))
+        self.assertEqual(self.detect(LIST, 'argoproj/calico/x', 'argoproj/kube-vip/x')[:2],
+                         (['kube-vip'], 'true'))
+
+    def test_studio_is_static_only(self):
+        # Studio の描画検査は static-policy だけで走り、kind は起動しない。
+        for path in ['argoproj/kohako-studio/x', 'tests/kohako-studio/render-check.py']:
+            self.assertEqual(self.detect(path)[:2], ([], 'false'))
+            self.assertEqual(self.studio_render, 'true')
+        self.assertEqual(self.detect('argoproj/kohako-studio/x', 'argoproj/kube-vip/x')[0], ['kube-vip'])
+        self.assertEqual(self.studio_render, 'true')
+        for path in ['argoproj/kube-vip/x', LIST, 'docs/kohako-studio/x', 'argoproj/kohako-studio-x/y']:
+            self.detect(path)
+            self.assertEqual(self.studio_render, 'false')
+
+    def test_removed_suite_is_not_selected(self):
+        self.assertEqual(self.detect('tests/chainsaw/kohako-studio/chainsaw-test.yaml')[0], [])
 
     def test_execution_changes(self):
         for path in ['.github/workflows/chainsaw.yaml', 'tests/workflows/require-isolated-kind.sh']:
@@ -42,9 +57,13 @@ class TrialTest(unittest.TestCase):
 
     def test_required_trials(self):
         self.assertIn('uses: ./.github/actions/static-tests', WORKFLOW)
-        for component, script in [('kohako-studio', 'run-static'), ('prometheus-operator', 'run-docker')]:
-            self.assertIn(f"contains(fromJSON(needs.detect.outputs.components), '{component}')", WORKFLOW)
-            self.assertIn(f'bash tests/chainsaw/{component}/{script}.sh', WORKFLOW)
+        self.assertIn("contains(fromJSON(needs.detect.outputs.components), 'prometheus-operator')", WORKFLOW)
+        self.assertIn('bash tests/chainsaw/prometheus-operator/run-docker.sh', WORKFLOW)
+        static = WORKFLOW.split('\n  static-policy:', 1)[1].split('\n  renovate-config-validator:', 1)[0]
+        self.assertIn("        if: needs.detect.outputs.studio_render == 'true'\n"
+                      '        run: bash tests/kohako-studio/render-check.sh\n', static)
+        self.assertIn('      studio_render: ${{ steps.detect.outputs.studio_render }}\n', WORKFLOW)
+        self.assertIn('      - static-policy\n', WORKFLOW)
         self.assertIn('      - grafana-docker\n', WORKFLOW)
 
     def test_docker_adapter_reuses_data_and_mounts_only_on_upgrade(self):

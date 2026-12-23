@@ -15,6 +15,19 @@ template:
     # The runner image is amd64 only; the arm64 control-plane nodes cannot run it.
     nodeSelector:
       kubernetes.io/arch: amd64
+    # BOXP-1384: prefer golyat-4 (16 cores); on the 4-core nodes one CI run takes about twice
+    # as long (BOXP-1380). This is a preference only: when golyat-4 cannot take the Pod, the
+    # scheduler places it on any other amd64 node.
+    affinity:
+      nodeAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          preference:
+            matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+              - golyat-4
     # Default (non-kubernetes) container mode: the runner never calls the k8s API.
     automountServiceAccountToken: false
     containers:

@@ -1,0 +1,16 @@
+# push 前ローカル検証（scripts/prepush-check、BOXP-1379）の道具。CI はこのファイルを使わない。
+# conftest は .github/workflows/chainsaw.yaml の CONFTEST_VERSION と同じ版にする（違えば prepush-check が exit 3）。
+# yq は CI では runner image 同梱で、版の定義が無い。gitleaks は gitleaks-action の既定の版。
+# 版を変えたら aqua update-checksum で aqua-checksums.json を更新する。
+checksum:
+  enabled: true
+  require_checksum: true
+  supported_envs:
+    - linux/amd64
+registries:
+  - type: standard
+    ref: v4.609.0 # renovate: depName=aquaproj/aqua-registry
+packages:
+  - name: mikefarah/yq@v4.55.1
+  - name: open-policy-agent/conftest@v0.71.1
+  - name: gitleaks/gitleaks@v8.24.3

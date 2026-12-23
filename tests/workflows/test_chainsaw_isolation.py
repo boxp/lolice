@@ -10,7 +10,6 @@ ROOT = Path(__file__).resolve().parents[2]
 GUARD = ROOT / 'tests/workflows/require-isolated-kind.sh'
 CHAINSAW = ROOT / 'tests/chainsaw'
 # suites that never talk to a cluster and therefore need no isolation guard.
-NO_CLUSTER_SUITES = {'kohako-studio'}
 LOOPBACK_SUITES = {'argocd', 'calico-upgrade', 'codex-workspace/task-board-langfuse', 'grafana-alloy'}
 MUTATING_HELPERS = ['tests/chainsaw/argocd/network-policy-impact.sh', 'tests/chainsaw/calico-upgrade/upgrade.sh', 'tests/chainsaw/grafana-alloy/log-pipeline.sh']
 
@@ -55,8 +54,6 @@ class IsolationGuardTest(unittest.TestCase):
         seen = set()
         for suite, test in suites():
             seen.add(suite)
-            if suite in NO_CLUSTER_SUITES:
-                continue
             with self.subTest(suite=suite):
                 steps = re.findall(r'^  - name: (\S+)$', test.read_text(), re.M)
                 self.assertEqual(steps[0], 'require-isolated-kind')
@@ -65,7 +62,6 @@ class IsolationGuardTest(unittest.TestCase):
                 expected = f"""content: '"${{REPO_ROOT}}/tests/workflows/require-isolated-kind.sh"{option}'\n"""
                 self.assertIn(expected, first)
         self.assertIn('hermes-agent/alertmanager-relay', seen)
-        self.assertTrue(NO_CLUSTER_SUITES <= seen)
 
     def test_scripts_invoked_directly_are_executable(self):
         for suite, test in suites():
@@ -73,12 +69,12 @@ class IsolationGuardTest(unittest.TestCase):
                 with self.subTest(suite=suite, script=relative):
                     self.assertTrue(os.access(ROOT / relative, os.X_OK))
 
-    def test_no_cluster_suites_do_not_use_kubectl(self):
-        for suite in NO_CLUSTER_SUITES:
-            for path in (CHAINSAW / suite).rglob('*'):
-                if path.is_file():
-                    with self.subTest(path=str(path)):
-                        self.assertNotIn('kubectl', path.read_text())
+    def test_static_studio_check_does_not_use_kubectl(self):
+        paths = [path for path in (ROOT / 'tests/kohako-studio').iterdir() if path.is_file()]
+        self.assertTrue(paths)
+        for path in paths:
+            with self.subTest(path=str(path)):
+                self.assertNotIn('kubectl', path.read_text())
 
     def test_guard_fails_closed_before_any_cluster_call(self):
         # Chainsaw may rewrite current-context; bind to the server in the

@@ -108,6 +108,10 @@ configMapGenerator:
   - name: hermes-agent-supervision-reconcile
     files:
       - scripts/supervision-reconcile/supervision_reconcile.bb
+  # BOXP-1181: 定期イベントの cron の前処理。仕様は vault Projects/recurring-events/spec.md。
+  - name: hermes-agent-recurring-events
+    files:
+      - scripts/recurring-events/recurring_events_gate.sh
   - name: hermes-agent-ai-ops-metrics
     files:
       - ai-ops-metrics/server.py

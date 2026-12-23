@@ -34,7 +34,7 @@ jq -c '.panels[] | . as $p | .targets[]? | select(has("expr")) | {title: $p.titl
 done
 # BOXP-1314 TD-01: 係数表に無いモデル（gpt-9-nova）を混ぜた合成の行で、実際の ClickHouse が「未推定」（NULL）を返し 0 にしないこと。
 sql=$(jq -r '.panels[] | select(.id == 5) | .targets[0].rawSql' "$dashboard" | sed -E 's/ FROM ai_ops_usage_v1 WHERE .* GROUP BY / FROM synthetic GROUP BY /')
-sql="WITH synthetic AS (SELECT * FROM values('model String, provider String, total_tokens UInt64, trace_id String, ticket String', ('gpt-9-nova', 'codex', 5000000, 't1', 'BOXP-1'), ('gpt-6.3-astra', 'codex', 1000000, 't2', 'BOXP-1'), ('claude-opus-5-5', 'claude', 1000000, 't3', ''))) $sql"
+sql="WITH synthetic AS (SELECT *, toDateTime64('2026-12-20 00:00:00', 6, 'UTC') AS start_time FROM values('model String, provider String, total_tokens UInt64, trace_id String, ticket String', ('gpt-9-nova', 'codex', 5000000, 't1', 'BOXP-1'), ('gpt-6.3-astra', 'codex', 1000000, 't2', 'BOXP-1'), ('claude-opus-5-5', 'claude', 1000000, 't3', ''))) $sql"
 jq -n --arg sql "$sql" '{queries:[{refId:"A",datasource:{uid:"langfuse-clickhouse",type:"grafana-clickhouse-datasource"},rawSql:$sql,format:1,queryType:"sql",editorType:"sql"}],from:"now-1h",to:"now"}' > "$tmp/request"
 query "$tmp/request" > "$tmp/response"; ok "$tmp/response"
 jq -e '.results.A.frames[0] | (.schema.fields | map(.name)) as $n | [.data.values | transpose[] | [$n, .] | transpose | map({(.[0]): .[1]}) | add] | map({(.["モデル"]): .}) | add
@@ -45,7 +45,7 @@ echo '合成の未登録モデル: Codex 週枠の推定は未推定（NULL）�
 # BOXP-1314 所見: 同じ票に未推定の Codex モデルと Claude があっても、Codex 週枠の推定は 0 ではなく未推定（NULL）。
 # 対象外のモデルだけの票は 0（該当なし）、係数ありと未推定が混ざる票は推定あり＋未推定の量。
 sql=$(jq -r '.panels[] | select(.id == 3) | .targets[] | select(.refId == "A") | .rawSql' "$dashboard" | sed -E 's/ FROM ai_ops_usage_v1 WHERE .* GROUP BY / FROM synthetic GROUP BY /')
-sql="WITH synthetic AS (SELECT * FROM values('model String, provider String, total_tokens UInt64, trace_id String, ticket String', ('gpt-9-nova', 'codex', 2000000, 't1', 'BOXP-1'), ('claude-opus-5-5', 'claude', 5000000, 't2', 'BOXP-1'), ('claude-opus-5-5', 'claude', 1000000, 't3', 'BOXP-2'), ('gpt-9-nova', 'codex', 1000000, 't4', 'BOXP-3'), ('gpt-6.2-sol', 'codex', 1000000, 't5', 'BOXP-3'))) $sql"
+sql="WITH synthetic AS (SELECT *, toDateTime64('2026-12-20 00:00:00', 6, 'UTC') AS start_time FROM values('model String, provider String, total_tokens UInt64, trace_id String, ticket String', ('gpt-9-nova', 'codex', 2000000, 't1', 'BOXP-1'), ('claude-opus-5-5', 'claude', 5000000, 't2', 'BOXP-1'), ('claude-opus-5-5', 'claude', 1000000, 't3', 'BOXP-2'), ('gpt-9-nova', 'codex', 1000000, 't4', 'BOXP-3'), ('gpt-6.2-sol', 'codex', 1000000, 't5', 'BOXP-3'))) $sql"
 jq -n --arg sql "$sql" '{queries:[{refId:"A",datasource:{uid:"langfuse-clickhouse",type:"grafana-clickhouse-datasource"},rawSql:$sql,format:1,queryType:"sql",editorType:"sql"}],from:"now-1h",to:"now"}' > "$tmp/request"
 query "$tmp/request" > "$tmp/response"; ok "$tmp/response"
 jq -e '.results.A.frames[0] | (.schema.fields | map(.name)) as $n | [.data.values | transpose[] | [$n, .] | transpose | map({(.[0]): .[1]}) | add] | map({(.["票"]): .}) | add
@@ -56,10 +56,22 @@ jq -e '.results.A.frames[0] | (.schema.fields | map(.name)) as $n | [.data.value
 echo '合成の票: 未推定の Codex と Claude が混ざる票の Codex 週枠は未推定（NULL）、Claude だけの票は 0、係数あり＋未推定の票は推定あり'
 # BOXP-1314 追補: 欠測（モデル名なしで提供元 codex、モデル名ありで提供元不明）は未推定に入れない。Codex 週枠の推定も未推定（NULL）にしない
 sql=$(jq -r '.panels[] | select(.id == 3) | .targets[] | select(.refId == "A") | .rawSql' "$dashboard" | sed -E 's/ FROM ai_ops_usage_v1 WHERE .* GROUP BY / FROM synthetic GROUP BY /')
-sql="WITH synthetic AS (SELECT * FROM values('model String, provider String, total_tokens UInt64, trace_id String, ticket String', ('', 'codex', 3000000, 't1', 'BOXP-1'), ('gpt-6.3-astra', 'codex', 1000000, 't2', 'BOXP-1'), ('gpt-9-nova', '(不明)', 1000000, 't3', 'BOXP-2'))) $sql"
+sql="WITH synthetic AS (SELECT *, toDateTime64('2026-12-20 00:00:00', 6, 'UTC') AS start_time FROM values('model String, provider String, total_tokens UInt64, trace_id String, ticket String', ('', 'codex', 3000000, 't1', 'BOXP-1'), ('gpt-6.3-astra', 'codex', 1000000, 't2', 'BOXP-1'), ('gpt-9-nova', '(不明)', 1000000, 't3', 'BOXP-2'))) $sql"
 jq -n --arg sql "$sql" '{queries:[{refId:"A",datasource:{uid:"langfuse-clickhouse",type:"grafana-clickhouse-datasource"},rawSql:$sql,format:1,queryType:"sql",editorType:"sql"}],from:"now-1h",to:"now"}' > "$tmp/request"
 query "$tmp/request" > "$tmp/response"; ok "$tmp/response"
 jq -e '.results.A.frames[0] | (.schema.fields | map(.name)) as $n | [.data.values | transpose[] | [$n, .] | transpose | map({(.[0]): .[1]}) | add] | map({(.["票"]): .}) | add
   | .["BOXP-1"]["未推定のモデル"] == "" and .["BOXP-1"]["未推定のトークン（百万）"] == 0 and (.["BOXP-1"]["Codex 週枠 推定（%）"] > 0)
     and .["BOXP-2"]["未推定のモデル"] == "" and .["BOXP-2"]["Codex 週枠 推定（%）"] == 0' "$tmp/response" >/dev/null || { echo '合成の欠測: 期待と違う' >&2; jq -c '.results.A.frames[0].data.values' "$tmp/response" >&2; exit 1; }
 echo '合成の欠測: モデル名なし・提供元不明の行は未推定に入らず、Codex 週枠の推定を NULL にしない'
+# BOXP-1371: 暫定（公式価格比）は推定に入り「暫定のモデル」に出る。期間限定の倍率は期間内の記録の下限だけに掛かり、始端の直前と終端ちょうどは通常に戻る。
+sql=$(jq -r '.panels[] | select(.id == 3) | .targets[] | select(.refId == "A") | .rawSql' "$dashboard" | sed -E 's/ FROM ai_ops_usage_v1 WHERE .* GROUP BY / FROM synthetic GROUP BY /')
+sql="WITH synthetic AS (SELECT * EXCEPT ts, toDateTime64(ts, 6, 'UTC') AS start_time FROM values('model String, provider String, total_tokens UInt64, trace_id String, ticket String, ts String', ('claude-opus-5-5', 'claude', 100000000, 't1', 'BEFORE', '2026-12-21 18:59:59'), ('claude-opus-5-5', 'claude', 100000000, 't2', 'START', '2026-12-21 19:00:00'), ('claude-opus-5-5', 'claude', 100000000, 't3', 'LAST', '2027-01-03 23:59:59'), ('claude-opus-5-5', 'claude', 100000000, 't4', 'END', '2027-01-04 00:00:00'), ('claude-opus-5-6', 'claude', 100000000, 't5', 'PROV', '2027-01-04 00:00:00'), ('claude-sonnet-5-6', 'claude', 100000000, 't6', 'SONNET', '2027-01-04 00:00:00'))) $sql"
+jq -n --arg sql "$sql" '{queries:[{refId:"A",datasource:{uid:"langfuse-clickhouse",type:"grafana-clickhouse-datasource"},rawSql:$sql,format:1,queryType:"sql",editorType:"sql"}],from:"now-1h",to:"now"}' > "$tmp/request"
+query "$tmp/request" > "$tmp/response"; ok "$tmp/response"
+jq -e '.results.A.frames[0] | (.schema.fields | map(.name)) as $n | [.data.values | transpose[] | [$n, .] | transpose | map({(.[0]): .[1]}) | add] | map({(.["票"]): .}) | add
+  | def near($lo; $hi): .["Claude 共有週枠 推定幅（%）"] | split("〜") | map(tonumber) | (.[0] - $lo | fabs < 0.02) and (.[1] - $hi | fabs < 0.02);
+  (.BEFORE | near(2; 2.3)) and (.START | near(1; 2.3)) and (.LAST | near(1; 2.3)) and (.END | near(2; 2.3)) and (.PROV | near(2; 2.3))
+    and .PROV["暫定のモデル"] == "claude-opus-5-6" and .PROV["暫定のトークン（百万）"] == 100 and .END["暫定のモデル"] == ""
+    and (.START["Claude 共有週枠 推定（%）"] - 1.65 | fabs < 1e-9)
+    and .SONNET["Claude 共有週枠 推定（%）"] == null and .SONNET["未推定のモデル"] == "claude-sonnet-5-6"' "$tmp/response" >/dev/null || { echo '合成の暫定・倍率: 期待と違う' >&2; jq -c '.results.A.frames[0].data.values' "$tmp/response" >&2; exit 1; }
+echo '合成の暫定・倍率: 期間の境界で下限だけ半分になり終端で戻る。Opus 5.6 は暫定、Sonnet 5.6 は未推定（NULL）'
