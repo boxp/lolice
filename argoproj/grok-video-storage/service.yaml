@@ -1,0 +1,24 @@
+# 外部入口（tunnel → 8080）と内部入口（codex-workspace → 8081）を別の Service に分ける。
+apiVersion: v1
+kind: Service
+metadata:
+  name: receiver
+spec:
+  selector:
+    app: receiver
+  ports:
+    - name: external
+      port: 8080
+      targetPort: external
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: receiver-internal
+spec:
+  selector:
+    app: receiver
+  ports:
+    - name: internal
+      port: 8081
+      targetPort: internal

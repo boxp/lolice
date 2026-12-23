@@ -9,4 +9,4 @@ spec:
   storageClassName: codex-workspace-longhorn
   resources:
     requests:
-      storage: 220Gi
+      storage: 256Gi

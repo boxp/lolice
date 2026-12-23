@@ -274,13 +274,3 @@ Grafana の読み取りキー（Secret `codex-workspace-grafana`、Viewer）は�
 printenv GRAFANA_SERVICE_ACCOUNT_TOKEN | wc -c
 curl -s -o /dev/null -w '%{http_code}\n' "$GRAFANA_URL/api/datasources"
 ```
-
-### BOXP-1315: レビュー往復試行の Clef 2 中継（期限つき）
-
-本人承認（票 BOXP-1315 の CD-05: 本試行に限り、識別子なし特徴量 7 項目だけ、追加課金は月 100 円まで）による、Workers AI `@cf/cloudflare/clef-2` への中継。
-
-- Workers AI のキー（Secret `codex-workspace-clef2-trial`、SSM `/lolice/codex-workspace/clef2-trial-cloudflare-api-token`、arch `terraform/cloudflare/b0xp.io/review-loop-trial-clef2`）を持つのは `clef2-auth-proxy`（Envoy、`127.0.0.1:13010`）だけ。Runner とエージェントのコンテナには置かない。
-- 通すのは `POST /clef-2` の 1 経路だけ（ほかは 404）。本文 4KB まで（超えると 413）、1 日 30 件まで（超えると 429。中継の再起動で数え直す）。どれも転送前に止める。
-- Runner は判断点ごとに、日 20・月 200 件と Grafana の当日 neurons（8,000 以下）を確かめてから送る（Obsidian `Projects/review-loop-trial/spec.md` §8）。
-- トークンは 2027-02-14T08:00Z に失効。試行終了の回収で、この中継と ExternalSecret → arch のトークンの順に撤去する。
-- 決まりの確認は `tests/codex-workspace/test_clef2_auth_proxy.py`。

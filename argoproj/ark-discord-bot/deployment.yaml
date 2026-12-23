@@ -7,7 +7,9 @@ metadata:
     app.kubernetes.io/name: ark-discord-bot
     app.kubernetes.io/managed-by: argocd
 spec:
-  replicas: 1
+  # BOXP-1390: 利用が無いため一時停止中（2026-12-23）。再開はここを 1 に戻すだけ。
+  # 手順と停止中の影響は docs/project_docs/BOXP-1390/plan.md。
+  replicas: 0
   strategy:
     type: RollingUpdate
     rollingUpdate:

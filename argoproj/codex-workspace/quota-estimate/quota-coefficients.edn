@@ -1,5 +1,6 @@
 ;; 週枠ごとの係数（週枠の % / 100 万トークン、下限〜上限）と対象のモデル。仕様: Obsidian Projects/model-usage-attribution/quota-estimate-spec.md
-;; - 係数の無い claude-haiku-5-5・claude-sonnet-5-5・gpt-5.6-luna は寄与が誤差未満で決めていない（仕様 5-2、再評価の条件もそこ）。
+;; - :coef は実測（回帰）で決めた係数だけ。公式情報からの暫定値は :provisional、期間限定の倍率は :promotions、実測の無いモデルの再評価の予約は :reevaluate（仕様 5-2・5-3）。
+;; - モデルを足す・改名するとき: 実測係数・暫定値・未推定のどれかを選び、実測係数が無ければ :reevaluate に必ず書く。`bb scripts/ai-ops-dashboard/quota_estimate.bb check` と CI が確かめる。
 ;; - :provider と :model-pattern で「その週枠を減らすモデル」を決める。対象で係数の無いモデルは未推定（0 % にしない）。
 ;; - 正本はこのファイル。argoproj/codex-workspace/quota-estimate/ の写しと一致することを CI が確かめる。
 {:basis "total_tokens (cache read を含む全 token)" :unit "週枠の % / 100万トークン"
@@ -18,5 +19,24 @@
             :period ["2026-12-12T06:00:00Z" "2026-12-19T01:00:00Z"] :estimated-at "2026-12-19" :r2 "0.92〜0.99（原点を通る回帰）"
             :source "BOXP-1314 3h/6h/12h 回帰、Astra と Sol/Terra 群（gpt-6.2-sol・gpt-6.1-sol・gpt-6.1-terra）の 2 変数 (Projects/model-usage-attribution/quota-estimate-spec.md)"
             :coef {"gpt-6.3-astra" [0.115 0.135] "gpt-6.2-sol" [0.15 0.31] "gpt-6.1-sol" [0.15 0.31] "gpt-6.1-terra" [0.15 0.31]}}]
+
+ ;; 暫定値 = :base の実測係数 × :ratio（下限・上限）。同じ family の旧版で、公式の単価の比が分かるものだけ。実測係数を入れたら消す。
+ :provisional {"claude-opus-5-6" {:base "claude-opus-5-5" :ratio [1 1] :since "2026-12-22"
+                                  :source "https://platform.claude.com/docs/en/about-claude/pricing"
+                                  :reason "Opus 5.5 と全種別（入力・キャッシュ書込・読込・出力）の公式単価が同額。週枠の倍率は公式に記載が無く、実測ではない"}}
+ ;; 伏せ字で欠けた記録上の名前 → 正式名。確かめたものだけを書く（書かない名前は未推定のまま）。
+ :aliases {"claude-opus-[REDACTED:env]-6" "claude-opus-5-6"}
+ ;; 期間限定の倍率。係数には混ぜない。始端を含み終端を除く。:applies は :unverified（下限だけに掛ける）/ :confirmed / :not-applied。
+ :promotions [{:key "holiday-2026" :label "2026 年末の利用枠 2 倍" :provider "claude" :from "2026-12-21T19:00:00Z" :to "2027-01-04T00:00:00Z" :factor 0.5 :applies :unverified
+               :source "https://support.claude.com/en/articles/19096155"
+               :note "公式では自動適用で、5 時間枠・週枠・Fable 専用週枠とも消費が半分。契約種別は対象だが、実測では適用をまだ確かめていない"}]
+ ;; 実測係数の無いモデルの再評価の予約。直近 7 日の合計と使った日数（UTC）が両方届いたときに 1 回通知する。
+ :reevaluate [{:provider "claude" :model "claude-opus-5-6" :tokens-7d 100000000 :days 2 :owner "claude-opus" :ticket "BOXP-1371"
+               :reason "暫定値（公式価格比）。実測は 12/22 からで 2 日未満"}
+              {:provider "claude" :model "claude-sonnet-5-6" :tokens-7d 100000000 :days 2 :owner "claude-opus" :ticket "BOXP-1371"
+               :reason "利用の記録が無く、同じ family の Sonnet 5.5 にも実測係数が無い。別 family との価格比は週枠の実測と合わない"}
+              {:provider "claude" :model "claude-sonnet-5-5" :tokens-7d 100000000 :days 2 :owner "claude-opus" :ticket "BOXP-1319" :reason "寄与が誤差未満で分離できない"}
+              {:provider "claude" :model "claude-haiku-5-5" :tokens-7d 100000000 :days 2 :owner "claude-opus" :ticket "BOXP-1319" :reason "寄与が誤差未満で分離できない"}
+              {:provider "codex" :model "gpt-5.6-luna" :tokens-7d 20000000 :days 1 :owner "claude-opus" :ticket "BOXP-1319" :reason "寄与が誤差未満で分離できない"}]
  ;; 実測との照合と検知（仕様 2 章 4〜6）。閾値は暫定 quota-estimate/v1-draft。
  :judge {:span-hours 6 :lag-hours 1 :min-gap 3 :ratio 1.5 :unestimated-alert-tokens 1000000}}

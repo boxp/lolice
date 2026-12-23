@@ -231,6 +231,13 @@ spec:
             - name: drive-broker-token
               mountPath: /var/run/secrets/drive-broker
               readOnly: true
+            # BOXP-1368: Grok Build の動画の保存先（設定と、内部から取り出すトークン）。
+            - name: grok-video-config
+              mountPath: /etc/grok
+              readOnly: true
+            - name: grok-video-read-token
+              mountPath: /var/run/secrets/grok-video-storage
+              readOnly: true
             - name: drive-cli
               mountPath: /opt/drive-broker/drive.sh
               subPath: drive.sh
@@ -807,6 +814,13 @@ spec:
             - name: drive-broker-token
               mountPath: /var/run/secrets/drive-broker
               readOnly: true
+            # BOXP-1368: Grok Build の動画の保存先（設定と、内部から取り出すトークン）。
+            - name: grok-video-config
+              mountPath: /etc/grok
+              readOnly: true
+            - name: grok-video-read-token
+              mountPath: /var/run/secrets/grok-video-storage
+              readOnly: true
             - name: drive-cli
               mountPath: /opt/drive-broker/drive.sh
               subPath: drive.sh
@@ -917,44 +931,6 @@ spec:
               memory: 128Mi
           volumeMounts:
             - name: grafana-auth-proxy-config
-              mountPath: /etc/envoy/envoy.yaml
-              subPath: envoy.yaml
-              readOnly: true
-        # BOXP-1315 (CD-05): the only holder of the Workers AI key for the review-loop
-        # trial's Clef 2 predictions. The task-board runner posts identifier-free features
-        # to http://127.0.0.1:13010/clef-2; this proxy forwards only that POST to
-        # Workers AI clef-2, caps the body at 4KB and the requests at 30 a day.
-        # Loopback only, no admin interface, no access log.
-        - name: clef2-auth-proxy
-          image: docker.io/envoyproxy/envoy@sha256:4d496918618a7ebd6c71ae8285e31ebff092f3a0a5ad642d50decf4a54eb2456
-          imagePullPolicy: IfNotPresent
-          command: ["/usr/local/bin/envoy"]
-          args: ["-c", "/etc/envoy/envoy.yaml", "--concurrency", "1", "--log-level", "warn", "--disable-hot-restart"]
-          env:
-            - name: CLEF2_CLOUDFLARE_API_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: codex-workspace-clef2-trial
-                  key: cloudflare-api-token
-                  # A missing key must not stop the workspace Pod: the relay then only gets 401s.
-                  optional: true
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 101
-            runAsGroup: 101
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-            readOnlyRootFilesystem: true
-          resources:
-            requests:
-              cpu: 10m
-              memory: 32Mi
-            limits:
-              cpu: 200m
-              memory: 128Mi
-          volumeMounts:
-            - name: clef2-auth-proxy-config
               mountPath: /etc/envoy/envoy.yaml
               subPath: envoy.yaml
               readOnly: true
@@ -1408,9 +1384,6 @@ spec:
         - name: grafana-auth-proxy-config
           configMap:
             name: codex-workspace-grafana-auth-proxy
-        - name: clef2-auth-proxy-config
-          configMap:
-            name: codex-workspace-clef2-auth-proxy
         - name: kohako-bff-verifier
           projected:
             sources:
@@ -1425,6 +1398,21 @@ spec:
                   audience: drive-broker
                   expirationSeconds: 3600
                   path: token
+        # BOXP-1368: optional なので、Secret がまだなくても Pod は起動する。
+        - name: grok-video-config
+          secret:
+            secretName: codex-workspace-grok-video
+            optional: true
+            defaultMode: 0444
+            items:
+              - {key: managed_config.toml, path: managed_config.toml}
+        - name: grok-video-read-token
+          secret:
+            secretName: codex-workspace-grok-video
+            optional: true
+            defaultMode: 0444
+            items:
+              - {key: read-token, path: read-token}
         - name: drive-cli
           configMap:
             name: codex-workspace-drive

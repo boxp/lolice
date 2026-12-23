@@ -18,7 +18,7 @@ spec:
         # from the ConfigMap into the PVC only at Pod start. Bump this value
         # whenever task_board_webhook_route.json or the derived channel route changes
         # so Argo CD rolls the Pod and the new route definitions take effect.
-        boxp.io/task-board-webhook-route-revision: "2026-12-02-BOXP-903-waiting-event"
+        boxp.io/task-board-webhook-route-revision: "2026-12-22-BOXP-1317-bounded-runbook"
         # BOXP-462: bump when alertmanager_webhook_route.json / alertmanager_relay.* change.
         boxp.io/alertmanager-webhook-route-revision: "2026-11-28-BOXP-785-auto-incident"
         # BOXP-501: bump when kohako_home_reminder_route.json / kohako_home_reminder.* change.
@@ -1163,6 +1163,10 @@ spec:
               cp /bootstrap-scripts/supervision-reconcile/supervision_reconcile.bb /opt/data/scripts/supervision_reconcile.bb
               chmod 0644 /opt/data/scripts/supervision_reconcile.bb
               chown 1000:10000 /opt/data/scripts/supervision_reconcile.bb
+              # BOXP-1181: 定期イベントの cron の前処理（job の登録は register-job.sh。Git 管理なので毎回上書き）。
+              cp /bootstrap-scripts/recurring-events/recurring_events_gate.sh /opt/data/scripts/recurring_events_gate.sh
+              chmod 0755 /opt/data/scripts/recurring_events_gate.sh
+              chown 1000:10000 /opt/data/scripts/recurring_events_gate.sh
               cp /bootstrap/quiet_gate.sh /opt/data/scripts/quiet_gate.sh
               chmod 0755 /opt/data/scripts/quiet_gate.sh
               chown 1000:10000 /opt/data/scripts/quiet_gate.sh
@@ -1245,6 +1249,9 @@ spec:
               readOnly: true
             - name: supervision-reconcile
               mountPath: /bootstrap-scripts/supervision-reconcile
+              readOnly: true
+            - name: recurring-events
+              mountPath: /bootstrap-scripts/recurring-events
               readOnly: true
             - name: drive
               mountPath: /bootstrap-scripts/drive
@@ -1596,6 +1603,9 @@ spec:
         - name: supervision-reconcile
           configMap:
             name: hermes-agent-supervision-reconcile
+        - name: recurring-events
+          configMap:
+            name: hermes-agent-recurring-events
         - name: drive
           configMap:
             name: hermes-agent-drive
