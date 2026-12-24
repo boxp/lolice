@@ -209,7 +209,7 @@ ConfigMap `vrchat-unity-oneshot` がある間だけ、ops の最後に中の `ru
 いまは、本人が承認した「おかえりの一室」1件の新規・非公開の送信にだけ使う。上の「アップロードを agent が行わない」は、
 この1件に限って外す。ログインと権利の確認の窓は本人だけが操作する。仕様は vault の
 `Projects/kohako-vrchat-companion/okaeri-room-upload-spec.md`。送信を確かめたら `oneshot/` と ConfigMap を外す。
-同意の登録が失敗した時は、決めた分類だけを結果の行に出す（試験は `tests/vrchat-unity/okaeri-agree-test.sh`）。
+同意の登録が失敗した時は、その要求だけの分類と、伏せた理由の文を結果の行に出す（試験は `tests/vrchat-unity/okaeri-agree-test.sh`）。
 
 ## 一式の直接配置（`drop/`、BOXP-1409）
 
