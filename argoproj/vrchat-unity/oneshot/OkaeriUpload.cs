@@ -128,19 +128,20 @@ public static class OkaeriUpload
         Say("照合: 本人のアカウント、送る権限あり、自分のワールド " + mine.Count + "件、同じ名前 " + same + "件"); if (same != 0) { End("failed: 同じ名前のワールドがもうある"); return; }
         if (!VRCSdkControlPanel.TryGetBuilder<IVRCSdkWorldBuilderApi>(out var builder)) { End("failed: SDK の送信の入口が取れない"); return; }
 
-        var agreed = false; var sending = false;
-        builder.OnSdkBuildStart += (s, e) => { if (!agreed) Say("権利の確認が済みました。書き出しています"); agreed = true; };
+        var agreed = false; var sending = false; AgreeWatch watch = null;
+        builder.OnSdkBuildStart += (s, e) => { watch?.Stop(); if (!agreed) Say("権利の確認が済みました。書き出しています"); agreed = true; };
         builder.OnSdkUploadStart += (s, e) => { Mark("sending", pipeline.blueprintId); sending = true; Say("送信を始めました"); }; // 印を残せなければ例外で送信が止まる
         var world = new VRCWorld { Name = WorldName, Description = "", Tags = new List<string> { "ai_assets", "ai_code" }, Capacity = 32, RecommendedCapacity = 16 };
         panel.Focus(); SessionState.SetBool(K + "called", true);
         Say("本人の操作待ち: 「Copyright ownership agreement」の窓を読んで、よければ OK を押してください");
+        watch = AgreeWatch.Start();
         try { await builder.BuildAndUpload(world, thumbnailPath: Env("THUMB")); }
         catch (Exception e)
         {
-            if (!sending) { End("failed: 送信の前に止まった（" + Why(e) + "）"); return; }
+            var why = watch.Stop(); if (!sending) { End("failed: 送信の前に止まった（" + Why(e) + "）" + (e is VRC.SDKBase.Editor.OwnershipException && e.Message.StartsWith("Failed to agree") ? "。" + why : "")); return; }
             Say("送信中に止まりました（" + Why(e) + "）。サーバーを読みます");
         }
-        if (!sending) { End("failed: 送信が始まらなかった"); return; }
+        watch.Stop(); if (!sending) { End("failed: 送信が始まらなかった"); return; }
         await Reread(pipeline.blueprintId);
     }
 
@@ -160,4 +161,71 @@ public static class OkaeriUpload
         Mark("sent", line); var p = Pipeline(); p.blueprintId = id; EditorUtility.SetDirty(p); EditorSceneManager.MarkSceneDirty(p.gameObject.scene); EditorSceneManager.SaveScene(p.gameObject.scene);
         End((author && world.ReleaseStatus == "private" && same == 1 ? "ok " : "要確認 ") + line);
     }
+}
+
+// TD-04: 本人が OK を押した後、SDK が同意を VRChat へ登録する所で失敗した理由を、決めた分類だけにする（仕様「同意の登録が失敗した時の記録」）。
+// SDK の公開の受け口で受けるだけで、窓と登録には手を加えない。受けた文は、ここで捨てる（Unity のログにも Loki にも出さない）。
+public class AgreeWatch : ILoggerReceiver
+{
+    const string Done = "Request finished - result: ";
+    readonly bool wasOn = VRC.Core.Logger.CategoryIsEnabled(API.LOG_CATEGORY); readonly object gate = new object();
+    DateTime asked; string sent, wrong = "", net = "", type; bool timeout, unsent, read, stopped; int status; readonly SortedSet<int> hints = new SortedSet<int>(); string verdict;
+    static readonly string[] HintName = { "2段階認証", "メール", "規約", "権限" }, HintWord = { "two.?factor|2fa", "e-?mail", "terms of service|\\btos\\b", "permission|not allowed" };
+
+    public static AgreeWatch Start() { var w = new AgreeWatch(); VRC.Core.Logger.AssignLoggerProvider(w); VRC.Core.Logger.EnableCategory(API.LOG_CATEGORY); return w; }
+    public string Stop()
+    {
+        lock (gate)
+        {
+            if (stopped) return verdict; stopped = true; VRC.Core.Logger.AssignLoggerProvider(null); if (!wasOn) VRC.Core.Logger.DisableCategory(API.LOG_CATEGORY);
+            return verdict = "同意の登録: " + Reason() + string.Concat(hints.Select(i => "、" + HintName[i])) + (sent == null ? "" : "、" + (int)(DateTime.UtcNow - asked).TotalSeconds + "秒");
+        }
+    }
+    string Reason()
+    {
+        if (sent == null) return "登録の要求が出ていない";
+        if (timeout) return "時間切れ";
+        if (unsent) return "つながらない" + (net == "" ? "" : "（" + net + "）");
+        if (status >= 300)
+            return (status == 401 ? "ログインが無効" : status == 403 ? "許可されない" : status == 404 ? "対象が見つからない" : status == 422 ? "内容の審査で断られた" : status == 429 ? "回数の制限" : status >= 500 ? "VRChat 側の不調" : "要求が受け付けられない") + "（" + status + "）";
+        if (status >= 200 && type != null) return "返事が読めない";
+        if (wrong != "") return "返事が合わない（" + wrong + "）";
+        return "分類できない（" + (type ?? "記録なし") + "）";
+    }
+    static string Field(string json, string name) { var m = Regex.Match(json, "\"" + name + "\"\\s*:\\s*\"?([^\",}]*)"); return m.Success ? m.Groups[1].Value : null; }
+    void Take(string s, bool error)
+    {
+        lock (gate)
+        {
+            if (stopped || s == null) return;
+            if (s.StartsWith("Request body - json: ") && Field(s, "agreementCode") != null) { sent = s; asked = DateTime.UtcNow; return; }
+            if (sent == null) return; // 登録の要求より前は数えない
+            if (s == "Request timeout") timeout = true;
+            else if (s == "Failed to send request") unsent = true;
+            else if (s.StartsWith(Done))
+            {
+                var m = Regex.Match(s, "^" + Done + @"StatusCode: (\d{3})\b"); if (m.Success) { status = int.Parse(m.Groups[1].Value); return; }
+                if (read) return; read = true; wrong = string.Join("、", new[] { "contentId", "version", "agreementCode" }.Where(n => Field(s, n) != Field(sent, n)));
+            }
+            else if (error && s.StartsWith("Got API Error: ")) for (var i = 0; i < HintWord.Length; i++) if (Regex.IsMatch(s, HintWord[i], RegexOptions.IgnoreCase)) hints.Add(i);
+        }
+    }
+    public void Log(string message, string category, UnityEngine.Object context) { Take(message, false); }
+    public void LogWarning(string message, string category, UnityEngine.Object context) { }
+    public void LogError(string message, string category, UnityEngine.Object context) { Take(message, true); }
+    public void LogException(Exception exception, string category)
+    {
+        lock (gate)
+        {
+            if (stopped || sent == null || exception == null) return; type = exception.GetType().Name;
+            for (var e = exception; e != null; e = e.InnerException) // 種類の名前（列挙の値）だけを取る
+            {
+                if (e is System.Net.WebException) net = ((System.Net.WebException)e).Status.ToString();
+                else if (e is System.Net.Sockets.SocketException) net = ((System.Net.Sockets.SocketException)e).SocketErrorCode.ToString();
+            }
+        }
+    }
+    public void LogFormat(string category, UnityEngine.Object context, string format, params object[] args) { }
+    public void LogWarningFormat(string category, UnityEngine.Object context, string format, params object[] args) { }
+    public void LogErrorFormat(string category, UnityEngine.Object context, string format, params object[] args) { }
 }
