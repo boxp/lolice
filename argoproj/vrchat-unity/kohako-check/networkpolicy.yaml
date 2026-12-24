@@ -1,0 +1,24 @@
+# BOXP-1363: 一時 Job kohako-check の Pod だけに効く。入りは codex-workspace の Pod から 80 番だけ。
+# Egress を types に入れて規則を書かないので、出る通信は外もクラスタ内も DNS も全部止まる。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: kohako-check
+  namespace: vrchat-unity
+  annotations:
+    # Job より先に効かせる。
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  selector: app == 'kohako-check'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'codex-workspace'
+        selector: app == 'codex-workspace'
+      destination:
+        ports:
+          - 80
