@@ -34,7 +34,7 @@ spec:
         - ipBlock:
             cidr: 192.178.46.166/32
         - ipBlock:
-            cidr: 192.178.48.194/32
+            cidr: 192.178.48.192/32
         - ipBlock:
             cidr: 192.178.80.45/32
       ports:
