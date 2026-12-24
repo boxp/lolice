@@ -125,6 +125,12 @@ exceptions:
     alternative: 不要。
     review: 試験の作りを変えるとき。
 
+  - path: tests/vrchat-unity/okaeri-agree-test.sh
+    match: '-langversion:9\.0'
+    reason: 試験 (BOXP-1409) を Unity 同梱の csc で組む時の C# の言語版の指定。取得する依存の版ではない。
+    alternative: 不要。
+    review: 撤去の PR で試験ごと外す。
+
   - path: tests/longhorn-gdrive-test/pack-s3-e2e/run-e2e.sh
     match: '^commit=|^rclone_url='
     reason: 手動 e2e (CI 外, BOXP-1091)。backupstore の commit は本番 longhorn-engine v1.12.2 が vendor する commit に合わせ、rclone は sha256 検証付きで固定している。単独で上げると本番と違うものを試験してしまう。
