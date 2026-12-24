@@ -312,5 +312,145 @@
           (is (not= :timeout (deref background 3000 :timeout)))
           (is (= [:compact :request :compact] @order)))))))
 
+;; ---------------------------------------------------------------------------
+;; §7.2-9 (BOXP-1361): LIST reads only the prefix range; the answer must not change.
+
+(defn legacy-all-objects
+  "The object map as LIST built it before BOXP-1361 (lolice c47a0803), kept as the reference."
+  [s]
+  (let [blocks (merge (:durable s) (:pending s))]
+    (merge (into {} (for [[k loc] blocks] [k {:size (:len loc) :t (:t loc) :etag (subs (:sha loc) 0 32)}]))
+           (into {} (for [[k m] (:meta s)] [k {:size (alength ^bytes (:bytes m)) :t (:t m) :etag (:etag m)}])))))
+
+(defn legacy-list [s prefix delim]
+  (ps/list-xml "boxp1091" prefix delim (ps/list-objects (legacy-all-objects s) prefix delim)))
+
+(defn http-list
+  "The body the S3 handler returns for ListObjectsV2 (signature check aside)."
+  [prefix delim]
+  (with-redefs [ps/verify-auth (constantly nil) ps/payload-ok? (constantly true)]
+    (let [r (ps/handle {:request-method :get :uri "/boxp1091" :headers {}
+                        :query-string (str "list-type=2&prefix=" (ps/uri-encode prefix true)
+                                           "&delimiter=" (ps/uri-encode delim true))})]
+      (is (= 200 (:status r)))
+      (:body r))))
+
+(defn loc [pack n] {:pack pack :off 0 :len n :sha (ps/sha256-hex (str n)) :t (* 1000 n)})
+(defn block-of [v h] (str v "blocks/" (subs h 0 2) "/" (subs h 2 4) "/" h ".blk"))
+
+(deftest listing-example
+  (testing "§7.2-9 example: durable and pending blocks both give common prefixes"
+    (let [h #(str % (apply str (repeat 60 "0")))
+          b (str vol "blocks/")]
+      (reset! ps/state {:durable (ps/block-index {(block-of vol (h "aaaa")) (loc "p" 1) (block-of vol (h "abab")) (loc "p" 2)})
+                        :pending {(block-of vol (h "abcd")) (loc "q" 3)} :meta {}})
+      (let [x (http-list (str b "ab/") "/")]
+        (is (= [(str b "ab/ab/") (str b "ab/cd/")]
+               (map second (re-seq #"<CommonPrefixes><Prefix>([^<]+)</Prefix>" x))))
+        (is (str/includes? x "<KeyCount>2</KeyCount>")))
+      (is (str/includes? (http-list (str b "ff/") "/") "<KeyCount>0</KeyCount>"))
+      (is (str/includes? (http-list "" "") "<KeyCount>3</KeyCount>")))))
+
+(deftest listing-same-bytes-as-before
+  (let [rnd (java.util.Random. 1361)
+        pick #(nth % (.nextInt rnd (count %)))
+        ;; vol-1 / vol-10 / vol-1.: neighbours in key order whose names share a prefix
+        vols ["backupstore/volumes/3f/a1/vol-1/" "backupstore/volumes/3f/a1/vol-10/"
+              "backupstore/volumes/3f/a1/vol-1./" "backupstore/volumes/40/00/v&<x>/"]
+        ;; few directories, so ranges have neighbours; 0/f and 9/a are the edges
+        hashes (vec (for [a ["00" "0f" "9f" "a0" "ff"] b ["00" "9a" "ff"] _ (range 3)]
+                      (str a b (apply str (repeatedly 60 #(pick "0123456789abcdef"))))))
+        keys (vec (for [v vols h hashes] (block-of v h)))
+        odd ["b\uffffc" "b\uffffd" "b\uffff" "c/" "c//" "c0"]
+        metas (vec (concat (mapcat (fn [v] [(str v "volume.cfg") (str v "backups/backup_a.cfg")
+                                            (str v "locks/lock-0123456789abcdef.lck") (str v "blocks/00/note")]) vols)
+                           ["\uffffz" "a" "b\uffffc" "b\uffffd" "backupstore/volumes/3f/\ud83d\ude00/x" "backupstore/volumes/3f/\uff5e/x"
+                            (first keys)]))
+        random-map (fn [ks p f] (into {} (for [k ks :when (< (.nextDouble rnd) p)] [k (f)])))
+        prefixes (distinct (concat ["" "b" "c" "c/" "backupstore/volumes/" "backupstore/volumes/3f/" "zzz" "\uffff" "backupstore/volumes/3f/\ud83d\ude00"]
+                                   vols (map #(subs % 0 (dec (count %))) vols)
+                                   (map #(str % "blocks/") vols)
+                                   (mapcat (fn [v] (for [a ["00" "0f" "a0" "ff" "77"]] (str v "blocks/" a "/"))) vols)
+                                   (mapcat (fn [v] (for [a ["00" "ff"] b ["00" "9a" "ff"]] (str v "blocks/" a "/" b "/"))) vols)
+                                   (take 6 keys) (map #(str % "x") (take 3 keys))))
+        compared (atom 0)]
+    (doseq [round (range 12)]
+      (let [density (pick [0.0 0.1 0.5 1.0])
+            s {:durable (random-map (concat keys odd) density #(loc "p" (inc (.nextInt rnd 5000))))
+               :pending (random-map keys (/ density 4) #(loc "q" (inc (.nextInt rnd 5000))))
+               :meta (random-map metas 0.7 #(let [n (.nextInt rnd 50)] {:bytes (byte-array n) :t (* 7 n) :etag (str "e" n)}))}]
+        (reset! ps/state (update s :durable ps/block-index))
+        (doseq [p prefixes d ["" "/" "ff" "\uffff"]]
+          (swap! compared inc)
+          (let [expected (legacy-list s p d)]
+            (when-not (= expected (http-list p d))
+              (is false (str "round " round " prefix " (pr-str p) " delimiter " (pr-str d))))))))
+    (is (< 2000 @compared))))
+
+(deftest listing-stays-same-through-operations
+  (testing "§7.2-9: PUT, pack upload (ok and failed), DELETE, compaction and boot keep the index in key order"
+    (let [dir (.toFile (java.nio.file.Files/createTempDirectory "pack-list-" (make-array java.nio.file.attribute.FileAttribute 0)))
+          remote (atom {}) fail? (atom false)
+          read-all #(java.nio.file.Files/readAllBytes (.toPath ^java.io.File %))
+          key-at #(block-of vol (ps/sha256-hex (str "block" %)))
+          check (fn [step n]
+                  (is (sorted? (:durable @ps/state)) step)
+                  (is (= n (count (:durable @ps/state))) step)
+                  (doseq [p ["" vol (str vol "blocks/") (subs (key-at 1) 0 (+ (count vol) 10)) (key-at 1)] d ["" "/"]]
+                    (is (= (legacy-list @ps/state p d) (http-list p d)) (str step " " p " " d))))
+          upload! (fn [] (.acquire ^java.util.concurrent.Semaphore @ps/sealed-slots)
+                    (let [{:keys [id file size]} (:open @ps/state)]
+                      (swap! ps/state #(-> % (assoc :open nil) (assoc-in [:uploading id] {:file file :size size})))
+                      (ps/upload-pack! id)))]
+      (try
+        (with-redefs [ps/work-file (fn [& parts] (let [f (apply clojure.java.io/file dir parts)] (clojure.java.io/make-parents f) f))
+                      ps/put-file! (fn [f path] (if @fail? (throw (ex-info "drive" {})) (swap! remote assoc path (read-all f))))
+                      ps/get-file! (fn [path dst] (clojure.java.io/copy (get @remote path) dst))
+                      ps/delete-file! (fn [path] (swap! remote dissoc path))
+                      ps/list-files (fn [_] (for [[p bs] @remote]
+                                              {"Path" p "Name" (last (str/split p #"/")) "Size" (alength ^bytes bs) "ModTime" "2026-12-24T00:00:00Z"}))
+                      ps/event! (fn [& _]) ps/log-line (fn [& _])]
+          (reset! ps/sealed-slots (java.util.concurrent.Semaphore. 4 true))
+          (reset! ps/cache {:order [] :downloads {}})
+          (ps/boot!)
+          (check "empty boot" 0)
+          (doseq [i (range 20)] (ps/put-block! (key-at i) (.getBytes (str "block" i))))
+          (check "pending" 0)
+          (upload!)
+          (check "uploaded" 20)
+          (reset! fail? true)
+          (ps/put-block! (key-at 99) (.getBytes "block99"))
+          (upload!)
+          (check "failed upload" 20)
+          (reset! fail? false)
+          (doseq [i (range 15)] (ps/delete-block! (key-at i)))
+          (check "deleted" 5)
+          (let [before (http-list "" "")]
+            (ps/compact!)
+            (check "compacted" 5)
+            (is (= before (http-list "" "")) "compaction does not show in LIST"))
+          (ps/boot!)
+          (check "boot from Drive" 5)
+          (is (= (sort (map key-at (range 15 20))) (keys (:durable @ps/state)))))
+        (finally (doseq [f (reverse (file-seq dir))] (.delete f)))))))
+
+(deftest listing-reads-only-the-range
+  (testing "§7.2-9: a leaf LIST does not visit the other blocks"
+    (let [visited (atom 0)
+          n 5000
+          ks (for [i (range n)] (block-of vol (ps/sha256-hex (str i))))
+          under? ps/under?
+          target (first ks)
+          leaf (subs target 0 (+ (count vol) (count "blocks/aa/bb/")))]
+      (reset! ps/state {:durable (ps/block-index (zipmap ks (repeat (loc "p" 1)))) :pending {} :meta {}})
+      (with-redefs [ps/under? (fn [prefix kv] (swap! visited inc) (under? prefix kv))]
+        (is (str/includes? (http-list leaf "/") target)))
+      (is (<= 1 @visited 10))
+      (testing "and a LIST with a delimiter visits each common prefix once"
+        (reset! visited 0)
+        (with-redefs [ps/under? (fn [prefix kv] (swap! visited inc) (under? prefix kv))]
+          (is (= (legacy-list @ps/state vol "/") (http-list vol "/"))))
+        (is (<= 1 @visited 10))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
