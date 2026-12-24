@@ -406,7 +406,7 @@ spec:
               mountPath: /app
               readOnly: true
         - name: docker
-          image: docker.io/docker:29.10.1-dind
+          image: docker.io/docker:29.10.2-dind
           imagePullPolicy: IfNotPresent
           args:
             - dockerd
@@ -938,7 +938,7 @@ spec:
         # Hermes sidecar (read-only). It holds no key: it reaches Grafana through
         # grafana-auth-proxy. Clients connect to http://127.0.0.1:13001/mcp.
         - name: grafana-mcp
-          image: docker.io/grafana/mcp-grafana:2.9.0@sha256:7ea868cd604150408e6d3b93861aad32fbc52276c426941d57d814c51754f2e2
+          image: docker.io/grafana/mcp-grafana:2.10.0@sha256:9386f8f1779b6bdbe25e50b54754348bbea39f1e37894f4e1601c18e2cef983d
           imagePullPolicy: IfNotPresent
           command: ["/app/mcp-grafana"]
           args: ["-t", "streamable-http", "--address", "127.0.0.1:13001", "--usage-stats=disabled", "--disable-write", "--enabled-tools", "search,datasource,prometheus,loki,dashboard,folder,alerting,annotations"]
