@@ -1,0 +1,13 @@
+# 一式の直接配置（README「一式の直接配置」）。使う時だけ、親の kustomization.yaml の resources に `- drop` を足す。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - networkpolicy.yaml
+  - job.yaml
+configMapGenerator:
+  - name: kit-drop
+    namespace: vrchat-unity
+    options:
+      disableNameSuffixHash: true
+    files:
+      - receive.py

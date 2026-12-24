@@ -209,3 +209,15 @@ ConfigMap `vrchat-unity-oneshot` がある間だけ、ops の最後に中の `ru
 いまは、本人が承認した「おかえりの一室」1件の新規・非公開の送信にだけ使う。上の「アップロードを agent が行わない」は、
 この1件に限って外す。ログインと権利の確認の窓は本人だけが操作する。仕様は vault の
 `Projects/kohako-vrchat-companion/okaeri-room-upload-spec.md`。送信を確かめたら `oneshot/` と ConfigMap を外す。
+
+## 一式の直接配置（`drop/`、BOXP-1409）
+
+公開しない一式1つを、codex-workspace から project の PVC の専用フォルダーへ、クラスタの中だけで1回置く。`unity-editor` の Pod は作り直さない。
+普段は `drop/` を `kustomization.yaml` に入れない（クラスタには何も無い）。本番への反映なので、使うたびに本人の承認が要る。
+
+1. `drop/job.yaml` の Job の名前・`subPath`（既にあるフォルダーだけ）・`DROP_NAME`・`DROP_BYTES`・`DROP_SHA256` を書き換え、`kustomization.yaml` の resources に `- drop` を足す PR を出す。
+2. Pod が待ち始めたら、codex-workspace から `curl --noproxy '*' -T <一式> http://<Pod の IP>/` で送る。`ok` 以外なら置かれていない。
+3. 次の PR で `- drop` の1行を外す（Job・通信規則・ConfigMap は Argo CD が消す）。
+
+大きさと sha256 が同じ物だけを置く。受取済みなら受けず、同じ名前の別の物は上書きしない。Job に見えるのは subPath の中だけで、出る通信は全部止まる。
+試験は `tests/vrchat-unity/kit-drop-test.sh`。
