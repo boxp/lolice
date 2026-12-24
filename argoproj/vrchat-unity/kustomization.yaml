@@ -9,6 +9,9 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
+  # BOXP-1363 CD-36: コハコの Unity 検証の一時 Job。終わったら kohako-check/ と、ここと、下の configMapGenerator の kohako-check だけを外す。
+  - kohako-check/networkpolicy.yaml
+  - kohako-check/job.yaml
   # BOXP-884 TD-05（CD-06・CD-07）: 初回取り込み前の短期スナップショット vrchat-unity-project-pre-import-20261201-1 は、
   # 取り込み結果（import-20261201-1）を確かめたので git から外した（Prune=false のため Argo は消さない。
   # Longhorn の trim/cleanup で消えたあと selfHeal が同名で撮り直さないように外す）。以後の戻し先は staging 原本。
@@ -22,6 +25,11 @@ images:
 # Pod が作り直されて init container `cli-build` が公式 Unity CLI で 1 回だけビルドする。none のときは何もしない。
 # Editor を直接起動していた旧 request-id 経路（run.sh・SmokeBuild.cs）は BOXP-865 CD-01/CD-04 により外した。
 configMapGenerator:
+  - name: kohako-check
+    namespace: vrchat-unity
+    files:
+      - kohako-check/serve.py
+      - kohako-check/key.sha256
   - name: vrchat-unity-ops
     namespace: vrchat-unity
     files:
