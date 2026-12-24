@@ -2,7 +2,7 @@
 # BOXP-1409 CD-04（本人の承認は1回だけ）: 「おかえりの一室」1件を、本人のログインのまま新規・非公開で送る一回限りの処理。
 # 仕様: Obsidian vault Projects/kohako-vrchat-companion/okaeri-room-upload-spec.md。送信を確かめたら oneshot/ ごと外す。
 # - ops/run.sh の最後から呼ばれる。この ConfigMap は名前が変わらないので、直しても消しても Pod は作り直されない。
-# - 一式（公開しない素材）は、本人が画面の Firefox で Access を通って受け取る。sha256 が違う物は使わない。
+# - 一式（公開しない素材）は、一時 Job kit-drop（drop/）がクラスタの中だけで $INBOX に置く。sha256 が違う物は使わない。
 # - ログイン・権利の確認の窓・公開設定には触らない。認証情報は読まない。標準出力（Loki）には決めた行だけを出す。
 # - Unity は公式 CLI（unity open / run）だけで動かす（BOXP-865 CD-04）。
 set -uo pipefail
@@ -19,7 +19,7 @@ ONE="$(cd "$(dirname "$0")" && pwd)"
 W="${VRCHAT_UNITY_WORK:-/work}"; P="$W/projects/okaeri-room"; S="$W/.ops/okaeri-upload"; TICK="${OKAERI_TICK:-5}"
 KIT_SHA="${OKAERI_KIT_SHA:-0c5a6817b76c396ad87e6aa878c5e818bffaf7405128f28961e273c74092746e}"
 PKG_SHA=7cd8a30f793ff048e844ca3645dcf874baf1655236ff69c23a2540ba45b249fc
-KIT_URL=https://pi-web.b0xp.io/icons/kohako-1409-okaeri.tgz
+KIT=kohako-1409-okaeri.tgz; INBOX="$S/okaeri-20261224-1" # drop/job.yaml の subPath と同じ（最初の id が作ったフォルダー）
 AVATAR_SCENE="$W/projects/vrchat_9-Migrated-Migrated/Assets/Scenes/SampleScene.unity"
 LINK="$HOME/.vrchat-unity/editors/2022.3.22f1/Editor/Unity"; TG=/opt/unity/Editor/Data/Resources/PackageManager/Editor
 read_id() { tr -d '[:space:]' < "$ONE/id" 2>/dev/null; }
@@ -46,21 +46,21 @@ result() { echo "$1" > "$O/result"; say "結果: $1"; }
 fail() { result "failed: $*"; return 1; }
 pause() { sleep "$TICK"; wanted || leave; }
 
-get_kit() { # 決めた sha256 の一式が Downloads に届くのを待ち、$S/kit に開く
-  local f shown=no seen=""
+get_kit() { # 決めた sha256 の一式が $INBOX に届くのを待ち、$S/kit に開く
+  local f="$INBOX/$KIT" shown=no seen="" now
   [ -f "$P/.okaeri-done" ] || [ -f "$S/kit/okaeri/.ok" ] && return 0
   while :; do
-    for f in "$HOME"/*/kohako-1409-okaeri*.tgz; do
-      [ -f "$f" ] && [ "$f $(stat -c %s "$f")" != "$seen" ] || continue
-      seen="$f $(stat -c %s "$f")"
-      [ "$(sha256sum < "$f" | cut -c1-64)" = "$KIT_SHA" ] || { say "届いた一式の中身が違うので使いません"; continue; }
-      rm -rf "$S/kit"; mkdir -p "$S/kit"; tar xzf "$f" -C "$S/kit" --no-same-owner || { fail "一式を開けない"; return 1; }
+    now=$(stat -c '%i %s %Y' "$f" 2>/dev/null)
+    if [ -n "$now" ] && [ "$now" != "$seen" ]; then
+      seen=$now; rm -rf "$S/kit"; mkdir -p "$S/kit"
+      cp "$f" "$S/kit/$KIT" || { fail "一式を写せない"; return 1; } # 自分の写しを照合して、その写しを開く
+      [ "$(sha256sum < "$S/kit/$KIT" | cut -c1-64)" = "$KIT_SHA" ] || { say "届いた一式の中身が違うので使いません"; continue; }
+      tar xzf "$S/kit/$KIT" -C "$S/kit" --no-same-owner || { fail "一式を開けない"; return 1; }
       echo "$PKG_SHA  $S/kit/okaeri/KohakoRoom.unitypackage" | sha256sum -c --quiet >/dev/null 2>&1 || { fail "部屋の一式が検証済みの物と違う"; return 1; }
-      touch "$S/kit/okaeri/.ok"; rm -f "$f"; say "一式を受け取りました。部屋を用意します（20〜40分）"; return 0
-    done
+      touch "$S/kit/okaeri/.ok"; rm -f "$f" "$S/kit/$KIT"; say "一式を受け取りました。部屋を用意します（20〜40分）"; return 0
+    fi
     if [ $shown = no ]; then
-      shown=yes; say "本人の操作待ち: 画面の Firefox で Access を通ると、一式が自動で届きます"
-      setsid firefox --private-window "$KIT_URL" >/dev/null 2>&1 &
+      shown=yes; say "一式が届くのを待っています（担当がクラスタの中で置きます。ご本人の操作はいりません）"
     fi
     pause
   done
