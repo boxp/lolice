@@ -30,7 +30,7 @@ assert policy['selector'] == "app == 'kohako-studio' && component == 'bff'" and 
 # BOXP-657: besides web, only the G2 entrance Pod (even-g2-main) reaches 8787; the BFF then checks its SA token and the Owner's Access proof.
 # BOXP-1040 TD-02: and the Even AI adapter (kohako-evenai); the BFF checks its SA token (principal evenai: send and read its own requests only).
 # BOXP-1289: and Hermes (plugin kohako-attachments, POST /internal/v1/attachment-read with the Hermes API key).
-assert policy['ingress'] == [{'action': 'Allow', 'protocol': 'TCP', 'source': {'selector': "app == 'kohako-studio' && component == 'web'"}, 'destination': {'ports': [8787]}}, {'action': 'Allow', 'protocol': 'TCP', 'source': {'namespaceSelector': "kubernetes.io/metadata.name == 'even-g2-lab'", 'selector': "app == 'even-g2-main'"}, 'destination': {'ports': [8787]}}, {'action': 'Allow', 'protocol': 'TCP', 'source': {'namespaceSelector': "kubernetes.io/metadata.name == 'even-g2-lab'", 'selector': "app == 'kohako-evenai'"}, 'destination': {'ports': [8787]}}, {'action': 'Allow', 'protocol': 'TCP', 'source': {'namespaceSelector': "kubernetes.io/metadata.name == 'hermes-agent'", 'selector': "app == 'hermes-agent'"}, 'destination': {'ports': [8787]}}]
+assert policy['ingress'] == [{'action': 'Allow', 'protocol': 'TCP', 'source': {'selector': "app == 'kohako-studio' && component == 'web'"}, 'destination': {'ports': [8787]}}, {'action': 'Allow', 'protocol': 'TCP', 'source': {'namespaceSelector': "kubernetes.io/metadata.name == 'even-g2-lab'", 'selector': "app == 'even-g2-main'"}, 'destination': {'ports': [8787]}}, {'action': 'Allow', 'protocol': 'TCP', 'source': {'namespaceSelector': "kubernetes.io/metadata.name == 'even-g2-lab'", 'selector': "app == 'kohako-evenai'"}, 'destination': {'ports': [8787]}}, {'action': 'Allow', 'protocol': 'TCP', 'source': {'namespaceSelector': "kubernetes.io/metadata.name == 'hermes-agent'", 'selector': "app == 'hermes-agent'"}, 'destination': {'ports': [8787]}}, {'action': 'Allow', 'protocol': 'UDP', 'source': {'selector': "app == 'kohako-vrchat-osc-tunnel'"}, 'destination': {'ports': [9001]}}]
 assert any(r['destination'].get('selector') == "app == 'hermes-agent'" and r['destination']['ports'] == [8642] for r in policy['egress'])
 # BOXP-1289: the Hermes plugin kohako-attachments pulls attachment text slices from the BFF (the BFF checks the API key and the session).
 hermes_bff = [r for r in get(hermes, 'NetworkPolicy', 'hermes-agent-network-policy')['spec']['egress'] if r['destination'].get('selector') == "app == 'kohako-studio' && component == 'bff'"]
@@ -185,4 +185,20 @@ assert not any('drama3' in x['metadata']['name'] and x.get('kind') != 'Persisten
 assert get(studio, 'PersistentVolumeClaim', 'kohako-studio-drama3-data')['spec']['resources']['requests']['storage'] == '30Gi'
 bff_env = [e['name'] for c in get(studio, 'Deployment', 'kohako-studio-bff')['spec']['template']['spec']['containers'] for e in c.get('env', [])]
 assert 'KOHAKO_TTS_DRAMA3_URL' not in bff_env and 'KOHAKO_TTS_URL' in bff_env
+# BOXP-1403: VRChat contact OSC (UDP 9001). ClusterIP only (no LAN / public exposure), reached only from its own QUIC tunnel Pod,
+# which accepts nothing itself and can only go to DNS, the BFF port and Cloudflare.
+osc = get(studio, 'Service', 'kohako-vrchat-osc')['spec']
+assert osc == {'type': 'ClusterIP', 'clusterIP': '10.104.181.161', 'selector': {'app': 'kohako-studio', 'component': 'bff'}, 'ports': [{'name': 'vrchat-osc', 'protocol': 'UDP', 'port': 9001, 'targetPort': 'vrchat-osc'}]}
+assert {'name': 'vrchat-osc', 'containerPort': 9001, 'protocol': 'UDP'} in bff['ports'] and env['KOHAKO_VRCHAT_OSC_PORT'] == '9001'
+assert not any(x.get('kind') == 'Service' and x['spec'].get('type', 'ClusterIP') != 'ClusterIP' for x in studio)
+assert not any(p.get('hostPort') for d in studio_deploys for c in d['containers'] for p in c.get('ports', [])) and not any(d.get('hostNetwork') for d in studio_deploys)
+osc_np = get(studio, 'NetworkPolicy', 'kohako-vrchat-osc-tunnel')['spec']
+assert osc_np['selector'] == "app == 'kohako-vrchat-osc-tunnel'" and osc_np['types'] == ['Ingress', 'Egress'] and not osc_np.get('ingress')
+private = {'10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'}
+assert [(r['protocol'], r['destination'].get('selector'), r['destination']['ports']) for r in osc_np['egress']] == [('UDP', "k8s-app == 'kube-dns'", [53]), ('TCP', "k8s-app == 'kube-dns'", [53]), ('UDP', "app == 'kohako-studio' && component == 'bff'", [9001]), ('UDP', None, [7844])]
+assert private <= set(osc_np['egress'][-1]['destination']['notNets'])
+osc_pod = get(studio, 'Deployment', 'kohako-vrchat-osc-tunnel')['spec']['template']
+assert osc_pod['metadata']['labels'] == {'app': 'kohako-vrchat-osc-tunnel'} and osc_pod['spec']['automountServiceAccountToken'] is False
+osc_args = osc_pod['spec']['containers'][0]['args']
+assert osc_args[osc_args.index('--protocol') + 1] == 'quic'  # cloudflared carries private UDP only over QUIC
 print('kohako-studio render checks passed')

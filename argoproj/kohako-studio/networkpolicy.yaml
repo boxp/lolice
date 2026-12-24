@@ -77,6 +77,12 @@ spec:
         namespaceSelector: kubernetes.io/metadata.name == 'hermes-agent'
         selector: app == 'hermes-agent'
       destination: {ports: [8787]}
+    # BOXP-1403: VRChat の接触の信号（UDP）。専用 tunnel の Pod からだけ。BFF がこの口を開くのは本人が始めている間だけ。
+    - action: Allow
+      protocol: UDP
+      source:
+        selector: app == 'kohako-vrchat-osc-tunnel'
+      destination: {ports: [9001]}
   egress:
     - action: Allow
       protocol: UDP
@@ -189,3 +195,40 @@ spec:
       destination:
         notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16]
         ports: [443]
+---
+# BOXP-1403: VRChat の接触の信号だけを運ぶ tunnel。中へは誰も入れず、出られるのは DNS・Cloudflare（QUIC 7844）・BFF の UDP 9001 だけ。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: kohako-vrchat-osc-tunnel
+  namespace: kohako-studio
+spec:
+  selector: app == 'kohako-vrchat-osc-tunnel'
+  types: [Ingress, Egress]
+  egress:
+    - action: Allow
+      protocol: UDP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports: [53]
+    - action: Allow
+      protocol: UDP
+      source: {}
+      destination:
+        selector: app == 'kohako-studio' && component == 'bff'
+        ports: [9001]
+    - action: Allow
+      protocol: UDP
+      source: {}
+      destination:
+        notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16]
+        ports: [7844]
