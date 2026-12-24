@@ -231,7 +231,7 @@ jobs:
           evidence_dir="$RUNNER_TEMP/evidence"
           case "$COMPONENT" in
             argocd|external-secrets-operator)
-              ESO_CHART_VERSION=2.15.0
+              ESO_CHART_VERSION=3.0.0
               ESO_APPLICATION_CHART_VERSION="$(yq -r '.spec.sources[] | select(.chart == "external-secrets") | .targetRevision' "${REPO_ROOT}/argoproj/external-secrets-operator/application.yaml")"
               if [ "$ESO_APPLICATION_CHART_VERSION" != "$ESO_CHART_VERSION" ]; then
                 echo 'ESO Application version differs from the immutable preflight pin; update the preflight version and verified digest together.' >&2
