@@ -200,3 +200,12 @@ Unity は同じプロジェクトを 2 つ目の Editor で開かないので、
 
 Job `editor-log-read-20261203-1`・`editor-log-read-20261204-1`・`editor-log-read-20261204-2`（Editor.log 1 ファイルだけを readOnly で要約し終了メッセージに出す）をそれぞれ 1 回だけ動かし、
 結果を票 BOXP-920 に記録したうえで Job・NetworkPolicy・ConfigMap を git から外した（Argo の prune で消える）。再び読む場合は新しい名前で新しい PR を出す。
+
+## 一回限りの処理の受け口（BOXP-1409）
+
+ConfigMap `vrchat-unity-oneshot` がある間だけ、ops の最後に中の `run.sh` が動く。普段は無く、受け口は空のまま何もしない。
+名前に hash を付けないので、中身を直しても外しても Pod は作り直されない（反映は1分ほど）。
+
+いまは、本人が承認した「おかえりの一室」1件の新規・非公開の送信にだけ使う。上の「アップロードを agent が行わない」は、
+この1件に限って外す。ログインと権利の確認の窓は本人だけが操作する。仕様は vault の
+`Projects/kohako-vrchat-companion/okaeri-room-upload-spec.md`。送信を確かめたら `oneshot/` と ConfigMap を外す。

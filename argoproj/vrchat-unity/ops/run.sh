@@ -15,4 +15,7 @@ OPS_DIR="${VRCHAT_UNITY_OPS_DIR:-/etc/vrchat-unity/ops}"
 /bin/bash "$OPS_DIR/project-import.sh"
 /bin/bash "$OPS_DIR/avatar-build.sh"
 /bin/bash "$OPS_DIR/upload-prep.sh"
+#   7. 一回限りの処理の受け口（BOXP-1409）: ConfigMap vrchat-unity-oneshot があるときだけ動く。無ければ何もしない
+ONESHOT="${VRCHAT_UNITY_ONESHOT_DIR:-/etc/vrchat-unity/oneshot}"
+[ -f "$ONESHOT/run.sh" ] && /bin/bash "$ONESHOT/run.sh"
 exit 0
