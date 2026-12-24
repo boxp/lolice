@@ -1,0 +1,163 @@
+// BOXP-1409 CD-04（1回だけ）: 「おかえりの一室」を、本人のログインのまま新規・非公開で送る。oneshot/run.sh が一時的にプロジェクトへ置き、終わったら消す。
+// 仕様: Obsidian vault Projects/kohako-vrchat-companion/okaeri-room-upload-spec.md
+// - ログイン・権利の確認の窓・公開設定の操作はしない（SDK の公開 API BuildAndUpload が出す窓を、本人が画面で判断する）。
+// - 送信を始める直前に「sending」を残す。それがある間、この道具は二度と送らない（Verify は読むだけ）。
+// - 書き出すのは決めた文だけ。作者の名前・メール・認証情報は書かない。
+using System; using System.Collections.Generic; using System.IO; using System.Linq; using System.Reflection; using System.Text; using System.Text.RegularExpressions; using System.Threading.Tasks;
+using UnityEditor; using UnityEditor.SceneManagement; using UnityEngine;
+using VRC.Core; using VRC.SDK3.Editor; using VRC.SDKBase.Editor.Api;
+
+public static class OkaeriUpload
+{
+    const string K = "okaeri.", Scene = "Assets/KohakoRoom/KohakoRoom.unity", WorldName = "おかえりの一室";
+    const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+    static double t0; static int phase; static bool over, told; static Task task; static EditorWindow panel;
+
+    static string Env(string n) { return Environment.GetEnvironmentVariable("OKAERI_" + n); }
+    static void Say(string s) { File.AppendAllText(Path.Combine(Env("OUT"), "ui.txt"), s.Replace("\n", " ") + "\n"); }
+    static string Why(Exception e)
+    {
+        while (e is AggregateException && e.InnerException != null) e = e.InnerException;
+        var m = Regex.Replace(e.Message ?? "", @"[\w.+-]+@[\w.-]+|authcookie\S*|https?://\S+|[A-Za-z0-9+/=_]{40,}", "<…>").Replace("\n", " ");
+        return e.GetType().Name + ": " + (m.Length > 200 ? m.Substring(0, 200) : m);
+    }
+    static Type Find(string n)
+    {
+        return AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(n)).FirstOrDefault(x => x != null)
+            ?? AppDomain.CurrentDomain.GetAssemblies().Where(a => a.GetName().Name.StartsWith("VRC")).SelectMany(a => { try { return a.GetTypes(); } catch (ReflectionTypeLoadException e) { return e.Types.Where(t => t != null); } }).FirstOrDefault(t => t.Name == n);
+    }
+    // 途中で落ちても残るよう、ディスクまで書き切る
+    static void Mark(string name, string text)
+    {
+        using (var f = new FileStream(Path.Combine(Env("STATE"), name), FileMode.CreateNew)) { var b = Encoding.UTF8.GetBytes(text + "\n"); f.Write(b, 0, b.Length); f.Flush(true); }
+    }
+
+    public static void Room() { Begin("room"); }
+    public static void Upload() { Begin("upload"); }
+    public static void Verify() { Begin("verify"); }
+    static void Begin(string job) { SessionState.SetString(K + "job", job); SessionState.SetBool(K + "called", false); Hook(); }
+    [InitializeOnLoadMethod] static void Hook()
+    {
+        EditorApplication.update -= Tick; if (SessionState.GetString(K + "job", "") == "") return;
+        t0 = EditorApplication.timeSinceStartup; EditorApplication.update += Tick; // 読み直しのたびに掛け直す
+    }
+    static double Since { get { return EditorApplication.timeSinceStartup - t0; } }
+    static void Next() { phase++; told = false; t0 = EditorApplication.timeSinceStartup; }
+    static void End(string result)
+    {
+        if (over) return; over = true; var job = SessionState.GetString(K + "job", ""); SessionState.SetString(K + "job", "");
+        File.WriteAllText(Path.Combine(Env("OUT"), job == "room" ? "room.end" : "gui.end"), result + "\n"); EditorApplication.Exit(0);
+    }
+    static void Tick()
+    {
+        if (over || EditorApplication.isCompiling || EditorApplication.isUpdating) return;
+        try { if (SessionState.GetString(K + "job", "") == "room") TickRoom(); else TickPanel(SessionState.GetString(K + "job", "") == "verify"); }
+        catch (Exception e) { End("failed: " + Why(e)); }
+    }
+
+    // ---- 組み立て（画面なし）。本人と同じメニューを押し、欠けた所が無いことを見る（BOXP-1401 の検査と同じ見方）
+    static void TickRoom()
+    {
+        if (phase == 0)
+        {
+            if (Since < 3) return;
+            if (File.Exists(Scene)) AssetDatabase.DeleteAsset(Scene); // 前の回の作りかけ（送る前だけ通る）
+            if (!EditorApplication.ExecuteMenuItem("Kohako/おかえりの一室を作る") || !File.Exists(Scene)) { End("failed: 部屋ができない"); return; }
+            Next(); return;
+        }
+        if (Since < 5) return;
+        EditorSceneManager.OpenScene(Scene); var bad = 0; var udon = 0;
+        foreach (var g in Resources.FindObjectsOfTypeAll<GameObject>().Where(g => g.scene.IsValid())) bad += GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(g);
+        foreach (var u in UnityEngine.Object.FindObjectsOfType<VRC.Udon.UdonBehaviour>(true)) { udon++; if (u.programSource == null || u.programSource.SerializedProgramAsset == null || u.programSource.SerializedProgramAsset.RetrieveProgram() == null) bad++; }
+        foreach (var r in UnityEngine.Object.FindObjectsOfType<Renderer>(true)) foreach (var m in r.sharedMaterials) if (m != null && (m.name.StartsWith("Kohako_") || m.name.StartsWith("Sign_")) && m.mainTexture == null) bad++;
+        Say("部屋を組み立てました。動く部品 " + udon + "、欠けた所 " + bad); End(bad == 0 && udon > 0 ? "ok" : "failed: 欠けた所がある");
+    }
+
+    // ---- 画面あり
+    static void TickPanel(bool verify)
+    {
+        if (phase == 0)
+        {
+            if (Since < 5) return;
+            if (SessionState.GetBool(K + "called", false)) { End("failed: 途中で Unity が読み直しをした"); return; }
+            Say("Unity が開きました。描画=" + SystemInfo.graphicsDeviceName);
+            EditorSceneManager.OpenScene(Scene); Pipeline();
+            var L = Find("UpdateLayers"); // SDK の「Setup Layers」「Setup Collision Matrix」と同じ
+            if (!(bool)L.GetMethod("AreLayersSetup", Any).Invoke(null, null)) L.GetMethod("SetupEditorLayers", Any).Invoke(null, null);
+            if (!(bool)L.GetMethod("IsCollisionLayerMatrixSetup", Any).Invoke(null, null)) L.GetMethod("SetupCollisionLayerMatrix", Any).Invoke(null, null);
+            panel = EditorWindow.GetWindow(typeof(VRCSdkControlPanel), false, "VRChat SDK"); panel.Show(); panel.position = new Rect(80, 50, 640, 780); panel.Focus(); Next();
+        }
+        else if (phase == 1)
+        {
+            if (!APIUser.IsLoggedIn || APIUser.CurrentUser == null) { if (Since > 60 && !told) { told = true; Say("本人の操作待ち: VRChat のログインが切れています。Unity の「VRChat SDK」の窓でログインしてください"); } return; }
+            if (!told) { told = true; t0 = EditorApplication.timeSinceStartup; } // パネルが Builder の画面を作り終えるまで少し待つ
+            if (Since < 15) return;
+            Say("本人のログインで開けました"); task = verify ? Reread(File.ReadAllText(Path.Combine(Env("STATE"), "sending")).Trim()) : Send(); Next();
+        }
+        else if (task.IsCompleted) { if (task.IsFaulted || task.IsCanceled) End("failed: " + (task.Exception == null ? "取り消し" : Why(task.Exception))); }
+    }
+
+    static PipelineManager Pipeline()
+    {
+        var all = Resources.FindObjectsOfTypeAll<PipelineManager>().Where(p => p.gameObject.scene.IsValid()).ToArray();
+        if (all.Length != 1) throw new Exception("PipelineManager が1つでない"); return all[0];
+    }
+    static async Task<List<ApiWorld>> Mine()
+    {
+        var found = new Dictionary<string, ApiWorld>(); ApiCache.Clear();
+        for (int page = 0, offset = 0; page < 50; page++)
+        {
+            var got = new TaskCompletionSource<List<ApiWorld>>();
+            ApiWorld.FetchList(o => got.TrySetResult(o.ToList()), e => got.TrySetException(new Exception("自分のワールドの一覧を読めない")), "updated", ApiWorld.SortOwnership.Mine, ApiWorld.SortOrder.Descending, offset, 20, "", null, null, null, null, "", ApiWorld.ReleaseStatus.All, null, null, true, false);
+            if (await Task.WhenAny(got.Task, Task.Delay(60000)) != got.Task) throw new Exception("自分のワールドの一覧が返らない");
+            var list = await got.Task; if (list.Count == 0) return found.Values.ToList();
+            offset += list.Count; var before = found.Count; foreach (var w in list) found[w.id] = w;
+            if (found.Count == before) throw new Exception("一覧の続きが進まない");
+        }
+        throw new Exception("一覧が長すぎる");
+    }
+
+    static async Task Send()
+    {
+        var me = APIUser.CurrentUser; var pipeline = Pipeline();
+        if (File.Exists(Path.Combine(Env("STATE"), "sending")) || File.Exists(Path.Combine(Env("STATE"), "sent"))) { End("failed: 送信の印が残っている"); return; }
+        if (!string.IsNullOrWhiteSpace(pipeline.blueprintId)) { End("failed: シーンに既存の ID がある"); return; }
+        if (!me.canPublishWorlds) { End("failed: このアカウントはまだワールドを送れない"); return; }
+        if ((await VRCApi.GetAvatar(Env("AVATAR"), true)).AuthorId != me.id) { End("failed: 本人のアバターと作者が違うアカウント"); return; }
+        var mine = await Mine(); var same = mine.Count(w => w.name == WorldName);
+        Say("照合: 本人のアカウント、送る権限あり、自分のワールド " + mine.Count + "件、同じ名前 " + same + "件"); if (same != 0) { End("failed: 同じ名前のワールドがもうある"); return; }
+        if (!VRCSdkControlPanel.TryGetBuilder<IVRCSdkWorldBuilderApi>(out var builder)) { End("failed: SDK の送信の入口が取れない"); return; }
+
+        var agreed = false; var sending = false;
+        builder.OnSdkBuildStart += (s, e) => { if (!agreed) Say("権利の確認が済みました。書き出しています"); agreed = true; };
+        builder.OnSdkUploadStart += (s, e) => { Mark("sending", pipeline.blueprintId); sending = true; Say("送信を始めました"); }; // 印を残せなければ例外で送信が止まる
+        var world = new VRCWorld { Name = WorldName, Description = "", Tags = new List<string> { "ai_assets", "ai_code" }, Capacity = 32, RecommendedCapacity = 16 };
+        panel.Focus(); SessionState.SetBool(K + "called", true);
+        Say("本人の操作待ち: 「Copyright ownership agreement」の窓を読んで、よければ OK を押してください");
+        try { await builder.BuildAndUpload(world, thumbnailPath: Env("THUMB")); }
+        catch (Exception e)
+        {
+            if (!sending) { End("failed: 送信の前に止まった（" + Why(e) + "）"); return; }
+            Say("送信中に止まりました（" + Why(e) + "）。サーバーを読みます");
+        }
+        if (!sending) { End("failed: 送信が始まらなかった"); return; }
+        await Reread(pipeline.blueprintId);
+    }
+
+    // 読むだけ。あれば「送信済み」にし、無いと言い切れる時だけ「送信中」の印を外す
+    static async Task Reread(string id)
+    {
+        if (!Regex.IsMatch(id, "^wrld_[0-9a-f-]{36}$")) { End("failed: 印の ID が読めない"); return; }
+        var world = new VRCWorld(); var exists = true;
+        try { world = await VRCApi.GetWorld(id, true); } catch (ApiErrorException e) when (e.StatusCode == System.Net.HttpStatusCode.NotFound) { exists = false; }
+        var mine = await Mine(); var same = mine.Count(w => w.name == WorldName);
+        if (!exists)
+        {
+            if (same != 0 || mine.Any(w => w.id == id)) { End("failed: ID は無いが、同じ名前のワールドがある"); return; }
+            File.Move(Path.Combine(Env("STATE"), "sending"), Path.Combine(Env("OUT"), "sending.absent")); End("failed: サーバーに無い（送信は成立していない）"); return;
+        }
+        var author = world.AuthorId == APIUser.CurrentUser.id; var line = id + " 作者=" + (author ? "本人" : "違う") + " 公開設定=" + world.ReleaseStatus + " 同じ名前=" + same + "件 版=" + world.Version;
+        Mark("sent", line); var p = Pipeline(); p.blueprintId = id; EditorUtility.SetDirty(p); EditorSceneManager.MarkSceneDirty(p.gameObject.scene); EditorSceneManager.SaveScene(p.gameObject.scene);
+        End((author && world.ReleaseStatus == "private" && same == 1 ? "ok " : "要確認 ") + line);
+    }
+}
