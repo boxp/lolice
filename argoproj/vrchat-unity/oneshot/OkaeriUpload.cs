@@ -134,7 +134,7 @@ public static class OkaeriUpload
         var world = new VRCWorld { Name = WorldName, Description = "", Tags = new List<string> { "ai_assets", "ai_code" }, Capacity = 32, RecommendedCapacity = 16 };
         panel.Focus(); SessionState.SetBool(K + "called", true);
         Say("本人の操作待ち: 「Copyright ownership agreement」の窓を読んで、よければ OK を押してください");
-        watch = AgreeWatch.Start();
+        watch = AgreeWatch.Start(me.id, me.displayName, me.username);
         try { await builder.BuildAndUpload(world, thumbnailPath: Env("THUMB")); }
         catch (Exception e)
         {
@@ -163,22 +163,23 @@ public static class OkaeriUpload
     }
 }
 
-// TD-04: 本人が OK を押した後、SDK が同意を VRChat へ登録する所で失敗した理由を、決めた分類だけにする（仕様「同意の登録が失敗した時の記録」）。
-// SDK の公開の受け口で受けるだけで、窓と登録には手を加えない。受けた文は、ここで捨てる（Unity のログにも Loki にも出さない）。
+// TD-04・TD-05: 本人が OK を押した後、SDK が同意を VRChat へ登録する所で失敗した理由を、決めた分類と、伏せた理由の文だけにする（仕様「同意の登録が失敗した時の記録」）。
+// SDK の公開の受け口で受けるだけで、窓と登録には手を加えない。受けた記録そのものと返事の全体は、ここで捨てる（Unity のログにも Loki にも出さない）。
 public class AgreeWatch : ILoggerReceiver
 {
-    const string Done = "Request finished - result: ";
-    readonly bool wasOn = VRC.Core.Logger.CategoryIsEnabled(API.LOG_CATEGORY); readonly object gate = new object();
-    DateTime asked; string sent, wrong = "", net = "", type; bool timeout, unsent, read, stopped; int status; readonly SortedSet<int> hints = new SortedSet<int>(); string verdict;
-    static readonly string[] HintName = { "2段階認証", "メール", "規約", "権限" }, HintWord = { "two.?factor|2fa", "e-?mail", "terms of service|\\btos\\b", "permission|not allowed" };
+    const string Done = "Request finished - result: ", Hidden = "\u0001"; enum From { Other, Request, Agree }
+    static readonly FieldInfo Receiver = typeof(VRC.Core.Logger).GetField("_assignedLoggerReceiver", BindingFlags.NonPublic | BindingFlags.Static);
+    readonly bool wasOn = VRC.Core.Logger.CategoryIsEnabled(API.LOG_CATEGORY); readonly ILoggerReceiver before = Receiver == null ? null : Receiver.GetValue(null) as ILoggerReceiver; readonly object gate = new object();
+    DateTime asked; string sent, wrong = "", net = "", type, said; string[] hide; bool timeout, unsent, read, stopped; int status; string verdict;
 
-    public static AgreeWatch Start() { var w = new AgreeWatch(); VRC.Core.Logger.AssignLoggerProvider(w); VRC.Core.Logger.EnableCategory(API.LOG_CATEGORY); return w; }
+    // hide: 本人の ID・名前（理由の文に出たら伏せる）
+    public static AgreeWatch Start(params string[] hide) { var w = new AgreeWatch { hide = hide }; VRC.Core.Logger.AssignLoggerProvider(w); VRC.Core.Logger.EnableCategory(API.LOG_CATEGORY); return w; }
     public string Stop()
     {
         lock (gate)
         {
-            if (stopped) return verdict; stopped = true; VRC.Core.Logger.AssignLoggerProvider(null); if (!wasOn) VRC.Core.Logger.DisableCategory(API.LOG_CATEGORY);
-            return verdict = "同意の登録: " + Reason() + string.Concat(hints.Select(i => "、" + HintName[i])) + (sent == null ? "" : "、" + (int)(DateTime.UtcNow - asked).TotalSeconds + "秒");
+            if (stopped) return verdict; stopped = true; VRC.Core.Logger.AssignLoggerProvider(before); if (!wasOn) VRC.Core.Logger.DisableCategory(API.LOG_CATEGORY);
+            return verdict = "同意の登録: " + Reason() + (said == null ? "" : "、理由の文" + said) + (sent == null ? "" : "、" + (int)(DateTime.UtcNow - asked).TotalSeconds + "秒");
         }
     }
     string Reason()
@@ -192,22 +193,52 @@ public class AgreeWatch : ILoggerReceiver
         if (wrong != "") return "返事が合わない（" + wrong + "）";
         return "分類できない（" + (type ?? "記録なし") + "）";
     }
+    // 記録には要求の番号が無いので、書いた処理で見分ける。同意の型を送る要求と Agree だけを数え、同時に走る別の要求は混ぜない
+    static From Who()
+    {
+        foreach (var f in new System.Diagnostics.StackTrace(false).GetFrames())
+        {
+            var m = f.GetMethod(); var t = m == null ? null : m.DeclaringType; if (t == null) continue;
+            var outer = t.DeclaringType ?? t; if (outer == typeof(AgreeWatch) || outer == typeof(VRC.Core.Logger)) continue;
+            if (outer.FullName == "VRC.SDKBase.VRCCopyrightAgreement" && t.Name.StartsWith("<Agree>")) return From.Agree;
+            if (outer.FullName == "VRC.SDKBase.Editor.Api.VRCApi" && t.Name.StartsWith("<MakeRequestWithResponse>") && t.IsGenericType && t.GetGenericArguments()[0].FullName == "VRC.SDKBase.Editor.Api.VRCAgreement") return From.Request;
+            return From.Other;
+        }
+        return From.Other;
+    }
     static string Field(string json, string name) { var m = Regex.Match(json, "\"" + name + "\"\\s*:\\s*\"?([^\",}]*)"); return m.Success ? m.Groups[1].Value : null; }
+    // 理由の文: 知っている秘密を伏せた後、英字の語・4桁までの数字・記号だけを通す。1行、160字まで
+    string Clean(string s)
+    {
+        s = (s ?? "").Replace(Hidden, " ");
+        foreach (var h in hide) if (!string.IsNullOrWhiteSpace(h)) s = Regex.Replace(s, Regex.Escape(h), Hidden, RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"[a-z]+://\S+|\S+@\S+|\bBearer\s+\S+|\w*(?:auth|cookie|token|secret|password)\w*\s*=\s*\S+|\b\d+(?:\.\d+){3}\b|\b[0-9a-f]*:[0-9a-f:]{6,}", Hidden, RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"[^\s\u0001""`.,:;!?()\[\]{}<>=/\\|]+", m => Regex.IsMatch(m.Value, @"^(?:'?(?:[A-Za-z]{1,24}(?:['-][A-Za-z]{1,24})*|\d{1,4})'?|-)$") ? m.Value : Hidden);
+        s = Regex.Replace(s, @"\s+", " ").Trim(); if (s.Length > 160) s = s.Substring(0, 160) + "…";
+        return s == "" ? "なし（空）" : "「" + s.Replace(Hidden, "<…>") + "」";
+    }
+    // SDK が error.message を読めなかった返事: 文の所だけを取り、無ければ形だけを言う
+    string Pick(string body)
+    {
+        body = (body ?? "").Trim(); if (body == "") return "なし（空）"; var json = body[0] == '{' || body[0] == '['; var html = body[0] == '<';
+        var m = json ? Regex.Match(body, "\"(?:message|error)\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])+)\"") : html ? Regex.Match(body, "<title>([^<]+)</title>", RegexOptions.IgnoreCase) : Match.Empty;
+        return m.Success ? Clean(Regex.Replace(m.Groups[1].Value.Replace("\\\"", "\""), @"\\(?:u[0-9a-fA-F]{4}|.)", " ")) : "なし（" + (json ? "JSON" : html ? "HTML" : "ほか") + "）";
+    }
     void Take(string s, bool error)
     {
         lock (gate)
         {
-            if (stopped || s == null) return;
-            if (s.StartsWith("Request body - json: ") && Field(s, "agreementCode") != null) { sent = s; asked = DateTime.UtcNow; return; }
-            if (sent == null) return; // 登録の要求より前は数えない
-            if (s == "Request timeout") timeout = true;
+            if (stopped) return; var who = Who();
+            if (who == From.Agree && error && sent != null) { said = s == null ? "なし（JSON）" : Clean(s); return; } // Agree が書くのは error.message だけ
+            if (who != From.Request || s == null) return;
+            if (s.StartsWith("Request body - json: ")) { sent = s; asked = DateTime.UtcNow; }
+            else if (s == "Request timeout") timeout = true;
             else if (s == "Failed to send request") unsent = true;
             else if (s.StartsWith(Done))
             {
-                var m = Regex.Match(s, "^" + Done + @"StatusCode: (\d{3})\b"); if (m.Success) { status = int.Parse(m.Groups[1].Value); return; }
+                var m = Regex.Match(s, "^" + Done + @"StatusCode: (\d{3})\b"); if (status == 0 && m.Success) { status = int.Parse(m.Groups[1].Value); return; }
                 if (read) return; read = true; wrong = string.Join("、", new[] { "contentId", "version", "agreementCode" }.Where(n => Field(s, n) != Field(sent, n)));
             }
-            else if (error && s.StartsWith("Got API Error: ")) for (var i = 0; i < HintWord.Length; i++) if (Regex.IsMatch(s, HintWord[i], RegexOptions.IgnoreCase)) hints.Add(i);
         }
     }
     public void Log(string message, string category, UnityEngine.Object context) { Take(message, false); }
@@ -217,7 +248,13 @@ public class AgreeWatch : ILoggerReceiver
     {
         lock (gate)
         {
-            if (stopped || sent == null || exception == null) return; type = exception.GetType().Name;
+            if (stopped || sent == null || exception == null || Who() != From.Agree) return; type = exception.GetType().Name;
+            var failed = exception as VRC.SDKBase.Editor.Api.RequestFailedException;
+            if (failed != null)
+            {
+                var body = failed.HttpMessage == null || failed.HttpMessage.Content == null ? null : failed.HttpMessage.Content.ReadAsStringAsync(); // SDK が受け終えた返事
+                said = body == null ? "なし（空）" : body.Status == TaskStatus.RanToCompletion ? Pick(body.Result) : "なし（読めない）";
+            }
             for (var e = exception; e != null; e = e.InnerException) // 種類の名前（列挙の値）だけを取る
             {
                 if (e is System.Net.WebException) net = ((System.Net.WebException)e).Status.ToString();
