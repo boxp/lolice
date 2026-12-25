@@ -32,7 +32,7 @@
 (defn parse-deploy
   "job は本番の job（{:started :completed :conclusion :steps}、なければ nil）、log はその job のログ（読めなければ nil）、created は attempt の開始。"
   [{:keys [worker verify]} {:keys [conclusion created job log]}]
-  (let [job (when (and job (>= (:started job) created)) job) ; 前の attempt から引き継いだ job は動いていない
+  (let [job (when (some-> (:started job) (>= created)) job) ; 前の attempt から引き継いだ job は動いていない
         ship (step job ship-step)
         checked (step job verify)
         serves (line log "https://\\S+ serves the new build \\(index\\.html sha256 ([0-9a-f]{64})\\)")

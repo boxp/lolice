@@ -51,6 +51,7 @@
       (is (= :not-delivered (o "failure" (job "skipped" "skipped"))) "本番の build で止まった")
       (is (= :cancelled (o "cancelled" (job "skipped" "skipped"))))
       (is (= :cancelled (o "cancelled" nil)))
+      (is (= :cancelled (o "cancelled" {:started nil :completed nil :conclusion "cancelled" :steps []})) "始まる前の取り消しは開始時刻がない")
       (is (= :not-shipped (o "success" skipped)))
       (is (= :not-shipped (o "success" (job "success" "success" {:started 800}))) "前の attempt から引き継いだ job")))
   (testing "名前の工程が見つからない success は、届いたとも届いていないとも書かない"
