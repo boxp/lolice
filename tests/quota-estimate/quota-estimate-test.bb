@@ -355,10 +355,25 @@
       (is (= :unknown (o fx {:tokens 0 :days 0 :missing 1})))
       (is (= :below (o (-> fx (dissoc :provisional) (assoc-in [:windows 0 :coef "claude-opus-5-6"] [0.02 0.03])) {:tokens 100000000 :days 2 :missing 0}))))))
 
+(deftest coefficient-basis-per-model
+  (testing "仕様 5-5: 他のモデルと違う期間で決めた係数は、根拠をモデルごとに持ち、倍率との二重補正を検査する"
+    (let [basis {:period ["2026-12-22T00:00:00Z" "2026-12-25T00:00:00Z"] :estimated-at "2026-12-25" :r2 "r" :source "s" :promotions-removed ["holiday"]}
+          with (fn [b] (-> fx (assoc :provisional {} :reevaluate []) (assoc-in [:windows 0 :coef "claude-opus-5-6"] [0.04 0.05]) (assoc-in [:windows 0 :coef-basis] {"claude-opus-5-6" b})))]
+      (is (= [] (qe/table-errors (with basis))))
+      (is (seq (qe/table-errors (with (dissoc basis :promotions-removed)))) "倍率を除いた記録が無い")
+      (doseq [k [:period :estimated-at :r2 :source]] (is (seq (qe/table-errors (with (dissoc basis k)))) (str k)))
+      (is (seq (qe/table-errors (assoc-in (with basis) [:windows 0 :coef-basis "claude-opus-9-9"] basis))) "係数の無いモデルの根拠"))))
+
 (deftest models-5-6-registered
-  (is (= :provisional (qe/classify (w "shared") "claude-opus-5-6" "claude")))
-  (is (= [0.02 0.023] (mapv double (get-in (w "shared") [:coef "claude-opus-5-6"]))))
+  (is (= :estimated (qe/classify (w "shared") "claude-opus-5-6" "claude")) "仕様 5-5: 実測由来")
+  (is (= :estimated (qe/classify (w "shared") "claude-opus-[REDACTED:env]-6" "claude")) "別名も同じ係数")
+  (is (= [0.035 0.049] (get-in (w "shared") [:coef "claude-opus-5-6"])))
+  (is (= [0.0 0.001] (get-in (w "fable") [:coef "claude-opus-5-6"])))
+  (testing "仕様 5-5 の例: 期間内は下限・上限とも半分、期間外は通常"
+    (doseq [[model promo lo hi] [["claude-opus-5-6" "holiday-2026" 1.75 2.45] ["claude-opus-5-6" nil 3.5 4.9] ["claude-opus-5-5" "holiday-2026" 1.0 1.15]]
+            :let [e (est-of raw "shared" (row model "claude" 100000000 promo))]]
+      (is (approx= lo (:low e))) (is (approx= hi (:high e)))))
   (is (= :unestimated (qe/classify (w "shared") "claude-sonnet-5-6" "claude")) "別 family の価格比は使わない")
-  (is (= #{"claude-opus-5-6" "claude-sonnet-5-6" "claude-sonnet-5-5" "claude-haiku-5-5" "gpt-5.6-luna"} (set (map :model (:reevaluate raw))))))
+  (is (= #{"claude-sonnet-5-6" "claude-sonnet-5-5" "claude-haiku-5-5" "gpt-5.6-luna"} (set (map :model (:reevaluate raw))))))
 
 (let [{:keys [fail error]} (run-tests)] (System/exit (if (zero? (+ fail error)) 0 1)))

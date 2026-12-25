@@ -168,11 +168,11 @@
 - 「集計間隔」は推移グラフの 1 点がまとめる時間の長さです。
 - 「(票なし)」は Hermes（Telegram・家の Web・Webhook・定期実行）など票番号のない利用で、どの票にも割り当てません。"))
 (def coef-table (str/join "\n" (for [w ws [m [l h]] (sort-by key (apply dissoc (:coef w) (keys (:aliases coeff)))) :let [p (get-in coeff [:provisional m])]]
-                               (str "| " (:label w) " | " m " | " (if p "暫定（公式価格比）" "実測由来") " | " (num l) "〜" (num h) " | " (if p (str (:base p) " の係数から計算") (:r2 w)) " |"))))
+                               (str "| " (:label w) " | " m " | " (if p "暫定（公式価格比）" "実測由来") " | " (num l) "〜" (num h) " | " (if p (str (:base p) " の係数から計算") (or (get-in w [:coef-basis m :r2]) (:r2 w))) " |"))))
 (def provisional-lines (str/join "\n" (for [[m p] (sort-by key (:provisional coeff))] (str "- " m "（" (:since p) " から）: " (:base p) " の実測係数 × " (str/join "〜" (distinct (map num (:ratio p)))) "。" (:reason p) "。出典: " (:source p)))))
 (def applies-text {:unverified "適用は未確認のため、推定の下限だけに掛けています" :confirmed "適用を確認済みで、下限と上限の両方に掛けています" :not-applied "対象外と確認済みで、掛けていません"})
 (def alias-lines (str/join "、" (for [[a m] (sort-by key (:aliases coeff))] (str "`" a "` は " m))))
-(def period-lines (str/join "\n" (for [w ws :let [[f t] (:period w)]] (str "- " (:label w) ": " (jst-text f) " 〜 " (jst-text t) "（日本時間）の記録から " (:estimated-at w) " に算出。出典: " (:source w) "。"))))
+(def period-lines (str/join "\n" (for [[label w] (mapcat (fn [w] (cons [(:label w) w] (for [[m b] (sort-by key (:coef-basis w))] [(str (:label w) "の " m) b]))) ws) :let [[f t] (:period w)]] (str "- " label ": " (jst-text f) " 〜 " (jst-text t) "（日本時間）の記録から " (:estimated-at w) " に算出。出典: " (:source w) "。"))))
 (def promotion-lines (str/join "\n" (for [p (:promotions coeff)] (str "- " (:label p) ": " (jst-text (:from p)) " 〜 " (jst-text (:to p)) "（日本時間）の記録に " (num (:factor p)) " 倍。" (applies-text (:applies p)) "。期間の外は通常の係数です。" (:note p) "。出典: " (:source p)))))
 (def reevaluate-lines (str/join "\n" (for [e (:reevaluate coeff)] (str "| " (:model e) " | " (if (get-in coeff [:provisional (:model e)]) "暫定" "未推定") " | " (:reason e) " | 直近 7 日で " (quot (:tokens-7d e) 1000000) " 百万トークン以上かつ " (:days e) " 日以上 | " (:owner e) "（" (:ticket e) "） |"))))
 (def target-lines (str/join "\n" (for [w ws] (str "- " (:label w) ": 提供元 " (:provider w) " のモデル" (when-let [p (:model-pattern w)] (str "のうち名前が `" p "` に合うもの")) "（係数表にあるモデルを含む）"))))
@@ -187,7 +187,7 @@
 " period-lines "
 
 **暫定の係数**（実測ではありません。実測がたまったら置き換えます）
-" provisional-lines "
+" (if (seq provisional-lines) provisional-lines "今はありません。") "
 
 **期間限定の倍率**（係数には混ぜていません）
 " promotion-lines "
