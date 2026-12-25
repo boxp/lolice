@@ -28,7 +28,7 @@
 (deftest reference-records
   (let [a (sha "a") b (sha "b")]
     (testing "同じ同期（2 分以内・同じ revision）は 1 件"
-      (is (= {:n 1 :log-gaps [] :time-mismatch 0}
+      (is (= {:n 1 :log-gaps [] :time-mismatch 0 :ambiguous []}
              (-> (pr/reference [(sync "x" T a)] [(sync "x" (- T 5) a)])
                  (update :syncs count) (update :time-mismatch count) (clojure.set/rename-keys {:syncs :n})))))
     (testing "同じログの行が 2 回返っても 1 件"
@@ -41,7 +41,19 @@
         (is (= 1 (count (:syncs r)))) (is (= [{:app "x" :t T :diff 3600}] (:time-mismatch r))) (is (= [] (:log-gaps r)))))
     (testing "同じ revision の再同期 2 件は、それぞれの相手と組む"
       (let [r (pr/reference [(sync "x" T a) (sync "x" (- T 3600) a)] [(sync "x" (- T 3600) a) (sync "x" T a)])]
-        (is (= 2 (count (:syncs r)))) (is (empty? (:time-mismatch r)))))))
+        (is (= 2 (count (:syncs r)))) (is (empty? (:time-mismatch r)))))
+    (testing "例: 履歴の最古 10:00、ログ 9:00 → 別の再同期と区別できない。捨てずに 2 件"
+      (let [r (pr/reference [(sync "x" (- T 3600) a)] [(sync "x" T a)])]
+        (is (= 2 (count (:syncs r)))) (is (= [] (:time-mismatch r))) (is (= [(sync "x" T a)] (:ambiguous r)))))
+    (testing "離れたログ 1 件に履歴が 2 件 → どちらの相手か決められない"
+      (let [r (pr/reference [(sync "x" T a)] [(sync "x" (- T 3600) a) (sync "x" (- T 7200) a)])]
+        (is (= 3 (count (:syncs r)))) (is (= 2 (count (:ambiguous r)))) (is (= [] (:time-mismatch r)))))
+    (testing "2 回の履歴と片方だけのログ → 残りはログの欠け"
+      (let [r (pr/reference [(sync "x" T a)] [(sync "x" (- T 3600) a) (sync "x" T a)])]
+        (is (= [(sync "x" (- T 3600) a)] (:log-gaps r))) (is (= [] (:ambiguous r)))))
+    (testing "1 日より前の同じ revision のログは相手の候補にしない"
+      (let [r (pr/reference [(sync "x" T a) (sync "x" (- T (* 5 D)) a)] [(sync "x" (- T 3600) a)])]
+        (is (= 1 (count (:time-mismatch r)))) (is (= [] (:ambiguous r)))))))
 
 (defn evs [& ts] (vec (for [t ts] {:app "x" :t t :class :deployment})))
 (defn cmp
@@ -56,9 +68,20 @@
       (is (nil? (:kind (cmp five 5 0))))
       (is (= {:kind :sync-missing :reference 5 :collector 4} (select-keys (cmp five 4 0) [:kind :reference :collector])))
       (is (= :sync-extra (:kind (cmp (vec (rest five)) 5 0))))
-      (is (nil? (:kind (cmp (conj (vec (rest five)) {:app "x" :t (- T 30) :class :deployment}) 4 0))) "境目の 1 件"))
+      (let [edge (conj (vec (rest five)) {:app "x" :t (- T 30) :class :deployment})]
+        (is (= :edge (:kind (cmp edge 4 0))) "境目の 1 件: 一致と言い切らない")
+        (is (nil? (:kind (cmp edge 5 0))))
+        (is (= :sync-extra (:kind (cmp edge 6 0))))
+        (is (= :sync-missing (:kind (cmp edge 3 0)))))
+      (is (= :sync-missing (:kind (cmp (conj five {:app "x" :t (+ T 30) :class :deployment}) 4 0))) "期間の外の境目は減る理由にならない"))
+    (testing "収集器に値がない app を 0 件とみなさない"
+      (let [none {:collector {:origin nil}}]
+        (is (= {:kind :sync-missing :collector nil} (select-keys (cmp five nil nil none) [:kind :collector])))
+        (is (= :uncheckable (:kind (cmp [] nil nil none))))))
+    (testing "別の再同期と区別できない記録がある app は照合不能"
+      (is (= :uncheckable (:kind (cmp five 4 0 {:ambiguous? true})))))
     (testing "期間の始まりの境目も同じ"
-      (is (nil? (:kind (cmp (conj five {:app "x" :t (+ (- T (* 7 D)) 30) :class :deployment}) 5 0)))))
+      (is (= :edge (:kind (cmp (conj five {:app "x" :t (+ (- T (* 7 D)) 30) :class :deployment}) 5 0)))))
     (testing "数は合うのに配備の数が違う"
       (is (= :deploy-count (:kind (cmp (assoc-in five [0 :class] :no-change) 5 0)))))
     (testing "配備は合うのに失敗の数が違う"
@@ -97,9 +120,15 @@
 (deftest incident-links
   (let [dep {:app "x" :t (- T D) :class :deployment :revisions [(sha "b")] :changes [{:sha (sha "a")}]}
         link (fn [i & [d]] (:link (pr/link-incident i {"x" [(merge dep d)]})))]
-    (is (= :linked (link (inc-record {}) {:failed? true})))
+    (is (= :linked (link (inc-record {}) {:failed? true :recovery-s (- D 3600)})))
+    (testing "復旧の時刻も、手当ての配備と照合する"
+      (is (= :linked (link (inc-record {}) {:failed? true :recovery-s (- D 7200)})) "1 時間以内")
+      (is (= :recovery-mismatch (link (inc-record {}) {:failed? true :recovery-s 600})))
+      (is (= :recovery-mismatch (link (inc-record {}) {:failed? true})) "記録だけが復旧済み")
+      (is (= :recovery-mismatch (link (inc-record {:recovery_at ""}) {:failed? true :recovery-s 600})) "収集器だけが復旧済み")
+      (is (= :linked (link (inc-record {:recovery_at ""}) {:failed? true})) "どちらもまだ"))
     (is (= :not-counted (link (inc-record {}))) "普通の PR で直した")
-    (is (= :linked (link (inc-record {:cause_revision (sha "b")}) {:failed? true})) "配備の revision で書いてもよい")
+    (is (= :linked (link (inc-record {:cause_revision (sha "b")}) {:failed? true :recovery-s (- D 3600)})) "配備の revision で書いてもよい")
     (is (= :time-mismatch (link (inc-record {:cause_deployed_at (iso (- T D 7200))}))))
     (is (= :not-found (link (inc-record {:cause_revision "ccccccc"}))))
     (is (= :not-found (link (inc-record {:cause_app "y"}))))
@@ -153,6 +182,25 @@
     (is (= :undecided (e nil "2027-01-03" {:value 60 :n 9})) "完了の日が書かれていない")
     (is (= :improved (e "2026-12-27" "2027-01-03" {:value 0 :n nil})) "audit の 0 件")
     (is (= :expired (e "2026-12-01" "2027-01-03" {:value 60 :n 9})))))
+
+(deftest effect-from-zero
+  (let [e (fn [v] (:verdict (pr/effect {:key "k" :baseline 0.0 :closed "2026-12-27"} "2027-01-03" {:value v :n nil})))]
+    (is (= :unchanged (e 0))) (is (= :worse (e 2)))))
+
+(deftest totals
+  (testing "値のない app を 0 と足さない。指標ごとに欠けた数を出す"
+    (let [t (pr/totals [{:deployments 3 :failed 1 :rework 1 :recoveries 1} {:deployments 5 :failed nil :rework nil :recoveries nil} {:deployments nil}])]
+      (is (= {:deployments 8 :failed 1 :rework 1 :recoveries 1} (select-keys t [:deployments :failed :rework :recoveries])))
+      (is (= {:deployments 1 :failed 2 :rework 2 :recoveries 2} (:missing t)))
+      (is (= 3 (:failed-of t)) "分母は失敗の値がある app の配備だけ")))
+  (testing "全部ないなら値なし。本当の 0 は 0"
+    (is (nil? (:failed (pr/totals [{:deployments 2}]))))
+    (is (= [0 0] ((juxt :failed (comp :failed :missing)) (pr/totals [{:deployments 2 :failed 0}])))))
+  (testing "失敗の値が欠けた週は、消えた・改善と扱わない"
+    (is (true? (pr/unjudged? {:failed 0 :failed-missing 1} "prod-failures")))
+    (is (false? (pr/unjudged? {:failed 0 :failed-missing 0} "prod-failures")))
+    (is (nil? (get (pr/measures {:audit {} :failed 0 :failed-missing 1}) "prod-failures")))
+    (is (= 0 (:value (get (pr/measures {:audit {} :failed 0 :failed-missing 0}) "prod-failures"))))))
 
 (deftest tracking-baseline
   (is (= [{:key "audit:route-unmeasured" :ticket "BOXP-9" :since "2026-12-25" :baseline 7.0}

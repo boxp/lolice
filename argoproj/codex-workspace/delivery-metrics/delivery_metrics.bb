@@ -528,11 +528,12 @@
      :git (prod-git @dir*) :incidents (read-incidents) :routes @runs* :undeclared @undeclared*}))
 
 (defn week-row [{:keys [windows]} events to]
-  (let [ms (vals (get windows "7d")) sum (fn [k] (reduce + (keep k ms)))]
-    {:deployments (sum :deployments) :apps (count ms) :active-apps (count (filter #(pos? (or (:deployments %) 0)) ms))
-     :unobserved (count (remove :deployments ms)) :failed (sum :failed) :rework (sum :rework) :recoveries (sum :recoveries)
+  (let [ms (vals (get windows "7d"))]
+    (assoc
+     (pr/totals ms)
+     :apps (count ms) :active-apps (count (filter #(pos? (or (:deployments %) 0)) ms))
      :recovery (keep :recovery-p50 ms)
-     :lead (pr/lead-summary (filter #(and (> (:t %) (- to pr/week)) (<= (:t %) to)) events))}))
+     :lead (pr/lead-summary (filter #(and (> (:t %) (- to pr/week)) (<= (:t %) to)) events)))))
 
 (defn names [xs] (let [xs (distinct xs)] (str (str/join "、" (take 6 xs)) (when (> (count xs) 6) (str " ほか " (- (count xs) 6) " 件")))))
 
@@ -542,28 +543,29 @@
   (let [to (:last-success now) prev-to (:last-success prev)]
     (when (or (nil? to) (> (- t to) pr/stale-s)) (throw (ex-info "本番の収集器が止まっている" {})))
     (when-not prev-to (throw (ex-info "前週の本番の値がない" {})))
-    (let [{:keys [syncs log-gaps time-mismatch]} (pr/reference logs history)
+    (let [{:keys [syncs log-gaps time-mismatch ambiguous]} (pr/reference logs history)
           by-app (->> (pr/records syncs sources) (group-by :app)
                       (pmap (fn [[a rs]] [a (dora/analyze rs git)])) (into {}))
           known (set (keys (get-in now [:windows "7d"])))
           nested (pr/overlaps sources)
           events (mapcat val (apply dissoc (select-keys by-app known) nested))
+          in-week? #(and (> (:t %) (- to pr/week)) (<= (:t %) to))
+          unclear (filter in-week? ambiguous)
           cmp (for [[a c] (sort-by key (get-in now [:windows "7d"]))]
-                (pr/compare-app {:app a :from (- to pr/week) :to to :events (get by-app a []) :collector c}))
+                (pr/compare-app {:app a :from (- to pr/week) :to to :events (get by-app a []) :collector c :ambiguous? (some #(= a (:app %)) unclear)}))
           kinds (group-by :kind cmp)
           inc (pr/incidents incidents {:to to})
           links (mapv #(pr/link-incident % by-app) (:deployment inc))
           unlinked (remove #(= :linked (:link %)) links)
           missing (pr/app-diff (:argo-apps now) known)
-          in-week? #(and (> (:t %) (- to pr/week)) (<= (:t %) to))
           times (filter in-week? time-mismatch)
           live (filter #(pos? (:now %)) routes)
           app-check (fn [k label] (let [xs (get kinds k)]
                                     {:value (count xs)
-                                     :text (str label ": " (names (for [x xs] (str (:app x) "（原資料 " (:reference x) " / 収集器 " (:collector x) "、配備 " (:deploys-reference x) " / " (:deploys-collector x) "）"))))}))]
+                                     :text (str label ": " (names (for [x xs] (str (:app x) "（原資料 " (:reference x) " / 収集器 " (or (:collector x) "値なし") "、配備 " (:deploys-reference x) " / " (or (:deploys-collector x) "値なし") "）"))))}))]
       {:to to :now (week-row now events to) :prev (week-row prev events prev-to)
-       :log-gaps (count (filter in-week? log-gaps)) :nested nested :uncheckable (map :app (:uncheckable kinds)) :checked (count cmp)
-       :reference (reduce + (map :reference cmp)) :collector (reduce + (map :collector cmp))
+       :log-gaps (count (filter in-week? log-gaps)) :nested nested :uncheckable (map :app (:uncheckable kinds)) :edge (map :app (:edge kinds)) :checked (count cmp)
+       :reference (reduce + (map :reference cmp)) :collector (reduce + (keep :collector cmp))
        :incidents (assoc inc :links links) :routes routes
        :audit {"audit:app-missing" {:value (count missing) :text (str "Argo CD と収集器の片方にしかない app: " (names missing))}
                "audit:sync-missing" (app-check :sync-missing "収集器の同期記録が原資料より少ない（計上漏れ）")
@@ -572,7 +574,9 @@
                "audit:lead-time" (app-check :lead-time "リードタイムの中央値が 10 分以上違う")
                "audit:gap" (app-check :gap "観測の起点が期間内に進んだ（欠測）")
                "audit:path-overlap" {:value (count nested) :text (str "path がほかの app を含み、下の変更まで数える app: " (names nested))}
-               "audit:time" {:value (count times) :text (str "Argo CD の履歴とログの時刻が 2 分より離れている: " (names (map :app times)))}
+               "audit:time" {:value (+ (count times) (count unclear))
+                             :text (str "Argo CD の履歴とログの時刻が 2 分より離れている: " (names (map :app times))
+                                        (when (seq unclear) (str " / 別の再同期と区別できない: " (names (map :app unclear)))))}
                "audit:failure-link" {:value (count unlinked)
                                      :text (str "配備起因の障害記録と収集器の失敗が結び付かない: " (names (map #(str (:id %) "=" (name (:link %))) unlinked)))}
                "audit:route-undeclared" {:value (count undeclared) :text (str "宣言のない配信らしい workflow: " (names (map #(str/join ":" %) undeclared)))}
@@ -584,7 +588,8 @@
   (let [t (now)
         r (try (let [f (production-facts t) r (production f)]
                  ((:save! (:git f)))
-                 (assoc r :lead (get-in r [:now :lead]) :failed (get-in r [:now :failed]) :deployments (get-in r [:now :deployments])))
+                 (assoc r :lead (get-in r [:now :lead]) :failed (get-in r [:now :failed]) :failed-missing (get-in r [:now :missing :failed])
+                        :deployments (get-in r [:now :failed-of]) :all-deployments (get-in r [:now :deployments])))
                (catch Exception e
                  (let [c (if (instance? java.util.concurrent.ExecutionException e) (ex-cause e) e)]
                    (binding [*out* *err*] (println "production failed:" (ex-message c)))
@@ -592,7 +597,7 @@
     (write-edn! "production.edn" (assoc r :at t))
     (if-let [u (:unreadable r)]
       (do (println "production unreadable:" u) (System/exit 1))
-      (println "production ok: deployments" (:deployments r) "reference syncs" (:reference r) "collector syncs" (:collector r)
+      (println "production ok: deployments" (:all-deployments r) "reference syncs" (:reference r) "collector syncs" (:collector r)
                "mismatches" (into (sorted-map) (for [[k {:keys [value]}] (:audit r) :when (pos? value)] [k value]))))))
 
 (defn read-production [t]
@@ -628,27 +633,32 @@
 
 (defn- fmt-q [q] (if q (str (fmt-h (:p50 q)) " / " (fmt-h (:p90 q)) "（n=" (:n q) "）") "対象なし"))
 
-(def link-ja {:linked "一致" :not-counted "配備は特定、収集器では失敗に数えていない" :time-mismatch "時刻が 1 時間より離れている"
+(def link-ja {:linked "一致" :not-counted "配備は特定、収集器では失敗に数えていない（復旧時刻も照合できない）" :time-mismatch "時刻が 1 時間より離れている"
+              :recovery-mismatch "失敗は一致、復旧の時刻が 1 時間より離れているか片方にしかない"
               :not-found "原因の revision が lolice の配備にない" :order-error "復旧が原因の配備より前"})
 (def verdict-ja {:improved "改善" :worse "悪化" :unchanged "変化なし" :undecided "判定できない" :waiting "観測待ち（完了から 7 日未満）"})
 
-(defn production-report [{:keys [unreadable now prev audit checked reference collector log-gaps nested uncheckable incidents routes]}]
+(defn production-report [{:keys [unreadable now prev audit checked reference collector log-gaps nested uncheckable edge incidents routes]}]
   (str "## 本番（lolice / Argo CD）\n\n"
        (if unreadable
          (str "読めないため値なし（0 ではない）: " unreadable "\n\n")
          (let [row (fn [l f] (str "| " l " | " (f now) " | " (f prev) " |\n"))
-               lead (fn [k] #(fmt-q (get-in % [:lead k])))]
+               lead (fn [k] #(fmt-q (get-in % [:lead k])))
+               part (fn [m k] (let [n (get-in m [:missing k] 0)] (when (pos? n) (str "（値なし " n " app を除く）"))))
+               total (fn [k] #(if (nil? (k %)) "値なし" (str (k %) (part % k))))]
            (str "| 項目 | 今週 | 前週 |\n|---|---|---|\n"
-                (row "配備数" :deployments)
-                (row "配備のあった app / 全 app" #(str (:active-apps %) " / " (:apps %) (when (pos? (:unobserved %)) (str "（値なし " (:unobserved %) "）"))))
+                (row "配備数" (total :deployments))
+                (row "配備のあった app / 全 app" #(str (:active-apps %) " / " (:apps %) (part % :deployments)))
                 (row "リードタイム 中央値 / p90: PR の変更" (lead :pr))
                 (row "うち commit → merge" (lead :commit-to-merge))
                 (row "うち merge → 配備" (lead :merge-to-deploy))
                 (row "リードタイム 中央値 / p90: image の自動更新" (lead :auto))
                 (row "PR 番号のない変更（分位点に入れない）" #(get-in % [:lead :other] 0))
-                (row "変更失敗 / 配備（revert・rollback・Hotfix-For で見えたものだけ）" #(str (:failed %) " / " (:deployments %)))
-                (row "失敗配備からの復旧（app ごとの中央値）" #(if (seq (:recovery %)) (str (str/join "、" (map fmt-h (:recovery %))) "（n=" (:recoveries %) "）") "対象なし"))
-                (row "手直しの配備" :rework)
+                (row "変更失敗 / 配備（revert・rollback・Hotfix-For で見えたものだけ）" #(if (nil? (:failed %)) "値なし" (str (:failed %) " / " (:failed-of %) (part % :failed))))
+                (row "失敗配備からの復旧（app ごとの中央値）" #(cond (nil? (:recoveries %)) "値なし"
+                                                                 (seq (:recovery %)) (str (str/join "、" (map fmt-h (:recovery %))) "（n=" (:recoveries %) "）" (part % :recoveries))
+                                                                 :else (str "対象なし" (part % :recoveries))))
+                (row "手直しの配備" (total :rework))
                 (when (seq nested) (str "\nリードタイムと遅い変更から外した app（path がほかの app を含む）: " (names nested) "。\n"))
                 "\n### 遅い変更（PR、今週）\n\n"
                 (if-let [slow (seq (get-in now [:lead :slow]))]
@@ -657,7 +667,8 @@
                   "対象なし。\n")
                 "\n### 原資料との照合\n\n"
                 "同期記録: 原資料 " reference " 件 / 収集器 " collector " 件（" checked " app）。原資料のうち、ログになく Argo CD の履歴で補った同期 " log-gaps " 件。"
-                (if (seq uncheckable) (str "配備の数を照合できない app: " (names uncheckable) "。") "") "\n\n"
+                (if (seq uncheckable) (str "配備の数を照合できない app: " (names uncheckable) "。") "")
+                (if (seq edge) (str "期間の境目の同期のため、一致と言い切れない app: " (names edge) "。") "") "\n\n"
                 "| 照合 | 食い違い | 内容 |\n|---|---|---|\n"
                 (str/join (for [[k {:keys [value text]}] (sort-by key audit)] (str "| " k " | " value " | " (if (pos? value) text "なし") " |\n")))
                 "\n障害記録（直近 28 日 " (:total incidents) " 件）: 配備起因（確認済み） " (count (:deployment incidents)) "、配備起因ではない " (:non-deployment incidents)

@@ -370,6 +370,20 @@
         (is (= [2 1] [(get-in p [:now :deployments]) (get-in p [:prev :deployments])]))
         (is (= {:n 2 :p50 600 :p90 600} (get-in p [:now :lead :pr])))
         (is (str/includes? (dm/production-report p) "| 配備数 | 2 | 1 |"))))
+    (testing "値のない app がある週は、指標ごとに欠けを出し、全部なければ値なし（0 と書かない）"
+      (let [p (fn [m] (dm/production-report (dm/production (update-in facts [:now :windows "7d" "x"] merge m))))
+            some-missing (dm/production-report (dm/production (assoc-in facts [:now :windows "7d" "y"] {:deployments 4 :excluded 0 :failed nil :rework nil :recoveries nil :origin (* 10 D)})))
+            none (p {:failed nil :rework nil :recoveries nil})]
+        (is (str/includes? some-missing "見えたものだけ） | 0 / 2（値なし 1 app を除く） | 0 / 1 |"))
+        (is (str/includes? some-missing "| 手直しの配備 | 0（値なし 1 app を除く） | 0 |"))
+        (is (str/includes? none "見えたものだけ） | 値なし | 0 / 1 |"))
+        (is (str/includes? none "| 手直しの配備 | 値なし | 0 |"))
+        (is (not (str/includes? none "\\n")) "改行が文字のまま出ない")
+        (is (str/includes? none "中央値） | 値なし | 対象なし |"))))
+    (testing "別の再同期と区別できない記録は audit:time に出し、件数は照合不能にする"
+      (let [f (assoc facts :history [{:app "x" :t (- t D -3600) :revisions [(r 2)]}])]
+        (is (= {"audit:time" 1} (off f)))
+        (is (= ["x"] (:uncheckable (dm/production f))))))
     (testing "誤りを 1 つ入れると、その key だけが出る"
       (is (= {"audit:sync-missing" 1} (off (assoc-in facts [:now :windows "7d" "x" :deployments] 1))))
       (is (= {"audit:sync-extra" 1} (off (assoc-in facts [:now :windows "7d" "x" :deployments] 3))))
