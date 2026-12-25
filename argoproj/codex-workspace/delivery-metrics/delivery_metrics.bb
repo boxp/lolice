@@ -566,7 +566,7 @@
                                     {:value (count xs)
                                      :text (str label ": " (names (for [x xs] (str (:app x) "（原資料 " (:reference x) " / 収集器 " (or (:collector x) "値なし") "、配備 " (:deploys-reference x) " / " (or (:deploys-collector x) "値なし") "）"))))}))]
       {:to to :now (week-row now events to) :prev (week-row prev events prev-to)
-       :log-gaps (count (filter in-week? log-gaps)) :nested nested :uncheckable (map :app (:uncheckable kinds)) :edge (map :app (:edge kinds)) :checked (count cmp)
+       :log-gaps (count (filter in-week? log-gaps)) :nested nested :uncheckable (map :app (:uncheckable kinds)) :edge (map :app (:edge kinds)) :outcome-unknown (map :app (:outcome-unknown kinds)) :checked (count cmp)
        :reference (reduce + (map :reference cmp)) :collector (reduce + (keep :collector cmp))
        :incidents (assoc inc :links links) :routes routes
        :audit {"audit:app-missing" {:value (count missing) :text (str "Argo CD と収集器の片方にしかない app: " (names missing))}
@@ -645,7 +645,7 @@
               :not-found "原因の revision が lolice の配備にない" :order-error "復旧が原因の配備より前"})
 (def verdict-ja {:improved "改善" :worse "悪化" :unchanged "変化なし" :undecided "判定できない" :waiting "観測待ち（完了から 7 日未満）"})
 
-(defn production-report [{:keys [unreadable now prev audit checked reference collector log-gaps nested uncheckable edge incidents routes]}]
+(defn production-report [{:keys [unreadable now prev audit checked reference collector log-gaps nested uncheckable edge outcome-unknown incidents routes]}]
   (str "## 本番（lolice / Argo CD）\n\n"
        (if unreadable
          (str "読めないため値なし（0 ではない）: " unreadable "\n\n")
@@ -675,7 +675,8 @@
                 "\n### 原資料との照合\n\n"
                 "同期記録: 原資料 " reference " 件 / 収集器 " collector " 件（" checked " app）。原資料のうち、ログになく Argo CD の履歴で補った同期 " log-gaps " 件。"
                 (if (seq uncheckable) (str "配備の数を照合できない app: " (names uncheckable) "。") "")
-                (if (seq edge) (str "期間の境目の同期のため、一致と言い切れない app: " (names edge) "。") "") "\n\n"
+                (if (seq edge) (str "期間の境目の同期のため、一致と言い切れない app: " (names edge) "。") "")
+                (if (seq outcome-unknown) (str "失敗か復旧の値がなく、照合できない app（0 件ではない）: " (names outcome-unknown) "。") "") "\n\n"
                 "| 照合 | 食い違い | 内容 |\n|---|---|---|\n"
                 (str/join (for [[k {:keys [value text]}] (sort-by key audit)] (str "| " k " | " value " | " (if (pos? value) text "なし") " |\n")))
                 "\n障害記録（直近 28 日 " (:total incidents) " 件）: 配備起因（確認済み） " (count (:deployment incidents)) "、配備起因ではない " (:non-deployment incidents)

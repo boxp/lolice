@@ -65,7 +65,7 @@
 (defn compare-app
   "原資料の同期 events（分類済み）と収集器の値を 1 app 分比べる。食い違いがなければ :kind nil。
   境目の同期はどちらに入ってもよいので、収集器の値は「境目を除いた件数〜境目をすべて入れた件数」の範囲と比べる。
-  範囲の中で件数が違えば :edge（一致とも漏れとも言い切れない）。
+  範囲の中で件数が違えば :edge（一致とも漏れとも言い切れない）。失敗か復旧の値がなければ :outcome-unknown。
   失敗は手当ての配備で初めて分かるので、手当てが to より後の失敗・復旧は数えない（to の間際の手当ては境目）。"
   [{:keys [app from to events collector ambiguous?]}]
   (let [{:keys [deployments excluded failed lead-p50 origin recoveries recovery-p50]} collector
@@ -110,9 +110,11 @@
                      (and (seq recs) (= (count recs) recoveries)
                           (or (nil? recovery-p50) (>= (abs (- (p50 recs) recovery-p50)) 600)))) :recovery
                  (and lead lead-p50 (= (count deps) deployments) (>= (abs (- lead lead-p50)) 600)) :lead-time
+                 ;; 値なしを 0 件と一致とみなさない
+                 (or (nil? failed) (nil? recoveries)) :outcome-unknown
                  (or (not= n got) (not= (count deps) (or deployments 0))
-                     (and failed (not= failed failed-n))
-                     (not= (count recs) (or recoveries 0))) :edge))))
+                     (not= failed failed-n)
+                     (not= (count recs) recoveries)) :edge))))
 
 (defn app-diff [argo collector]
   (vec (sort (set/union (set/difference argo collector) (set/difference collector argo)))))
@@ -145,7 +147,10 @@
   now より未来の時刻がある記録と時刻の読めない記録は、どれにも入れず :bad-time に出す。"
   [recs {:keys [to now]}]
   (let [at #(or (epoch (:cause_deployed_at %)) (epoch (:detected %)))
-        bad? (fn [r] (or (nil? (at r)) (some #(some-> (epoch (% r)) (> now)) [:cause_deployed_at :detected :recovery_at])))
+        ;; 空は「まだない」。書いてあって読めない時刻は、ほかの時刻が読めても不正
+        bad? (fn [r] (or (nil? (at r))
+                         (some #(when-not (str/blank? (% r)) (let [t (epoch (% r))] (or (nil? t) (> t now))))
+                               [:cause_deployed_at :detected :recovery_at])))
         real (filter #(and (= "incident/v1" (:schema %)) (not= "true" (:synthetic %)) (str/blank? (:duplicate_of %))) recs)
         in (filter #(and (not (bad? %)) (< (- to (* 28 dora/day)) (at %)) (<= (at %) to)) real)
         kind #(cond (= "non_deployment" (:cause %)) :non-deployment
