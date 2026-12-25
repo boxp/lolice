@@ -206,7 +206,7 @@ Job `editor-log-read-20261203-1`・`editor-log-read-20261204-1`・`editor-log-re
 ConfigMap `vrchat-unity-oneshot` がある間だけ、ops の最後に中の `run.sh` が動く。普段は無く、受け口は空のまま何もしない。
 名前に hash を付けないので、中身を直しても外しても Pod は作り直されない（反映は1分ほど）。
 
-いまは、「おかえりの一室」の1回目の送信の試みのログから、エラー文を1つだけ伏せて読む処理が入っている（BOXP-1409 CD-09）。送信はできない（道具を外した）。
+いまは、「おかえりの一室」の1回目の送信の試みのログから、エラー文を1つだけ伏せて読む処理が入っている（BOXP-1409 CD-10）。送信はできない（道具を外した）。
 決まりは Obsidian vault の `Projects/kohako-vrchat-companion/okaeri-room-upload-spec.md`「今の状態」、試験は `tests/vrchat-unity/okaeri-oneshot-test.sh`。使い終わったら `oneshot/` と ConfigMap を外す。
 
 ## 一式の直接配置（`drop/`、BOXP-1409）
