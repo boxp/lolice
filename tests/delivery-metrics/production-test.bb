@@ -60,7 +60,7 @@
   "events はログの 5 件など、dep/exc は収集器の値。"
   [events dep exc & [m]]
   (pr/compare-app (merge {:app "x" :from (- T (* 7 D)) :to T :events events
-                          :collector {:deployments dep :excluded exc :failed 0 :origin (- T (* 60 D))}} m)))
+                          :collector {:deployments dep :excluded exc :failed 0 :recoveries 0 :origin (- T (* 60 D))}} m)))
 
 (deftest sync-count
   (let [five (apply evs (for [i (range 1 6)] (- T (* i D))))]
@@ -90,16 +90,16 @@
       (is (= :uncheckable (:kind (cmp (assoc-in five [4 :class] :baseline) 5 0)))))
     (testing "リードタイムの中央値が 10 分以上違う"
       (let [with (mapv #(assoc % :changes [{:sha "s" :time (- (:t %) 1000)}]) five)
-            c (fn [p50] (:kind (cmp with 5 0 {:collector {:deployments 5 :excluded 0 :failed 0 :lead-p50 p50 :origin (- T (* 60 D))}})))]
+            c (fn [p50] (:kind (cmp with 5 0 {:collector {:deployments 5 :excluded 0 :failed 0 :recoveries 0 :lead-p50 p50 :origin (- T (* 60 D))}})))]
         (is (nil? (c 1100))) (is (= :lead-time (c 1600)))))
     (testing "起点が期間内: 起点以後だけを比べる。起点より前の同期があれば欠け"
       (let [o (- T (* 2 D) 600)
-            r (cmp five 2 0 {:collector {:deployments 2 :excluded 0 :failed 0 :origin o}})]
+            r (cmp five 2 0 {:collector {:deployments 2 :excluded 0 :failed 0 :recoveries 0 :origin o}})]
         (is (= :gap (:kind r)))))
     (testing "作られたばかりの app は欠けにしない"
       (let [o (- T (* 3 D))]
         (is (nil? (:kind (cmp (evs (- T D) (- T (* 2 D)) o) 2 0
-                              {:collector {:deployments 2 :excluded 0 :failed 0 :origin o}}))))))))
+                              {:collector {:deployments 2 :excluded 0 :failed 0 :recoveries 0 :origin o}}))))))))
 
 (deftest app-coverage
   (testing "Argo CD に X、収集器に X なし → 漏れ。逆も出す"
@@ -142,7 +142,7 @@
                                             (inc-record {:synthetic "true"}) (inc-record {:duplicate_of "INC-9"})
                                             (inc-record {:schema ""}) (inc-record {:detected (iso (- T (* 40 D)))
                                                                                    :cause_deployed_at (iso (- T (* 40 D)))})]
-                                           {:to T}) :links)
+                                           {:to T :now T}) :links :bad-time)
                      :deployment count))))))
 
 (deftest routes
@@ -220,6 +220,60 @@
     (is (= #{"prod-failures"} (ks {:failed 2 :deployments 40})))
     (testing "読めないときは 1 件だけ。0 件とは書かない"
       (is (= #{"prod-unreadable"} (set (map :key (pr/findings {:unreadable "Loki"}))))))))
+
+(deftest recovery-count
+  (let [five (apply evs (for [i (range 1 6)] (- T (* i D))))
+        failed (fn [rec] (update five 2 assoc :failed? true :recovery-s rec)) ; 配備は T の 3 日前
+        kind (fn [events f n p50] (:kind (cmp events 5 0 {:collector {:deployments 5 :excluded 0 :failed f :recoveries n :recovery-p50 p50 :origin (- T (* 60 D))}})))]
+    (testing "仕様 8.3 の例: 復旧の件数と時間"
+      (is (nil? (kind (failed 3600) 1 1 3600)))
+      (is (= :recovery (kind (failed 3600) 1 0 nil)) "復旧の計上漏れ")
+      (is (= :recovery (kind (failed 3600) 1 2 3600)) "復旧の重複")
+      (is (= :recovery (kind (failed 3600) 1 1 7200)))
+      (is (nil? (kind (failed 3600) 1 1 4100)) "10 分未満の差")
+      (is (= :recovery (kind (failed 3600) 1 nil nil)) "原資料に復旧があるのに値なし")
+      (is (= :recovery (kind five 0 1 60)) "原資料にない復旧")
+      (is (= :outcome-unknown (kind five 0 nil nil)) "原資料に復旧がなくても、値なしを 0 件と一致とみなさない")
+      (is (= :outcome-unknown (kind five nil nil nil)) "失敗も値なし")
+      (is (= :outcome-unknown (kind five nil 0 nil)) "失敗だけ値なし")
+      (is (nil? (kind five 0 0 nil)) "どちらも 0 件"))
+    (testing "手当てが T より後の失敗は、T の時点では見えない"
+      (let [late (failed (+ (* 3 D) 3600))]
+        (is (nil? (kind late 0 0 nil)))
+        (is (= :deploy-count (kind late 1 1 (+ (* 3 D) 3600))))))
+    (testing "手当てが T の 2 分以内なら言い切れない"
+      (is (= :edge (kind (failed (- (* 3 D) 30)) 0 0 nil)))
+      (is (nil? (kind (failed (- (* 3 D) 30)) 1 1 (- (* 3 D) 30))))
+      (is (= :edge (kind (failed (+ (* 3 D) 30)) 1 1 (+ (* 3 D) 30)))))
+    (testing "期間より前の配備は、手当てが T の間際でも数えない"
+      (is (= :deploy-count (kind (conj five {:app "x" :t (- T (* 7 D) 3600) :class :deployment :failed? true :recovery-s (+ (* 7 D) 3570)}) 1 0 nil))))))
+
+(deftest incident-window
+  (let [f (fn [& ms] (-> (pr/incidents (map inc-record ms) {:to T :now (+ T 3600)}) (update :deployment count) (update :bad-time #(mapv :id %))))]
+    (testing "未来の時刻がある記録は 28 日の件数に入れず、別に出す"
+      (doseq [k [:cause_deployed_at :detected :recovery_at]]
+        (is (= {:total 1 :deployment 1 :non-deployment 0 :unconfirmed 0 :bad-time ["INC-2"]}
+               (f {} {:id "INC-2" k (iso (+ T D))})) (str k))))
+    (testing "T より後で読み取りより前は次の回に数える"
+      (is (= {:total 0 :bad-time []} (select-keys (f {:cause_deployed_at (iso (+ T 600)) :detected (iso (+ T 700)) :recovery_at ""}) [:total :bad-time]))))
+    (testing "時刻の読めない記録を黙って捨てない"
+      (is (= ["INC-1"] (:bad-time (f {:cause_deployed_at "" :detected "きのう"})))))
+    (testing "ほかの時刻が読めても、書いてあって読めない時刻があれば不正。空は「まだない」"
+      (doseq [k [:cause_deployed_at :detected :recovery_at]]
+        (is (= {:total 0 :bad-time ["INC-1"]} (select-keys (f {k "きのう"}) [:total :bad-time])) (str k))
+        (is (= {:total 1 :bad-time []} (select-keys (f {k ""}) [:total :bad-time])) (str k))))
+    (testing "合成の記録は見ない"
+      (is (= [] (:bad-time (f {:synthetic "true" :detected (iso (+ T D))})))))))
+
+(deftest missing-denominator
+  (testing "失敗 2・配備の値なし: 例外にせず、所見も消えた扱いもしない"
+    (let [t (pr/totals [{:deployments nil :failed 2}])
+          p {:audit {} :lead {} :failed (:failed t) :failed-missing 0 :deployments (:failed-of t)}]
+      (is (nil? (:failed-of t)))
+      (is (= [] (pr/findings p)))
+      (is (true? (pr/unjudged? p "prod-failures")))))
+  (testing "一部の app だけ分母がなくても、ほかの app の配備で割らない"
+    (is (nil? (:failed-of (pr/totals [{:deployments nil :failed 2} {:deployments 10 :failed 0}]))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
