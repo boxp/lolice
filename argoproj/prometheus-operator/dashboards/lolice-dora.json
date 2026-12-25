@@ -154,7 +154,7 @@
     "from" : "now-7d",
     "to" : "now"
   },
-  "title" : "配信の DORA 指標（lolice 本番・Kubernetes 外の試遊）",
+  "title" : "配信の DORA 指標（lolice 本番・Kubernetes 外の試遊・本番サイト）",
   "version" : 1,
   "panels" : [ {
     "id" : 1,
@@ -2064,7 +2064,7 @@
     },
     "options" : {
       "mode" : "markdown",
-      "content" : "**Kubernetes 外の配信と工程別の時間（BOXP-924）**。仕様: Obsidian `Projects/lolice-dora-metrics/delivery-spec.md`。DORA 5 指標は上の表の行（`hitohako-gbc / trial-web / trial`）、ここから下は **診断で DORA ではありません**。\n\n- 試遊の配信 = 配備の実行ログの `live: bundle …`（読み戻し後）だけ。PR の merge・CI の成功・30 分ごとの空振りは数えません。**試遊（trial）と本番（production）は別**で、GBC の本番は配信経路がないので未観測（0 ではない）。\n- **CI は queue（runner を待つ）と run（実行）と gap（job がまだない時間）を分けます**。runner の種類（自前 / GitHub）も混ぜません。`deploy_wait` は配布物の送信の終わりから配備の実行が始まるまでの待ちです。\n- 判定できない実行があると 5 指標は値を出しません。変更失敗率・復旧・手直しは、GBC に失敗を記録する決まりがないため未計測です。"
+      "content" : "**Kubernetes 外の配信と工程別の時間（BOXP-924）**。仕様: Obsidian `Projects/lolice-dora-metrics/delivery-spec.md`。DORA 5 指標は上の表の行（`hitohako-gbc / trial-web / trial` と、本番サイト `portfolio`・`hitohako`・`video-rotator` の `production`）、ここから下は **診断で DORA ではありません**。\n\n- 試遊の配信 = 配備の実行ログの `live: bundle …`（読み戻し後）だけ。PR の merge・CI の成功・30 分ごとの空振りは数えません。**試遊（trial）と本番（production）は別**で、GBC の本番は配信経路がないので未観測（0 ではない）。\n- **CI は queue（runner を待つ）と run（実行）と gap（job がまだない時間）を分けます**。runner の種類（自前 / GitHub）も混ぜません。`deploy_wait` は配布物の送信の終わりから配備の実行が始まるまでの待ちです。\n- 判定できない実行があると 5 指標は値を出しません。変更失敗率・復旧・手直しは、GBC と本番サイトに失敗を記録する決まりがないため未計測です（0 ではない）。\n- **本番サイトの配備（BOXP-1420）** = 実 URL の確認まで通り、配信中の中身（`index.html`・送ったファイル・`apps/<サイト>/` の依存以外のファイル）が変わった実行だけ。依存の更新などの同じ中身の出し直しは「本番サイトの実行の内訳」に別に出します。"
     }
   }, {
     "id" : 61,
@@ -3106,6 +3106,193 @@
       }
     }
   }, {
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "h" : 10,
+      "w" : 16,
+      "x" : 0,
+      "y" : 107
+    },
+    "transformations" : [ {
+      "id" : "organize",
+      "options" : {
+        "excludeByName" : {
+          "Time" : true
+        },
+        "renameByName" : {
+          "Value" : "件数",
+          "Value #A" : "件数",
+          "outcome" : "結果",
+          "app" : "サイト"
+        }
+      }
+    } ],
+    "type" : "table",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app, outcome) (delivery_diag_site_runs{app=~\"$app\",window=\"$window\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table"
+    } ],
+    "title" : "本番サイトの実行の内訳（期間 $window。合計 = 終わった attempt の数）",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "値なし（未読あり）"
+      },
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "結果"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ {
+            "type" : "value",
+            "options" : {
+              "rollback_failed" : {
+                "text" : "配備後の失敗（差し戻し失敗）"
+              },
+              "failed_before" : {
+                "text" : "届く前の失敗"
+              },
+              "redeploy" : {
+                "text" : "同じ中身の出し直し"
+              },
+              "cancelled" : {
+                "text" : "取り消し"
+              },
+              "deployment" : {
+                "text" : "配備（中身が変わった）"
+              },
+              "baseline" : {
+                "text" : "観測の起点"
+              },
+              "rolled_back" : {
+                "text" : "配備後の失敗（差し戻し成功）"
+              },
+              "undecided" : {
+                "text" : "判定不能"
+              },
+              "not_shipped" : {
+                "text" : "本番へ出していない"
+              }
+            }
+          } ]
+        } ]
+      } ]
+    },
+    "id" : 90,
+    "options" : {
+      "showHeader" : true
+    }
+  }, {
+    "id" : 91,
+    "type" : "stat",
+    "title" : "本番サイトの直近の収集",
+    "gridPos" : {
+      "h" : 5,
+      "w" : 8,
+      "x" : 16,
+      "y" : 107
+    },
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app) (delivery_diag_site_collect_ok)",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "{{app}}"
+    } ],
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "収集なし",
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "1" : {
+              "text" : "成功",
+              "color" : "green"
+            },
+            "0" : {
+              "text" : "失敗（前回の値を表示中）",
+              "color" : "red"
+            }
+          }
+        } ]
+      },
+      "overrides" : [ ]
+    },
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ]
+      },
+      "colorMode" : "background"
+    }
+  }, {
+    "id" : 92,
+    "type" : "stat",
+    "title" : "本番サイトの期間内の未読（あると値を出さない）",
+    "gridPos" : {
+      "h" : 5,
+      "w" : 8,
+      "x" : 16,
+      "y" : 112
+    },
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "max by (app) (delivery_diag_site_unread_runs{app=~\"$app\",window=\"$window\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "{{app}}"
+    } ],
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "未取得",
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "green",
+            "value" : null
+          }, {
+            "color" : "red",
+            "value" : 1
+          } ]
+        }
+      },
+      "overrides" : [ ]
+    },
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ]
+      },
+      "colorMode" : "background"
+    }
+  }, {
     "id" : 80,
     "type" : "text",
     "title" : "PR の必須チェックの完了時間の読み方",
@@ -3113,7 +3300,7 @@
       "h" : 8,
       "w" : 16,
       "x" : 0,
-      "y" : 107
+      "y" : 117
     },
     "options" : {
       "mode" : "markdown",
@@ -3127,7 +3314,7 @@
       "h" : 4,
       "w" : 4,
       "x" : 16,
-      "y" : 107
+      "y" : 117
     },
     "datasource" : {
       "type" : "prometheus",
@@ -3175,7 +3362,7 @@
       "h" : 4,
       "w" : 4,
       "x" : 20,
-      "y" : 107
+      "y" : 117
     },
     "datasource" : {
       "type" : "prometheus",
@@ -3225,7 +3412,7 @@
       "h" : 4,
       "w" : 8,
       "x" : 16,
-      "y" : 111
+      "y" : 121
     },
     "datasource" : {
       "type" : "prometheus",
@@ -3274,7 +3461,7 @@
       "h" : 9,
       "w" : 8,
       "x" : 0,
-      "y" : 115
+      "y" : 125
     },
     "transformations" : [ {
       "id" : "organize",
@@ -3372,7 +3559,7 @@
       "h" : 9,
       "w" : 16,
       "x" : 8,
-      "y" : 115
+      "y" : 125
     },
     "transformations" : [ {
       "id" : "merge",
@@ -3518,7 +3705,7 @@
       "h" : 9,
       "w" : 12,
       "x" : 0,
-      "y" : 124
+      "y" : 134
     },
     "datasource" : {
       "type" : "prometheus",
@@ -3563,7 +3750,7 @@
       "h" : 9,
       "w" : 12,
       "x" : 12,
-      "y" : 124
+      "y" : 134
     },
     "datasource" : {
       "type" : "prometheus",
@@ -3608,7 +3795,7 @@
       "h" : 9,
       "w" : 24,
       "x" : 0,
-      "y" : 133
+      "y" : 143
     },
     "datasource" : {
       "type" : "prometheus",
