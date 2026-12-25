@@ -3,8 +3,10 @@
   入出力を持たない純粋な判定だけを置く。git の問い合わせは引数の関数で受け取る:
     {:tree      (fn [rev path] tree-sha / :absent（revision はあるが path が無い）/ nil（revision が無い）)
      :changes   (fn [from to paths] [{:sha :subject :body :time} ...])  ; :time は仕様 3.1 の変更時刻
-     :ancestor? (fn [a b] bool)}                                      ; a が b の祖先か"
-  (:require [clojure.string :as str]))
+     :ancestor? (fn [a b] bool)                                       ; a が b の祖先か
+     :read-files (fn [rev path app] {path sha} / :absent / nil)}      ; 下の read-files（仕様 1.1 の対象の app だけに使う）"
+  (:require [clj-yaml.core :as yaml]
+            [clojure.string :as str]))
 
 (def day 86400)
 (def rework-window (* 7 day))
@@ -20,16 +22,117 @@
   [src]
   (or (:paths src) [(or (:path src) "")]))
 
-(defn- source-state [git rev src]
-  (if (lolice-source? src)
-    (mapv #(or ((:tree git) rev %) ::unknown) (source-paths src))
-    rev))
+;; ---- path がほかの app を含む app の「読むファイル」（仕様 1.1。BOXP-1419） ----
+
+(defn- norm-path
+  "dir から見た f を repo の根からの path にする。根より上・絶対 path は nil。"
+  [dir f]
+  (when-not (str/starts-with? f "/")
+    (some->> (reduce (fn [acc x] (case x ("" ".") acc ".." (if (seq acc) (pop acc) (reduced nil)) (conj acc x)))
+                     [] (str/split (str dir "/" f) #"/"))
+             (str/join "/"))))
+
+(defn contains-path?
+  "path a が path b を真に含むか（同じ path・名前の前半だけが同じ path は含まない）。"
+  [a b]
+  (let [a (norm-path "" (or a "")) b (norm-path "" (or b ""))]
+    (boolean (and a b (not= a b) (or (= a "") (str/starts-with? b (str a "/")))))))
+
+(defn other-paths
+  "今の app → source の一覧から、app 以外の lolice の path。"
+  [sources app]
+  (distinct (for [[a ss] sources :when (not= a app) s ss :when (and (lolice-source? s) (:path s))] (:path s))))
+
+(def ^:private kustomization-names ["kustomization.yaml" "kustomization.yml" "Kustomization"])
+(def ^:private fileless-keys
+  "ファイルを指さないと分かっているキー。ここにも refs にもないキーは unknown にする。"
+  #{"apiVersion" "kind" "metadata" "namespace" "namePrefix" "nameSuffix" "images" "labels" "commonLabels"
+    "commonAnnotations" "generatorOptions" "replicas" "buildMetadata" "sortOptions"})
+(def ^:private remote-ref #"^(?:git::)?(?:[a-z+]+://|git@|(?:www\.)?github\.com[/:])")
+
+(defn- unknown! [why] (throw (ex-info why {::unknown true})))
+(defn- known-keys! [m ks] (when-not (and (map? m) (every? ks (keys m))) (unknown! "unsupported key")))
+(defn- items [v] (cond (nil? v) [] (sequential? v) v :else (unknown! "not a list")))
+
+(defn- refs
+  "kustomization の中身 → [{:ref 指す先 :dir? ディレクトリを指してよいか}]。その場に書いた patch は除く。"
+  [k]
+  (known-keys! k (into fileless-keys ["resources" "components" "transformers" "patches" "patchesJson6902" "patchesStrategicMerge"
+                                      "configMapGenerator" "secretGenerator"]))
+  (let [inline? #(and (string? %) (or (str/includes? % "\n") (str/starts-with? (str/triml %) "{")))
+        out (concat
+             (for [n ["resources" "components"] r (items (k n))] {:ref r :dir? true})
+             (for [r (items (k "transformers")) :when (not (inline? r))] {:ref r :dir? true})
+             (for [r (items (k "patchesStrategicMerge")) :when (not (inline? r))] {:ref r})
+             (for [n ["patches" "patchesJson6902"] x (items (k n))
+                   :let [_ (known-keys! x #{"path" "patch" "target" "options"})] :when (contains? x "path")]
+               {:ref (x "path")})
+             (for [n ["configMapGenerator" "secretGenerator"] g (items (k n))
+                   :let [_ (known-keys! g #{"name" "namespace" "behavior" "type" "options" "literals" "files" "envs" "env"})]
+                   r (concat (for [f (items (g "files"))] (if (string? f) (last (str/split f #"=" 2)) f))
+                             (items (g "envs")) (when (contains? g "env") [(g "env")]))]
+               {:ref r}))]
+    (doseq [{r :ref} out] (when-not (and (string? r) (not (str/blank? r))) (unknown! "not a path")))
+    out))
+
+(defn parse-ls-tree
+  "`git ls-tree -r -t -z --full-tree <rev>` の出力 → read-files の :files の形。"
+  [out]
+  (into {} (for [l (str/split out #"\x00") :when (seq l)
+                 :let [[meta path] (str/split l #"\t" 2) [mode type sha] (str/split meta #" ")]]
+             [path {:type type :mode mode :sha sha}])))
+
+(defn read-files
+  "revision rev で app の path の kustomization が読むファイル → {path blob-sha}。path が無ければ :absent、求められなければ nil。
+    :files (fn [rev] {path {:type \"blob\"/\"tree\" :mode :sha}}（ディレクトリも含む repo 全体）/ nil（revision が無い）)
+    :blob  (fn [sha] 中身 / nil（読めない）)"
+  [{:keys [files blob]} rev path app]
+  (when-let [ls (files rev)]
+    (let [root (or (norm-path "" path) "")
+          at (fn [dir n] (if (= "" dir) n (str dir "/" n)))
+          plain! (fn [p] (let [{:keys [type mode sha]} (ls p)]
+                           (when-not (and (= "blob" type) (not= "120000" mode)) (unknown! "not a regular file"))
+                           [p sha]))
+          walk (fn walk [dir seen]
+                 (when (seen dir) (unknown! "cycle"))
+                 (let [ks (filter ls (map #(at dir %) kustomization-names))
+                       _ (when-not (= 1 (count ks)) (unknown! "no single kustomization"))
+                       [_ sha :as self] (plain! (first ks))
+                       k (yaml/parse-string (or (blob sha) (unknown! "unreadable")) :keywords false)]
+                   (into [self]
+                         (mapcat (fn [{:keys [ref dir?]}]
+                                   (let [p (norm-path dir ref) e (when p (ls p))]
+                                     (cond (and dir? p (or (= "" p) (= "tree" (:type e)))) (walk p (conj seen dir))
+                                           e [(plain! p)]
+                                           (re-find remote-ref ref) []
+                                           :else (unknown! "missing file")))))
+                         (refs k))))]
+      (if-not (or (= "" root) (= "tree" (:type (ls root))))
+        :absent
+        ;; YAML の誤りも、対応していない書き方も、数えずに unknown にする（仕様 1.1 の 4）
+        (try (into (into {} (walk root #{}))
+                   (for [n [".argocd-source.yaml" (str ".argocd-source-" app ".yaml")] :when (ls (at root n))] (plain! (at root n))))
+             (catch Exception _ nil))))))
+
+(defn- nested? [others src] (and (:path src) (some #(contains-path? (:path src) %) others)))
+
+(defn- source-state [{:keys [git app others]} rev src]
+  (cond (not (lolice-source? src)) rev
+        (nested? others src) [(or ((:read-files git) rev (:path src) app) ::unknown)]
+        :else (mapv #(or ((:tree git) rev %) ::unknown) (source-paths src))))
+
+(defn- change-paths
+  "変更を調べる path。1.1 の対象は、前後どちらかの revision で読むファイル（仕様 3.1 の 1）。"
+  [{:keys [git app others]} from to src]
+  (if (nested? others src)
+    (->> [from to] (map #((:read-files git) % (:path src) app)) (filter map?) (mapcat keys) distinct sort vec)
+    (source-paths src)))
 
 (defn- state
   "source が無い・revision と数が合わない記録は、何と比べるか分からないので unknown（仕様 1 の 4・6）。"
-  [git {:keys [revisions sources]}]
+  [ctx {:keys [revisions sources]}]
   (if (and (seq sources) (= (count revisions) (count sources)))
-    (mapv (partial source-state git) revisions sources)
+    (mapv (partial source-state ctx) revisions sources)
     [::unknown]))
 
 (defn- lolice-rev [{:keys [revisions sources]}]
@@ -38,28 +141,28 @@
 (defn- changes
   "配備の変更一覧。lolice source のどれか 1 つでも git log が取れない（nil）なら nil = 不明（仕様 3.1 の 5）。
   空の一覧（本当に commit なし）と取れなかったことを分ける。"
-  [git p e]
+  [ctx p e]
   (let [per (for [[from to s] (map vector (:revisions p) (:revisions e) (:sources e))
-                  :let [ps (source-paths s)]
+                  :let [ps (when (lolice-source? s) (change-paths ctx from to s))]
                   ;; 比べる path が 0 個（values file を渡さない ref source）は lolice の変更なし（仕様 3.1 の 6）
-                  :when (and (lolice-source? s) (seq ps))]
-              ((:changes git) from to ps))]
+                  :when (seq ps)]
+              ((:changes (:git ctx)) from to ps))]
     (when (every? some? per)
       (reduce (fn [acc c] (if (some #(= (:sha %) (:sha c)) acc) acc (conj acc c))) [] (apply concat per)))))
 
-(defn- classify-segment [git recs]
+(defn- classify-segment [ctx recs]
   (loop [[e & more] (sort-by :id recs) p nil out []]
     (if-not e
       out
       (let [cls (cond
                   (or (nil? p) (not= (:id e) (inc (:id p)))) :baseline
                   (= (:revisions e) (:revisions p)) :resync
-                  :else (let [se (state git e) sp (state git p)]
+                  :else (let [se (state ctx e) sp (state ctx p)]
                           (cond (some #{::unknown} (flatten (concat se sp))) :unknown
                                 (= se sp) :no-change
                                 :else :deployment)))
             ev (cond-> (assoc e :class cls :prev p)
-                 (= cls :deployment) (as-> ev (let [cs (changes git p e)]
+                 (= cls :deployment) (as-> ev (let [cs (changes ctx p e)]
                                       (if (nil? cs) (assoc ev :changes nil :changes-unknown? true) (assoc ev :changes cs)))))]
         (recur more e (conj out ev))))))
 
@@ -126,12 +229,13 @@
      v idx-of-deps)))
 
 (defn analyze
-  "1 app の台帳記録（uid ごとに id が続く）を分類し、手当てを関連づけた event 列を返す。"
-  [records git]
+  "1 app の台帳記録（uid ごとに id が続く）を分類し、手当てを関連づけた event 列を返す。
+  others は今のほかの app の lolice の path（other-paths）。path がこれを含む app は、読むファイルで比べる（仕様 1 の 3b）。"
+  [records git & [others]]
   (->> (group-by :uid records)
        vals
        (sort-by #(apply min (map :t %)))
-       (mapcat (partial classify-segment git))
+       (mapcat #(classify-segment {:git git :app (:app (first %)) :others others} %))
        (link git)
        (mapv #(dissoc % :prev))))
 

@@ -471,8 +471,14 @@
         pr-earliest (memo :pr (fn [n sha]
                                 (when-let [mb (git-ok d "merge-base" (str sha "^") (str "refs/pull/" n "/head"))]
                                   (some->> (git-ok d "log" "--format=%at" (str (str/trim mb) ".." "refs/pull/" n "/head"))
-                                           str/split-lines (remove str/blank?) (map parse-long) seq (apply min)))))]
+                                           str/split-lines (remove str/blank?) (map parse-long) seq (apply min)))))
+        ;; mirror は中身なしなので、kustomization の中身は初回だけ git が GitHub から取る。結果は :read-files に残るので中身は残さない
+        blob (memoize (fn [sha] (git-ok d "cat-file" "blob" sha)))]
     {:tree tree
+     ;; spec.md 1.1 の規則を変えたら key の番号も変える（古い規則の結果を使わないため）
+     :read-files (memo :read-files-1 (fn [rev path app]
+                                       (dora/read-files {:files #(some-> (git-ok d "ls-tree" "-r" "-t" "-z" "--full-tree" %) dora/parse-ls-tree) :blob blob}
+                                                        rev path app)))
      :ancestor? (memo :ancestor (fn [a b] (case (int (:exit (git* d "merge-base" "--is-ancestor" a b))) 0 true 1 false nil)))
      :changes (memo :changes
                     (fn [from to paths]
@@ -547,10 +553,12 @@
     (when-not prev-to (throw (ex-info "前週の本番の値がない" {})))
     (let [{:keys [syncs log-gaps time-mismatch ambiguous]} (pr/reference logs history)
           by-app (->> (pr/records syncs sources) (group-by :app)
-                      (pmap (fn [[a rs]] [a (dora/analyze rs git)])) (into {}))
+                      (pmap (fn [[a rs]] [a (dora/analyze rs git (dora/other-paths sources a))])) (into {}))
           known (set (keys (get-in now [:windows "7d"])))
           nested (pr/overlaps sources)
-          events (mapcat val (apply dissoc (select-keys by-app known) nested))
+          unread (pr/unread nested by-app (- to pr/week) to)
+          lead-out (pr/unread nested by-app (- prev-to pr/week) to)
+          events (mapcat val (apply dissoc (select-keys by-app known) lead-out))
           in-week? #(and (> (:t %) (- to pr/week)) (<= (:t %) to))
           unclear (filter in-week? ambiguous)
           cmp (for [[a c] (sort-by key (get-in now [:windows "7d"]))]
@@ -566,7 +574,7 @@
                                     {:value (count xs)
                                      :text (str label ": " (names (for [x xs] (str (:app x) "（原資料 " (:reference x) " / 収集器 " (or (:collector x) "値なし") "、配備 " (:deploys-reference x) " / " (or (:deploys-collector x) "値なし") "）"))))}))]
       {:to to :now (week-row now events to) :prev (week-row prev events prev-to)
-       :log-gaps (count (filter in-week? log-gaps)) :nested nested :uncheckable (map :app (:uncheckable kinds)) :edge (map :app (:edge kinds)) :outcome-unknown (map :app (:outcome-unknown kinds)) :checked (count cmp)
+       :log-gaps (count (filter in-week? log-gaps)) :nested nested :lead-out lead-out :outcome-missing (map :app (filter :outcome-missing? cmp)) :uncheckable (map :app (:uncheckable kinds)) :edge (map :app (:edge kinds)) :outcome-unknown (map :app (:outcome-unknown kinds)) :checked (count cmp)
        :reference (reduce + (map :reference cmp)) :collector (reduce + (keep :collector cmp))
        :incidents (assoc inc :links links) :routes routes
        :audit {"audit:app-missing" {:value (count missing) :text (str "Argo CD と収集器の片方にしかない app: " (names missing))}
@@ -582,7 +590,7 @@
                                       :text (str "時刻が未来か読めない障害記録（件数に入れていない）: " (names (map :id (:bad-time inc))))}
                "audit:lead-time" (app-check :lead-time "リードタイムの中央値が 10 分以上違う")
                "audit:gap" (app-check :gap "観測の起点が期間内に進んだ（欠測）")
-               "audit:path-overlap" {:value (count nested) :text (str "path がほかの app を含み、下の変更まで数える app: " (names nested))}
+               "audit:path-overlap" {:value (count unread) :text (str "path がほかの app を含み、読むファイルを求められない同期がある app: " (names unread))}
                "audit:time" {:value (+ (count times) (count unclear))
                              :text (str "Argo CD の履歴とログの時刻が 2 分より離れている: " (names (map :app times))
                                         (when (seq unclear) (str " / 別の再同期と区別できない: " (names (map :app unclear)))))}
@@ -645,7 +653,7 @@
               :not-found "原因の revision が lolice の配備にない" :order-error "復旧が原因の配備より前"})
 (def verdict-ja {:improved "改善" :worse "悪化" :unchanged "変化なし" :undecided "判定できない" :waiting "観測待ち（完了から 7 日未満）"})
 
-(defn production-report [{:keys [unreadable now prev audit checked reference collector log-gaps nested uncheckable edge outcome-unknown incidents routes]}]
+(defn production-report [{:keys [unreadable now prev audit checked reference collector log-gaps nested lead-out uncheckable edge outcome-unknown incidents routes]}]
   (str "## 本番（lolice / Argo CD）\n\n"
        (if unreadable
          (str "読めないため値なし（0 ではない）: " unreadable "\n\n")
@@ -666,7 +674,8 @@
                                                                  (seq (:recovery %)) (str (str/join "、" (map fmt-h (:recovery %))) "（n=" (:recoveries %) "）" (part % :recoveries))
                                                                  :else (str "対象なし" (part % :recoveries))))
                 (row "手直しの配備" (total :rework))
-                (when (seq nested) (str "\nリードタイムと遅い変更から外した app（path がほかの app を含む）: " (names nested) "。\n"))
+                (when (seq nested) (str "\npath がほかの app を含む app: " (names nested) "。2026-12-25 から kustomization が読むファイルの変更だけを数える（それより前に記録された収集器の値は、下の app の変更も含む）。\n"))
+                (when (seq lead-out) (str "\nリードタイムと遅い変更から外した app（読むファイルを求められない同期がある）: " (names lead-out) "。\n"))
                 "\n### 遅い変更（PR、今週）\n\n"
                 (if-let [slow (seq (get-in now [:lead :slow]))]
                   (str "| PR | app | 全体 | commit → merge | merge → 配備 |\n|---|---|---|---|---|\n"

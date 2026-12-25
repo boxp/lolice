@@ -65,7 +65,8 @@
 (defn compare-app
   "原資料の同期 events（分類済み）と収集器の値を 1 app 分比べる。食い違いがなければ :kind nil。
   境目の同期はどちらに入ってもよいので、収集器の値は「境目を除いた件数〜境目をすべて入れた件数」の範囲と比べる。
-  範囲の中で件数が違えば :edge（一致とも漏れとも言い切れない）。失敗か復旧の値がなければ :outcome-unknown。
+  範囲の中で件数が違えば :edge（一致とも漏れとも言い切れない）。件数が同じでも境目の配備・復旧は入れ替わり得るので、
+  その時の中央値の違いも :edge。失敗か復旧の値がなければ :outcome-unknown（:outcome-missing? はほかの判定でも出す）。
   失敗は手当ての配備で初めて分かるので、手当てが to より後の失敗・復旧は数えない（to の間際の手当ては境目）。"
   [{:keys [app from to events collector ambiguous?]}]
   (let [{:keys [deployments excluded failed lead-p50 origin recoveries recovery-p50]} collector
@@ -80,10 +81,12 @@
         ;; 境目か、手当てが to の間際（失敗・復旧にだけ効く）
         loose? #(or (near? %) (some-> (fixed-t %) (- to) abs (<= edge-s)))
         ;; 収集器の値 x が範囲より少なければ -1、多ければ 1
+        ;; 期間の内と外の境目にあり得る同期も含む
+        around (concat in (remove (set in) (filter near? events)))
         side (fn [pred x & [loose]]
                (let [loose (or loose near?)
                      lo (count (filter pred (remove loose in)))
-                     hi (+ lo (count (filter pred (filter loose (concat in (remove (set in) (filter near? events)))))))]
+                     hi (+ lo (count (filter pred (filter loose around))))]
                  (cond (< x lo) -1 (> x hi) 1 :else 0)))
         deployment? #(= :deployment (:class %))
         ;; 時刻 at までに失敗と分かった配備・復旧した配備
@@ -93,7 +96,13 @@
         recs (keep :recovery-s (filter (recovered-by to) in))
         deps (filter deployment? in)
         lead (p50 (mapcat change-leads deps))
-        r {:app app :reference n :collector got :deploys-reference (count deps) :deploys-collector deployments
+        off? (fn [a b] (and a b (>= (abs (- a b)) 600)))
+        same-recs? (and (seq recs) (= (count recs) recoveries))
+        rec-off? (and same-recs? (off? (p50 recs) recovery-p50))
+        rec-edge? (some #(and (loose? %) ((recovered-by (+ to edge-s)) %)) around)
+        lead-off? (and (= (count deps) deployments) (off? lead lead-p50))
+        lead-edge? (some #(and (near? %) (deployment? %)) around)
+        r {:app app :outcome-missing? (boolean (and value? (or (nil? failed) (nil? recoveries)))) :reference n :collector got :deploys-reference (count deps) :deploys-collector deployments
            :recoveries-reference (count recs) :recovery-reference (p50 recs) :recoveries-collector recoveries :recovery-collector recovery-p50}
         ;; 直前の同期が原資料にない（:baseline）・git で読めない記録があると、配備の数は比べられない
         uncheckable? (or (some (comp #{:baseline :unknown} :class) in) (some :changes-unknown? deps))]
@@ -107,12 +116,12 @@
                  (or (not (zero? (side deployment? (or deployments 0))))
                      (and failed (not (zero? (side (failed-by (+ to edge-s)) failed loose?))))) :deploy-count
                  (or (not (zero? (side (recovered-by (+ to edge-s)) (or recoveries 0) loose?)))
-                     (and (seq recs) (= (count recs) recoveries)
-                          (or (nil? recovery-p50) (>= (abs (- (p50 recs) recovery-p50)) 600)))) :recovery
-                 (and lead lead-p50 (= (count deps) deployments) (>= (abs (- lead lead-p50)) 600)) :lead-time
+                     (and same-recs? (nil? recovery-p50))
+                     (and rec-off? (not rec-edge?))) :recovery
+                 (and lead-off? (not lead-edge?)) :lead-time
                  ;; 値なしを 0 件と一致とみなさない
                  (or (nil? failed) (nil? recoveries)) :outcome-unknown
-                 (or (not= n got) (not= (count deps) (or deployments 0))
+                 (or rec-off? lead-off? (not= n got) (not= (count deps) (or deployments 0))
                      (not= failed failed-n)
                      (not= (count recs) recoveries)) :edge))))
 
@@ -122,8 +131,15 @@
 (defn overlaps
   "lolice の source の path が、ほかの app の path を含む app。"
   [sources]
-  (let [ps (for [[a ss] sources s ss :when (and (dora/lolice-source? s) (:path s))] [a (str (str/replace (:path s) #"/+$" "") "/")])]
-    (vec (sort (distinct (for [[a p] ps [b q] ps :when (and (not= a b) (not= p q) (str/starts-with? q p))] a))))))
+  (vec (sort (for [[a ss] sources
+                   :let [others (dora/other-paths sources a)]
+                   :when (some (fn [s] (and (dora/lolice-source? s) (:path s) (some #(dora/contains-path? (:path s) %) others))) ss)]
+               a))))
+
+(defn unread
+  "nested（overlaps の app）のうち、(from, to] に読むファイルを求められず分類できなかった同期がある app（spec.md 1.1 の 4）。"
+  [nested by-app from to]
+  (vec (filter (fn [a] (some #(and (= :unknown (:class %)) (> (:t %) from) (<= (:t %) to)) (get by-app a))) nested)))
 
 ;; ---- 失敗と復旧（仕様 8.4） ----
 
@@ -228,9 +244,11 @@
 
 (defn measures
   "key ごとの今の値（しきい値を越えていなくても出す。効果の測り直しに使う）。"
-  [{:keys [audit lead failed failed-missing]}]
+  [{:keys [audit lead failed failed-missing outcome-missing]}]
   (let [m2d (:merge-to-deploy lead) c2m (:commit-to-merge lead)]
     (cond-> (update-vals audit #(select-keys % [:value]))
+      ;; 値がなく照合できない app があれば、0 件でも食い違いなしとは言えない
+      (seq outcome-missing) (dissoc "audit:recovery")
       m2d (assoc "prod-lead:merge-to-deploy" {:value (:p90 m2d) :n (:n m2d)})
       c2m (assoc "prod-lead:commit-to-merge" {:value (:p50 c2m) :n (:n c2m)})
       (and failed (zero? (or failed-missing 0))) (assoc "prod-failures" {:value failed}))))
@@ -253,14 +271,15 @@
 (defn production-key? [k] (boolean (re-find #"^(prod-|audit:)" k)))
 
 (defn unjudged?
-  "読めない回、リードタイムの観測が 3 件未満の回、失敗の値か分母が欠けた回は、その key を「消えた」と扱わない。"
-  [{:keys [unreadable lead failed failed-missing] :as prod} k]
+  "読めない回、リードタイムの観測が 3 件未満の回、失敗・復旧の値か分母が欠けた回は、その key を「消えた」と扱わない。"
+  [{:keys [unreadable lead failed failed-missing outcome-missing] :as prod} k]
   (boolean (or unreadable
                (case k
                  "prod-lead:merge-to-deploy" (< (get-in lead [:merge-to-deploy :n] 0) min-n)
                  ;; 分母がないと 5% を判定できない（2 件未満なら分母によらず所見にならない）
                  "prod-failures" (or (nil? failed) (pos? (or failed-missing 0)) (and (>= failed 2) (nil? (:deployments prod))))
                  "prod-lead:commit-to-merge" (< (get-in lead [:commit-to-merge :n] 0) min-n)
+                 "audit:recovery" (boolean (seq outcome-missing))
                  false))))
 
 ;; ---- 改善と翌週以降の効果（仕様 8.7） ----
