@@ -9,6 +9,9 @@ spec:
     type: RollingUpdate
     rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
   minReadySeconds: 5
+  # BOXP-1422: 回線が遅い時の取得で既定の 10 分を超えると Degraded になって同期が失敗し、後の wave の BFF も更新されない。
+  # 旧 Pod は新 Pod が Ready になるまで残るので、待つ間も家は使える。
+  progressDeadlineSeconds: 1800
   revisionHistoryLimit: 3
   selector:
     matchLabels: {app: kohako-studio, component: web}
@@ -38,7 +41,8 @@ spec:
       containers:
         - name: web
           image: ghcr.io/boxp/arch/kohako-studio-web:latest
-          imagePullPolicy: Always
+          # BOXP-1422: 本番の image は Image Updater が sha- タグに固定する。ノードにあれば ghcr に届かなくても起動できる。
+          imagePullPolicy: IfNotPresent
           command: [nginx, -g, "daemon off;"]
           ports:
             - name: http
