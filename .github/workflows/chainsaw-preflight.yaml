@@ -237,7 +237,7 @@ jobs:
                 echo 'ESO Application version differs from the immutable preflight pin; update the preflight version and verified digest together.' >&2
                 exit 1
               fi
-              ESO_CHART_SHA256=ed94d41cc67e392ea45e370345eb491b0fdc21387f1aaaefcf8e2e6c85089e1d
+              ESO_CHART_SHA256=94fd12937d82a2c26b809b1bf4b1d1425f89ee10d9e9ff420d45891f3cbed56a
               eso_chart="$RUNNER_TEMP/external-secrets-${ESO_CHART_VERSION}.tgz"
               helm repo add external-secrets https://charts.external-secrets.io --force-update
               helm pull external-secrets/external-secrets --version "$ESO_CHART_VERSION" --destination "$RUNNER_TEMP"
