@@ -35,6 +35,17 @@ ESO 3.0.0 は `external-secrets.io/v1beta1` を CRD から削除する。本番�
 - 移行の patch は空なので spec・annotation・generation は変わらず、再生成の条件にならない。
 - CRD・ExternalSecret・Secret は削除しない。CRD の作り直しは所有する Secret の削除につながるため行わない。
 
+## managedFields に残る v1beta1
+
+保存形式の移行では `managedFields` の `apiVersion` は書き換わらない。本番では ExternalSecret 8 件に v1beta1 の記録が
+残り、3.0.0 の CRD ではその物への server-side apply だけが `request to convert CR to an invalid group/version` で
+失敗する（kind 1.37.0 で再現。client-side apply、replace、status の更新は成功）。
+
+- `k8s/external-secret`: アプリが server-side apply を使うため、この資源だけ `ServerSideApply=false` にする（#2149）。
+- `longhorn-system/external-secret`: アプリの `Replace=true` が優先され、PUT で反映されるため変更しない。
+- 残り 6 件（argocd 2、ark-discord-bot、boxp-home、k8s-ecr-token-updater、kube-dashboard）: client-side apply のため変更しない。
+  これらのアプリを server-side apply に切り替える時は、先に古い記録を消す必要がある。
+
 ## 復旧策
 
 - 移行が `Failed`: `storedVersions` は変わらず、2.15.0 のまま動き続ける。原因を直し、別名の

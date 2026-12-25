@@ -23,11 +23,11 @@ ANNOTATION_LIMIT = 262144
 FIRST_OVERSIZED_CHART = (0, 20, 4)
 
 
-def yq(expression):
+def yq(expression, path=APPLICATION):
     binary = shutil.which('yq')
     if binary is None:
         raise RuntimeError('Mike Farah yq v4 is required on PATH; this guard must not be skipped')
-    result = subprocess.run([binary, '-r', expression, str(APPLICATION)],
+    result = subprocess.run([binary, '-r', expression, str(path)],
                             capture_output=True, text=True, check=True)
     return result.stdout.strip()
 
