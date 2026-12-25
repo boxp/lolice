@@ -16,7 +16,8 @@ metadata:
     argocd.argoproj.io/ignore-healthcheck: "true"
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 21600
+  # 本人が承認した上限は6時間（BOXP-1397 CD-06）。止める猶予40秒を足しても超えない値にする。
+  activeDeadlineSeconds: 21540
   template:
     metadata:
       labels:
@@ -31,8 +32,10 @@ spec:
       dnsPolicy: None
       dnsConfig:
         nameservers: ["127.0.0.1"]
+      # 承認された置き場所は golyat-3 だけ（CD-06）。unity-editor が別のノードへ移っていたら、この Job は動かずに待つ。
       nodeSelector:
         kubernetes.io/arch: amd64
+        kubernetes.io/hostname: golyat-3
       affinity:
         podAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -64,10 +67,10 @@ spec:
             capabilities:
               drop: ["ALL"]
           # golyat-3 の余りだけを使う（CPU は weight が小さいので本番の Pod が先）。GPU は使わない。
-          # ディスクの上限は本人が承認した 28GB（BOXP-1397 CD-06）。使い過ぎたらこの Pod だけが止まり、ノードの空き不足（本番の Pod の追い出し）には届かない量にする。
+          # 上限は本人が承認したメモリ 14GB・ディスク 28GB（BOXP-1397 CD-06）。Gi だと 7% 多くなるので G で書く。使い過ぎたらこの Pod だけが止まり、ノードの空き不足（本番の Pod の追い出し）には届かない量にする。
           resources:
             requests: {cpu: 250m, memory: 6Gi, ephemeral-storage: 10Gi}
-            limits: {memory: 14Gi, ephemeral-storage: 28Gi}
+            limits: {memory: 14G, ephemeral-storage: 28G}
           volumeMounts:
             - name: home
               mountPath: /license/UnityEntitlementLicense.xml
