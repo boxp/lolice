@@ -13,6 +13,9 @@ resources:
   # BOXP-884 TD-05（CD-06・CD-07）: 初回取り込み前の短期スナップショット vrchat-unity-project-pre-import-20261201-1 は、
   # 取り込み結果（import-20261201-1）を確かめたので git から外した（Prune=false のため Argo は消さない。
   # Longhorn の trim/cleanup で消えたあと selfHeal が同名で撮り直さないように外す）。以後の戻し先は staging 原本。
+  # BOXP-1397 CD-06: ひとはこの Unity 検証の一時 Job。終わったら hitohako-check/ と、ここと、下の configMapGenerator の hitohako-check だけを外す。
+  - hitohako-check/networkpolicy.yaml
+  - hitohako-check/job.yaml
 
 # boxp/arch の .github/workflows/build-vrchat-unity-image.yml が main で push するタグに固定する。
 images:
@@ -23,6 +26,11 @@ images:
 # Pod が作り直されて init container `cli-build` が公式 Unity CLI で 1 回だけビルドする。none のときは何もしない。
 # Editor を直接起動していた旧 request-id 経路（run.sh・SmokeBuild.cs）は BOXP-865 CD-01/CD-04 により外した。
 configMapGenerator:
+  - name: hitohako-check
+    namespace: vrchat-unity
+    files:
+      - hitohako-check/serve.py
+      - hitohako-check/key.sha256
   - name: vrchat-unity-ops
     namespace: vrchat-unity
     files:
