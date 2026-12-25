@@ -65,9 +65,10 @@
 (defn compare-app
   "原資料の同期 events（分類済み）と収集器の値を 1 app 分比べる。食い違いがなければ :kind nil。
   境目の同期はどちらに入ってもよいので、収集器の値は「境目を除いた件数〜境目をすべて入れた件数」の範囲と比べる。
-  範囲の中で件数が違えば :edge（一致とも漏れとも言い切れない）。"
+  範囲の中で件数が違えば :edge（一致とも漏れとも言い切れない）。
+  失敗は手当ての配備で初めて分かるので、手当てが to より後の失敗・復旧は数えない（to の間際の手当ては境目）。"
   [{:keys [app from to events collector ambiguous?]}]
-  (let [{:keys [deployments excluded failed lead-p50 origin]} collector
+  (let [{:keys [deployments excluded failed lead-p50 origin recoveries recovery-p50]} collector
         moved? (and origin (> origin from))
         start (if moved? origin from)
         near? (fn [e] (some #(<= (abs (- (:t e) %)) edge-s) [start to]))
@@ -75,15 +76,25 @@
         value? (or deployments excluded)
         got (when value? (+ (or deployments 0) (or excluded 0)))
         n (count in)
+        fixed-t #(some->> (:recovery-s %) (+ (:t %)))
+        ;; 境目か、手当てが to の間際（失敗・復旧にだけ効く）
+        loose? #(or (near? %) (some-> (fixed-t %) (- to) abs (<= edge-s)))
         ;; 収集器の値 x が範囲より少なければ -1、多ければ 1
-        side (fn [pred x]
-               (let [lo (count (filter pred (remove near? in)))
-                     hi (+ lo (count (filter pred (filter near? events))))]
+        side (fn [pred x & [loose]]
+               (let [loose (or loose near?)
+                     lo (count (filter pred (remove loose in)))
+                     hi (+ lo (count (filter pred (filter loose (concat in (remove (set in) (filter near? events)))))))]
                  (cond (< x lo) -1 (> x hi) 1 :else 0)))
         deployment? #(= :deployment (:class %))
+        ;; 時刻 at までに失敗と分かった配備・復旧した配備
+        failed-by (fn [at] #(and (deployment? %) (:failed? %) (<= (or (fixed-t %) at) at)))
+        recovered-by (fn [at] #(and ((failed-by at) %) (:recovery-s %)))
+        failed-n (count (filter (failed-by to) in))
+        recs (keep :recovery-s (filter (recovered-by to) in))
         deps (filter deployment? in)
         lead (p50 (mapcat change-leads deps))
-        r {:app app :reference n :collector got :deploys-reference (count deps) :deploys-collector deployments}
+        r {:app app :reference n :collector got :deploys-reference (count deps) :deploys-collector deployments
+           :recoveries-reference (count recs) :recovery-reference (p50 recs) :recoveries-collector recoveries :recovery-collector recovery-p50}
         ;; 直前の同期が原資料にない（:baseline）・git で読めない記録があると、配備の数は比べられない
         uncheckable? (or (some (comp #{:baseline :unknown} :class) in) (some :changes-unknown? deps))]
     (assoc r :kind
@@ -94,10 +105,14 @@
                  (pos? (side any? got)) :sync-extra
                  uncheckable? :uncheckable
                  (or (not (zero? (side deployment? (or deployments 0))))
-                     (and failed (not (zero? (side #(and (deployment? %) (:failed? %)) failed))))) :deploy-count
+                     (and failed (not (zero? (side (failed-by (+ to edge-s)) failed loose?))))) :deploy-count
+                 (or (not (zero? (side (recovered-by (+ to edge-s)) (or recoveries 0) loose?)))
+                     (and (seq recs) (= (count recs) recoveries)
+                          (or (nil? recovery-p50) (>= (abs (- (p50 recs) recovery-p50)) 600)))) :recovery
                  (and lead lead-p50 (= (count deps) deployments) (>= (abs (- lead lead-p50)) 600)) :lead-time
                  (or (not= n got) (not= (count deps) (or deployments 0))
-                     (and failed (not= failed (count (filter :failed? deps))))) :edge))))
+                     (and failed (not= failed failed-n))
+                     (not= (count recs) (or recoveries 0))) :edge))))
 
 (defn app-diff [argo collector]
   (vec (sort (set/union (set/difference argo collector) (set/difference collector argo)))))
@@ -126,16 +141,19 @@
                  :else :not-counted)}))
 
 (defn incidents
-  "直近 28 日の障害記録（合成・重複・旧形式を除く）を、配備起因（確認済み）・配備起因でない・原因未確認に分ける。"
-  [recs {:keys [to]}]
-  (let [in (filter #(and (= "incident/v1" (:schema %)) (not= "true" (:synthetic %)) (str/blank? (:duplicate_of %))
-                         (some-> (or (epoch (:cause_deployed_at %)) (epoch (:detected %))) (> (- to (* 28 dora/day))))) recs)
+  "(to−28 日, to] の障害記録（合成・重複・旧形式を除く）を、配備起因（確認済み）・配備起因でない・原因未確認に分ける。
+  now より未来の時刻がある記録と時刻の読めない記録は、どれにも入れず :bad-time に出す。"
+  [recs {:keys [to now]}]
+  (let [at #(or (epoch (:cause_deployed_at %)) (epoch (:detected %)))
+        bad? (fn [r] (or (nil? (at r)) (some #(some-> (epoch (% r)) (> now)) [:cause_deployed_at :detected :recovery_at])))
+        real (filter #(and (= "incident/v1" (:schema %)) (not= "true" (:synthetic %)) (str/blank? (:duplicate_of %))) recs)
+        in (filter #(and (not (bad? %)) (< (- to (* 28 dora/day)) (at %)) (<= (at %) to)) real)
         kind #(cond (= "non_deployment" (:cause %)) :non-deployment
                     (and (= "deployment" (:cause %)) (not (str/blank? (:cause_app %))) (not (str/blank? (:cause_revision %)))
                          (epoch (:cause_deployed_at %))) :deployment
                     :else :unconfirmed)
         g (group-by kind in)]
-    {:total (count in) :deployment (vec (:deployment g))
+    {:total (count in) :bad-time (vec (filter bad? real)) :deployment (vec (:deployment g))
      :non-deployment (count (:non-deployment g)) :unconfirmed (count (:unconfirmed g))}))
 
 ;; ---- Kubernetes 外の経路（仕様 8.5） ----
@@ -177,13 +195,13 @@
 
 (defn totals
   "app ごとの値の合計。値のない app を 0 として足さず、指標ごとの数を :missing に出す。全部なければ nil。
-  :failed-of は失敗の値がある app の配備の合計（変更失敗の分母）。"
+  :failed-of は失敗の値がある app の配備の合計（変更失敗の分母）。そのどれかに配備の値がなければ nil。"
   [ms]
   (let [ks [:deployments :failed :rework :recoveries]
         sum (fn [k ms] (when-let [xs (seq (keep k ms))] (reduce + xs)))]
     (assoc (into {} (for [k ks] [k (sum k ms)]))
            :missing (into {} (for [k ks] [k (count (remove k ms))]))
-           :failed-of (sum :deployments (filter :failed ms)))))
+           :failed-of (let [fs (filter :failed ms)] (when (every? :deployments fs) (sum :deployments fs))))))
 
 (defn- quant [xs] (when (seq xs) {:n (count xs) :p50 (dora/nearest-rank 0.5 xs) :p90 (dora/nearest-rank 0.9 xs)}))
 
@@ -224,18 +242,19 @@
             (when (and c2m (>= (:n c2m) min-n) (>= (:p50 c2m) 86400))
               [{:key "prod-lead:commit-to-merge" :value (:p50 c2m)
                 :text (str "最初の commit から merge までの中央値 " (dur (:p50 c2m)) "（n=" (:n c2m) "）")}])
-            (when (and failed (>= failed 2) (>= failed (* 0.05 deployments)))
+            (when (and failed deployments (>= failed 2) (>= failed (* 0.05 deployments)))
               [{:key "prod-failures" :value failed :text (str "変更失敗 " failed " 件 / 配備 " deployments " 件")}]))))))
 
 (defn production-key? [k] (boolean (re-find #"^(prod-|audit:)" k)))
 
 (defn unjudged?
-  "読めない回、リードタイムの観測が 3 件未満の回、失敗の値が欠けた回は、その key を「消えた」と扱わない。"
-  [{:keys [unreadable lead failed failed-missing]} k]
+  "読めない回、リードタイムの観測が 3 件未満の回、失敗の値か分母が欠けた回は、その key を「消えた」と扱わない。"
+  [{:keys [unreadable lead failed failed-missing] :as prod} k]
   (boolean (or unreadable
                (case k
                  "prod-lead:merge-to-deploy" (< (get-in lead [:merge-to-deploy :n] 0) min-n)
-                 "prod-failures" (or (nil? failed) (pos? (or failed-missing 0)))
+                 ;; 分母がないと 5% を判定できない（2 件未満なら分母によらず所見にならない）
+                 "prod-failures" (or (nil? failed) (pos? (or failed-missing 0)) (and (>= failed 2) (nil? (:deployments prod))))
                  "prod-lead:commit-to-merge" (< (get-in lead [:commit-to-merge :n] 0) min-n)
                  false))))
 

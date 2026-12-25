@@ -535,6 +535,8 @@
      :recovery (keep :recovery-p50 ms)
      :lead (pr/lead-summary (filter #(and (> (:t %) (- to pr/week)) (<= (:t %) to)) events)))))
 
+(defn fmt-h [s] (if s (format "%.1f 時間" (/ (double s) 3600)) "値なし"))
+
 (defn names [xs] (let [xs (distinct xs)] (str (str/join "、" (take 6 xs)) (when (> (count xs) 6) (str " ほか " (- (count xs) 6) " 件")))))
 
 (defn production
@@ -554,7 +556,7 @@
           cmp (for [[a c] (sort-by key (get-in now [:windows "7d"]))]
                 (pr/compare-app {:app a :from (- to pr/week) :to to :events (get by-app a []) :collector c :ambiguous? (some #(= a (:app %)) unclear)}))
           kinds (group-by :kind cmp)
-          inc (pr/incidents incidents {:to to})
+          inc (pr/incidents incidents {:to to :now t})
           links (mapv #(pr/link-incident % by-app) (:deployment inc))
           unlinked (remove #(= :linked (:link %)) links)
           missing (pr/app-diff (:argo-apps now) known)
@@ -571,6 +573,13 @@
                "audit:sync-missing" (app-check :sync-missing "収集器の同期記録が原資料より少ない（計上漏れ）")
                "audit:sync-extra" (app-check :sync-extra "収集器の同期記録が原資料より多い（重複か原資料の欠け）")
                "audit:deploy-count" (app-check :deploy-count "配備か失敗の数が違う")
+               "audit:recovery" (let [xs (:recovery kinds) v (fn [n s] (if n (str n " 件" (when s (str " " (fmt-h s)))) "値なし"))]
+                                  {:value (count xs)
+                                   :text (str "復旧の件数か時間が違う: "
+                                              (names (for [x xs] (str (:app x) "（原資料 " (v (:recoveries-reference x) (:recovery-reference x))
+                                                                      " / 収集器 " (v (:recoveries-collector x) (:recovery-collector x)) "）"))))})
+               "audit:incident-time" {:value (count (:bad-time inc))
+                                      :text (str "時刻が未来か読めない障害記録（件数に入れていない）: " (names (map :id (:bad-time inc))))}
                "audit:lead-time" (app-check :lead-time "リードタイムの中央値が 10 分以上違う")
                "audit:gap" (app-check :gap "観測の起点が期間内に進んだ（欠測）")
                "audit:path-overlap" {:value (count nested) :text (str "path がほかの app を含み、下の変更まで数える app: " (names nested))}
@@ -629,8 +638,6 @@
         text (if (fs/exists? f) (slurp (str f)) "")]
     (dl/tracking text (set (filter open-ticket? (re-seq #"BOXP-\d+" text))))))
 
-(defn fmt-h [s] (if s (format "%.1f 時間" (/ (double s) 3600)) "値なし"))
-
 (defn- fmt-q [q] (if q (str (fmt-h (:p50 q)) " / " (fmt-h (:p90 q)) "（n=" (:n q) "）") "対象なし"))
 
 (def link-ja {:linked "一致" :not-counted "配備は特定、収集器では失敗に数えていない（復旧時刻も照合できない）" :time-mismatch "時刻が 1 時間より離れている"
@@ -654,7 +661,7 @@
                 (row "うち merge → 配備" (lead :merge-to-deploy))
                 (row "リードタイム 中央値 / p90: image の自動更新" (lead :auto))
                 (row "PR 番号のない変更（分位点に入れない）" #(get-in % [:lead :other] 0))
-                (row "変更失敗 / 配備（revert・rollback・Hotfix-For で見えたものだけ）" #(if (nil? (:failed %)) "値なし" (str (:failed %) " / " (:failed-of %) (part % :failed))))
+                (row "変更失敗 / 配備（revert・rollback・Hotfix-For で見えたものだけ）" #(if (nil? (:failed %)) "値なし" (str (:failed %) " / " (or (:failed-of %) "値なし") (part % :failed))))
                 (row "失敗配備からの復旧（app ごとの中央値）" #(cond (nil? (:recoveries %)) "値なし"
                                                                  (seq (:recovery %)) (str (str/join "、" (map fmt-h (:recovery %))) "（n=" (:recoveries %) "）" (part % :recoveries))
                                                                  :else (str "対象なし" (part % :recoveries))))
