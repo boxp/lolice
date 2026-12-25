@@ -206,11 +206,8 @@ Job `editor-log-read-20261203-1`・`editor-log-read-20261204-1`・`editor-log-re
 ConfigMap `vrchat-unity-oneshot` がある間だけ、ops の最後に中の `run.sh` が動く。普段は無く、受け口は空のまま何もしない。
 名前に hash を付けないので、中身を直しても外しても Pod は作り直されない（反映は1分ほど）。
 
-いまは、本人が承認した「おかえりの一室」1件の新規・非公開の送信にだけ使う。上の「アップロードを agent が行わない」は、
-この1件に限って外す。ログインと権利の確認の窓は本人だけが操作する。仕様は vault の
-`Projects/kohako-vrchat-companion/okaeri-room-upload-spec.md`。送信を確かめたら `oneshot/` と ConfigMap を外す。
-同意の登録が失敗した時は、その要求だけの分類と、伏せた理由の文を結果の行に出す（試験は `tests/vrchat-unity/okaeri-agree-test.sh`）。
-窓を待つ間に SDK の画面が新しい ID を消さないよう、送る前に画面を止めて ID を見張る（試験は `tests/vrchat-unity/okaeri-guard-test.sh`）。
+BOXP-1409 では、本人が承認した「おかえりの一室」1件の新規・非公開の送信にだけ使い、2026-12-25 に送信を確かめて外した（中身は lolice #2167）。
+Deployment の受け口は、外すと Pod が作り直されるので空のまま残す。次に使うときも、中身ごとに本人の承認が要る。
 
 ## 一式の直接配置（`drop/`、BOXP-1409）
 

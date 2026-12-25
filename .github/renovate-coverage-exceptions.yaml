@@ -107,12 +107,6 @@ exceptions:
     alternative: staging project の SDK 更新の票で、この probe の版と sha256 も同じ PR で合わせる。週次の Renovate coverage audit が例外の見直し条件を確認する。
     review: staging の VRChat SDK を上げるとき、または Renovate が VPM を扱えるようになったとき。
 
-  - path: argoproj/vrchat-unity/oneshot/run.sh
-    match: '3\.10\.7|2\.3\.2'
-    reason: 1 回だけの送信 (BOXP-1409) で、検証済みの一式と同じ VRChat SDK・lilToon の版を sha256 固定で入れる。単独で上げると検証した物と違ってしまう。
-    alternative: 不要。送信を確かめたら oneshot/ ごと外す。
-    review: 撤去の PR でこの例外も外す。
-
   - path: tests/argocd-upstream/test.sh
     match: 'v1\.0\.0'
     reason: vendor.sh の試験で作る架空の upstream tag (試験の入力)。依存ではない。
@@ -124,18 +118,6 @@ exceptions:
     reason: 試験用に作る packages-lock.json の架空の版 (試験の入力)。依存ではない。
     alternative: 不要。
     review: 試験の作りを変えるとき。
-
-  - path: tests/vrchat-unity/okaeri-agree-test.sh
-    match: '-langversion:9\.0'
-    reason: 試験 (BOXP-1409) を Unity 同梱の csc で組む時の C# の言語版の指定。取得する依存の版ではない。
-    alternative: 不要。
-    review: 撤去の PR で試験ごと外す。
-
-  - path: tests/vrchat-unity/okaeri-guard-test.sh
-    match: '-langversion:9\.0'
-    reason: 試験 (BOXP-1409) を Unity 同梱の csc で組む時の C# の言語版の指定。取得する依存の版ではない。
-    alternative: 不要。
-    review: 撤去の PR で試験ごと外す。
 
   - path: tests/longhorn-gdrive-test/pack-s3-e2e/run-e2e.sh
     match: '^commit=|^rclone_url='
