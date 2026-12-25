@@ -52,3 +52,12 @@ class EsoApplicationSyncOptionsTest(unittest.TestCase):
         options = yq('.metadata.annotations["argocd.argoproj.io/sync-options"]',
                      ROOT / 'argoproj/k8s/external-secret.yaml')
         self.assertIn('ServerSideApply=false', options.split(','))
+
+    def test_apps_with_stale_managed_fields_disable_server_side_diff(self):
+        # 比較方式はアプリ単位でしか選べず、SSA のアプリは既定で server-side diff になる。
+        # v1beta1 が残る ExternalSecret の dry-run が失敗し、アプリ全体が Unknown になる (BOXP-1423)。
+        for app in ('k8s', 'longhorn'):
+            with self.subTest(app=app):
+                options = yq('.metadata.annotations["argocd.argoproj.io/compare-options"]',
+                             ROOT / f'argoproj/{app}/application.yaml')
+                self.assertIn('ServerSideDiff=false', options.split(','))
