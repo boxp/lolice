@@ -68,8 +68,8 @@ configMapGenerator:
       - upload-prep.sh=ops/upload-prep.sh
       - upload-prep-id=ops/upload-prep-id
       - BoxpUploadPrep.cs=ops/BoxpUploadPrep.cs
-  # BOXP-1409 CD-04（1回だけ）: 「おかえりの一室」1件の新規・非公開の送信。名前に hash を付けないので、中身を直しても外しても Pod は作り直されない。
-  # 送信を確かめたら、この項目と oneshot/ と試験を外す（Deployment の optional の受け口は、2回目の作り直しを避けるため残す）。
+  # BOXP-1409 CD-09: 1回目の送信の試みのログから、エラー文を1つ読むだけ（送信の道具は外した）。名前に hash を付けないので、中身を直しても外しても Pod は作り直されない。
+  # 使い終わったら、この項目と oneshot/ と試験を外す（Deployment の optional の受け口は、2回目の作り直しを避けるため残す）。
   - name: vrchat-unity-oneshot
     namespace: vrchat-unity
     options:
@@ -77,4 +77,3 @@ configMapGenerator:
     files:
       - run.sh=oneshot/run.sh
       - id=oneshot/id
-      - OkaeriUpload.cs=oneshot/OkaeriUpload.cs
