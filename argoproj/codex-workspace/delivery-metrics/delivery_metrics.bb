@@ -392,7 +392,9 @@
   [r job-name]
   (let [j (first (filter #(= job-name (:name %)) (raw-jobs site-repo (:id r) (:run_attempt r))))
         log (when (seq (:steps j)) (job-log (:id j)))]
-    (when (or (and (string? log) (str/blank? log)) (and (nil? j) (= "success" (:conclusion r))))
+    (when (or (and (string? log) (str/blank? log)) (and (nil? j) (= "success" (:conclusion r)))
+              ;; 動いた job に工程がないのは、まだそろっていない答え
+              (and j (empty? (:steps j)) (not (#{"skipped" "cancelled"} (:conclusion j)))))
       (retry-later! r "job or its log not available yet"))
     {:log log
      :job (when j {:started (epoch (:started_at j)) :completed (epoch (:completed_at j)) :conclusion (:conclusion j)

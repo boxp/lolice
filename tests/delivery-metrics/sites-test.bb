@@ -181,6 +181,21 @@
     (is (= :unread (go (+ ended 60) "")))
     (is (= :delivered (go (+ ended 21601) :gone)) "ログが期限切れでも工程の結果は読める")))
 
+(deftest read-retries-empty-steps
+  (let [r {:id 1 :run_attempt 1 :event "push" :head_sha "c1" :created_at "2026-12-02T09:23:53Z" :updated_at "2026-12-02T09:26:00Z"}
+        go (fn [read job-name run-c job-c]
+             (with-redefs [dm/now (constantly (+ (ts "2026-12-02T09:26:00Z") 60))
+                           dm/raw-jobs (fn [& _] [{:id 8 :name job-name :conclusion job-c :started_at "2026-12-02T09:24:55Z" :completed_at "2026-12-02T09:25:40Z" :steps []}])
+                           dm/gh-bytes (fn [& _] (throw (Exception. "ログは読まない")))]
+               (try (:outcome (read site (assoc r :conclusion run-c))) (catch clojure.lang.ExceptionInfo _ :unread))))]
+    (testing "動いた job の工程がまだ返らなければ、判定不能と決めずに未読にする"
+      (is (= :unread (go dm/read-site-deploy "deploy-production" "success" "success")))
+      (is (= :unread (go dm/read-site-deploy "deploy-production" "failure" "failure")))
+      (is (= :unread (go dm/read-site-promote "operate" "success" "success"))))
+    (testing "動かなかった job の工程は空が正しい"
+      (is (= :not-delivered (go dm/read-site-deploy "deploy-production" "failure" "skipped")))
+      (is (= :cancelled (go dm/read-site-deploy "deploy-production" "cancelled" "cancelled"))))))
+
 (deftest never-reads-before-workers
   (testing "台帳ができた後に 31 日さかのぼっても、Workers へ移る前と PR の実行は読まない"
     (fs/with-temp-dir [tmp {}]
