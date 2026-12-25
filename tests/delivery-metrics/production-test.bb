@@ -275,5 +275,51 @@
   (testing "一部の app だけ分母がなくても、ほかの app の配備で割らない"
     (is (nil? (:failed-of (pr/totals [{:deployments nil :failed 2} {:deployments 10 :failed 0}]))))))
 
+(deftest unread-overlap
+  (testing "仕様 8.3: 含む app のうち、期間内に読むファイルを求められず分類できなかった同期がある app だけ"
+    (let [e (fn [t c] {:t t :class c})
+          by {"root" [(e (- T 60) :deployment) (e (- T 90) :no-change)] "bad" [(e (- T 60) :unknown)]
+              "old" [(e (- T (* 8 D)) :unknown)] "plain" [(e (- T 60) :unknown)]}
+          f (fn [weeks] (pr/unread ["root" "bad" "old"] by (- T (* weeks 7 D)) T))]
+      (is (= ["bad"] (f 1)) "含まない app（plain）は入れない")
+      (is (= ["bad" "old"] (f 2)) "リードタイムから外すのは今週か前週"))))
+
+(deftest median-at-the-edge
+  (let [S (- T (* 7 D))
+        c (fn [m] {:collector (merge {:excluded 0 :failed 0 :recoveries 0 :origin (- T (* 60 D))} m)})
+        dep (fn [t & [m]] (merge {:app "x" :t t :class :deployment} m))
+        lead (fn [t s] (dep t {:changes [{:sha "s" :time (- t s)}]}))
+        fail (fn [t s] (dep t {:failed? true :recovery-s s}))]
+    (testing "仕様 8.3 の例: 復旧は 1 件ずつだが、始まりの 30 秒後と 30 秒前に失敗した配備がある → 入れ替わり得る"
+      (let [es [(fail (- S 30) 7200) (fail (+ S 30) 3600)] m {:deployments 1 :failed 1 :recoveries 1}]
+        (is (= :edge (:kind (cmp es 1 0 (c (assoc m :recovery-p50 7200))))))
+        (is (nil? (:kind (cmp es 1 0 (c (assoc m :recovery-p50 3600))))))
+        (is (= :recovery (:kind (cmp es 1 0 (c m)))) "収集器の復旧時間だけが値なし → 境目によらず食い違い")))
+    (testing "境目に復旧がなければ、今までどおり食い違い"
+      (is (= :recovery (:kind (cmp [(dep (+ S 30)) (fail (- T D) 3600)] 2 0 (c {:deployments 2 :failed 1 :recoveries 1 :recovery-p50 7200}))))
+          "境目の配備は失敗していない"))
+    (testing "手当てが T の間際の復旧も境目"
+      (is (= :edge (:kind (cmp [(fail (- T D) 3600) (fail (- T 7200) 7170)] 2 0 (c {:deployments 2 :failed 2 :recoveries 2 :recovery-p50 9000}))))))
+    (testing "リードタイムも、境目に配備がある時だけ境目"
+      (let [m {:deployments 1 :lead-p50 9000}]
+        (is (= :edge (:kind (cmp [(lead (- S 30) 9000) (lead (+ S 30) 1000)] 1 0 (c m)))))
+        (is (= :lead-time (:kind (cmp [(lead (- T D) 1000)] 1 0 (c m)))))))))
+
+(deftest recovery-effect-needs-values
+  (testing "仕様 8.7 の 4: 失敗か復旧の値がなく照合できない app がある週は、0 件を改善と書かない"
+    (let [prod (fn [missing] {:audit {"audit:recovery" {:value 0 :text ""} "audit:gap" {:value 0 :text ""}} :outcome-missing missing})
+          verdict (fn [missing k] (:verdict (pr/effect {:key k :baseline 2 :closed "2026-12-27"} "2027-01-03" (get (pr/measures (prod missing)) k))))]
+      (is (= :improved (verdict [] "audit:recovery")))
+      (is (= :undecided (verdict ["x"] "audit:recovery")))
+      (is (= :improved (verdict ["x"] "audit:gap")) "ほかの照合は変えない")
+      (is (true? (pr/unjudged? (prod ["x"]) "audit:recovery")))
+      (is (false? (pr/unjudged? (prod []) "audit:recovery")))
+      (is (false? (pr/unjudged? (prod ["x"]) "audit:gap")))))
+  (testing "ほかの理由で照合不能・食い違いになった app でも、値がないことは分かる"
+    (let [five (apply evs (for [i (range 1 6)] (- T (* i D)))) miss #(boolean (:outcome-missing? (cmp five %1 0 %2)))]
+      (is (true? (miss 5 {:collector {:deployments 5 :excluded 0 :failed 0 :recoveries nil :origin (- T (* 60 D))}})))
+      (is (true? (miss 5 {:ambiguous? true :collector {:deployments 5 :excluded 0 :failed nil :recoveries nil :origin (- T (* 60 D))}})))
+      (is (false? (miss 5 nil))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
