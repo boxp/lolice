@@ -1,10 +1,13 @@
 #!/usr/bin/env bb
 ;; BOXP-924: Kubernetes 外の配信の収集と定期レビュー（仕様: Obsidian Projects/lolice-dora-metrics/delivery-spec.md）。
 ;;   bb delivery_metrics.bb collect            # 既存の gh / git 認証で読み、台帳と delivery.prom を書く（cron・agent なし）
+;;   bb delivery_metrics.bb production         # 本番の前週比と原資料との照合（読むだけ）を production.edn に書く。review の直前に動かす
 ;;   bb delivery_metrics.bb review [--dry-run] # 最後の収集の結果から所見を出し、vault に記録する（通知・起票はしない）
 ;;   bb delivery_metrics.bb review --ack <ack> # notify を知らせた後に、知らせた値を残す
+;; review は production.edn から本番の節と改善の効果も同じ記録に足す（仕様 8。BOXP-1417）。
 ;; GitHub は読むだけ。metrics に出すのは数値と固定の列挙だけで、題名・SHA・branch・ログは出さない。
 (require '[babashka.fs :as fs]
+         '[babashka.http-client :as http]
          '[babashka.process :as p]
          '[cheshire.core :as json]
          '[clojure.edn :as edn]
@@ -13,8 +16,10 @@
 (def here (fs/parent (fs/absolutize *file*)))
 (load-file (str (fs/path here "dora.clj")))
 (load-file (str (fs/path here "delivery.clj")))
+(load-file (str (fs/path here "production.clj")))
 (alias 'dora 'lolice.dora)
 (alias 'dl 'lolice.delivery)
+(alias 'pr 'lolice.production)
 
 (def product
   {:app "hitohako-gbc" :target "trial-web" :stage "trial" 
@@ -376,6 +381,242 @@
   (when (fs/exists? prom-file)
     (atomic! prom-file (str/replace (slurp prom-file) "delivery_dora_collector_last_run_ok 1" "delivery_dora_collector_last_run_ok 0"))))
 
+;; ---- 本番の週次レビューと照合（仕様 8。BOXP-1417） ----
+
+(defn grafana [uid path params]
+  (let [r (http/get (str (env "GRAFANA_URL" "http://127.0.0.1:13000") "/api/datasources/proxy/uid/" uid path)
+                    {:headers {"Authorization" (str "Bearer " (System/getenv "GRAFANA_SERVICE_ACCOUNT_TOKEN"))}
+                     :query-params params :timeout 60000})]
+    (json/parse-string (:body r) true)))
+
+(def prom-uid (env "DELIVERY_PROM_UID" "P1809F7CD0C75ACF3"))
+(def loki-uid (env "DELIVERY_LOKI_UID" "P8E80F9AEF21F6940"))
+(def loki-limit 5000)
+
+(defn prod-metrics
+  "時刻 t に見えていた収集器と Argo CD の値。{:last-success :argo-apps :apps {app {window 値}}}"
+  [t]
+  (let [rows (for [r (get-in (grafana prom-uid "/api/v1/query" {:query "{__name__=~\"lolice_dora_.*|argocd_app_info\"}" :time (str t)}) [:data :result])]
+               (assoc (:metric r) :v (parse-double (second (:value r)))))
+        of (fn [n] (filter #(= n (:__name__ %)) rows))
+        w (fn [n win & [pred]] (into {} (for [r (of (str "lolice_dora_" n)) :when (and (= win (:window r)) ((or pred any?) r))] [(:app r) (:v r)])))
+        window (fn [win]
+                 (let [dep (w "deployments" win) failed (w "failed_deployments" win) p50 (w "lead_time_seconds" win #(= "0.5" (:quantile %)))
+                       rec-n (w "recoveries" win) rec (w "recovery_time_seconds" win)
+                       sums (fn [n] (update-vals (group-by :app (filter #(= win (:window %)) (of (str "lolice_dora_" n)))) #(long (reduce + (map :v %)))))
+                       exc (sums "syncs_excluded") rework (sums "rework_deployments")]
+                   (into {} (for [r (of "lolice_dora_app_info") :let [a (:app r)]]
+                              [a {:deployments (some-> (dep a) long) :excluded (exc a) :failed (some-> (failed a) long) :lead-p50 (p50 a)
+                                  :rework (rework a) :recoveries (some-> (rec-n a) long) :recovery-p50 (rec a)}]))))
+        origin (into {} (for [r (of "lolice_dora_observation_start_timestamp_seconds")] [(:app r) (long (:v r))]))]
+    {:last-success (some-> (first (of "lolice_dora_collector_last_success_timestamp_seconds")) :v long)
+     :argo-apps (set (map :name (of "argocd_app_info")))
+     :windows (into {} (for [win ["7d" "28d"]] [win (into {} (for [[a m] (window win)] [a (assoc m :origin (origin a))]))]))}))
+
+(defn sync-logs
+  "(from, to] の Argo CD controller のログ。1 週ずつ読み、上限に達した区間は半分に分けて読み直す（欠けたまま照合しない）。"
+  [from to]
+  (let [q "{namespace=\"argocd\",container=\"argocd-application-controller\"} |= \"OperationCompleted\" |= \"ync operation to\" |= \"succeeded\""
+        read1 (fn read1 [a b]
+                (let [lines (for [s (get-in (grafana loki-uid "/loki/api/v1/query_range" {:query q :start (str a) :end (str b) :limit (str loki-limit)}) [:data :result])
+                                  [_ l] (:values s)]
+                              l)]
+                  (cond (< (count lines) loki-limit) (vec (keep #(pr/parse-sync (json/parse-string % true)) lines))
+                        (<= (- b a) 60) (throw (ex-info "too many sync log lines" {}))
+                        :else (let [m (+ a (quot (- b a) 2))] (into (read1 a m) (read1 m b))))))]
+    (vec (apply concat (pmap (fn [a] (read1 a (min to (+ a pr/week)))) (range from to pr/week))))))
+
+(defn cached-sync-logs
+  "ログは過ぎた分が変わらないので prod-syncs.edn に残し、前回の終わりの 1 時間前から先だけ読む（1 回で 35 日を読むと Loki が重い）。"
+  [from to]
+  (let [{:keys [since until syncs]} (read-edn "prod-syncs.edn" nil)
+        ok? (and until (<= since from) (<= from until to))
+        a (if ok? (- until 3600) from)
+        all (vec (distinct (concat (when ok? (filter #(and (>= (:t %) from) (< (:t %) a)) syncs)) (sync-logs a to))))]
+    (write-edn! "prod-syncs.edn" {:since from :until to :syncs all})
+    all))
+
+(defn argo-apps []
+  (:items (json/parse-string (:out (p/shell {:out :string :err :string :timeout 60000} "kubectl" "get" "applications.argoproj.io" "-n" "argocd" "-o" "json")) true)))
+
+(defn app-sources
+  "app の source。Helm の ref source には、ほかの source が渡す $ref/ の values file を付ける（収集器と同じ決まり）。"
+  [a]
+  (let [ss (or (seq (get-in a [:spec :sources])) [(get-in a [:spec :source])])]
+    (vec (for [s ss]
+           (cond-> {:repo (:repoURL s)}
+             (:path s) (assoc :path (:path s))
+             (and (:ref s) (not (:path s)))
+             (assoc :paths (vec (for [o ss f (get-in o [:helm :valueFiles]) :let [pre (str "$" (:ref s) "/")] :when (str/starts-with? f pre)]
+                                  (subs f (count pre))))))))))
+
+(defn app-history [a]
+  (for [h (get-in a [:status :history]) :let [t (epoch (:deployedAt h))] :when t]
+    {:app (get-in a [:metadata :name]) :t t :revisions (vec (or (seq (:revisions h)) [(:revision h)]))}))
+
+(defn prod-git
+  "git の問い合わせ。取れた結果（commit は変わらないので後でも同じ）だけを prod-git.edn に残す。取れなかったもの（nil）は次に問い直す。
+  :save! は今回使ったものだけを書く。"
+  [d]
+  (let [old (read-edn "prod-git.edn" {}) used (atom {})
+        memo (fn [k f] (fn [& a]
+                         (let [key (into [k] a) hit (get @used key (get old key))
+                               v (if (some? hit) hit (apply f a))]
+                           (when (some? v) (swap! used assoc key v))
+                           v)))
+        tree (memo :tree (fn [rev path]
+                           (let [spec (if (str/blank? path) (str rev "^{tree}") (str rev ":" (str/replace path #"/+$" "")))]
+                             (or (some-> (git-ok d "rev-parse" "--verify" "-q" spec) str/trim)
+                                 (when (git-ok d "cat-file" "-e" (str rev "^{commit}")) :absent)))))
+        pr-earliest (memo :pr (fn [n sha]
+                                (when-let [mb (git-ok d "merge-base" (str sha "^") (str "refs/pull/" n "/head"))]
+                                  (some->> (git-ok d "log" "--format=%at" (str (str/trim mb) ".." "refs/pull/" n "/head"))
+                                           str/split-lines (remove str/blank?) (map parse-long) seq (apply min)))))]
+    {:tree tree
+     :ancestor? (memo :ancestor (fn [a b] (case (int (:exit (git* d "merge-base" "--is-ancestor" a b))) 0 true 1 false nil)))
+     :changes (memo :changes
+                    (fn [from to paths]
+                      (when-let [out (apply git-ok d "log" "--format=%H%x1f%at%x1f%ct%x1f%s%x1f%b%x1e" (str from ".." to) "--" (map #(if (str/blank? %) "." %) paths))]
+                        (vec (for [chunk (str/split out #"\x1e") :let [chunk (str/triml chunk)] :when (not (str/blank? chunk))
+                                   :let [[sha at ct subject body] (str/split chunk #"\x1f" 5)
+                                         n (some->> (re-find #"\(#(\d+)\)\s*$" subject) second parse-long)
+                                         c {:sha sha :subject subject :body (or body "") :author-time (parse-long at) :commit-time (parse-long ct)}]]
+                               (assoc c :time (dora/change-time c (if n {n (pr-earliest n sha)} {}))))))))
+     :save! #(write-edn! "prod-git.edn" @used)}))
+
+(defn read-incidents []
+  (vec (for [f (fs/glob (fs/path vault "Incidents" "Tickets") "INC-*.md")
+             :let [[_ fm] (re-find #"(?s)\A---\n(.*?)\n---" (slurp (str f)))]
+             :when fm]
+         (into {} (for [[_ k v] (re-seq #"(?m)^([a-z_]+):[ \t]*(.*)$" fm)] [(keyword k) (str/trim (str/replace v #"^\"|\"$" ""))])))))
+
+(defn route-runs
+  "宣言した経路の、今週と前週に成功した main の実行の数（空振りを含むので配備の数ではない）。"
+  [t]
+  (let [iso #(str (java.time.Instant/ofEpochSecond %))
+        n (fn [repo f from to] (:total_count (gh (str "repos/" repo "/actions/workflows/" f "/runs?branch=main&status=success&per_page=1&created=" (iso (inc from)) ".." (iso to)))))]
+    (->> pr/routes
+         (sort-by (comp :label val))
+         (filter #(= :unmeasured (:status (val %))))
+         (pmap (fn [[[repo f] r]] (assoc r :file f :now (n repo f (- t pr/week) t) :prev (n repo f (- t (* 2 pr/week)) (- t pr/week)))))
+         doall vec)))
+
+(defn workflows [repo]
+  (loop [page 1 acc []]
+    (let [{:keys [total_count workflows]} (gh (str "repos/" repo "/actions/workflows?per_page=100&page=" page))
+          acc (into acc (filter #(= "active" (:state %)) workflows))]
+      (if (< (* 100 page) total_count) (recur (inc page) acc) acc))))
+
+(defn production-facts
+  "原資料をまとめて読む。どれかが読めなければ投げる（review が prod-unreadable にする）。"
+  [t]
+  (let [step (fn [n f] (future (try (let [s (System/currentTimeMillis) v (f)]
+                                      (binding [*out* *err*] (println "read" n (- (System/currentTimeMillis) s) "ms"))
+                                      v)
+                                    (catch Exception e
+                                          (binding [*out* *err*] (println "production read failed:" n (ex-message e)))
+                                          (throw (ex-info n {:step n}))))))
+        now* (step "Prometheus" #(prod-metrics t)) prev* (step "Prometheus" #(prod-metrics (- t pr/week)))
+        logs* (step "Argo CD のログ" #(cached-sync-logs (- t (* 35 dora/day)) t))
+        argo* (step "Argo CD の履歴" argo-apps)
+        dir* (step "lolice の git" #(mirror! "boxp/lolice" true))
+        runs* (step "GitHub Actions" #(route-runs t))
+        undeclared* (step "GitHub Actions" #(doall (mapcat (fn [r] (pr/undeclared r (workflows r))) ["boxp/arch" "boxp/lolice"])))
+        argo @argo*]
+    {:t t :now @now* :prev @prev* :logs @logs* :history (mapcat app-history argo)
+     :sources (into {} (for [a argo] [(get-in a [:metadata :name]) (app-sources a)]))
+     :git (prod-git @dir*) :incidents (read-incidents) :routes @runs* :undeclared @undeclared*}))
+
+(defn week-row [{:keys [windows]} events to]
+  (let [ms (vals (get windows "7d"))]
+    (assoc
+     (pr/totals ms)
+     :apps (count ms) :active-apps (count (filter #(pos? (or (:deployments %) 0)) ms))
+     :recovery (keep :recovery-p50 ms)
+     :lead (pr/lead-summary (filter #(and (> (:t %) (- to pr/week)) (<= (:t %) to)) events)))))
+
+(defn names [xs] (let [xs (distinct xs)] (str (str/join "、" (take 6 xs)) (when (> (count xs) 6) (str " ほか " (- (count xs) 6) " 件")))))
+
+(defn production
+  "原資料 → 前週比・照合・遅い変更。入出力なし（git の読み取りだけ引数の関数）。"
+  [{:keys [t now prev logs history sources git incidents routes undeclared]}]
+  (let [to (:last-success now) prev-to (:last-success prev)]
+    (when (or (nil? to) (> (- t to) pr/stale-s)) (throw (ex-info "本番の収集器が止まっている" {})))
+    (when-not prev-to (throw (ex-info "前週の本番の値がない" {})))
+    (let [{:keys [syncs log-gaps time-mismatch ambiguous]} (pr/reference logs history)
+          by-app (->> (pr/records syncs sources) (group-by :app)
+                      (pmap (fn [[a rs]] [a (dora/analyze rs git)])) (into {}))
+          known (set (keys (get-in now [:windows "7d"])))
+          nested (pr/overlaps sources)
+          events (mapcat val (apply dissoc (select-keys by-app known) nested))
+          in-week? #(and (> (:t %) (- to pr/week)) (<= (:t %) to))
+          unclear (filter in-week? ambiguous)
+          cmp (for [[a c] (sort-by key (get-in now [:windows "7d"]))]
+                (pr/compare-app {:app a :from (- to pr/week) :to to :events (get by-app a []) :collector c :ambiguous? (some #(= a (:app %)) unclear)}))
+          kinds (group-by :kind cmp)
+          inc (pr/incidents incidents {:to to})
+          links (mapv #(pr/link-incident % by-app) (:deployment inc))
+          unlinked (remove #(= :linked (:link %)) links)
+          missing (pr/app-diff (:argo-apps now) known)
+          times (filter in-week? time-mismatch)
+          live (filter #(pos? (:now %)) routes)
+          app-check (fn [k label] (let [xs (get kinds k)]
+                                    {:value (count xs)
+                                     :text (str label ": " (names (for [x xs] (str (:app x) "（原資料 " (:reference x) " / 収集器 " (or (:collector x) "値なし") "、配備 " (:deploys-reference x) " / " (or (:deploys-collector x) "値なし") "）"))))}))]
+      {:to to :now (week-row now events to) :prev (week-row prev events prev-to)
+       :log-gaps (count (filter in-week? log-gaps)) :nested nested :uncheckable (map :app (:uncheckable kinds)) :edge (map :app (:edge kinds)) :checked (count cmp)
+       :reference (reduce + (map :reference cmp)) :collector (reduce + (keep :collector cmp))
+       :incidents (assoc inc :links links) :routes routes
+       :audit {"audit:app-missing" {:value (count missing) :text (str "Argo CD と収集器の片方にしかない app: " (names missing))}
+               "audit:sync-missing" (app-check :sync-missing "収集器の同期記録が原資料より少ない（計上漏れ）")
+               "audit:sync-extra" (app-check :sync-extra "収集器の同期記録が原資料より多い（重複か原資料の欠け）")
+               "audit:deploy-count" (app-check :deploy-count "配備か失敗の数が違う")
+               "audit:lead-time" (app-check :lead-time "リードタイムの中央値が 10 分以上違う")
+               "audit:gap" (app-check :gap "観測の起点が期間内に進んだ（欠測）")
+               "audit:path-overlap" {:value (count nested) :text (str "path がほかの app を含み、下の変更まで数える app: " (names nested))}
+               "audit:time" {:value (+ (count times) (count unclear))
+                             :text (str "Argo CD の履歴とログの時刻が 2 分より離れている: " (names (map :app times))
+                                        (when (seq unclear) (str " / 別の再同期と区別できない: " (names (map :app unclear)))))}
+               "audit:failure-link" {:value (count unlinked)
+                                     :text (str "配備起因の障害記録と収集器の失敗が結び付かない: " (names (map #(str (:id %) "=" (name (:link %))) unlinked)))}
+               "audit:route-undeclared" {:value (count undeclared) :text (str "宣言のない配信らしい workflow: " (names (map #(str/join ":" %) undeclared)))}
+               "audit:route-unmeasured" {:value (count live) :text (str "計測のない本番の配信経路が今週動いた: " (names (map #(str (:label %) " " (:now %) " 回") live)))}}})))
+
+(defn collect-production!
+  "本番の前週比と照合の結果を production.edn 1 ファイルへ置き換えて書く。読めない回も、読めないことを書く（前の値を今の値に見せない）。"
+  []
+  (let [t (now)
+        r (try (let [f (production-facts t) r (production f)]
+                 ((:save! (:git f)))
+                 (assoc r :lead (get-in r [:now :lead]) :failed (get-in r [:now :failed]) :failed-missing (get-in r [:now :missing :failed])
+                        :deployments (get-in r [:now :failed-of]) :all-deployments (get-in r [:now :deployments])))
+               (catch Exception e
+                 (let [c (if (instance? java.util.concurrent.ExecutionException e) (ex-cause e) e)]
+                   (binding [*out* *err*] (println "production failed:" (ex-message c)))
+                   {:unreadable (if (instance? clojure.lang.ExceptionInfo c) (ex-message c) "集計の失敗")})))]
+    (write-edn! "production.edn" (assoc r :at t))
+    (if-let [u (:unreadable r)]
+      (do (println "production unreadable:" u) (System/exit 1))
+      (println "production ok: deployments" (:all-deployments r) "reference syncs" (:reference r) "collector syncs" (:collector r)
+               "mismatches" (into (sorted-map) (for [[k {:keys [value]}] (:audit r) :when (pos? value)] [k value]))))))
+
+(defn read-production [t]
+  (let [{:keys [at] :as r} (read-edn "production.edn" nil)]
+    (cond (nil? at) {:unreadable "本番の読み取りの結果がない"}
+          (> (- t at) pr/stale-s) {:unreadable "本番の読み取りの結果が 3 時間より古い"}
+          :else r)))
+
+(defn ticket-field [id k]
+  (let [f (fs/path vault "Tickets" (str id ".md"))]
+    (when (fs/exists? f) (not-empty (second (re-find (re-pattern (str "(?m)^" k ":[ \\t]*(\\S*)")) (slurp (str f))))))))
+
+(defn effects [day measures]
+  (let [f (fs/path vault "Projects" "lolice-dora-metrics" "tracking.md")]
+    (->> (when (fs/exists? f) (pr/tracking-rows (slurp (str f))))
+         (filter #(= "done" (ticket-field (:ticket %) "status")))
+         (map #(pr/effect (assoc % :closed (ticket-field (:ticket %) "closed")) day (get measures (:key %))))
+         (remove #(= :expired (:verdict %))) vec)))
+
 ;; ---- レビュー ----
 
 (defn open-ticket? [id]
@@ -390,23 +631,84 @@
 
 (defn fmt-h [s] (if s (format "%.1f 時間" (/ (double s) 3600)) "値なし"))
 
-(defn report [day {:keys [items]} windows]
+(defn- fmt-q [q] (if q (str (fmt-h (:p50 q)) " / " (fmt-h (:p90 q)) "（n=" (:n q) "）") "対象なし"))
+
+(def link-ja {:linked "一致" :not-counted "配備は特定、収集器では失敗に数えていない（復旧時刻も照合できない）" :time-mismatch "時刻が 1 時間より離れている"
+              :recovery-mismatch "失敗は一致、復旧の時刻が 1 時間より離れているか片方にしかない"
+              :not-found "原因の revision が lolice の配備にない" :order-error "復旧が原因の配備より前"})
+(def verdict-ja {:improved "改善" :worse "悪化" :unchanged "変化なし" :undecided "判定できない" :waiting "観測待ち（完了から 7 日未満）"})
+
+(defn production-report [{:keys [unreadable now prev audit checked reference collector log-gaps nested uncheckable edge incidents routes]}]
+  (str "## 本番（lolice / Argo CD）\n\n"
+       (if unreadable
+         (str "読めないため値なし（0 ではない）: " unreadable "\n\n")
+         (let [row (fn [l f] (str "| " l " | " (f now) " | " (f prev) " |\n"))
+               lead (fn [k] #(fmt-q (get-in % [:lead k])))
+               part (fn [m k] (let [n (get-in m [:missing k] 0)] (when (pos? n) (str "（値なし " n " app を除く）"))))
+               total (fn [k] #(if (nil? (k %)) "値なし" (str (k %) (part % k))))]
+           (str "| 項目 | 今週 | 前週 |\n|---|---|---|\n"
+                (row "配備数" (total :deployments))
+                (row "配備のあった app / 全 app" #(str (:active-apps %) " / " (:apps %) (part % :deployments)))
+                (row "リードタイム 中央値 / p90: PR の変更" (lead :pr))
+                (row "うち commit → merge" (lead :commit-to-merge))
+                (row "うち merge → 配備" (lead :merge-to-deploy))
+                (row "リードタイム 中央値 / p90: image の自動更新" (lead :auto))
+                (row "PR 番号のない変更（分位点に入れない）" #(get-in % [:lead :other] 0))
+                (row "変更失敗 / 配備（revert・rollback・Hotfix-For で見えたものだけ）" #(if (nil? (:failed %)) "値なし" (str (:failed %) " / " (:failed-of %) (part % :failed))))
+                (row "失敗配備からの復旧（app ごとの中央値）" #(cond (nil? (:recoveries %)) "値なし"
+                                                                 (seq (:recovery %)) (str (str/join "、" (map fmt-h (:recovery %))) "（n=" (:recoveries %) "）" (part % :recoveries))
+                                                                 :else (str "対象なし" (part % :recoveries))))
+                (row "手直しの配備" (total :rework))
+                (when (seq nested) (str "\nリードタイムと遅い変更から外した app（path がほかの app を含む）: " (names nested) "。\n"))
+                "\n### 遅い変更（PR、今週）\n\n"
+                (if-let [slow (seq (get-in now [:lead :slow]))]
+                  (str "| PR | app | 全体 | commit → merge | merge → 配備 |\n|---|---|---|---|---|\n"
+                       (str/join (for [s slow] (str "| lolice#" (:pr s) " | " (:app s) " | " (fmt-h (:lead s)) " | " (fmt-h (:commit-to-merge s)) " | " (fmt-h (:merge-to-deploy s)) " |\n"))))
+                  "対象なし。\n")
+                "\n### 原資料との照合\n\n"
+                "同期記録: 原資料 " reference " 件 / 収集器 " collector " 件（" checked " app）。原資料のうち、ログになく Argo CD の履歴で補った同期 " log-gaps " 件。"
+                (if (seq uncheckable) (str "配備の数を照合できない app: " (names uncheckable) "。") "")
+                (if (seq edge) (str "期間の境目の同期のため、一致と言い切れない app: " (names edge) "。") "") "\n\n"
+                "| 照合 | 食い違い | 内容 |\n|---|---|---|\n"
+                (str/join (for [[k {:keys [value text]}] (sort-by key audit)] (str "| " k " | " value " | " (if (pos? value) text "なし") " |\n")))
+                "\n障害記録（直近 28 日 " (:total incidents) " 件）: 配備起因（確認済み） " (count (:deployment incidents)) "、配備起因ではない " (:non-deployment incidents)
+                "、原因未確認 " (:unconfirmed incidents) "。変更失敗の数には足していない。\n"
+                (when (seq (:links incidents))
+                  (str "\n| 記録 | app | 結び付き |\n|---|---|---|\n"
+                       (str/join (for [l (:links incidents)] (str "| " (:id l) " | " (:app l) " | " (link-ja (:link l)) " |\n")))))
+                "\n## Kubernetes 外の本番配信（未計測。成功した workflow の実行の数で、配備の数ではない）\n\n"
+                "| 経路 | 今週 | 前週 |\n|---|---|---|\n"
+                (str/join (for [r routes :when (pos? (+ (:now r) (:prev r)))] (str "| " (:label r) " | " (:now r) " | " (:prev r) " |\n")))
+                "\n")))))
+
+(defn effects-report [rows]
+  (str "\n## 改善の効果（完了した票の key を測り直す）\n\n"
+       (if (seq rows)
+         (str "| key | 票 | 起点 | 今 | 判定 |\n|---|---|---|---|---|\n"
+              (str/join (for [{:keys [key ticket since baseline value n verdict]} rows]
+                          (str "| " key " | [[Tickets/" ticket "]] | " (if baseline (str baseline "（" since "）") "記録なし") " | "
+                               (if value (str (double value) (when n (str "（n=" n "）"))) "値なし") " | " (verdict-ja verdict) " |\n"))))
+         "対象なし。\n")))
+
+(defn report [day {:keys [items]} windows prod effs]
   (let [w (get windows "7d") w28 (get windows "28d")
         dora (fn [l m] (str "| " l " | " (name (get-in m [:status :deployment-frequency])) " | " (:deployments m "値なし") " | "
                             (fmt-h (get-in m [:lead :p50])) " | " (or (:failed m) (name (get-in m [:status :change-fail-rate]))) " | " (if-let [o (:observed-days m)] (format "%.1f" o) "-") " |\n"))]
-    (str "# 配信の定期レビュー " day "\n\n対象: " (:app product) " / " (:target product) "（試遊。本番の配信経路はなく unobserved）。仕様: [[Projects/lolice-dora-metrics/delivery-spec]]\n\n"
-         "## DORA（試遊）\n\n"
+    (str "# 配信の定期レビュー " day "\n\n仕様: [[Projects/lolice-dora-metrics/delivery-spec]]（本番は 8 章）。本番・Kubernetes 外・試遊の数字は足さない。\n\n"
+         (production-report prod)
+         "## DORA（試遊）\n\n対象: " (:app product) " / " (:target product) "（試遊。この製品に本番の配信経路はなく unobserved）。\n\n"
          (if (nil? windows)
            "収集の結果がなく値なし（0 ではない）。\n"
            (str "| 期間 | 状態 | 配信 | リードタイム中央値 | 失敗した配信 | 観測日数 |\n|---|---|---|---|---|---|\n"
                 (dora "7d" w) (dora "28d" w28)))
-         "\n## 詰まりの所見（直近 7 日・工程の診断。DORA ではない）\n\n"
+         "\n## 所見（直近 7 日。本番の照合・詰まりと、試遊の工程の診断）\n\n"
          (if (seq items)
            (str "| key | 扱い | 根拠 |\n|---|---|---|\n"
                 (str/join (for [{:keys [key disposition ticket text]} items]
                             (str "| " key " | " (name disposition) (when ticket (str "（[[Tickets/" ticket "]]）")) " | " text " |\n")))
-                "\n扱い: tracked=tracking.md に同じ key の未完の票がある（知らせない） / notify=新しい・悪化・再発 / known=前回から変わらない。起票はしない（notify の所見が改善候補。起票したら [[Projects/lolice-dora-metrics/tracking]] に key を書く）。\n")
-           "所見なし。\n"))))
+                "\n扱い: tracked=tracking.md に同じ key の未完の票がある（知らせない） / notify=新しい・悪化・再発 / known=前回から変わらない。notify の所見は週次の agent が既存の票を探し、なければ担当つきで起票する（仕様 8.7）。起票したら [[Projects/lolice-dora-metrics/tracking]] に key と起点の値を書く。\n")
+           "所見なし。\n")
+         (effects-report effs))))
 
 (defn review! [dry?]
   (let [t (now) day (str (.toLocalDate (.atZone (java.time.Instant/ofEpochSecond t) (java.time.ZoneId/of "Asia/Tokyo"))))
@@ -415,19 +717,23 @@
         in {:ci ci :ci-pending ci-pending :deploy-runs deploy-runs
             :steps (when last-success (steps-in steps last-success (* 7 dora/day))) :incomplete? (or (nil? windows) (= :incomplete (get-in windows ["7d" :coverage])))
             :age-s (some->> last-success (- t))}
-        res (dl/triage (dl/findings in {:now last-success}) (if (fs/exists? sf) (edn/read-string (slurp sf)) {}) (tracked)
-                       #(dl/unjudged? in {:now last-success} %))
+        prod (read-production t)
+        effs (effects day (merge (dl/measures in {:now last-success}) (when-not (:unreadable prod) (pr/measures prod))))
+        res (dl/triage (into (pr/findings prod) (dl/findings in {:now last-success})) (if (fs/exists? sf) (edn/read-string (slurp sf)) {}) (tracked)
+                       #(if (pr/production-key? %) (pr/unjudged? prod %) (dl/unjudged? in {:now last-success} %)))
         acked (pr-str (into (sorted-map) (:acked res)))
         ack (when (some #(= :notify (:disposition %)) (:items res)) (str day "-" (subs (sha256 acked) 0 12)))
         f (str (fs/path dir (str day ".md")))]
     (when-not dry?
-      (atomic! f (report day res windows))
+      (atomic! f (report day res windows prod effs))
       (atomic! sf (pr-str (:state res)))
       ;; 知らせた値は、知らせた後の --ack で残す（途中で止まったら次も notify）
       (atomic! (str (fs/path dir "pending-ack.edn")) (pr-str {:ack ack :state acked})))
+    (when dry? (binding [*out* *err*] (println (report day res windows prod effs))))
     (println (json/generate-string {:day day :report (when-not dry? f) :dry_run dry? :ack (when-not dry? ack)
-                                    :notify (for [i (:items res) :when (= :notify (:disposition i))] (select-keys i [:key :text]))
-                                    :items (map #(select-keys % [:key :disposition :ticket :text]) (:items res))}
+                                    :notify (for [i (:items res) :when (= :notify (:disposition i))] (select-keys i [:key :value :text]))
+                                    :items (map #(select-keys % [:key :value :disposition :ticket :text]) (:items res))
+                                    :effects effs}
                                    {:pretty true}))))
 
 (defn ack! [id]
@@ -442,7 +748,8 @@
 (when (= *file* (System/getProperty "babashka.file"))
   (case (first *command-line-args*)
     "collect" (try (collect!) (catch Exception e (mark-failed!) (binding [*out* *err*] (println "collect failed:" (ex-message e) (pr-str (ex-data e)))) (System/exit 1)))
+    "production" (do (collect-production!) (shutdown-agents))
     "review" (if (= "--ack" (second *command-line-args*))
                (ack! (nth *command-line-args* 2 nil))
                (review! (= "--dry-run" (second *command-line-args*))))
-    (do (println "usage: delivery_metrics.bb <collect|review [--dry-run | --ack <ack>]>") (System/exit 2))))
+    (do (println "usage: delivery_metrics.bb <collect|production|review [--dry-run | --ack <ack>]>") (System/exit 2))))
