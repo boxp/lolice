@@ -15,6 +15,9 @@
 (ns dm)
 (clojure.core/load-file (clojure.core/str user/root "/argoproj/codex-workspace/delivery-metrics/delivery_metrics.bb"))
 (ns user)
+;; 本番サイト（BOXP-1420）は sites-test.bb で確かめる。ここでは GitHub を読まず、読めて所見のない結果に固定する
+(defn quiet-sites [at] (into {} (for [app (keys @(resolve 'lolice.sites/sites))] [app {:ok true :last-success at :windows (update-vals (dl/windows [] [] {:now at :pending []}) (fn [w] {:dora w :unread 0}))}])))
+(alter-var-root (var dm/collect-sites) (constantly (fn [_] (quiet-sites (quot (System/currentTimeMillis) 1000)))))
 
 (def D 86400)
 (def A (apply str (repeat 40 "a")))
@@ -235,7 +238,9 @@
 (defn production-edn [m]
   (pr-str (merge {:now quiet-week :prev quiet-week :lead {} :failed 0 :deployments 0 :reference 0 :collector 0 :checked 3 :log-gaps 0 :uncheckable []
                   :routes [] :incidents {:total 0 :deployment [] :non-deployment 0 :unconfirmed 0} :audit {}} m)))
-(defn quiet-production! [root at] (spit (str root "/production.edn") (production-edn {:at at})))
+(defn quiet-production! [root at]
+  (spit (str root "/production.edn") (production-edn {:at at}))
+  (spit (str root "/sites.edn") (pr-str (quiet-sites at))))
 
 (deftest review-findings
   (testing "CI の実行が長い（queue は短い）"
@@ -376,6 +381,8 @@
             none (p {:failed nil :rework nil :recoveries nil})]
         (is (str/includes? some-missing "見えたものだけ） | 0 / 2（値なし 1 app を除く） | 0 / 1 |"))
         (is (str/includes? some-missing "| 手直しの配備 | 0（値なし 1 app を除く） | 0 |"))
+        (is (str/includes? some-missing "照合できない app（0 件ではない）: y。") "同期の数も食い違う app（y）でも、失敗・復旧の値がないことは名前で出す")
+        (is (str/includes? none "照合できない app（0 件ではない）: x。"))
         (is (str/includes? none "見えたものだけ） | 値なし | 0 / 1 |"))
         (is (str/includes? none "| 手直しの配備 | 値なし | 0 |"))
         (is (not (str/includes? none "\\n")) "改行が文字のまま出ない")
@@ -393,6 +400,18 @@
     (testing "止まった収集器の値では判断しない"
       (is (thrown? clojure.lang.ExceptionInfo (dm/production (assoc-in facts [:now :last-success] (- t 10900))))))))
 
+(deftest prod-git-rereads-blob
+  (testing "中身の取得に 1 回失敗しても、同じ収集の中で回復すれば読み直す。取れた中身は覚える"
+    (let [answers (atom [nil "resources: []"]) calls (atom 0)]
+      (with-redefs [dm/read-edn (fn [_ d] d)
+                    dm/git-ok (fn [& _] (swap! calls inc) (let [[a] @answers] (swap! answers #(vec (rest %))) a))
+                    lolice.dora/read-files (fn [{:keys [blob]} & _] (blob "b1"))]
+        (let [read (:read-files (dm/prod-git "x"))]
+          (is (nil? (read "r1" "p" "a")))
+          (is (= "resources: []" (read "r1" "p" "a")))
+          (is (= "resources: []" (read "r2" "p" "a")) "同じ中身は問い直さない")
+          (is (= 2 @calls)))))))
+
 (deftest review-production-section
   (let [tmp (str (fs/create-temp-dir)) script (str (fs/path root "argoproj/codex-workspace/delivery-metrics/delivery_metrics.bb"))
         t (quot (System/currentTimeMillis) 1000)
@@ -409,6 +428,7 @@
     (try
       (fs/create-dirs (str tmp "/d")) (fs/create-dirs (str tmp "/v/Tickets")) (fs/create-dirs (str tmp "/v/Projects/lolice-dora-metrics"))
       (spit (str tmp "/d/review-input.edn") (pr-str {:last-success t :steps [] :windows (dl/windows [] [] {:now t :pending []}) :ci [] :deploy-runs [] :ci-pending []}))
+      (spit (str tmp "/d/sites.edn") (pr-str (quiet-sites t)))
       (testing "照合の食い違いは notify、前週比は同じ記録の本番の節に出る"
         (prod! {})
         (let [r (go)]
