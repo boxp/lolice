@@ -409,7 +409,8 @@
     (merge base o)))
 
 (defn read-site-promote [site r]
-  (assoc (merge (attempt-base r) (st/parse-promote site (read-site-job r "operate"))) :kind :manual))
+  (let [base (attempt-base r)]
+    (assoc (merge base (st/parse-promote site (assoc (read-site-job r "operate") :created (:created base)))) :kind :manual)))
 
 (defn list-site-runs
   "main の実行だけ（PR の実行は本番へ出さない）。"
@@ -464,10 +465,16 @@
     ((:save! git))
     r))
 
+(defn read-sites
+  "collect が書いたサイトの結果。ファイルが壊れていても、サイトが読めないだけで週次レビューは止めない。"
+  []
+  (try (let [s (read-edn "sites.edn" {})] (if (map? s) s {}))
+       (catch Exception e (binding [*out* *err*] (println "sites.edn unreadable:" (ex-message e))) {})))
+
 (defn collect-sites
   "サイトごとの結果。失敗したサイトは前回の値のまま :ok false（例外は外に出さない）。"
   [t]
-  (let [old (try (read-edn "sites.edn" {}) (catch Exception _ {}))]
+  (let [old (read-sites)]
     (into {} (pmap (fn [[app site]]
                      [app (try (assoc (collect-site t app site) :ok true)
                                (catch Exception e
@@ -880,7 +887,7 @@
             :steps (when last-success (steps-in steps last-success (* 7 dora/day))) :incomplete? (or (nil? windows) (= :incomplete (get-in windows ["7d" :coverage])))
             :age-s (some->> last-success (- t))}
         prod (read-production t)
-        sites (read-edn "sites.edn" {})
+        sites (read-sites)
         effs (effects day (merge (dl/measures in {:now last-success}) (when-not (:unreadable prod) (pr/measures prod))))
         res (dl/triage (concat (pr/findings prod) (sites-findings sites t) (dl/findings in {:now last-success})) (if (fs/exists? sf) (edn/read-string (slurp sf)) {}) (tracked)
                        #(if (pr/production-key? %) (pr/unjudged? prod %) (dl/unjudged? in {:now last-success} %)))

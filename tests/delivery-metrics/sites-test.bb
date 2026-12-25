@@ -66,7 +66,7 @@
       (is (= :unverified (o "cancelled"))))))
 
 (deftest manual-operations
-  (let [p (fn [steps & ls] (st/parse-promote site {:conclusion "success" :job {:started 1 :completed 9 :steps steps} :log (apply lines (serving (v "b")) ls)}))
+  (let [p (fn [steps & ls] (st/parse-promote site {:conclusion "success" :created 0 :job {:started 1 :completed 9 :steps steps} :log (apply lines (serving (v "b")) ls)}))
         s (fn [n c] {:name n :conclusion c :completed 5})]
     (is (= [:inspect (v "b")] ((juxt :outcome :serving) (p [(s "Roll back the Worker" "skipped") (s "Fall back to Pages" "skipped")]))))
     (is (= [:manual-rollback (v "a")] ((juxt :outcome :version) (p [(s "Roll back the Worker" "success")] (str W " serves version " (v "a") " at 100%")))))
@@ -248,6 +248,38 @@
         (is (= [["sites-unreadable" 3]] (map (juxt :key :value) (dm/sites-findings bad now))))
         (is (= 2 (count (re-seq #"読めない（0 ではない）" rep))))
         (is (str/includes? rep "| video-rotator | 値なし"))))))
+
+(deftest runs-counted-by-completion
+  (testing "内訳は attempt の終了で期間を決め、配備の値は届いた時刻で決める（確認と終了が期間の境をまたぐとき）"
+    (let [edge (- now (* 7 D))
+          rs [(assoc base :t (* 30 D) :completed (* 30 D) :created (* 30 D))
+              (assoc (dlv 2 (- edge 30) "c3" "A" "B" "i2" true) :completed (+ edge 30))]
+          w (get (sum rs) "7d")]
+      (is (= 0 (get-in w [:dora :deployments])))
+      (is (= [1 1] [(reduce + (vals (:runs w))) (get-in w [:runs :deployment])])))))
+
+(deftest inherited-manual-job
+  (testing "別の job だけの再実行に引き継がれた operate は、その attempt では動いていない"
+    (let [r {:id 1 :conclusion "success" :event "workflow_dispatch" :head_sha "c1" :created_at "2026-12-10T00:00:00Z"}
+          go (fn [m] (with-redefs [dm/now (constantly (ts "2026-12-10T03:00:00Z"))
+                                   dm/raw-jobs (fn [& _] [{:id 8 :name "operate" :conclusion "success" :started_at "2026-12-10T00:00:10Z" :completed_at "2026-12-10T00:01:00Z"
+                                                           :steps [{:name "Roll back the Worker" :conclusion "success" :completed_at "2026-12-10T00:00:50Z"}]}])
+                                   dm/gh-bytes (fn [& _] (.getBytes ^String (lines (serving (v "b")) (str W " serves version " (v "a") " at 100%")) "UTF-8"))]
+                       (select-keys (dm/read-site-promote site (merge r m)) [:outcome :serving :version])))]
+      (is (= {:outcome :manual-rollback :serving (v "b") :version (v "a")}
+             (go {:run_attempt 1 :run_started_at "2026-12-10T00:00:00Z" :updated_at "2026-12-10T00:01:05Z"})))
+      (is (= {:outcome :inspect :serving nil :version nil}
+             (go {:run_attempt 2 :run_started_at "2026-12-10T02:00:00Z" :updated_at "2026-12-10T02:01:05Z"}))))))
+
+(deftest broken-sites-file
+  (testing "sites.edn が壊れていても、週次レビューは止まらず読めないサイトとして扱う"
+    (fs/with-temp-dir [tmp {}]
+      (with-redefs [dm/root (str tmp)]
+        (doseq [s ["{\"portfolio\" {:last-success" "garbage" ""]]
+          (spit (str tmp "/sites.edn") s)
+          (let [sites (binding [*err* (java.io.StringWriter.)] (dm/read-sites))]
+            (is (= [["sites-unreadable" 3]] (map (juxt :key :value) (dm/sites-findings sites now))))
+            (is (= 3 (count (re-seq #"読めない（0 ではない）" (dm/sites-report sites now)))))))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

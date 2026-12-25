@@ -29,10 +29,15 @@
 (defn- serving [log worker] (second (rest (line log (str "serving version of " worker ": " version)))))
 (defn- served-at-100 [log worker] (second (rest (line log (str worker " serves version " version " at 100%")))))
 
+(defn- own-job
+  "この attempt で動いた job。前の attempt から引き継いだ job（開始が attempt の開始より前）は動いていない。"
+  [job created]
+  (when (some-> (:started job) (>= created)) job))
+
 (defn parse-deploy
   "job は本番の job（{:started :completed :conclusion :steps}、なければ nil）、log はその job のログ（読めなければ nil）、created は attempt の開始。"
   [{:keys [worker verify]} {:keys [conclusion created job log]}]
-  (let [job (when (some-> (:started job) (>= created)) job) ; 前の attempt から引き継いだ job は動いていない
+  (let [job (own-job job created)
         ship (step job ship-step)
         checked (step job verify)
         serves (line log "https://\\S+ serves the new build \\(index\\.html sha256 ([0-9a-f]{64})\\)")
@@ -55,8 +60,9 @@
 
 (defn parse-promote
   "手動の確認・差し戻し・Pages への切り戻し。"
-  [{:keys [worker]} {:keys [job log]}]
-  (let [back (step job "Roll back the Worker") to (served-at-100 log worker)]
+  [{:keys [worker]} {:keys [created job log]}]
+  (let [job (own-job job created) log (when job log)
+        back (step job "Roll back the Worker") to (served-at-100 log worker)]
     {:serving (serving log worker)
      :version to
      :outcome (cond (ran? (step job "Fall back to Pages")) :fallback
@@ -157,7 +163,7 @@
     (into {}
           (for [[w s] dl/window-seconds
                 :let [in? #(and (> % (- now s)) (<= % now))
-                      in (filter (comp in? at) rs)
+                      in (filter (comp in? :completed) rs) ; 内訳は attempt の終了で数える（配備の値は届いた時刻）
                       unread (count (filter (comp in? :completed) pending))
                       deploys (remove #(or (= :manual (:kind %)) (#{:manual-rollback :inspect :fallback} (:outcome %))) in)]]
             [w (cond-> {:dora (get dora w) :unread unread}
