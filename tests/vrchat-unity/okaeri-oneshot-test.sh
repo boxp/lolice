@@ -1,106 +1,56 @@
 #!/bin/bash
-# oneshot/run.sh の試験（BOXP-1409）。期待値は vault の okaeri-room-upload-spec.md の表と例から決めた。公式 CLI・取得・画面は偽物に置き換える。
-# 本番と同じイメージの中で流す（リポジトリを /r に置いて bash /r/tests/vrchat-unity/okaeri-oneshot-test.sh）。
+# oneshot/run.sh（読むだけ、BOXP-1409 CD-09）の試験。期待値は vault の okaeri-room-upload-spec.md「今の状態」の表と例から決めた。
 set -u
-H="${OKAERI_SRC:-$(cd "$(dirname "$0")/../../argoproj/vrchat-unity/oneshot" && pwd)}"; T=$(mktemp -d); trap 'pkill -f "$T/" 2>/dev/null; rm -rf "$T"' EXIT
-ok() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; [ -n "${C:-}" ] && tail -n 4 "$C/log" | sed "s/^/       /"; touch "$T/failed"; fi; }
-. "$H/run.sh"
-while read -r sent sending result want; do ok "表 送信済み=$sent 送信中=$sending 結果=$result → $want" '[ "$(next_action '"$sent $sending $result"')" = '"$want"' ]'; done <<'L'
-yes yes yes done
-yes yes no done
-yes no yes done
-yes no no done
-no yes yes wait
-no no yes wait
-no yes no verify
-no no no upload
+R="$(cd "$(dirname "$0")/../.." && pwd)"; H="$R/argoproj/vrchat-unity/oneshot"
+T=$(mktemp -d); trap 'pkill -f "$T/" 2>/dev/null; rm -rf "$T"' EXIT
+ok() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; touch "$T/failed"; fi; }
+until_() { for _ in $(seq 100); do eval "$1" && return 0; sleep 0.1; done; return 1; }
+U=1b2c3d4e-0000-4a4a-8b8b-0123456789ab
+
+# 文の取り出しと伏せ方。「入力 => 期待」。想定外は「!」、無しは「-」
+( . "$H/run.sh"
+while IFS= read -r line; do in=${line%% => *}; want=${line##* => }
+  got=$(printf '%b\n' "$in" | pick); case $? in 1) got="-$got" ;; 2) got="!$got" ;; esac
+  ok "$line" '[ "$got" = "$want" ]'; [ "$got" = "$want" ] || echo "       実際: $got"
+done <<L
+before\\ncontentId must be an avatar ID\\ncontentId must be second => contentId must be an avatar ID
+Error: "contentId must be an 'avtr_' or \`wrld_\` ID" => contentId must be an 'avtr_' or \`wrld_\` ID"
+contentId must be an \\xe2\\x80\\x9cavatarId\\xe2\\x80\\x9d => contentId must be an "avatarId"
+contentId must match /^(avtr|wrld)_[0-9a-f]{8}\$/ => contentId must match /^(avtr|wrld)_[0-9a-f]{8}\$/
+contentId must be a UUIDv4 string.  Please retry as Taro => contentId must be a UUIDv4 string.
+contentId must be an ID, got wrld_$U => contentId must be an ID, got <VALUE>
+contentId must be an ID, received: Taro Yamada => contentId must be an ID, received: <VALUE>
+contentId must not be wrld_$U here => contentId must not be <ID> here
+contentId must not be $U here => contentId must not be <ID> here
+contentId must be an ID (see https://example.com/a?b=c now => contentId must be an ID (see <URL> now
+contentId must be owned by boxp@example.com ok => contentId must be owned by <MAIL> ok
+contentId must be under 1234567 or 64 => contentId must be under <NUM> or 64
+contentId must be aaaaaaaaaaaaaaaaaaaaaaaa1 ok => contentId must be <LONG> ok
+contentId must be a valid token abc => !
+contentId must be \\xe3\\x81\\x82 => !
+contentId must be a \\x1b[31mred => !
+contentId must  => !
+nothing here => -
 L
-mkdir "$T/bin"; printf '#!/bin/bash\nexit 1\n' > "$T/bin/xterm"; cp "$T/bin/xterm" "$T/bin/xdotool"
-printf '#!/bin/bash\nexec "$@"\n' > "$T/bin/vrchat-unity-vgl"
-cat > "$T/bin/unity" <<'S'
-#!/bin/bash
-# 偽の公式 CLI。GUI の振る舞いは $FAKE/gui の1語で決める
-m=$(grep -oE 'OkaeriUpload\.[A-Z][a-z]+|KohakoSetup.Run|importPackage' <<< "$*" | head -n1); echo "$m" >> "$CALLS"
-case "$m" in
-  KohakoSetup.Run) echo '設定が済んだ 色=Linear 対象=StandaloneWindows64' > "$KOHAKO_OUT/setup.txt" ;;
-  importPackage) mkdir -p "$3/Assets/KohakoRoom/Editor" "$3/Assets/KohakoRoom/Model"; touch "$3/Assets/KohakoRoom/Editor/KohakoRoomSetup.cs" "$3/Assets/KohakoRoom/Model/Kohako.fbx" ;;
-  OkaeriUpload.Room) echo ok > "$OKAERI_OUT/room.end" ;;
-  OkaeriUpload.Upload) case "$(cat "$FAKE/gui")" in
-      send) echo 送信を始めました >> "$OKAERI_OUT/ui.txt"; echo wrld_x > "$OKAERI_STATE/sending"; echo "wrld_x private" > "$OKAERI_STATE/sent"; echo "ok wrld_x" > "$OKAERI_OUT/gui.end" ;;
-      decline) echo "failed: 送信の前に止まった" > "$OKAERI_OUT/gui.end" ;;
-      crash) echo wrld_x > "$OKAERI_STATE/sending" ;;
-      hold) exec -a "/x/Editor/Unity -projectPath $3" sleep 300 ;; esac ;;
-  OkaeriUpload.Verify) case "$(cat "$FAKE/gui")" in
-      absent) mv "$OKAERI_STATE/sending" "$OKAERI_OUT/sending.absent"; echo "failed: サーバーに無い" > "$OKAERI_OUT/gui.end" ;;
-      *) echo "wrld_x private" > "$OKAERI_STATE/sent"; echo "ok wrld_x" > "$OKAERI_OUT/gui.end" ;; esac ;;
-esac
-S
-cat > "$T/bin/curl" <<'S'
-#!/bin/bash
-echo x > "${@: -2:1}"
-S
-printf '#!/bin/bash\nexit 0\n' > "$T/bin/unzip"; chmod +x "$T/bin/"*
-real=$(command -v sha256sum) # 部品と部屋の照合（-c）は偽の中身なので通す。一式の照合は本物
-printf '#!/bin/bash\n[ "$1" = -c ] && [ -z "${BADSUM:-}" ] && exit 0\nexec %s "$@"\n' "$real" > "$T/bin/sha256sum"; chmod +x "$T/bin/sha256sum"
-mkdir -p "$T/k/okaeri/base/Packages" "$T/k/okaeri/base/ProjectSettings"; touch "$T/k/okaeri/"{KohakoRoom.unitypackage,KohakoSetup.cs,okaeri-thumbnail.png,tgz.sha256}; tar -C "$T/k" -czf "$T/kit.tgz" okaeri
-sum=$("$real" < "$T/kit.tgz" | cut -c1-64)
-new() { # $1=名前 $2=GUI の振る舞い
-  C="$T/$1"; mkdir -p "$C/one" "$C/home" "$C/work/projects/vrchat_9-Migrated-Migrated/Assets/Scenes" "$C/work/projects/avatar"; cp "$H/run.sh" "$H/OkaeriUpload.cs" "$C/one/"; echo a1 > "$C/one/id"; echo "$2" > "$C/gui"; : > "$C/calls"
-  echo "  blueprintId: avtr_6b1ce8f3-0000-0000-0000-000000000000" > "$C/work/projects/vrchat_9-Migrated-Migrated/Assets/Scenes/SampleScene.unity"; S="$C/work/.ops/okaeri-upload"; I="$S/okaeri-20261224-1"; mkdir -p "$I"
-}
-go() { env PATH="$T/bin:$PATH" HOME="$C/home" VRCHAT_UNITY_WORK="$C/work" CALLS="$C/calls" FAKE="$C" OKAERI_TICK=0.1 OKAERI_MIN_FREE=0 OKAERI_KIT_SHA="$sum" DISPLAY= bash "$C/one/run.sh" >> "$C/log" 2>&1 & pid=$!; }
-until_() { for _ in $(seq 150); do eval "$1" && return 0; sleep 0.1; done; return 1; }
-off() { rm -f "$C/one/"*; until_ '! kill -0 $pid 2>/dev/null'; } # 撤去
-n() { grep -c "$1" "$C/calls"; }
+long="contentId must be $(printf 'word %.0s' $(seq 60))"
+ok "120字まで" '[ "$(pick <<< "$long" | tr -d "\n" | wc -c)" = 120 ]'
+ok "伏せてから切る（切れ目の ID も残らない）" '! pick <<< "contentId must be $(printf "a%.0s" $(seq 90)) wrld_$U" | grep -q 1b2c'
+)
 
-
-# 場面どうしは別の場所を使うので並べて流す
-( new normal send; go
-ok "一式が届くまで待つ" 'until_ "grep -q 一式が届くのを待っています $C/log" && [ "$(n Setup)" = 0 ]'
-echo broken > "$I/kohako-1409-okaeri.tgz"; ok "中身の違う一式は使わない" 'until_ "grep -q 中身が違う $C/log" && [ "$(n Setup)" = 0 ]'
-cp "$T/kit.tgz" "$I/new" && mv "$I/new" "$I/kohako-1409-okaeri.tgz"
-ok "送信まで進む" 'until_ "[ -f $S/sent ]" && until_ "grep -q もう送りません $C/log"'
-ok "順番は 設定→取り込み→組み立て→送信" '[ "$(tr "\n" " " < "$C/calls")" = "KohakoSetup.Run importPackage OkaeriUpload.Room OkaeriUpload.Upload " ]'
-ok "道具と写しを残さない・ほかのプロジェクトは触らない" '[ ! -e "$C/work/projects/okaeri-room/Assets/OkaeriUpload" ] && [ ! -e "$S/kit" ] && [ ! -e "$I/kohako-1409-okaeri.tgz" ] && [ -d "$C/work/projects/avatar" ]'
-echo a2 > "$C/one/id"; ok "済んだ後は新しい id でも送らない" 'until_ "grep -q \"\[a2\].*もう送りません\" $C/log" && [ "$(n Upload.Upload)" = 1 ]'
-ok "撤去で自分から終わる" 'off'
-) > "$T/1.out" 2>&1 &
-
-( new decline decline; cp "$T/kit.tgz" "$I/kohako-1409-okaeri.tgz"; go
-ok "窓でやめたら待つ・勝手に出し直さない" 'until_ "grep -q 新しい依頼か撤去 $C/log" && sleep 1 && [ "$(n Upload.Upload)" = 1 ] && [ ! -e "$S/sending" ]'
-kill $pid; sleep 0.3; go; sleep 1; ok "Pod が作り直されても同じ id では出し直さない" '[ "$(n Upload.Upload)" = 1 ]'
-echo send > "$C/gui"; echo a2 > "$C/one/id"; ok "新しい id で1回だけやり直す。用意は使い回す" 'until_ "[ -f $S/sent ]" && [ "$(n Upload.Upload)" = 2 ] && [ "$(n KohakoSetup)" = 1 ]'; off
-) > "$T/2.out" 2>&1 &
-
-( new crash crash; cp "$T/kit.tgz" "$I/kohako-1409-okaeri.tgz"; go
-ok "送信中に落ちたら結果を残して待つ" 'until_ "grep -q 新しい依頼か撤去 $C/log" && [ -e "$S/sending" ]'
-echo absent > "$C/gui"; echo a2 > "$C/one/id"; ok "次は読むだけ。無ければ印を外して待つ" 'until_ "[ -f $S/a2/result ]" && [ "$(n Upload.Upload)" = 1 ] && [ "$(n Verify)" = 1 ] && [ ! -e "$S/sending" ] && sleep 0.5 && [ "$(n Upload.Upload)" = 1 ]'; off
-) > "$T/3.out" 2>&1 &
-
-( new found found; mkdir -p "$S"; echo wrld_x > "$S/sending"; go
-ok "結果の前に Pod が落ちた: 読むだけで送信済みになる" 'until_ "[ -f $S/sent ]" && [ "$(n Upload.Upload)" = 0 ] && [ "$(n Verify)" = 1 ]'; off
-) > "$T/4.out" 2>&1 &
-
-( new other send; cp "$T/kit.tgz" "$I/kohako-1409-okaeri.tgz"; mkdir -p "$C/work/projects/okaeri-room"; echo x > "$C/work/projects/okaeri-room/y"; go
-ok "同じ場所の別の物は消さない" 'until_ "grep -q 別の物がある $C/log" && [ -f "$C/work/projects/okaeri-room/y" ] && [ "$(n Upload.Upload)" = 0 ]'; off
-) > "$T/8.out" 2>&1 &
-
-( new hasid send; mkdir -p "$C/work/projects/okaeri-room/Assets/KohakoRoom"; touch "$C/work/projects/okaeri-room/.okaeri-done"; echo "  blueprintId: wrld_1" > "$C/work/projects/okaeri-room/Assets/KohakoRoom/KohakoRoom.unity"; go
-ok "本人が先に送っていた部屋は組み直さず、送らない" 'until_ "grep -q 既存のワールド $C/log" && [ "$(n Room)$(n Upload.Upload)" = 00 ] && [ -f "$C/work/projects/okaeri-room/Assets/KohakoRoom/KohakoRoom.unity" ]'; off
-) > "$T/6.out" 2>&1 &
-
-( new switch send; go; until_ "grep -q 一式が届くのを待っています $C/log"; echo a2 > "$C/one/id"
-ok "待つ間に id が変わったら、新しい中身で待ち直す" 'until_ "grep -q \"\[a2\].*一式が届くのを待っています\" $C/log" && [ ! -s "$C/calls" ]'
-mkdir -p "$S/kit/okaeri"; tar xzf "$T/kit.tgz" -C "$S/kit"; touch "$S/kit/okaeri/.ok"; echo a3 > "$C/one/id"
-ok "受取済みなら、もう一度待たずに進む" 'until_ "[ -f $S/sent ]" && ! grep -q "\[a3\].*一式が届くのを" "$C/log"'; off
-) > "$T/9.out" 2>&1 &
-
-( new none send; rm "$C/one/id"; go; ok "id が無ければ何もしない" 'until_ "! kill -0 $pid 2>/dev/null" && [ ! -s "$C/calls" ]'
-) > "$T/7.out" 2>&1 &
-
-wait # 次の場面は Editor の役のプロセスを残すので、ほかが終わってから
-( new hold hold; cp "$T/kit.tgz" "$I/kohako-1409-okaeri.tgz"; go
-ok "OK を待つ間は待ち続ける" 'until_ "grep -q Upload $C/calls" && sleep 1 && kill -0 $pid && [ ! -e "$S/a1/result" ]'
-ok "待つ間に撤去されたら Editor を閉じて終わる" 'off && ! pgrep -f "Editor/Unity.*okaeri-room" >/dev/null && [ ! -e "$S/sent" ]'
-) > "$T/5.out" 2>&1
-for f in "$T"/*.out; do cat "$f"; done; [ ! -e "$T/failed" ] && echo "all ok" || { echo FAILED; exit 1; }
+# 動き: 1度だけ読み、書かず、Unity も通信も呼ばず、id の変化と撤去に従う
+mkdir "$T/bin"; for c in unity vrchat-unity-vgl curl xterm pkill kill; do printf '#!/bin/bash\necho %s >> "%s/calls"\n' $c "$T" > "$T/bin/$c"; done; chmod +x "$T/bin/"*; : > "$T/calls"
+start() { C="$T/$1"; L="$C/work/.ops/okaeri-upload/okaeri-20261224-2"; mkdir -p "$C/one" "$L"; cp "$H/run.sh" "$H/id" "$C/one/"; }
+go() { find "$C/work" -printf '%p %s %T@\n' | sort > "$C/before"; PATH="$T/bin:$PATH" VRCHAT_UNITY_WORK="$C/work" OKAERI_TICK=0.1 bash "$C/one/run.sh" > "$C/log" 2>&1 & pid=$!; }
+start found; printf 'x\ncontentId must be an avatar ID\n' > "$L/gui.log"; go
+ok "文を出す" 'until_ "grep -q \"理由の文: contentId must be an avatar ID\" $C/log"'
+sleep 0.5; ok "1度だけ出して待つ" '[ "$(grep -c 理由の文 "$C/log")" = 1 ] && kill -0 $pid'
+printf 'echo 新しい処理\n' > "$C/one/run.sh.new"; mv "$C/one/run.sh.new" "$C/one/run.sh"; echo next > "$C/one/id"
+ok "id が変わったら新しい処理に替わる" 'until_ "grep -q 新しい処理 $C/log"'
+find "$C/work" -printf '%p %s %T@\n' | sort > "$C/after"; ok "ファイルを書かない" 'cmp -s "$C/before" "$C/after"'
+start none; echo x > "$L/gui.log"; go; ok "文が無い" 'until_ "grep -q 該当の文は無い $C/log"'
+rm "$C/one/"*; ok "撤去されたら終わる" 'until_ "! kill -0 $pid 2>/dev/null" && grep -q 外されたので終わります "$C/log"'
+start nofile; go; ok "ファイルが無い" 'until_ "grep -q ログが無い $C/log"'; rm "$C/one/"*
+start odd; printf 'contentId must be a secret abc\n' > "$L/gui.log"; go; ok "想定外は中身を出さない" 'until_ "grep -q 形が想定外 $C/log" && ! grep -q abc "$C/log"'; rm "$C/one/"*
+ok "Unity・通信・ほかの処理の停止を呼ばない" '[ ! -s "$T/calls" ]'
+ok "ConfigMap に送信の道具が無い" '! grep -rqE "OkaeriUpload|BuildAndUpload" "$H" && ! grep -q OkaeriUpload "$R/argoproj/vrchat-unity/kustomization.yaml"'
+[ ! -e "$T/failed" ] && echo "全部合格"
