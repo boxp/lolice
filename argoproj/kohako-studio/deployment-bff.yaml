@@ -42,7 +42,8 @@ spec:
       containers:
         - name: bff
           image: ghcr.io/boxp/arch/kohako-studio-bff:latest
-          imagePullPolicy: Always
+          # BOXP-1422: 取得は job-bff-prepull.yaml が旧 Pod を止める前に済ませる。
+          imagePullPolicy: IfNotPresent
           ports:
             - {name: bff, containerPort: 8787}
             - {name: vrchat-osc, containerPort: 9001, protocol: UDP}

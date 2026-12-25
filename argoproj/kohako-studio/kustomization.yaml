@@ -13,6 +13,7 @@ resources:
   - configmap-tts-launcher.yaml
   - configmap-web-upstream.yaml
   - deployment-web.yaml
+  - job-bff-prepull.yaml
   - deployment-bff.yaml
   - deployment-tts.yaml
   - deployment-vrchat-osc-tunnel.yaml
