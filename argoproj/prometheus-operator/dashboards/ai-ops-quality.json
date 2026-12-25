@@ -5806,9 +5806,9 @@
             "uid": "${datasource}"
           },
           "expr": "(max by (provider,name,limit,window) (ai_subscription_window_used_percent{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) unless (max by (provider,name,limit,window) (ai_subscription_window_resets_at_seconds{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) <= time()))",
-          "instant": false,
+          "instant": true,
           "legendFormat": "使用",
-          "range": true,
+          "range": false,
           "refId": "A"
         },
         {
@@ -5817,9 +5817,9 @@
             "uid": "${datasource}"
           },
           "expr": "100 - (max by (provider,name,limit,window) (ai_subscription_window_used_percent{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) unless (max by (provider,name,limit,window) (ai_subscription_window_resets_at_seconds{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) <= time()))",
-          "instant": false,
+          "instant": true,
           "legendFormat": "残り",
-          "range": true,
+          "range": false,
           "refId": "B"
         }
       ],
@@ -5864,9 +5864,9 @@
             "uid": "${datasource}"
           },
           "expr": "max by (provider,name,limit,window) (ai_subscription_window_resets_at_seconds{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) * 1000",
-          "instant": false,
+          "instant": true,
           "legendFormat": "リセット",
-          "range": true,
+          "range": false,
           "refId": "A"
         },
         {
@@ -5875,9 +5875,9 @@
             "uid": "${datasource}"
           },
           "expr": "max by (provider,name,limit,window) (ai_subscription_window_observed_timestamp_seconds{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) * 1000",
-          "instant": false,
+          "instant": true,
           "legendFormat": "最後の観測",
-          "range": true,
+          "range": false,
           "refId": "B"
         }
       ],
@@ -5923,9 +5923,9 @@
             "uid": "${datasource}"
           },
           "expr": "((max by (provider,name,limit,window) (ai_subscription_window_used_percent{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) unless (max by (provider,name,limit,window) (ai_subscription_window_resets_at_seconds{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) <= time())) < 100) / (max by (provider,name,limit,window) (ai_subscription_video_calls{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) > 0)",
-          "instant": false,
+          "instant": true,
           "legendFormat": "推定",
-          "range": true,
+          "range": false,
           "refId": "A"
         }
       ],

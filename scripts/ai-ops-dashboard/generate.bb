@@ -90,17 +90,19 @@
 (def grok-used (str "(" (grok-max "ai_subscription_window_used_percent") " unless (" (grok-max "ai_subscription_window_resets_at_seconds") " <= time()))"))
 (def grok-calls (grok-max "ai_subscription_video_calls"))
 (defn grok-target [ref expr legend] {:refId ref :datasource prom :expr expr :legendFormat legend :instant false :range true})
+;; 今の値を出す stat は instant で読む。期間で読むと、失効・欠測の前の値が今の値として残る。
+(defn grok-now [ref expr legend] (assoc (grok-target ref expr legend) :instant true :range false))
 ;; BOXP-1415: 実測 (使用率・残り・回数) と推定 (1 回あたり) を別の panel に分ける。
 (def panels-grok
  (mapv (fn [g p] (assoc p :gridPos g)) [{:x 0 :y 0 :w 8 :h 6} {:x 8 :y 0 :w 8 :h 6} {:x 16 :y 0 :w 8 :h 6} {:x 0 :y 6 :w 24 :h 9}]
   [{:id (next-id) :title "Grok 週間枠（Chat・動画・Build・Voice 共有）" :type "stat" :datasource prom :description "SuperGrok の共有の週間枠。動画専用の枠ではない。取得できないときは「不明」で、0 ではない。リセット時刻を過ぎた値は出さない。"
-    :targets [(grok-target "A" grok-used "使用") (grok-target "B" (str "100 - " grok-used) "残り")]
+    :targets [(grok-now "A" grok-used "使用") (grok-now "B" (str "100 - " grok-used) "残り")]
     :fieldConfig {:defaults {:unit "percent" :noValue "不明" :decimals 1} :overrides []} :options {:reduceOptions {:calcs ["lastNotNull"] :values false} :colorMode "none" :graphMode "none" :textMode "value_and_name"}}
    {:id (next-id) :title "Grok リセット日時と最後の観測" :type "stat" :datasource prom :description "観測が古いときの使用率は、今の値とは限らない。取得に失敗した理由は「取得状態と鮮度」の panel に出る。"
-    :targets [(grok-target "A" (str (grok-max "ai_subscription_window_resets_at_seconds") " * 1000") "リセット") (grok-target "B" (str (grok-max "ai_subscription_window_observed_timestamp_seconds") " * 1000") "最後の観測")]
+    :targets [(grok-now "A" (str (grok-max "ai_subscription_window_resets_at_seconds") " * 1000") "リセット") (grok-now "B" (str (grok-max "ai_subscription_window_observed_timestamp_seconds") " * 1000") "最後の観測")]
     :fieldConfig {:defaults {:unit "dateTimeAsLocal" :noValue "不明"} :overrides []} :options {:reduceOptions {:calcs ["lastNotNull"] :values false} :colorMode "none" :graphMode "none" :textMode "value_and_name"}}
    {:id (next-id) :title "Grok 動画 1 回あたりの枠（推定）" :type "stat" :datasource prom :description "実測ではない。使用率 ÷ この週の動画ツール呼び出し回数。Chat などの共有分も混ざり、動画の長さ・解像度の差も均される。使用率が 100% に達した後と、呼び出しが 0 回のときは出さない。"
-    :targets [(grok-target "A" (str "(" grok-used " < 100) / (" grok-calls " > 0)") "推定")]
+    :targets [(grok-now "A" (str "(" grok-used " < 100) / (" grok-calls " > 0)") "推定")]
     :fieldConfig {:defaults {:unit "percent" :noValue "推定できない" :decimals 1} :overrides []} :options {:reduceOptions {:calcs ["last"] :values false} :colorMode "none" :graphMode "none" :textMode "value"}}
    {:id (next-id) :title "Grok 週間枠の使用率と動画ツールの呼び出し回数" :type "timeseries" :datasource prom :description (str desc " 左軸は共有枠の使用率、右軸はこの週の動画ツール呼び出しの累計（実測。CLI の成否表示は実態と合わないため成功数ではない）。同じ時間帯に両方が増えても、増分のすべてが動画の分とは限らない。")
     :targets [(grok-target "A" grok-used "使用率（共有枠）") (grok-target "B" grok-calls "動画ツールの呼び出し回数")]
