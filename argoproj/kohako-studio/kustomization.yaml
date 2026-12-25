@@ -5,6 +5,7 @@ resources:
   - external-secret-hermes-api-key.yaml
   - external-secret-kohako-home-apply.yaml
   - external-secret-phone-relay-access.yaml
+  - external-secret-vrchat-osc-tunnel.yaml
   - rbac.yaml
   - pvc.yaml
   - pvc-tts.yaml
@@ -12,10 +13,13 @@ resources:
   - configmap-tts-launcher.yaml
   - configmap-web-upstream.yaml
   - deployment-web.yaml
+  - job-bff-prepull.yaml
   - deployment-bff.yaml
   - deployment-tts.yaml
+  - deployment-vrchat-osc-tunnel.yaml
   - pdb-web.yaml
   - service-bff.yaml
   - service-tts.yaml
+  - service-vrchat-osc.yaml
   - service.yaml
   - networkpolicy.yaml

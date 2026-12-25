@@ -99,6 +99,12 @@
   [segs]
   (reduce apply-seg {} (sort-by #(get % "seq") segs)))
 
+(defn block-index
+  "§7.2-9: the durable index in key order, so that LIST reads only the range of its prefix.
+  assoc/merge/dissoc keep the order; build :durable only with this."
+  [index]
+  (into (sorted-map) index))
+
 (defn live-bytes-by-pack [index]
   (reduce (fn [m {:keys [pack len]}] (update m pack (fnil + 0) len)) {} (vals index)))
 
@@ -561,11 +567,43 @@
       (when-let [loc (or (get-in s [:pending key]) (get-in s [:durable key]))]
         {:size (:len loc) :t (:t loc) :etag (subs (:sha loc) 0 32)}))))
 
-(defn all-objects []
-  (let [s @state
-        blocks (merge (:durable s) (:pending s))]
-    (merge (into {} (for [[k loc] blocks] [k {:size (:len loc) :t (:t loc) :etag (subs (:sha loc) 0 32)}]))
-           (into {} (for [[k m] (:meta s)] [k {:size (alength ^bytes (:bytes m)) :t (:t m) :etag (:etag m)}])))))
+(defn block-object [loc] {:size (:len loc) :t (:t loc) :etag (subs (:sha loc) 0 32)})
+
+(defn under? [prefix [k _]] (str/starts-with? k prefix))
+
+(defn after-prefix
+  "The smallest string above every string that starts with p (nil when there is none this simple)."
+  [p]
+  (let [i (dec (count p)) c (int (.charAt ^String p i))]
+    (when (< c 0xffff) (str (subs p 0 i) (char (inc c))))))
+
+(defn range-under
+  "The entries of the sorted index under prefix. Of the keys that share one common prefix
+  only the first is returned: LIST answers with the common prefix alone."
+  [index prefix delimiter]
+  (loop [from prefix acc []]
+    (let [[head more]
+          (loop [kvs (subseq index >= from) acc acc]
+            (let [kv (first kvs)]
+              (if-not (and kv (under? prefix kv))
+                [acc nil]
+                (let [k (key kv)
+                      i (when-not (str/blank? delimiter) (str/index-of k delimiter (count prefix)))
+                      nxt (when i (after-prefix (subs k 0 (+ i (count delimiter)))))]
+                  (if nxt [(conj acc kv) nxt] (recur (rest kvs) (conj acc kv)))))))]
+      (if more (recur more head) head))))
+
+(defn objects-under
+  "§7.2-9: the objects of state s that LIST with prefix and delimiter needs, {key {:size :t :etag}}.
+  Only a range of the (sorted) durable index is read; pending blocks and meta are few."
+  [s prefix delimiter]
+  (let [in? (fn [kv] (under? prefix kv))
+        blocks (fn [kvs] (map (fn [[k loc]] [k (block-object loc)]) kvs))]
+    (-> {}
+        (into (blocks (range-under (:durable s) prefix delimiter)))
+        (into (blocks (filter in? (:pending s))))
+        (into (map (fn [[k m]] [k {:size (alength ^bytes (:bytes m)) :t (:t m) :etag (:etag m)}])
+                   (filter in? (:meta s)))))))
 
 (defn object-headers [{:keys [size t etag]}]
   {"Content-Length" (str size) "Last-Modified" (http-time t) "ETag" (str "\"" etag "\"")
@@ -608,7 +646,7 @@
       (and (nil? key) (= method "GET") (= "2" (get q "list-type")))
       (let [prefix (get q "prefix" "") delim (get q "delimiter" "")]
         (stat! :lists 1)
-        (resp 200 (list-xml bucket prefix delim (list-objects (all-objects) prefix delim))))
+        (resp 200 (list-xml bucket prefix delim (list-objects (objects-under @state prefix delim) prefix delim))))
       (and (nil? key) (= method "HEAD")) (resp 200 "")
       (nil? key) (s3-error 501 "NotImplemented" "bucket operation not supported")
       (seq (dissoc q "x-id")) (s3-error 501 "NotImplemented" "sub-resource not supported")
@@ -663,7 +701,7 @@
                             (.delete tmp)
                             [k {:bytes bs :etag (subs (sha256-hex bs) 0 32)
                                 :t (.toEpochMilli (Instant/parse (get f "ModTime")))}]))))
-        t-ms (fn [ix] (into {} (for [[k loc] ix] [k (assoc loc :t t0)])))]
+        t-ms (fn [ix] (block-index (for [[k loc] ix] [k (assoc loc :t t0)])))]
     (doseq [p doomed] (delete-file! (str "packs/" p ".pack")))
     ;; §7.2-5: an empty store (no live block, no pack, no meta) keeps no idx either, so a
     ;; fully deleted test leaves nothing on Drive. The idx carry no information then.

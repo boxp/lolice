@@ -85,5 +85,34 @@
       (is (= [] (changes A C [])))
       (is (= 2 (count (changes A C [""])))))))
 
+
+;; 仕様 1.1: 実 git から、kustomization が読むファイルを求める。
+(deftest read-files-from-git
+  (let [w (fn [p s] (fs/create-dirs (fs/parent (fs/path repo p))) (spit (str (fs/path repo p)) s))
+        root [{:repo lolice :path "argoproj"}]
+        rec (fn [id rev] {:uid "u1" :app "argocd-apps" :id id :t (* 100 id) :revisions [rev] :sources root})]
+    (w "argoproj/kustomization.yaml" "resources: [日本/application.yaml]\n")
+    (w "argoproj/日本/application.yaml" "a: 1\n")
+    (w "argoproj/日本/deployment.yaml" "d: 1\n")
+    (let [r1 (commit! "feat: app")
+          _ (w "argoproj/日本/deployment.yaml" "d: 2\n") r2 (commit! "feat: inside")
+          _ (w "argoproj/日本/application.yaml" "a: 2\n") r3 (commit! "feat: definition")
+          _ (w "argoproj/kustomization.yaml" "crds: [x]\n") r4 (commit! "feat: unsupported")]
+      (with-redefs [mirror (str (fs/path repo ".git"))]
+        (is (= #{"argoproj/kustomization.yaml" "argoproj/日本/application.yaml"} (set (keys (read-files r1 "argoproj" "argocd-apps")))))
+        (is (= :absent (read-files A "argoproj" "argocd-apps")))
+        (is (nil? (read-files "0123456789abcdef0123456789abcdef01234567" "argoproj" "argocd-apps")))
+        (let [ev (dora/analyze [(rec 1 r1) (rec 2 r2) (rec 3 r3) (rec 4 r4)] git-fns ["argoproj/日本"])]
+          (is (= [:baseline :no-change :deployment :unknown] (mapv :class ev)))
+          (is (= ["feat: definition"] (mapv :subject (:changes (ev 2))))))
+        (testing "1 回の同期にまとめても、読むファイルに触れた commit だけ"
+          (is (= ["feat: definition"] (mapv :subject (:changes (last (dora/analyze [(rec 1 r1) (rec 2 r3)] git-fns ["argoproj/日本"])))))))))))
+
+(deftest sources-of-current-apps
+  (testing "対象は今の Application の一覧の source で決める（source・sources のどちらの形でも）"
+    (is (= {"a" [{:repo lolice :path "argoproj"}] "b" [{:repo lolice :path "argoproj/b"} {:repo "https://c" :chart "x"}]}
+           (current-sources [{:metadata {:name "a"} :spec {:source {:repoURL lolice :path "argoproj"}}}
+                             {:metadata {:name "b"} :spec {:sources [{:repoURL lolice :path "argoproj/b"} {:repoURL "https://c" :chart "x"}]}}])))))
+
 (let [{:keys [fail error]} (try (run-tests) (finally (fs/delete-tree work)))]
   (System/exit (if (zero? (+ fail error)) 0 1)))

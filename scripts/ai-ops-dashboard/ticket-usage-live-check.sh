@@ -63,15 +63,15 @@ jq -e '.results.A.frames[0] | (.schema.fields | map(.name)) as $n | [.data.value
   | .["BOXP-1"]["未推定のモデル"] == "" and .["BOXP-1"]["未推定のトークン（百万）"] == 0 and (.["BOXP-1"]["Codex 週枠 推定（%）"] > 0)
     and .["BOXP-2"]["未推定のモデル"] == "" and .["BOXP-2"]["Codex 週枠 推定（%）"] == 0' "$tmp/response" >/dev/null || { echo '合成の欠測: 期待と違う' >&2; jq -c '.results.A.frames[0].data.values' "$tmp/response" >&2; exit 1; }
 echo '合成の欠測: モデル名なし・提供元不明の行は未推定に入らず、Codex 週枠の推定を NULL にしない'
-# BOXP-1371: 暫定（公式価格比）は推定に入り「暫定のモデル」に出る。期間限定の倍率は期間内の記録の下限だけに掛かり、始端の直前と終端ちょうどは通常に戻る。
+# BOXP-1371: Opus 5.6 は実測由来（仕様 5-5）で「暫定のモデル」に出ない。適用を確認した倍率は期間内の記録の下限・上限に掛かり、始端の直前と終端ちょうどは通常に戻る。
 sql=$(jq -r '.panels[] | select(.id == 3) | .targets[] | select(.refId == "A") | .rawSql' "$dashboard" | sed -E 's/ FROM ai_ops_usage_v1 WHERE .* GROUP BY / FROM synthetic GROUP BY /')
-sql="WITH synthetic AS (SELECT * EXCEPT ts, toDateTime64(ts, 6, 'UTC') AS start_time FROM values('model String, provider String, total_tokens UInt64, trace_id String, ticket String, ts String', ('claude-opus-5-5', 'claude', 100000000, 't1', 'BEFORE', '2026-12-21 18:59:59'), ('claude-opus-5-5', 'claude', 100000000, 't2', 'START', '2026-12-21 19:00:00'), ('claude-opus-5-5', 'claude', 100000000, 't3', 'LAST', '2027-01-03 23:59:59'), ('claude-opus-5-5', 'claude', 100000000, 't4', 'END', '2027-01-04 00:00:00'), ('claude-opus-5-6', 'claude', 100000000, 't5', 'PROV', '2027-01-04 00:00:00'), ('claude-sonnet-5-6', 'claude', 100000000, 't6', 'SONNET', '2027-01-04 00:00:00'))) $sql"
+sql="WITH synthetic AS (SELECT * EXCEPT ts, toDateTime64(ts, 6, 'UTC') AS start_time FROM values('model String, provider String, total_tokens UInt64, trace_id String, ticket String, ts String', ('claude-opus-5-5', 'claude', 100000000, 't1', 'BEFORE', '2026-12-21 18:59:59'), ('claude-opus-5-5', 'claude', 100000000, 't2', 'START', '2026-12-21 19:00:00'), ('claude-opus-5-5', 'claude', 100000000, 't3', 'LAST', '2027-01-03 23:59:59'), ('claude-opus-5-5', 'claude', 100000000, 't4', 'END', '2027-01-04 00:00:00'), ('claude-opus-5-6', 'claude', 100000000, 't5', 'OPUS56', '2027-01-04 00:00:00'), ('claude-sonnet-5-6', 'claude', 100000000, 't6', 'SONNET', '2027-01-04 00:00:00'))) $sql"
 jq -n --arg sql "$sql" '{queries:[{refId:"A",datasource:{uid:"langfuse-clickhouse",type:"grafana-clickhouse-datasource"},rawSql:$sql,format:1,queryType:"sql",editorType:"sql"}],from:"now-1h",to:"now"}' > "$tmp/request"
 query "$tmp/request" > "$tmp/response"; ok "$tmp/response"
 jq -e '.results.A.frames[0] | (.schema.fields | map(.name)) as $n | [.data.values | transpose[] | [$n, .] | transpose | map({(.[0]): .[1]}) | add] | map({(.["票"]): .}) | add
   | def near($lo; $hi): .["Claude 共有週枠 推定幅（%）"] | split("〜") | map(tonumber) | (.[0] - $lo | fabs < 0.02) and (.[1] - $hi | fabs < 0.02);
-  (.BEFORE | near(2; 2.3)) and (.START | near(1; 2.3)) and (.LAST | near(1; 2.3)) and (.END | near(2; 2.3)) and (.PROV | near(2; 2.3))
-    and .PROV["暫定のモデル"] == "claude-opus-5-6" and .PROV["暫定のトークン（百万）"] == 100 and .END["暫定のモデル"] == ""
-    and (.START["Claude 共有週枠 推定（%）"] - 1.65 | fabs < 1e-9)
-    and .SONNET["Claude 共有週枠 推定（%）"] == null and .SONNET["未推定のモデル"] == "claude-sonnet-5-6"' "$tmp/response" >/dev/null || { echo '合成の暫定・倍率: 期待と違う' >&2; jq -c '.results.A.frames[0].data.values' "$tmp/response" >&2; exit 1; }
-echo '合成の暫定・倍率: 期間の境界で下限だけ半分になり終端で戻る。Opus 5.6 は暫定、Sonnet 5.6 は未推定（NULL）'
+  (.BEFORE | near(2; 2.3)) and (.START | near(1; 1.15)) and (.LAST | near(1; 1.15)) and (.END | near(2; 2.3)) and (.OPUS56 | near(3.5; 4.9))
+    and .OPUS56["暫定のモデル"] == "" and .OPUS56["暫定のトークン（百万）"] == 0 and .END["暫定のモデル"] == ""
+    and (.START["Claude 共有週枠 推定（%）"] - 1.075 | fabs < 1e-9)
+    and .SONNET["Claude 共有週枠 推定（%）"] == null and .SONNET["未推定のモデル"] == "claude-sonnet-5-6"' "$tmp/response" >/dev/null || { echo '合成の実測・倍率: 期待と違う' >&2; jq -c '.results.A.frames[0].data.values' "$tmp/response" >&2; exit 1; }
+echo '合成の実測・倍率: 期間の境界で下限・上限とも半分になり終端で戻る。Opus 5.6 は実測由来、Sonnet 5.6 は未推定（NULL）'

@@ -1,0 +1,61 @@
+# BOXP-1403: VRChat の接触の信号（UDP）専用の Cloudflare tunnel。仕様は vault Projects/kohako-home/vrchat-room-spec.md。
+# cloudflared が private route の UDP を運べるのは QUIC だけ。ほかの connector は --protocol http2 固定で、
+# 変えると家・眼鏡の通り道が変わるため、これだけ別の tunnel にする。
+# 止め方: replicas を 0 にする（家・眼鏡・ほかの tunnel には影響しない）。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kohako-vrchat-osc-tunnel
+  namespace: kohako-studio
+  annotations:
+    secret.reloader.stakater.com/reload: "kohako-vrchat-osc-tunnel"
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: kohako-vrchat-osc-tunnel}
+  template:
+    metadata:
+      labels: {app: kohako-vrchat-osc-tunnel}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cloudflared
+          image: docker.io/cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+          imagePullPolicy: IfNotPresent
+          args:
+            - tunnel
+            - --metrics
+            - 0.0.0.0:2000
+            - run
+            - --protocol
+            - quic
+            - --token
+            - $(TUNNEL_TOKEN)
+          ports:
+            - {name: metrics, containerPort: 2000}
+          readinessProbe:
+            httpGet: {path: /ready, port: metrics}
+            periodSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: {path: /ready, port: metrics}
+            failureThreshold: 3
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          envFrom:
+            - secretRef:
+                name: kohako-vrchat-osc-tunnel

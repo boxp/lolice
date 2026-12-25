@@ -89,7 +89,18 @@
                                  n (some->> (re-find #"\(#(\d+)\)\s*$" subject) second parse-long)]]
                        (assoc c :time (dora/change-time c (if n {n (pr-earliest n sha)} {})))))))))))
 
-(def git-fns {:tree tree :changes changes :ancestor? ancestor?})
+(def blob
+  ;; mirror は中身なし（blob:none）なので、kustomization の中身は初回だけ git が origin から取る。取れなければ nil
+  (memo (fn [sha] (let [r (git "cat-file" "blob" sha)] (when (zero? (:exit r)) (:out r))))))
+
+(def read-files
+  (memo (fn [rev path app]
+          (dora/read-files {:files (fn [rev] (let [r (git "ls-tree" "-r" "-t" "-z" "--full-tree" rev)]
+                                               (when (zero? (:exit r)) (dora/parse-ls-tree (:out r)))))
+                            :blob blob}
+                           rev path app))))
+
+(def git-fns {:tree tree :changes changes :ancestor? ancestor? :read-files read-files})
 
 (defn epoch [s] (some-> s java.time.Instant/parse .getEpochSecond))
 
@@ -119,6 +130,12 @@
        :revisions (vec (or (seq (:revisions h)) [(:revision h)]))
        :sources (when srcs (mapv (partial norm-source (ref-paths srcs)) srcs))})))
 
+(defn current-sources
+  "今の app → source の一覧。path がほかの app を含むか（仕様 1.1 の 1）を決めるためだけに使う。"
+  [apps]
+  (into {} (for [a apps :let [srcs (or (seq (get-in a [:spec :sources])) [(get-in a [:spec :source])])]]
+             [(get-in a [:metadata :name]) (mapv (partial norm-source (ref-paths srcs)) srcs)])))
+
 (defn read-ledger [] (if (fs/exists? ledger-file) (edn/read-string (slurp ledger-file)) {:records {}}))
 
 (defn write-ledger! [l]
@@ -145,11 +162,12 @@
         _ (write-ledger! ledger)
         by-app (group-by :app (vals (:records ledger)))
         now (quot (System/currentTimeMillis) 1000)
+        sources (current-sources apps)
         out (vec (for [a (sort-by #(get-in % [:metadata :name]) apps)
                        :let [nm (get-in a [:metadata :name])
                              kind (source-kind a)
                              ;; 削除して作り直した app の古い uid も同じ名前で残るが、uid の違いで baseline が切れる
-                             events (dora/analyze (get by-app nm []) git-fns)]]
+                             events (dora/analyze (get by-app nm []) git-fns (dora/other-paths sources nm))]]
                    {:app nm :source-kind kind :origin (dora/origin events)
                     :windows (into {} (for [[w s] windows]
                                         [w (dora/window-metrics events {:now now :window-s s

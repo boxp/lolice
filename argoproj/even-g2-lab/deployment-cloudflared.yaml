@@ -7,7 +7,14 @@ metadata:
   name: even-g2-lab-cloudflared
   namespace: even-g2-lab
 spec:
-  replicas: 1
+  # BOXP-1411: 同じトンネルへの接続口を別ノードに 2 台置き、1 ノードの CPU 飽和や再起動で
+  # 入口（kohako-home など）が全断しないようにする。更新時は新 Pod が Ready になるまで旧 Pod を止めない。
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app: cloudflared
@@ -16,6 +23,13 @@ spec:
       labels:
         app: cloudflared
     spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: cloudflared
       containers:
         - name: cloudflared
           image: docker.io/cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
@@ -43,9 +57,15 @@ spec:
             httpGet:
               path: /ready
               port: metrics
-            failureThreshold: 1
+            # BOXP-1411: CPU 飽和で /ready の応答が遅れただけで再起動を繰り返さないよう、5 秒待ち・3 回連続失敗で再起動する。
+            timeoutSeconds: 5
+            failureThreshold: 3
             initialDelaySeconds: 10
             periodSeconds: 10
+          # BOXP-1411: 実使用は 7 日間の最大で約 18m。CPU 飽和時の取り分を確保する。limit は絞り込みを避けて置かない。
+          resources:
+            requests:
+              cpu: 50m
           envFrom:
             - secretRef:
                 name: even-g2-lab-cloudflared-secret

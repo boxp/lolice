@@ -1,15 +1,15 @@
-# BOXP-1363: 一時 Job kohako-check の Pod だけに効く。入りは codex-workspace の Pod から 80 番だけ。
+# 一時 Job kit-drop の Pod だけに効く。入りは codex-workspace の Pod から 80 番だけ。
 # Egress を types に入れて規則を書かないので、出る通信は外もクラスタ内も DNS も全部止まる。
 apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
 metadata:
-  name: kohako-check
+  name: kit-drop
   namespace: vrchat-unity
   annotations:
     # Job より先に効かせる。
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  selector: app == 'kohako-check'
+  selector: app == 'kit-drop'
   types:
     - Ingress
     - Egress

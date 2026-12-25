@@ -2,7 +2,8 @@
 ;; BOXP-762: lolice DORA 指標の判定（仕様: Obsidian Projects/lolice-dora-metrics/spec.md）。
 ;; 期待値は仕様の例と規則から書いたもので、実装の出力を写していない。
 (require '[clojure.test :refer [deftest is testing run-tests]]
-         '[babashka.fs :as fs])
+         '[babashka.fs :as fs]
+         '[clojure.string :as str])
 
 (def root (-> *file* fs/parent fs/parent fs/parent))
 (load-file (str (fs/path root "argoproj/prometheus-operator/lolice-dora/dora.clj")))
@@ -256,6 +257,124 @@
       (is (= [] (:changes d)))
       (is (not (:changes-unknown? d)))
       (is (not-any? empty? @asked)))))
+
+;; 仕様 1 の 3b・1.1: path がほかの app を含む app は、kustomization が読むファイルだけを比べる。
+
+(defn fake-repo
+  "commits: [[rev {path content}] ...]（古い順、その時点の全ファイル。content が [:link s] なら symlink）。
+  変更は、内容が変わった path を触れた commit として、渡された path（ディレクトリも可）で絞る。"
+  [commits]
+  (let [by (into {} commits) order (mapv first commits)
+        dirs (fn [p] (rest (take-while seq (iterate #(if-let [i (str/last-index-of % "/")] (subs % 0 i) "") p))))
+        files (fn [rev] (when-let [t (by rev)]
+                          (merge (into {} (for [p (keys t) d (dirs p)] [d {:type "tree" :mode "040000" :sha d}]))
+                                 (into {} (for [[p c] t] [p {:type "blob" :mode (if (vector? c) "120000" "100644") :sha (str "blob:" (if (vector? c) (second c) c))}])))))
+        blob (fn [sha] (subs sha 5))
+        idx #(.indexOf ^java.util.List order %)]
+    {:tree (fn [rev path] (when-let [t (by rev)] (or (not-empty (into (sorted-map) (filter #(str/starts-with? (key %) (str path "/")) t))) :absent)))
+     :read-files (fn [rev path app] (dora/read-files {:files files :blob blob} rev path app))
+     :changes (fn [from to paths]
+                (vec (for [i (range (inc (idx from)) (inc (idx to)))
+                           :let [a (by (order (dec i))) b (by (order i))
+                                 touched (filter #(not= (get a %) (get b %)) (distinct (concat (keys a) (keys b))))]
+                           :when (some (fn [f] (some #(or (= f %) (str/starts-with? f (str % "/"))) paths)) touched)]
+                       {:sha (order i) :subject (order i) :body "" :time 0})))
+     :ancestor? (fn [a b] (<= (idx a) (idx b)))}))
+
+(def root-files
+  {"argoproj/kustomization.yaml" "resources:\n- x/application.yaml\n"
+   "argoproj/x/application.yaml" "a1" "argoproj/x/kustomization.yaml" "resources: [deployment.yaml]" "argoproj/x/deployment.yaml" "d1"
+   "argoproj/y/application.yaml" "y1"})
+(def backup-files
+  {"argoproj/b/kustomization.yaml" "namespace: b\nresources:\n  - relay.yaml\nconfigMapGenerator:\n  - name: s\n    files:\n      - scripts/consent.clj\n"
+   "argoproj/b/relay.yaml" "r1" "argoproj/b/scripts/consent.clj" "c1" "argoproj/b/scripts/verify-fsck.sh" "v1"
+   "argoproj/b/target/volume-x.yaml" "t1"})
+
+(defn run-app
+  "app の path を nested として、commits を 1 つずつ同期した分類と変更。"
+  [app path others commits]
+  (let [ev (dora/analyze (map-indexed (fn [i [rev]] {:uid "u" :app app :id (inc i) :t (* 100 (inc i)) :revisions [rev] :sources [{:repo lolice :path path}]}) commits)
+                         (fake-repo commits) others)]
+    (mapv (juxt :class #(when (:changes %) (mapv :sha (:changes %)))) (rest ev))))
+(defn root-app [& steps] (run-app "argocd-apps" "argoproj" ["argoproj/x"] (map-indexed (fn [i f] [(str "R" i) f]) (reductions merge root-files steps))))
+(defn backup-app [& steps] (run-app "b" "argoproj/b" ["argoproj/b/target"] (map-indexed (fn [i f] [(str "R" i) f]) (reductions merge backup-files steps))))
+
+(deftest nested-target
+  (is (dora/contains-path? "argoproj" "argoproj/x"))
+  (is (dora/contains-path? "argoproj/" "argoproj/x/"))
+  (is (not (dora/contains-path? "argoproj/x" "argoproj/x/")) "同じ path")
+  (is (not (dora/contains-path? "argoproj/a" "argoproj/ab")) "名前の前半だけが同じ")
+  (is (= #{"argoproj/x" "argoproj/b"}
+         (set (dora/other-paths {"me" [{:repo lolice :path "argoproj"}] "x" [{:repo lolice :path "argoproj/x"}] "b" [{:repo lolice :path "argoproj/b"}]
+                                 "ext" [{:repo "https://example.com/r.git" :path "argoproj/z"}] "ref" [{:repo lolice :paths ["argoproj/v.yaml"]}]} "me")))
+      "自分とほかの repo は見ない"))
+
+(deftest nested-examples
+  (testing "仕様 1.1 の表（argocd-apps）"
+    (is (= [[:no-change nil]] (root-app {"argoproj/x/deployment.yaml" "d2"})))
+    (is (= [[:deployment ["R1"]]] (root-app {"argoproj/x/application.yaml" "a2"})))
+    (is (= [[:deployment ["R1"]]] (root-app {"argoproj/kustomization.yaml" "resources:\n- x/application.yaml\n- y/application.yaml\n"})))
+    (is (= [[:unknown nil]] (root-app {"argoproj/kustomization.yaml" "resources:\n- x/application.yaml\nhelmCharts: []\n"}))))
+  (testing "仕様 1.1 の表（codex-drive-backup）"
+    (is (= [[:no-change nil]] (backup-app {"argoproj/b/target/volume-x.yaml" "t2"})))
+    (is (= [[:deployment ["R1"]]] (backup-app {"argoproj/b/scripts/consent.clj" "c2"})))
+    (is (= [[:no-change nil]] (backup-app {"argoproj/b/scripts/verify-fsck.sh" "v2"})))
+    (is (= [[:deployment ["R1"]]] (backup-app {"argoproj/b/.argocd-source-b.yaml" "kustomize: 1"})) "無しから作る")
+    (is (= [[:no-change nil]] (backup-app {"argoproj/b/.argocd-source-c.yaml" "1"})) "別の app の名前"))
+  (testing "ほかの app を含まない app は、今までどおり tree で比べる"
+    (is (= [[:deployment ["R1"]]] (run-app "b" "argoproj/b" ["argoproj/bb"] [["R0" backup-files] ["R1" (assoc backup-files "argoproj/b/scripts/verify-fsck.sh" "v2")]])))))
+
+(deftest nested-changes
+  (let [step (fn [& ms] (reductions merge root-files ms))
+        sync-ends (fn [files] (let [cs (map-indexed (fn [i f] [(str "R" i) f]) files) l (last cs)]
+                                (mapv :sha (:changes (last (dora/analyze [{:uid "u" :app "argocd-apps" :id 1 :t 1 :revisions ["R0"] :sources [{:repo lolice :path "argoproj"}]}
+                                                                          {:uid "u" :app "argocd-apps" :id 2 :t 2 :revisions [(first l)] :sources [{:repo lolice :path "argoproj"}]}]
+                                                                         (fake-repo cs) ["argoproj/x"]))))))]
+    (testing "仕様 3.1 の 1 の例: 1 回の同期に 2 commit → application.yaml の commit だけ"
+      (is (= ["R2"] (sync-ends (step {"argoproj/x/deployment.yaml" "d2"} {"argoproj/x/application.yaml" "a2"})))))
+    (testing "app の削除は、前の側で読んでいたファイルを消した commit も入る"
+      (let [out (assoc root-files "argoproj/kustomization.yaml" "resources: []")]
+        (is (= ["R1" "R2"] (sync-ends [root-files out (dissoc out "argoproj/x/application.yaml")])))))
+    (testing "path の作成・削除は 3a と同じ"
+      (is (= [[:deployment ["R1"]] [:deployment ["R2"]] [:no-change nil]]
+             (run-app "argocd-apps" "argoproj" ["argoproj/x"] [["R0" {"README" "r"}] ["R1" root-files] ["R2" {"README" "r"}] ["R3" {"README" "s"}]]))))))
+
+(deftest files-read-by-kustomization
+  (let [
+        rf (fn [files & [path]] ((:read-files (fake-repo [["R" files]])) "R" (or path "p") "a"))
+        ks (fn [files] (let [r (rf files)] (if (map? r) (set (keys r)) r)))
+        k "p/kustomization.yaml"]
+    (testing "ディレクトリの中・path の外・各種の指し方をたどる"
+      (is (= #{k "p/base/kustomization.yml" "p/base/d.yaml" "o/x.yaml" "p/c/Kustomization" "p/t.yaml" "p/p1.yaml" "p/p2.yaml" "p/p3.yaml" "p/f1" "p/f2" "p/e1" "p/e2" "p/.argocd-source.yaml"}
+             (ks {k (str "resources: [base, ../o/x.yaml]\ncomponents: [./c/]\ntransformers: [t.yaml]\npatches: [{path: p1.yaml}, {patch: 'x: 1', target: {kind: A}}]\n"
+                         "patchesJson6902: [{path: p2.yaml, target: {kind: A}}]\npatchesStrategicMerge:\n- p3.yaml\n- |\n  kind: A\n  x: 1\n"
+                         "configMapGenerator: [{name: c, files: [key=f1], literals: [a=b]}]\nsecretGenerator: [{name: s, files: [f2], envs: [e1], env: e2}]\nimages: []\nlabels: []\nreplicas: []\n")
+                  "p/base/kustomization.yml" "resources: [d.yaml]" "p/base/d.yaml" "d" "p/base/unused" "u" "o/x.yaml" "x" "p/c/Kustomization" "kind: Component"
+                  "p/t.yaml" "" "p/p1.yaml" "" "p/p2.yaml" "" "p/p3.yaml" "" "p/f1" "" "p/f2" "" "p/e1" "" "p/e2" "" "p/.argocd-source.yaml" "" "p/unused.yaml" ""}))))
+    (testing "URL はファイルとして扱わない"
+      (is (= #{k} (ks {k "resources: ['https://example.com/a.yaml', 'github.com/o/r//d?ref=v1', 'git@github.com:o/r.git']"}))))
+    (testing "revision がない・path がない"
+      (is (nil? ((:read-files (fake-repo [["R" {k ""}]])) "X" "p" "a")))
+      (is (= :absent (rf {k "resources: []"} "q"))))
+    (testing "求められないものは unknown（nil）"
+      (doseq [[why files] {"kustomization がない" {"p/a.yaml" "a"}
+                           "2 つある" {k "resources: []" "p/kustomization.yml" "resources: []"}
+                           "YAML でない" {k "a: [b"}
+                           "中身が空" {k ""}
+                           "知らないキー" {k "resources: []\ncrds: [a.yaml]" "p/a.yaml" "a"}
+                           "generator の知らないキー" {k "configMapGenerator: [{name: a, fromDir: d}]"}
+                           "指す先がない" {k "resources: [a.yaml]"}
+                           "一覧でない" {k "resources: a.yaml" "p/a.yaml" "a"}
+                           "文字でない参照" {k "resources: [{a: 1}]"}
+                           "指すディレクトリに kustomization がない" {k "resources: [d]" "p/d/a.yaml" "a"}
+                           "repo の外" {k "resources: [../../a.yaml]" "a.yaml" "a"}
+                           "symlink" {k "resources: [a.yaml]" "p/a.yaml" [:link "b.yaml"] "p/b.yaml" "b"}
+                           "kustomization が symlink" {k [:link "x"]}
+                           "参照の輪" {k "resources: [d]" "p/d/kustomization.yaml" "resources: [..]"}
+                           "files がディレクトリ" {k "configMapGenerator: [{name: a, files: [d]}]" "p/d/a" "a"}}]
+        (is (nil? (rf files)) why)))
+    (testing "中身を読めない（取得の失敗）→ unknown"
+      (is (nil? (dora/read-files {:files (constantly {"p" {:type "tree"} k {:type "blob" :mode "100644" :sha "s"}}) :blob (constantly nil)} "R" "p" "a"))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

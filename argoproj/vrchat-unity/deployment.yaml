@@ -33,7 +33,8 @@ spec:
         # 20261203-1: 描画を止めた Editor が窓だけ消えて残ったため。20261204-vulkan: SDK パネルが白い件で、
         # 本人が Hub で -force-vulkan（イメージ既存の Mesa lavapipe）を付けて開き直す試行のため（本人承認）。
         # 20261205-gpu: 本番を golyat-3 の GPU 描画へ移す（CD-11）。nodeSelector 等の変更でも作り直されるが記録として変える。
-        lolice.io/recreate: "BOXP-920-20261205-gpu"
+        # 20261224: 一回限りの処理の受け口（下の oneshot、optional）を足す。作り直しはこの1回だけ（BOXP-1409 CD-04）。
+        lolice.io/recreate: "BOXP-1409-20261224-oneshot"
       labels:
         app: unity-editor
     spec:
@@ -208,6 +209,9 @@ spec:
             - name: ops
               mountPath: /etc/vrchat-unity/ops
               readOnly: true
+            - name: oneshot
+              mountPath: /etc/vrchat-unity/oneshot
+              readOnly: true
       volumes:
         - name: home
           persistentVolumeClaim:
@@ -225,3 +229,8 @@ spec:
         - name: ops
           configMap:
             name: vrchat-unity-ops
+        # 一回限りの処理の受け口（BOXP-1409）。ConfigMap が無いのが普段の状態で、空のまま何も起きない。
+        - name: oneshot
+          configMap:
+            name: vrchat-unity-oneshot
+            optional: true

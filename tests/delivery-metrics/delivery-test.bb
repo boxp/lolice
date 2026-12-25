@@ -230,6 +230,13 @@
   (merge {:ci (for [i (range 3)] (ci-run i "push" [(job 10 2400)])) :deploy-runs [] :steps [] :incomplete? false :age-s 60} o))
 (defn ks [f] (set (map :key f)))
 
+;; 本番の節（仕様 8）は production.edn だけを読む。所見のない本番の結果を置いて、試遊の所見だけを見る
+(def quiet-week {:deployments 0 :apps 3 :active-apps 0 :unobserved 0 :failed 0 :rework 0 :recoveries 0 :recovery [] :lead {}})
+(defn production-edn [m]
+  (pr-str (merge {:now quiet-week :prev quiet-week :lead {} :failed 0 :deployments 0 :reference 0 :collector 0 :checked 3 :log-gaps 0 :uncheckable []
+                  :routes [] :incidents {:total 0 :deployment [] :non-deployment 0 :unconfirmed 0} :audit {}} m)))
+(defn quiet-production! [root at] (spit (str root "/production.edn") (production-edn {:at at})))
+
 (deftest review-findings
   (testing "CI の実行が長い（queue は短い）"
     (is (= #{"ci-run:main:self_hosted"} (ks (dl/findings (base) {:now now})))))
@@ -331,6 +338,8 @@
                           (assoc r :json (when (and (zero? (:exit r)) (str/starts-with? (:out r) "{")) (json/parse-string (:out r) true)))))
         keys* #(map :key (:notify (:json %)))]
     (try
+      (fs/create-dirs (str tmp "/d"))
+      (quiet-production! (str tmp "/d") (quot (System/currentTimeMillis) 1000))
       (testing "初回の収集が失敗して結果がなくても、読めない所見を記録と出力に出す"
         (let [r1 (go) r2 (go)]
           (is (= ["metrics-unreadable"] (keys* r1)) (:err r1))
@@ -341,6 +350,88 @@
           (testing "ack の後は known"
             (is (= 0 (:exit (go "--ack" (:ack (:json r2))))))
             (is (= [[] nil] ((juxt keys* #(:ack (:json %))) (go)))))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest production-from-facts
+  ;; app x: 8 日前 r0（比べる相手）、2 日前 r1、1 日前 r2。どれも中身が違う → 今週の配備 2 件
+  (let [t (* 100 D) r (fn [i] (apply str (repeat 40 (str i))))
+        s (fn [d i] {:app "x" :t (- t (* d D)) :revisions [(r i)]})
+        src [{:repo "https://github.com/boxp/lolice.git" :path "argoproj/x"}]
+        c {:deployments 2 :excluded 0 :failed 0 :rework 0 :recoveries 0 :origin (* 10 D) :lead-p50 600.0}
+        facts {:t t :now {:last-success t :argo-apps #{"x"} :windows {"7d" {"x" c}}}
+               :prev {:last-success (- t (* 7 D)) :windows {"7d" {"x" (assoc c :deployments 1)}}}
+               :logs [(s 8 0) (s 2 1) (s 1 2)] :history [(s 1 2)] :sources {"x" src} :incidents [] :routes [] :undeclared []
+               :git {:tree (fn [rev _] rev) :ancestor? (constantly false)
+                     :changes (fn [_ to _] (let [at (if (= to (r 1)) (- t (* 2 D)) (- t D))] [{:sha to :subject "feat: x (#7)" :body "" :time (- at 600) :commit-time (- at 60)}]))}}
+        off (fn [f] (into {} (for [[k {:keys [value]}] (:audit (dm/production f)) :when (pos? value)] [k value])))]
+    (testing "食い違いがなければすべて 0。前週比・リードタイムが出る"
+      (let [p (dm/production facts)]
+        (is (= {} (off facts)))
+        (is (= [2 1] [(get-in p [:now :deployments]) (get-in p [:prev :deployments])]))
+        (is (= {:n 2 :p50 600 :p90 600} (get-in p [:now :lead :pr])))
+        (is (str/includes? (dm/production-report p) "| 配備数 | 2 | 1 |"))))
+    (testing "値のない app がある週は、指標ごとに欠けを出し、全部なければ値なし（0 と書かない）"
+      (let [p (fn [m] (dm/production-report (dm/production (update-in facts [:now :windows "7d" "x"] merge m))))
+            some-missing (dm/production-report (dm/production (assoc-in facts [:now :windows "7d" "y"] {:deployments 4 :excluded 0 :failed nil :rework nil :recoveries nil :origin (* 10 D)})))
+            none (p {:failed nil :rework nil :recoveries nil})]
+        (is (str/includes? some-missing "見えたものだけ） | 0 / 2（値なし 1 app を除く） | 0 / 1 |"))
+        (is (str/includes? some-missing "| 手直しの配備 | 0（値なし 1 app を除く） | 0 |"))
+        (is (str/includes? none "見えたものだけ） | 値なし | 0 / 1 |"))
+        (is (str/includes? none "| 手直しの配備 | 値なし | 0 |"))
+        (is (not (str/includes? none "\\n")) "改行が文字のまま出ない")
+        (is (str/includes? none "中央値） | 値なし | 対象なし |"))))
+    (testing "別の再同期と区別できない記録は audit:time に出し、件数は照合不能にする"
+      (let [f (assoc facts :history [{:app "x" :t (- t D -3600) :revisions [(r 2)]}])]
+        (is (= {"audit:time" 1} (off f)))
+        (is (= ["x"] (:uncheckable (dm/production f))))))
+    (testing "誤りを 1 つ入れると、その key だけが出る"
+      (is (= {"audit:sync-missing" 1} (off (assoc-in facts [:now :windows "7d" "x" :deployments] 1))))
+      (is (= {"audit:sync-extra" 1} (off (assoc-in facts [:now :windows "7d" "x" :deployments] 3))))
+      (is (= {"audit:app-missing" 1} (off (update-in facts [:now :argo-apps] conj "y"))))
+      (is (= {"audit:time" 1} (off (assoc facts :history [(update (s 1 2) :t - 3600)]))))
+      (is (= {"audit:route-undeclared" 1} (off (assoc facts :undeclared [["boxp/arch" "deploy-new.yml"]])))))
+    (testing "止まった収集器の値では判断しない"
+      (is (thrown? clojure.lang.ExceptionInfo (dm/production (assoc-in facts [:now :last-success] (- t 10900))))))))
+
+(deftest review-production-section
+  (let [tmp (str (fs/create-temp-dir)) script (str (fs/path root "argoproj/codex-workspace/delivery-metrics/delivery_metrics.bb"))
+        t (quot (System/currentTimeMillis) 1000)
+        today (str (.toLocalDate (.atZone (java.time.Instant/ofEpochSecond t) (java.time.ZoneId/of "Asia/Tokyo"))))
+        ago #(str (.minusDays (java.time.LocalDate/parse today) %))
+        go (fn [& args] (let [r @(p/process (concat ["bb" script "review"] args)
+                                            {:out :string :err :string :extra-env {"DELIVERY_ROOT" (str tmp "/d") "DELIVERY_PROM" (str tmp "/d.prom") "CODEX_TASK_BOARD_VAULT" (str tmp "/v")}})]
+                          (assoc r :json (when (str/starts-with? (:out r) "{") (json/parse-string (:out r) true)))))
+        prod! (fn [m] (spit (str tmp "/d/production.edn")
+                            (production-edn (merge {:at t :now (assoc quiet-week :deployments 10) :prev (assoc quiet-week :deployments 7)
+                                                    :audit {"audit:sync-missing" {:value 1 :text "x"}}} m))))
+        ks (fn [r] (set (map (juxt :key :disposition) (:items (:json r)))))
+        body (fn [r] (slurp (:report (:json r))))]
+    (try
+      (fs/create-dirs (str tmp "/d")) (fs/create-dirs (str tmp "/v/Tickets")) (fs/create-dirs (str tmp "/v/Projects/lolice-dora-metrics"))
+      (spit (str tmp "/d/review-input.edn") (pr-str {:last-success t :steps [] :windows (dl/windows [] [] {:now t :pending []}) :ci [] :deploy-runs [] :ci-pending []}))
+      (testing "照合の食い違いは notify、前週比は同じ記録の本番の節に出る"
+        (prod! {})
+        (let [r (go)]
+          (is (= #{["audit:sync-missing" "notify"]} (ks r)) (:err r))
+          (is (str/includes? (body r) "| 配備数 | 10 | 7 |"))
+          (is (= 0 (:exit (go "--ack" (:ack (:json r))))))))
+      (testing "読めない回: 値を 0 と書かず、知らせた所見も消さない"
+        (doseq [f [#(prod! {:unreadable "Loki"}) #(prod! {:at (- t 10900)}) #(fs/delete (str tmp "/d/production.edn"))]]
+          (f)
+          (let [r (go)]
+            (is (= #{["prod-unreadable" "notify"]} (ks r)))
+            (is (str/includes? (body r) "値なし（0 ではない）"))
+            (is (not (str/includes? (body r) "| 配備数 |")))))
+        (prod! {})
+        (is (= #{["audit:sync-missing" "known"]} (ks (go)))))
+      (testing "対応中の票があれば tracked、完了して 7 日後に測り直す"
+        (spit (str tmp "/v/Projects/lolice-dora-metrics/tracking.md") (str "- audit:sync-missing → [[Tickets/BOXP-9|BOXP-9]]（起点 " (ago 14) " 値 5）\n"))
+        (spit (str tmp "/v/Tickets/BOXP-9.md") "---\nstatus: in-progress\nclosed:\n---\n")
+        (is (= #{["audit:sync-missing" "tracked"]} (ks (go))))
+        (spit (str tmp "/v/Tickets/BOXP-9.md") (str "---\nstatus: done\nclosed: " (ago 7) "\n---\n"))
+        (is (= ["improved"] (map :verdict (:effects (:json (go))))) "5 → 1")
+        (prod! {:unreadable "Loki"})
+        (is (= ["undecided"] (map :verdict (:effects (:json (go))))) "読めない回を改善と書かない"))
       (finally (fs/delete-tree tmp)))))
 
 (deftest review-keeps-acked-value-when-unjudged
@@ -354,6 +445,7 @@
                  (json/parse-string (:out (go)) true))]
     (try
       (fs/create-dirs (str tmp "/d"))
+      (quiet-production! (str tmp "/d") t)
       (let [r (review [])]
         (is (= ["deploy-wait"] (map :key (:notify r))))
         (is (= 0 (:exit (go "--ack" (:ack r))))))
@@ -377,6 +469,7 @@
                         (set (map :key (:items (json/parse-string (:out r) true))))))]
     (try
       (fs/create-dirs (str tmp "/d"))
+      (quiet-production! (str tmp "/d") t)
       (testing "収集が終わった結果を読む"
         (collect slow [] t)
         (is (= #{"ci-run:main:self_hosted"} (review))))

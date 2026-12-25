@@ -200,3 +200,23 @@ Unity は同じプロジェクトを 2 つ目の Editor で開かないので、
 
 Job `editor-log-read-20261203-1`・`editor-log-read-20261204-1`・`editor-log-read-20261204-2`（Editor.log 1 ファイルだけを readOnly で要約し終了メッセージに出す）をそれぞれ 1 回だけ動かし、
 結果を票 BOXP-920 に記録したうえで Job・NetworkPolicy・ConfigMap を git から外した（Argo の prune で消える）。再び読む場合は新しい名前で新しい PR を出す。
+
+## 一回限りの処理の受け口（BOXP-1409）
+
+ConfigMap `vrchat-unity-oneshot` がある間だけ、ops の最後に中の `run.sh` が動く。普段は無く、受け口は空のまま何もしない。
+名前に hash を付けないので、中身を直しても外しても Pod は作り直されない（反映は1分ほど）。
+
+BOXP-1409 では、本人が承認した「おかえりの一室」1件の新規・非公開の送信にだけ使い、2026-12-25 に送信を確かめて外した（中身は lolice #2167）。
+Deployment の受け口は、外すと Pod が作り直されるので空のまま残す。次に使うときも、中身ごとに本人の承認が要る。
+
+## 一式の直接配置（`drop/`、BOXP-1409）
+
+公開しない一式1つを、codex-workspace から project の PVC の専用フォルダーへ、クラスタの中だけで1回置く。`unity-editor` の Pod は作り直さない。
+普段は `drop/` を `kustomization.yaml` に入れない（クラスタには何も無い）。本番への反映なので、使うたびに本人の承認が要る。
+
+1. `drop/job.yaml` の Job の名前・`subPath`（既にあるフォルダーだけ）・`DROP_NAME`・`DROP_BYTES`・`DROP_SHA256` を書き換え、`kustomization.yaml` の resources に `- drop` を足す PR を出す。
+2. Pod が待ち始めたら、codex-workspace から `curl --noproxy '*' -T <一式> http://<Pod の IP>/` で送る。`ok` 以外なら置かれていない。
+3. 次の PR で `- drop` の1行を外す（Job・通信規則・ConfigMap は Argo CD が消す）。
+
+大きさと sha256 が同じ物だけを置く。受取済みなら受けず、同じ名前の別の物は上書きしない。Job に見えるのは subPath の中だけで、出る通信は全部止まる。
+試験は `tests/vrchat-unity/kit-drop-test.sh`。

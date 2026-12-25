@@ -42,9 +42,11 @@ spec:
       containers:
         - name: bff
           image: ghcr.io/boxp/arch/kohako-studio-bff:latest
-          imagePullPolicy: Always
+          # BOXP-1422: 取得は job-bff-prepull.yaml が旧 Pod を止める前に済ませる。
+          imagePullPolicy: IfNotPresent
           ports:
             - {name: bff, containerPort: 8787}
+            - {name: vrchat-osc, containerPort: 9001, protocol: UDP}
           readinessProbe:
             httpGet: {path: /healthz, port: bff}
             periodSeconds: 5
@@ -106,6 +108,10 @@ spec:
               value: "2026-12-20T12:00:00+09:00"
             - name: KOHAKO_TALK_USERNAME
               value: system:serviceaccount:codex-workspace:codex-workspace
+            # BOXP-1403: VRChat の接触の信号を受ける UDP のポート（service-vrchat-osc.yaml）。口が開くのは本人が家の ?vrchat=1 で
+            # 始めている間だけ（最長 60 分）。外すと始められない。
+            - name: KOHAKO_VRCHAT_OSC_PORT
+              value: "9001"
             # BOXP-522: local AivisSpeech Engine; the BFF resolves コハク／ノーマル by speaker UUID + style name.
             - name: KOHAKO_TTS_URL
               value: http://kohako-studio-tts.kohako-studio.svc.cluster.local:10101
