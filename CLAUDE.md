@@ -96,7 +96,7 @@ kustomize build argoproj/<app-name>/overlays/<env>/
 ### External Secretsパターン
 シークレットはExternal Secrets Operatorを介して管理され、AWS SSMから同期されます：
 ```yaml
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: <secret-name>
