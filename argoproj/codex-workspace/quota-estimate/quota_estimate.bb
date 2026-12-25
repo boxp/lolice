@@ -216,6 +216,16 @@
             :when (and (= (:provider w) (:provider p)) (not= :not-applied (:applies p)) (:period w)
                        (overlap? (mapv epoch (:period w)) (span p)) (not (some #{(:key p)} (:promotions-removed w))))]
         (str (:key w) ": 係数を求めた期間が倍率 " (:key p) " と重なる。倍率を除いて求め :promotions-removed に書く（二重補正）"))
+      ;; 仕様 5-5: 週枠の他のモデルと違う期間で決めた係数の根拠
+      (mapcat (fn [[w m b]]
+                (concat
+                 (when-not (contains? (:coef w) m) [(str (:key w) "/" m ": 根拠（:coef-basis）があるのに実測の係数が無い")])
+                 (when-let [ks (blank-keys b [:period :estimated-at :r2 :source])] [(str (:key w) "/" m ": 係数の根拠に " (vec ks) " が無い")])
+                 (for [p promos
+                       :when (and (= (:provider w) (:provider p)) (not= :not-applied (:applies p)) (:period b)
+                                  (overlap? (mapv epoch (:period b)) (span p)) (not (some #{(:key p)} (:promotions-removed b))))]
+                   (str (:key w) "/" m ": 係数を求めた期間が倍率 " (:key p) " と重なる。倍率を除いて求め :promotions-removed に書く（二重補正）"))))
+              (for [w (:windows cfg) [m b] (:coef-basis w)] [w m b]))
       (mapcat (fn [{:keys [model tokens-7d days] :as e}]
                 (concat
                  (when-let [ks (blank-keys e [:provider :model :reason :owner :ticket])] [(str "再評価 " model ": " (vec ks) " が無い")])
