@@ -1,0 +1,49 @@
+# BOXP-1422: BFF は Recreate（旧 Pod を止めてから新 Pod を作る）なので、取得が遅いとその間ずっと家の API が止まる。
+# 同期のたびに、BFF（wave 1）より前にこの Job が同じ image をノードへ取得する。終わらない間は旧 BFF が動き続ける。
+# image は Image Updater の kustomize images で Deployment と同じ sha- タグに置き換わる。何もせずに終わる。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kohako-studio-bff-prepull
+  namespace: kohako-studio
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      # Service・PDB・NetworkPolicy の selector（app: kohako-studio）に当てない。
+      labels: {app: kohako-studio-bff-prepull}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      # deployment-bff.yaml と同じ優先。BFF が載るノードへ取得する。
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - {key: kubernetes.io/hostname, operator: In, values: [golyat-3]}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: prepull
+          image: ghcr.io/boxp/arch/kohako-studio-bff:latest
+          imagePullPolicy: IfNotPresent
+          command: [node, -e, "0"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
