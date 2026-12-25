@@ -5756,12 +5756,292 @@
       "type": "table"
     },
     {
-      "collapsed": true,
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
         "y": 131
+      },
+      "id": 1088,
+      "title": "Grok 週間枠と動画生成（BOXP-1415）",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "SuperGrok の共有の週間枠。動画専用の枠ではない。取得できないときは「不明」で、0 ではない。リセット時刻を過ぎた値は出さない。",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 1,
+          "noValue": "不明",
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 132
+      },
+      "id": 1084,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(max by (provider,name,limit,window) (ai_subscription_window_used_percent{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) unless (max by (provider,name,limit,window) (ai_subscription_window_resets_at_seconds{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) <= time()))",
+          "instant": false,
+          "legendFormat": "使用",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "100 - (max by (provider,name,limit,window) (ai_subscription_window_used_percent{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) unless (max by (provider,name,limit,window) (ai_subscription_window_resets_at_seconds{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) <= time()))",
+          "instant": false,
+          "legendFormat": "残り",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Grok 週間枠（Chat・動画・Build・Voice 共有）",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "観測が古いときの使用率は、今の値とは限らない。取得に失敗した理由は「取得状態と鮮度」の panel に出る。",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "不明",
+          "unit": "dateTimeAsLocal"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 8,
+        "y": 132
+      },
+      "id": 1085,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (provider,name,limit,window) (ai_subscription_window_resets_at_seconds{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) * 1000",
+          "instant": false,
+          "legendFormat": "リセット",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (provider,name,limit,window) (ai_subscription_window_observed_timestamp_seconds{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) * 1000",
+          "instant": false,
+          "legendFormat": "最後の観測",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Grok リセット日時と最後の観測",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "実測ではない。使用率 ÷ この週の動画ツール呼び出し回数。Chat などの共有分も混ざり、動画の長さ・解像度の差も均される。使用率が 100% に達した後と、呼び出しが 0 回のときは出さない。",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 1,
+          "noValue": "推定できない",
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 16,
+        "y": 132
+      },
+      "id": 1086,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "((max by (provider,name,limit,window) (ai_subscription_window_used_percent{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) unless (max by (provider,name,limit,window) (ai_subscription_window_resets_at_seconds{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) <= time())) < 100) / (max by (provider,name,limit,window) (ai_subscription_video_calls{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) > 0)",
+          "instant": false,
+          "legendFormat": "推定",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Grok 動画 1 回あたりの枠（推定）",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "収集 60s・保持 31d・Pod 更新で系列が切れる場合がある。欠測は 0 ではありません。 左軸は共有枠の使用率、右軸はこの週の動画ツール呼び出しの累計（実測。CLI の成否表示は実態と合わないため成功数ではない）。同じ時間帯に両方が増えても、増分のすべてが動画の分とは限らない。",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "spanNulls": false
+          },
+          "noValue": "未計測",
+          "unit": "percent"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "使用率（共有枠）"
+            },
+            "properties": [
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "動画ツールの呼び出し回数"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "stepAfter"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 138
+      },
+      "id": 1087,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(max by (provider,name,limit,window) (ai_subscription_window_used_percent{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) unless (max by (provider,name,limit,window) (ai_subscription_window_resets_at_seconds{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"}) <= time()))",
+          "instant": false,
+          "legendFormat": "使用率（共有枠）",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (provider,name,limit,window) (ai_subscription_video_calls{job=\"codex-workspace-ai-ops-metrics\",provider=\"grok\",limit=\"weekly\"})",
+          "instant": false,
+          "legendFormat": "動画ツールの呼び出し回数",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Grok 週間枠の使用率と動画ツールの呼び出し回数",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 147
       },
       "id": 225,
       "panels": [
@@ -7429,7 +7709,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 132
+        "y": 148
       },
       "id": 1064,
       "panels": [
@@ -8695,7 +8975,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 133
+        "y": 149
       },
       "id": 226,
       "panels": [
@@ -8708,7 +8988,7 @@
           },
           "id": 101,
           "options": {
-            "content": "**rate limit (利用枠)**: subscription の集計窓ごとの消費率 (%) とリセット時刻。token 量や金額ではない。API 単価への換算はしない (token / cost は BOXP-360 の別 panel)。\n\n- **取得元**: Claude Code は task-board runner の通常 run が出す公式 stream-json `rate_limit_event`、Codex は CLI が rollout に記録する `rate_limits`、Antigravity は runner が 10 分ごとに公式 CLI を直接起動する `agy -p /usage --output-format json` (agent turn なし・quota 消費なし、BOXP-637)。追加の model 呼出しや非公式 endpoint は使わない。資格情報・会話本文は収集しない。\n- **鮮度**: 値は「最後に CLI を使った時点」の観測値。経過時間を必ず併読する。窓のリセット時刻を過ぎた値は表示しない (失効扱い)。リセット時刻超過は Grafana 側の query でも除外し、生成側の更新を待たない。リセット時刻が未提供の窓は Grafana 側で失効判定せず消費率を表示し、リセット時刻列は空 (時刻不明)。\n- **予算 (追加利用)**: Claude は追加利用 (extra usage) の可否状態、Codex は credits の有無と残数。**追加利用の金額上限・消費額はどちらの公式出力にも無いため取得不能** (0 ではない)。\n- 未取得の値は 0% や残量 100% にせず「未取得」と表示する。\n\n共有枠 (5h / 週次) とモデル専用枠 (Fable: seven_day_overage_included) は別の枠であり、合算も相互推測もしない。Fable 専用枠が「未提供」の場合は、このアカウントの応答にその窓が含まれていないことを意味し、共有枠から推測した値ではない。\n\n**Antigravity** は群ごとの枠 (CLI の残量割合を used%=100-残量 に換算)。同じ群のモデル (Gemini 群: Neon/Hydrogen/Flash 等、Claude/GPT 群、Argon) は 5h と週次の枠を共有するので、モデル別に重複加算しない。Antigravity の Claude/GPT 群は Claude Code の枠とは別物。最新の取得が失敗した場合は `source_state` (not_installed / auth_required / timeout / command_failed / invalid_output 等) に理由が出て、前回の値は観測時刻とともに残る (0% や無制限にはしない)。残量 0 のときだけ status=rejected を付ける (CLI は status を返さない)。",
+            "content": "**rate limit (利用枠)**: subscription の集計窓ごとの消費率 (%) とリセット時刻。token 量や金額ではない。API 単価への換算はしない (token / cost は BOXP-360 の別 panel)。\n\n- **取得元**: Claude Code は task-board runner の通常 run が出す公式 stream-json `rate_limit_event`、Codex は CLI が rollout に記録する `rate_limits`、Antigravity は runner が 10 分ごとに公式 CLI を直接起動する `agy -p /usage --output-format json` (agent turn なし・quota 消費なし、BOXP-637)、Grok は runner が 10 分ごとに公式 CLI の `grok agent stdio` へ枠の問い合わせだけを送る (セッション・生成なし、BOXP-1415)。追加の model 呼出しや非公式 endpoint は使わない。資格情報・会話本文は収集しない。\n- **鮮度**: 値は「最後に CLI を使った時点」の観測値。経過時間を必ず併読する。窓のリセット時刻を過ぎた値は表示しない (失効扱い)。リセット時刻超過は Grafana 側の query でも除外し、生成側の更新を待たない。リセット時刻が未提供の窓は Grafana 側で失効判定せず消費率を表示し、リセット時刻列は空 (時刻不明)。\n- **予算 (追加利用)**: Claude は追加利用 (extra usage) の可否状態、Codex は credits の有無と残数。**追加利用の金額上限・消費額はどちらの公式出力にも無いため取得不能** (0 ではない)。\n- 未取得の値は 0% や残量 100% にせず「未取得」と表示する。\n\n共有枠 (5h / 週次) とモデル専用枠 (Fable: seven_day_overage_included) は別の枠であり、合算も相互推測もしない。Fable 専用枠が「未提供」の場合は、このアカウントの応答にその窓が含まれていないことを意味し、共有枠から推測した値ではない。\n\n**Antigravity** は群ごとの枠 (CLI の残量割合を used%=100-残量 に換算)。同じ群のモデル (Gemini 群: Neon/Hydrogen/Flash 等、Claude/GPT 群、Argon) は 5h と週次の枠を共有するので、モデル別に重複加算しない。Antigravity の Claude/GPT 群は Claude Code の枠とは別物。最新の取得が失敗した場合は `source_state` (not_installed / auth_required / timeout / command_failed / invalid_output 等) に理由が出て、前回の値は観測時刻とともに残る (0% や無制限にはしない)。残量 0 のときだけ status=rejected を付ける (CLI は status を返さない)。\n\n**Grok** は SuperGrok の週間枠 1 本で、Chat・Imagine (動画)・Build・Voice が共有する。動画専用の枠ではなく、製品別の内訳は CLI から取れない。**動画 1 本ごとの消費も実測できない**。「Grok 動画」の panel は、実測の呼び出し回数と、使用率 ÷ 回数の**推定**を分けて出す。",
             "mode": "markdown"
           },
           "title": "subscription 利用枠の読み方",
@@ -10009,7 +10289,7 @@
           "type": "stat"
         }
       ],
-      "title": "利用枠（Claude Code / Codex / Antigravity、BOXP-372/637。折りたたみ）",
+      "title": "利用枠（Claude Code / Codex / Antigravity / Grok、BOXP-372/637/1415。折りたたみ）",
       "type": "row"
     },
     {
@@ -10018,7 +10298,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 134
+        "y": 150
       },
       "id": 1074,
       "panels": [
@@ -10778,7 +11058,7 @@
           "type": "state-timeline"
         }
       ],
-      "title": "時系列: 利用枠（Claude Code / Codex / Antigravity、BOXP-372/637。折りたたみ）",
+      "title": "時系列: 利用枠（Claude Code / Codex / Antigravity / Grok、BOXP-372/637/1415。折りたたみ）",
       "type": "row"
     },
     {
@@ -10787,7 +11067,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 135
+        "y": 151
       },
       "id": 227,
       "panels": [
@@ -11429,7 +11709,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 136
+        "y": 152
       },
       "id": 1082,
       "panels": [
