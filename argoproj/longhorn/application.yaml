@@ -6,6 +6,9 @@ metadata:
   annotations:
     # BOXP-890 段 1b: 親 argocd-apps の自動 prune で消さない保護。本番で Argo CD がフック finalizer を付けるため規則 11 の対象。
     argocd.argoproj.io/sync-options: Prune=false
+    # BOXP-1423: ExternalSecret/external-secret の managedFields に v1beta1 が残り、ESO 3.0.0 の CRD では
+    # server-side diff の dry-run が失敗してアプリ全体が Sync Unknown になる。client-side diff で比較する。
+    argocd.argoproj.io/compare-options: ServerSideDiff=false
 spec:
   project: default
   sources:

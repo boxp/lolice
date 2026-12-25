@@ -43,6 +43,10 @@ ESO 3.0.0 は `external-secrets.io/v1beta1` を CRD から削除する。本番�
 
 - `k8s/external-secret`: アプリが server-side apply を使うため、この資源だけ `ServerSideApply=false` にする（#2149）。
 - `longhorn-system/external-secret`: アプリの `Replace=true` が優先され、PUT で反映されるため変更しない。
+- 上の 2 アプリは server-side apply を使うため、比較も既定で server-side diff になり、3.0.0 の反映後に `ComparisonError` で
+  Sync Unknown になった。比較方式はアプリ単位でしか選べないので、両方に `ServerSideDiff=false` を付ける
+  （loki・calico・langfuse・kohako-studio と同じ対処）。longhorn は自動同期と `Replace=true` を使うため、事前に描画した
+  83 件と本番の実体を比べ、値の差が無い（切替えで同期が走らない）ことを確かめた。
 - 残り 6 件（argocd 2、ark-discord-bot、boxp-home、k8s-ecr-token-updater、kube-dashboard）: client-side apply のため変更しない。
   これらのアプリを server-side apply に切り替える時は、先に古い記録を消す必要がある。
 
