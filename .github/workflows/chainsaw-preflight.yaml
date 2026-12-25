@@ -19,7 +19,7 @@ on:
         required: true
         type: string
       current_kubernetes_version:
-        description: 'Expected Kubernetes server version for current image, e.g. v1.36.1'
+        description: 'Expected Kubernetes server version for current image, e.g. v1.37.0'
         required: true
         type: string
       candidate_kubernetes_version:
@@ -77,9 +77,10 @@ jobs:
           candidate_minor="${CANDIDATE_KUBERNETES_VERSION#v1.}"
           candidate_minor="${candidate_minor%%.*}"
           candidate_patch="${CANDIDATE_KUBERNETES_VERSION##*.}"
-          (( 10#$current_minor >= 36 && 10#$current_minor <= 37 && \
-             10#$candidate_minor >= 36 && 10#$candidate_minor <= 37 )) || {
-            echo 'current_kubernetes_version and candidate_kubernetes_version must be within v1.36.x through v1.37.x, supported by the fixed kubectl v1.37 client.' >&2
+          # 下限は 1.37: external-secrets-operator が storagemigration.k8s.io/v1 (1.37 で GA) を使う (BOXP-1423)。
+          (( 10#$current_minor == 37 && \
+             10#$candidate_minor == 37 )) || {
+            echo 'current_kubernetes_version and candidate_kubernetes_version must be within v1.37.x: older servers lack storagemigration.k8s.io/v1, newer ones exceed the fixed kubectl v1.37 client.' >&2
             exit 1
           }
           (( 10#$candidate_minor > 10#$current_minor || \

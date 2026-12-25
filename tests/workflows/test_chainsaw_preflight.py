@@ -72,32 +72,32 @@ class InputValidationTest(unittest.TestCase):
             )
             return subprocess.run(['bash', '-c', VALIDATION_SOURCE], env=env, capture_output=True, text=True)
 
-    def test_allows_patch_and_minor_upgrades(self):
-        for current, candidate in [('v1.36.0', 'v1.36.1'), ('v1.36.5', 'v1.37.0'), ('v1.37.0', 'v1.37.1')]:
+    def test_allows_patch_upgrades(self):
+        for current, candidate in [('v1.37.0', 'v1.37.1'), ('v1.37.4', 'v1.37.10')]:
             with self.subTest(current=current, candidate=candidate):
                 self.assertEqual(self.run_validation(current, candidate).returncode, 0)
 
     def test_rejects_equal_or_downgrade_candidates(self):
-        for current, candidate in [('v1.36.1', 'v1.36.1'), ('v1.36.1', 'v1.36.0'), ('v1.37.0', 'v1.36.9')]:
+        for current, candidate in [('v1.37.1', 'v1.37.1'), ('v1.37.1', 'v1.37.0')]:
             with self.subTest(current=current, candidate=candidate):
                 result = self.run_validation(current, candidate)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('must be a later', result.stderr)
 
     def test_rejects_non_semver_version_identifiers(self):
-        self.assertNotEqual(self.run_validation('v1.036.1', 'v1.36.2').returncode, 0)
+        self.assertNotEqual(self.run_validation('v1.037.1', 'v1.37.2').returncode, 0)
 
-    def test_rejects_versions_outside_fixed_kubectl_compatibility_range(self):
-        for current, candidate in [('v1.35.9', 'v1.36.0'), ('v1.36.9', 'v1.38.0'), ('v1.38.0', 'v1.38.1')]:
+    def test_rejects_versions_outside_supported_range(self):
+        for current, candidate in [('v1.36.4', 'v1.36.5'), ('v1.36.4', 'v1.37.0'), ('v1.37.4', 'v1.38.0'), ('v1.38.0', 'v1.38.1')]:
             with self.subTest(current=current, candidate=candidate):
                 result = self.run_validation(current, candidate)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn('within v1.36.x through v1.37.x', result.stderr)
+                self.assertIn('within v1.37.x', result.stderr)
 
     def test_rejects_invalid_manifest_sha(self):
         for manifest_sha in ['a' * 39, 'A' * 40]:
             with self.subTest(manifest_sha=manifest_sha):
-                result = self.run_validation('v1.36.0', 'v1.36.1', manifest_sha=manifest_sha)
+                result = self.run_validation('v1.37.0', 'v1.37.1', manifest_sha=manifest_sha)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('manifest_sha must be', result.stderr)
 
@@ -108,13 +108,13 @@ class InputValidationTest(unittest.TestCase):
         ]:
             with self.subTest(current_image=current_image, candidate_image=candidate_image):
                 self.assertNotEqual(
-                    self.run_validation('v1.36.0', 'v1.36.1', current_image=current_image,
+                    self.run_validation('v1.37.0', 'v1.37.1', current_image=current_image,
                                         candidate_image=candidate_image).returncode,
                     0,
                 )
 
     def test_rejects_identical_image_digests(self):
-        result = self.run_validation('v1.36.0', 'v1.36.1', candidate_image=self.IMAGE)
+        result = self.run_validation('v1.37.0', 'v1.37.1', candidate_image=self.IMAGE)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('must differ', result.stderr)
 

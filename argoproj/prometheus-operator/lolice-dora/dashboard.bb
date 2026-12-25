@@ -250,11 +250,12 @@
 
 (def text-delivery
   (str/join "\n"
-   ["**Kubernetes 外の配信と工程別の時間（BOXP-924）**。仕様: Obsidian `Projects/lolice-dora-metrics/delivery-spec.md`。DORA 5 指標は上の表の行（`hitohako-gbc / trial-web / trial`）、ここから下は **診断で DORA ではありません**。"
+   ["**Kubernetes 外の配信と工程別の時間（BOXP-924）**。仕様: Obsidian `Projects/lolice-dora-metrics/delivery-spec.md`。DORA 5 指標は上の表の行（`hitohako-gbc / trial-web / trial` と、本番サイト `portfolio`・`hitohako`・`video-rotator` の `production`）、ここから下は **診断で DORA ではありません**。"
     ""
     "- 試遊の配信 = 配備の実行ログの `live: bundle …`（読み戻し後）だけ。PR の merge・CI の成功・30 分ごとの空振りは数えません。**試遊（trial）と本番（production）は別**で、GBC の本番は配信経路がないので未観測（0 ではない）。"
     "- **CI は queue（runner を待つ）と run（実行）と gap（job がまだない時間）を分けます**。runner の種類（自前 / GitHub）も混ぜません。`deploy_wait` は配布物の送信の終わりから配備の実行が始まるまでの待ちです。"
-    "- 判定できない実行があると 5 指標は値を出しません。変更失敗率・復旧・手直しは、GBC に失敗を記録する決まりがないため未計測です。"]))
+    "- 判定できない実行があると 5 指標は値を出しません。変更失敗率・復旧・手直しは、GBC と本番サイトに失敗を記録する決まりがないため未計測です（0 ではない）。"
+    "- **本番サイトの配備（BOXP-1420）** = 実 URL の確認まで通り、配信中の中身（`index.html`・送ったファイル・`apps/<サイト>/` の依存以外のファイル）が変わった実行だけ。依存の更新などの同じ中身の出し直しは「本番サイトの実行の内訳」に別に出します。"]))
 
 (def dsel "app=~\"$app\",window=\"$window\"")
 (def phase-names [{:type "value" :options {"queue" {:text "キュー（runner 待ち）"} "run" {:text "実行"} "gap" {:text "job なし（作成待ち）"} "total" {:text "全体"}
@@ -322,6 +323,32 @@
                :expr (str "max by (app, event, runner, phase) (delivery_diag_ci_run_seconds{" dsel ",quantile=\"0.5\",phase=~\"queue|run|gap\"})")}]
     :fieldConfig {:defaults {:unit "s" :custom {:drawStyle "line" :lineWidth 1 :fillOpacity 0}} :overrides []}
     :options {:legend {:displayMode "table" :placement "right" :calcs ["lastNotNull"]} :tooltip {:mode "multi"}}}])
+
+;; ---- BOXP-1420: 本番サイト（portfolio・hitohako・video-rotator）の実行の内訳 ----
+
+(def site-outcomes [{:type "value" :options {"deployment" {:text "配備（中身が変わった）"} "redeploy" {:text "同じ中身の出し直し"} "baseline" {:text "観測の起点"}
+                                             "failed_before" {:text "届く前の失敗"} "rolled_back" {:text "配備後の失敗（差し戻し成功）"}
+                                             "rollback_failed" {:text "配備後の失敗（差し戻し失敗）"} "cancelled" {:text "取り消し"}
+                                             "not_shipped" {:text "本番へ出していない"} "undecided" {:text "判定不能"}}}])
+
+(def site-panels
+  [{:id 90 :type "table" :title "本番サイトの実行の内訳（期間 $window。合計 = 終わった attempt の数）" :gridPos {:h 10 :w 16 :x 0 :y 107} :datasource ds
+    :targets [(q "A" (str "max by (app, outcome) (delivery_diag_site_runs{" dsel "})"))]
+    :transformations [{:id "organize" :options {:excludeByName {"Time" true}
+                                                 :renameByName {"Value" "件数" "Value #A" "件数" "outcome" "結果" "app" "サイト"}}}]
+    :fieldConfig {:defaults {:noValue "値なし（未読あり）"}
+                  :overrides [{:matcher {:id "byName" :options "結果"} :properties [{:id "mappings" :value site-outcomes}]}]}
+    :options {:showHeader true}}
+   {:id 91 :type "stat" :title "本番サイトの直近の収集" :gridPos {:h 5 :w 8 :x 16 :y 107} :datasource ds
+    :targets [(q "A" "max by (app) (delivery_diag_site_collect_ok)" :format "time_series" :legendFormat "{{app}}")]
+    :fieldConfig {:defaults {:noValue "収集なし"
+                             :mappings [{:type "value" :options {"1" {:text "成功" :color "green"} "0" {:text "失敗（前回の値を表示中）" :color "red"}}}]} :overrides []}
+    :options {:reduceOptions {:calcs ["lastNotNull"]} :colorMode "background"}}
+   {:id 92 :type "stat" :title "本番サイトの期間内の未読（あると値を出さない）" :gridPos {:h 5 :w 8 :x 16 :y 112} :datasource ds
+    :targets [(q "A" (str "max by (app) (delivery_diag_site_unread_runs{" dsel "})") :format "time_series" :legendFormat "{{app}}")]
+    :fieldConfig {:defaults {:noValue "未取得"
+                             :thresholds {:mode "absolute" :steps [{:color "green" :value nil} {:color "red" :value 1}]}} :overrides []}
+    :options {:reduceOptions {:calcs ["lastNotNull"]} :colorMode "background"}}])
 
 ;; ---- BOXP-1211: PR の必須チェックの完了時間（数値は delivery_metrics.bb collect が書く。診断で DORA ではない） ----
 
@@ -393,7 +420,7 @@
 
 (def dashboard
   {:uid "lolice-dora"
-   :title "配信の DORA 指標（lolice 本番・Kubernetes 外の試遊）"
+   :title "配信の DORA 指標（lolice 本番・Kubernetes 外の試遊・本番サイト）"
    :tags ["dora" "lolice" "boxp-762" "boxp-769" "boxp-924" "boxp-1211"]
    :timezone "browser"
    :editable false
@@ -424,6 +451,6 @@
                        {:name "pr_actor" :label "PR を起こした人" :type "custom" :query "all,user,bot"
                         :current {:selected true :text "all" :value "all"}
                         :options [{:selected true :text "all" :value "all"} {:selected false :text "user" :value "user"} {:selected false :text "bot" :value "bot"}]}]}
-   :panels (vec (concat panels incident-panels delivery-panels pr-panels))})
+   :panels (vec (concat panels incident-panels delivery-panels site-panels (map #(update-in % [:gridPos :y] + 10) pr-panels)))})
 
 (println (json/generate-string dashboard {:pretty true}))
