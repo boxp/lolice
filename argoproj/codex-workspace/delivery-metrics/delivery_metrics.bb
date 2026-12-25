@@ -368,6 +368,15 @@
       (binding [*out* *err*] (println "pr exposition failed:" (ex-message e)))
       (dl/render-rows [{:n "pr_check_collect_ok" :labels [] :v 0}]))))
 
+(defn- remember
+  "問い合わせの答えを覚える。取れたもの（nil でない）だけを used に残し、取れなかったものは次に問い直す。"
+  [old used]
+  (fn [k f]
+    (fn [& a]
+      (let [key (into [k] a) hit (get @used key (get old key)) v (if (some? hit) hit (apply f a))]
+        (when (some? v) (swap! used assoc key v))
+        v))))
+
 ;; ---- 本番サイト（仕様 9。BOXP-1420） ----
 ;; 台帳（site-<サイト>-*.edn）も結果（sites.edn）も別。失敗しても試遊の行・review-input.edn は変えない。
 
@@ -408,11 +417,8 @@
 (defn site-git
   "GitHub API で読むサイトの中身と変更。commit は変わらないので、読めた答えを site-<サイト>-git.edn に残す（:save! は使ったものだけ）。"
   [app dir]
-  (let [f (str "site-" app "-git.edn") old (read-edn f {}) used (atom {})
-        memo (fn [k g] (fn [& a]
-                         (let [key (into [k] a) hit (get @used key (get old key)) v (if (some? hit) hit (apply g a))]
-                           (when (some? v) (swap! used assoc key v))
-                           v)))
+  (let [f (str "site-" app "-git.edn") used (atom {})
+        memo (remember (read-edn f {}) used)
         pages (fn [path] (loop [n 1 acc []] (let [xs (gh (str path "&per_page=100&page=" n)) acc (into acc xs)] (if (< (count xs) 100) acc (recur (inc n) acc)))))
         tree (memo :tree (fn [sha]
                            (let [b (gh-bytes (str "repos/" site-repo "/git/trees/" sha ":" (str/replace dir "/" "%2F") "?recursive=1"))
@@ -567,12 +573,8 @@
   "git の問い合わせ。取れた結果（commit は変わらないので後でも同じ）だけを prod-git.edn に残す。取れなかったもの（nil）は次に問い直す。
   :save! は今回使ったものだけを書く。"
   [d]
-  (let [old (read-edn "prod-git.edn" {}) used (atom {})
-        memo (fn [k f] (fn [& a]
-                         (let [key (into [k] a) hit (get @used key (get old key))
-                               v (if (some? hit) hit (apply f a))]
-                           (when (some? v) (swap! used assoc key v))
-                           v)))
+  (let [used (atom {})
+        memo (remember (read-edn "prod-git.edn" {}) used)
         tree (memo :tree (fn [rev path]
                            (let [spec (if (str/blank? path) (str rev "^{tree}") (str rev ":" (str/replace path #"/+$" "")))]
                              (or (some-> (git-ok d "rev-parse" "--verify" "-q" spec) str/trim)
@@ -582,7 +584,7 @@
                                   (some->> (git-ok d "log" "--format=%at" (str (str/trim mb) ".." "refs/pull/" n "/head"))
                                            str/split-lines (remove str/blank?) (map parse-long) seq (apply min)))))
         ;; mirror は中身なしなので、kustomization の中身は初回だけ git が GitHub から取る。結果は :read-files に残るので中身は残さない
-        blob (memoize (fn [sha] (git-ok d "cat-file" "blob" sha)))]
+        blob ((remember {} (atom {})) :blob (fn [sha] (git-ok d "cat-file" "blob" sha)))]
     {:tree tree
      ;; spec.md 1.1 の規則を変えたら key の番号も変える（古い規則の結果を使わないため）
      :read-files (memo :read-files-1 (fn [rev path app]
@@ -683,7 +685,7 @@
                                     {:value (count xs)
                                      :text (str label ": " (names (for [x xs] (str (:app x) "（原資料 " (:reference x) " / 収集器 " (or (:collector x) "値なし") "、配備 " (:deploys-reference x) " / " (or (:deploys-collector x) "値なし") "）"))))}))]
       {:to to :now (week-row now events to) :prev (week-row prev events prev-to)
-       :log-gaps (count (filter in-week? log-gaps)) :nested nested :lead-out lead-out :outcome-missing (map :app (filter :outcome-missing? cmp)) :uncheckable (map :app (:uncheckable kinds)) :edge (map :app (:edge kinds)) :outcome-unknown (map :app (:outcome-unknown kinds)) :checked (count cmp)
+       :log-gaps (count (filter in-week? log-gaps)) :nested nested :lead-out lead-out :outcome-missing (map :app (filter :outcome-missing? cmp)) :uncheckable (map :app (:uncheckable kinds)) :edge (map :app (:edge kinds)) :checked (count cmp)
        :reference (reduce + (map :reference cmp)) :collector (reduce + (keep :collector cmp))
        :incidents (assoc inc :links links) :routes routes
        :audit {"audit:app-missing" {:value (count missing) :text (str "Argo CD と収集器の片方にしかない app: " (names missing))}
@@ -762,7 +764,7 @@
               :not-found "原因の revision が lolice の配備にない" :order-error "復旧が原因の配備より前"})
 (def verdict-ja {:improved "改善" :worse "悪化" :unchanged "変化なし" :undecided "判定できない" :waiting "観測待ち（完了から 7 日未満）"})
 
-(defn production-report [{:keys [unreadable now prev audit checked reference collector log-gaps nested lead-out uncheckable edge outcome-unknown incidents routes]}]
+(defn production-report [{:keys [unreadable now prev audit checked reference collector log-gaps nested lead-out uncheckable edge outcome-missing incidents routes]}]
   (str "## 本番（lolice / Argo CD）\n\n"
        (if unreadable
          (str "読めないため値なし（0 ではない）: " unreadable "\n\n")
@@ -794,7 +796,7 @@
                 "同期記録: 原資料 " reference " 件 / 収集器 " collector " 件（" checked " app）。原資料のうち、ログになく Argo CD の履歴で補った同期 " log-gaps " 件。"
                 (if (seq uncheckable) (str "配備の数を照合できない app: " (names uncheckable) "。") "")
                 (if (seq edge) (str "期間の境目の同期のため、一致と言い切れない app: " (names edge) "。") "")
-                (if (seq outcome-unknown) (str "失敗か復旧の値がなく、照合できない app（0 件ではない）: " (names outcome-unknown) "。") "") "\n\n"
+                (if (seq outcome-missing) (str "失敗か復旧の値がなく、照合できない app（0 件ではない）: " (names outcome-missing) "。") "") "\n\n"
                 "| 照合 | 食い違い | 内容 |\n|---|---|---|\n"
                 (str/join (for [[k {:keys [value text]}] (sort-by key audit)] (str "| " k " | " value " | " (if (pos? value) text "なし") " |\n")))
                 "\n障害記録（直近 28 日 " (:total incidents) " 件）: 配備起因（確認済み） " (count (:deployment incidents)) "、配備起因ではない " (:non-deployment incidents)

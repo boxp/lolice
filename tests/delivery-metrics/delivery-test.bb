@@ -381,6 +381,8 @@
             none (p {:failed nil :rework nil :recoveries nil})]
         (is (str/includes? some-missing "見えたものだけ） | 0 / 2（値なし 1 app を除く） | 0 / 1 |"))
         (is (str/includes? some-missing "| 手直しの配備 | 0（値なし 1 app を除く） | 0 |"))
+        (is (str/includes? some-missing "照合できない app（0 件ではない）: y。") "同期の数も食い違う app（y）でも、失敗・復旧の値がないことは名前で出す")
+        (is (str/includes? none "照合できない app（0 件ではない）: x。"))
         (is (str/includes? none "見えたものだけ） | 値なし | 0 / 1 |"))
         (is (str/includes? none "| 手直しの配備 | 値なし | 0 |"))
         (is (not (str/includes? none "\\n")) "改行が文字のまま出ない")
@@ -397,6 +399,18 @@
       (is (= {"audit:route-undeclared" 1} (off (assoc facts :undeclared [["boxp/arch" "deploy-new.yml"]])))))
     (testing "止まった収集器の値では判断しない"
       (is (thrown? clojure.lang.ExceptionInfo (dm/production (assoc-in facts [:now :last-success] (- t 10900))))))))
+
+(deftest prod-git-rereads-blob
+  (testing "中身の取得に 1 回失敗しても、同じ収集の中で回復すれば読み直す。取れた中身は覚える"
+    (let [answers (atom [nil "resources: []"]) calls (atom 0)]
+      (with-redefs [dm/read-edn (fn [_ d] d)
+                    dm/git-ok (fn [& _] (swap! calls inc) (let [[a] @answers] (swap! answers #(vec (rest %))) a))
+                    lolice.dora/read-files (fn [{:keys [blob]} & _] (blob "b1"))]
+        (let [read (:read-files (dm/prod-git "x"))]
+          (is (nil? (read "r1" "p" "a")))
+          (is (= "resources: []" (read "r1" "p" "a")))
+          (is (= "resources: []" (read "r2" "p" "a")) "同じ中身は問い直さない")
+          (is (= 2 @calls)))))))
 
 (deftest review-production-section
   (let [tmp (str (fs/create-temp-dir)) script (str (fs/path root "argoproj/codex-workspace/delivery-metrics/delivery_metrics.bb"))
