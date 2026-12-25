@@ -5,6 +5,7 @@
 ;;   bb delivery_metrics.bb review [--dry-run] # 最後の収集の結果から所見を出し、vault に記録する（通知・起票はしない）
 ;;   bb delivery_metrics.bb review --ack <ack> # notify を知らせた後に、知らせた値を残す
 ;; review は production.edn から本番の節と改善の効果も同じ記録に足す（仕様 8。BOXP-1417）。
+;; 本番サイト（portfolio・hitohako・video-rotator）の配信は collect が sites.edn に書き、review が別の節に出す（仕様 9。BOXP-1420）。
 ;; GitHub は読むだけ。metrics に出すのは数値と固定の列挙だけで、題名・SHA・branch・ログは出さない。
 (require '[babashka.fs :as fs]
          '[babashka.http-client :as http]
@@ -17,9 +18,11 @@
 (load-file (str (fs/path here "dora.clj")))
 (load-file (str (fs/path here "delivery.clj")))
 (load-file (str (fs/path here "production.clj")))
+(load-file (str (fs/path here "sites.clj")))
 (alias 'dora 'lolice.dora)
 (alias 'dl 'lolice.delivery)
 (alias 'pr 'lolice.production)
+(alias 'st 'lolice.sites)
 
 (def product
   {:app "hitohako-gbc" :target "trial-web" :stage "trial" 
@@ -58,9 +61,9 @@
   (let [b (gh-bytes path)]
     (if (keyword? b) (throw (ex-info "gh api not found" {})) (json/parse-string (String. ^bytes b "UTF-8") true))))
 
-(defn list-runs [repo workflow [from to]]
+(defn list-runs [repo workflow [from to] & [query]]
   (loop [page 1 acc []]
-    (let [{:keys [total_count workflow_runs]} (gh (str "repos/" repo "/actions/workflows/" workflow "/runs?per_page=100&page=" page "&created=" from ".." to))
+    (let [{:keys [total_count workflow_runs]} (gh (str "repos/" repo "/actions/workflows/" workflow "/runs?per_page=100&page=" page "&created=" from ".." to query))
           acc (into acc workflow_runs)]
       (cond (> total_count 1000) (throw (ex-info "too many runs in one range" {:from from :to to :total total_count}))
             (< (count workflow_runs) 100) acc
@@ -120,11 +123,11 @@
 (defn sync-runs!
   "台帳 n に、終わった実行を attempt ごとに足す（書き換えない）。1 回の失敗で止めず、残りは次に読む。
   返り値は台帳と、読めなかった終了済みの実行の作成・終了時刻。"
-  [n repo workflow read-fn]
+  [n repo workflow read-fn & [{:keys [since list ranges] :or {list list-runs ranges dl/search-ranges}}]]
   (let [ledger (read-edn n {})
         pend (read-edn (str "pending-" n) [])
-        runs (->> (dl/search-ranges (dl/search-from (vals ledger) pend (epoch (:since product))) (now))
-                  (mapcat #(list-runs repo workflow %))
+        runs (->> (ranges (dl/search-from (vals ledger) pend (epoch (or since (:since product)))) (now))
+                  (mapcat #(list repo workflow %))
                   doall)
         todo (sort-by :created_at (filter #(seq (dl/missing-attempts ledger %)) runs))
         unread (fn [r e]
@@ -222,7 +225,7 @@
 (defn load-bundles [deploy-runs d]
   (into {} (for [b (distinct (keep :bundle deploy-runs)) :let [i (bundle-info d b)] :when i] [b i])))
 
-(defn exposition [{:keys [t events steps ci windows deploy-runs pending ci-pending last-success]}]
+(defn exposition [{:keys [t events steps ci windows deploy-runs pending ci-pending last-success sites]}]
   (let [{:keys [app target stage]} product
         tl [["app" app] ["target" target] ["stage" stage]]
         rows (for [[w s] (sort dl/window-seconds)
@@ -233,10 +236,14 @@
                                             (dl/deploy-run-rows deploy-runs {:now t :window-s s :pending pending}))))]
                row)]
     (str (dora/render {:prefix "delivery_dora_" :ok true :last-success last-success :records (count deploy-runs)
-                       :apps [{:app app :labels tl :source-kind "deploy_log" :origin (dora/origin events) :windows windows}
+                       :apps (into [{:app app :labels tl :source-kind "deploy_log" :origin (dora/origin events) :windows windows}
                               {:app app :labels [["app" app] ["target" "production"] ["stage" "production"]] :source-kind "no_delivery_path"
-                               :origin nil :windows (dl/windows [] [] {:now t :pending []})}]})
-         (dl/render-rows rows))))
+                               :origin nil :windows (dl/windows [] [] {:now t :pending []})}]
+                                   ;; 本番サイト（仕様 9）。一度も読めていないサイトは値を出さない
+                                   (for [[site {:keys [origin windows]}] (sort-by key sites) :when windows]
+                                     {:app site :labels [["app" site] ["target" site] ["stage" "production"]] :source-kind "deploy_log"
+                                      :origin origin :windows (update-vals windows :dora)}))})
+         (dl/render-rows (concat rows (mapcat (fn [[site r]] (st/rows site r)) (sort-by key sites)))))))
 
 ;; ---- PR の必須チェックの完了時間（仕様 7。BOXP-1211。診断で DORA ではない） ----
 ;; 既存の配信の収集とは別の台帳（pr-checks.edn / pr-state.edn）。失敗しても既存の行・review-input.edn は変えない。
@@ -361,6 +368,105 @@
       (binding [*out* *err*] (println "pr exposition failed:" (ex-message e)))
       (dl/render-rows [{:n "pr_check_collect_ok" :labels [] :v 0}]))))
 
+;; ---- 本番サイト（仕様 9。BOXP-1420） ----
+;; 台帳（site-<サイト>-*.edn）も結果（sites.edn）も別。失敗しても試遊の行・review-input.edn は変えない。
+
+(def site-repo "boxp/arch")
+(def cut-log-s 21600) ; 確認まで済んだのに行が欠けたログを読み直す時間
+
+(defn- job-log [id]
+  (let [b (gh-bytes (str "repos/" site-repo "/actions/jobs/" id "/logs") "--allow-escape-sequences")]
+    (cond (= :gone b) nil (= :missing b) "" :else (String. ^bytes b "UTF-8"))))
+
+(defn- read-site-job
+  "本番の job 1 つとそのログ。まだそろわなければ未読にする。"
+  [r job-name]
+  (let [j (first (filter #(= job-name (:name %)) (raw-jobs site-repo (:id r) (:run_attempt r))))
+        log (when (seq (:steps j)) (job-log (:id j)))]
+    (when (or (and (string? log) (str/blank? log)) (and (nil? j) (= "success" (:conclusion r))))
+      (retry-later! r "job or its log not available yet"))
+    {:log log
+     :job (when j {:started (epoch (:started_at j)) :completed (epoch (:completed_at j)) :conclusion (:conclusion j)
+                   :steps (vec (for [s (:steps j)] {:name (:name s) :conclusion (:conclusion s) :completed (epoch (:completed_at s))}))})}))
+
+(defn read-site-deploy [site r]
+  (let [{:keys [log] :as in} (read-site-job r (:job site))
+        base (attempt-base r)
+        o (st/parse-deploy site (merge in (select-keys base [:conclusion :created])))]
+    (when (and log (= :delivered (:outcome o)) (not (and (:version o) (:index o))) (< (- (now) (:completed base)) cut-log-s))
+      (throw (ex-info "job log is cut" {})))
+    (merge base o)))
+
+(defn read-site-promote [site r]
+  (assoc (merge (attempt-base r) (st/parse-promote site (read-site-job r "operate"))) :kind :manual))
+
+(defn list-site-runs
+  "main の実行だけ（PR の実行は本番へ出さない）。"
+  [repo workflow range]
+  (remove #(= "pull_request" (:event %)) (list-runs repo workflow range "&branch=main")))
+
+(defn site-git
+  "GitHub API で読むサイトの中身と変更。commit は変わらないので、読めた答えを site-<サイト>-git.edn に残す（:save! は使ったものだけ）。"
+  [app dir]
+  (let [f (str "site-" app "-git.edn") old (read-edn f {}) used (atom {})
+        memo (fn [k g] (fn [& a]
+                         (let [key (into [k] a) hit (get @used key (get old key)) v (if (some? hit) hit (apply g a))]
+                           (when (some? v) (swap! used assoc key v))
+                           v)))
+        pages (fn [path] (loop [n 1 acc []] (let [xs (gh (str path "&per_page=100&page=" n)) acc (into acc xs)] (if (< (count xs) 100) acc (recur (inc n) acc)))))
+        tree (memo :tree (fn [sha]
+                           (let [b (gh-bytes (str "repos/" site-repo "/git/trees/" sha ":" (str/replace dir "/" "%2F") "?recursive=1"))
+                                 {:keys [tree truncated]} (when-not (keyword? b) (json/parse-string (String. ^bytes b "UTF-8") true))
+                                 h (fn [xs] (sha256 (str/join "\n" (sort (for [x xs :when (= "blob" (:type x))] (str (:mode x) " " (:path x) " " (:sha x)))))))]
+                             (when (and (seq tree) (not truncated))
+                               {:all (h tree) :src (h (remove #(#{"package.json" "package-lock.json"} (:path %)) tree))}))))
+        pr-first (memo :pr (fn [n] (some->> (pages (str "repos/" site-repo "/pulls/" n "/commits?")) (keep #(epoch (get-in % [:commit :author :date]))) seq (apply min))))
+        between (fn [from to] (loop [n 1 acc #{}]
+                                (let [{:keys [commits total_commits]} (gh (str "repos/" site-repo "/compare/" from "..." to "?per_page=100&page=" n))
+                                      acc (into acc (map :sha) commits)]
+                                  (if (or (empty? commits) (>= (* 100 n) total_commits)) acc (recur (inc n) acc)))))]
+    {:tree tree
+     :changes (memo :changes
+                    (fn [from to]
+                      (let [in (if (= from to) #{} (between from to))]
+                        (loop [n 1 acc []]
+                          (let [xs (when (seq in) (gh (str "repos/" site-repo "/commits?sha=" to "&path=" dir "&per_page=100&page=" n)))
+                                hit (filter (comp in :sha) xs)
+                                acc (into acc hit)]
+                            (if (and (seq hit) (= 100 (count xs)))
+                              (recur (inc n) acc)
+                              (vec (for [c acc :let [[subject body] (str/split (get-in c [:commit :message]) #"\n" 2)
+                                                     p (some->> (re-find #"\(#(\d+)\)\s*$" subject) second parse-long)
+                                                     m {:sha (:sha c) :subject subject :body (or body "") :author-time (epoch (get-in c [:commit :author :date]))}]]
+                                     (assoc m :time (dora/change-time m (if p {p (pr-first p)} {})))))))))))
+     :save! #(write-edn! f @used)}))
+
+(defn collect-site [t app site]
+  (let [since (epoch (:since site))
+        ;; 台帳ができた後も、再実行を見つけるため 31 日さかのぼる。起点より前（Pages）は読まない
+        one-range (fn [from to] [(mapv #(str (java.time.Instant/ofEpochSecond %)) [(max since from) to])])
+        sync (fn [k workflow read-fn] (sync-runs! (str "site-" app "-" k ".edn") site-repo workflow read-fn
+                                                  {:since (:since site) :list list-site-runs :ranges one-range}))
+        [deploys p1] (sync "runs" (:workflow site) #(read-site-deploy site %))
+        [manual p2] (sync "promote" (:promote site) #(read-site-promote site %))
+        runs (concat deploys manual) pending (concat p1 p2)
+        git (site-git app (:dir site))
+        sum (fn [at] (st/summary runs git {:now at :pending pending}))
+        r {:last-success t :origin (st/origin runs git) :windows (sum t) :prev (get (sum (- t pr/week)) "7d")}]
+    ((:save! git))
+    r))
+
+(defn collect-sites
+  "サイトごとの結果。失敗したサイトは前回の値のまま :ok false（例外は外に出さない）。"
+  [t]
+  (let [old (try (read-edn "sites.edn" {}) (catch Exception _ {}))]
+    (into {} (pmap (fn [[app site]]
+                     [app (try (assoc (collect-site t app site) :ok true)
+                               (catch Exception e
+                                 (binding [*out* *err*] (println "site collect failed:" app (ex-message e)))
+                                 (assoc (get old app) :ok false)))])
+                   st/sites))))
+
 (defn collect! []
   (let [t (now)
         [deploy-runs pending] (sync-runs! "deploy-runs.edn" (:deploy-repo product) (:deploy-workflow product) read-deploy)
@@ -368,14 +474,17 @@
         bundles (load-bundles deploy-runs (mirror! (:bundle-repo product) false))
         sg (source-git (mirror! (:source-repo product) true))
         r (analyze t deploy-runs pending ci bundles sg)
+        sites (collect-sites t)
         recent (fn [xs] (vec (filter #(> (:completed %) (- t (* 7 dora/day))) xs)))]
-    (atomic! prom-file (str (exposition (assoc r :t t :deploy-runs deploy-runs :pending pending :ci-pending ci-pending :last-success t))
+    (atomic! prom-file (str (exposition (assoc r :t t :deploy-runs deploy-runs :pending pending :ci-pending ci-pending :last-success t :sites sites))
                           (pr-exposition t)))
     ;; review が読むのはこの 1 ファイルだけ（台帳は収集の途中で先に進む）。出力を保存できた収集の結果だけを公開する
     (write-edn! "review-input.edn" {:last-success t :steps (:steps r) :windows (:windows r) :ci-pending ci-pending
                                     :ci (recent ci) :deploy-runs (recent deploy-runs)})
+    (write-edn! "sites.edn" sites)
     (println "collect ok: deploy runs" (count deploy-runs) "unread" (count pending) "ci unread" (count ci-pending)
-             "delivered events" (frequencies (map :class (:events r))))))
+             "delivered events" (frequencies (map :class (:events r)))
+             "sites ok" (count (filter :ok (vals sites))) "/" (count sites))))
 
 (defn mark-failed! []
   (when (fs/exists? prom-file)
@@ -698,12 +807,44 @@
                                (if value (str (double value) (when n (str "（n=" n "）"))) "値なし") " | " (verdict-ja verdict) " |\n"))))
          "対象なし。\n")))
 
-(defn report [day {:keys [items]} windows prod effs]
+(defn- site-unreadable? [s t] (let [at (:last-success s)] (or (nil? at) (> (- t at) dl/stale-s))))
+
+(defn sites-findings [sites t]
+  (let [bad (for [app (sort (keys st/sites)) :let [s (get sites app)]
+                  :when (or (site-unreadable? s t) (= :incomplete (get-in s [:windows "7d" :dora :status :deployment-frequency])))]
+              app)]
+    (if (seq bad)
+      [{:key "sites-unreadable" :value (count bad) :text (str "本番サイトの配信が読めないか判定不能で、数字で判断できない: " (str/join "、" bad))}]
+      [])))
+
+(defn sites-report [sites t]
+  (let [apps (sort (keys st/sites))
+        n #(get-in % [:dora :deployments] "値なし")
+        lead #(if (:deployments (:dora %)) (fmt-q (get-in % [:dora :lead])) "値なし")
+        runs (for [app apps :let [s (get sites app) r (get-in s [:windows "7d" :runs])] :when (and r (not (site-unreadable? s t)))] [app r])
+        manual (reduce + (keep #(get-in sites [% :windows "7d" :manual-rollbacks]) (map first runs)))]
+    (str "## Kubernetes 外の本番配信（計測済み。サイトごと）\n\n"
+         "| サイト | 配備 今週 | 前週 | リードタイム 中央値 / p90 今週 | 前週 |\n|---|---|---|---|---|\n"
+         (str/join (for [app apps :let [s (get sites app) w (get-in s [:windows "7d"]) p (:prev s)]]
+                     (if (site-unreadable? s t)
+                       (str "| " app " | 読めない（0 ではない） | - | - | - |\n")
+                       (str "| " app " | " (n w) " | " (n p) " | " (lead w) " | " (lead p) " |\n"))))
+         "\n配備は、配信中の中身が変わったものだけ。変更失敗率・復旧時間・手直し率は未計測（boxp/arch に失敗を記録する決まりがなく、見えていない。0 ではない）。\n"
+         "\n今週に終わった実行（attempt ごと）の内訳:\n\n"
+         "| サイト | 実行 | 配備 | 同じ中身の出し直し | 届く前の失敗 | 配備後の失敗（差し戻し成功） | 同（差し戻し失敗） | その他（起点・取り消し・出していない） | 判定不能 |\n|---|---|---|---|---|---|---|---|---|\n"
+         (str/join (for [[app r] runs]
+                     (str "| " app " | " (reduce + (vals r)) " | "
+                          (str/join " | " [(:deployment r) (:redeploy r) (:failed-before r) (:rolled-back r) (:rollback-failed r) (+ (:baseline r) (:cancelled r) (:not-shipped r)) (:undecided r)]) " |\n")))
+         (when (pos? manual) (str "\n手動の差し戻し " manual " 件（配備にも失敗にも数えていない）。\n"))
+         "\n")))
+
+(defn report [day {:keys [items]} windows prod effs & [sites t]]
   (let [w (get windows "7d") w28 (get windows "28d")
         dora (fn [l m] (str "| " l " | " (name (get-in m [:status :deployment-frequency])) " | " (:deployments m "値なし") " | "
                             (fmt-h (get-in m [:lead :p50])) " | " (or (:failed m) (name (get-in m [:status :change-fail-rate]))) " | " (if-let [o (:observed-days m)] (format "%.1f" o) "-") " |\n"))]
     (str "# 配信の定期レビュー " day "\n\n仕様: [[Projects/lolice-dora-metrics/delivery-spec]]（本番は 8 章）。本番・Kubernetes 外・試遊の数字は足さない。\n\n"
          (production-report prod)
+         (sites-report sites t)
          "## DORA（試遊）\n\n対象: " (:app product) " / " (:target product) "（試遊。この製品に本番の配信経路はなく unobserved）。\n\n"
          (if (nil? windows)
            "収集の結果がなく値なし（0 ではない）。\n"
@@ -726,18 +867,19 @@
             :steps (when last-success (steps-in steps last-success (* 7 dora/day))) :incomplete? (or (nil? windows) (= :incomplete (get-in windows ["7d" :coverage])))
             :age-s (some->> last-success (- t))}
         prod (read-production t)
+        sites (read-edn "sites.edn" {})
         effs (effects day (merge (dl/measures in {:now last-success}) (when-not (:unreadable prod) (pr/measures prod))))
-        res (dl/triage (into (pr/findings prod) (dl/findings in {:now last-success})) (if (fs/exists? sf) (edn/read-string (slurp sf)) {}) (tracked)
+        res (dl/triage (concat (pr/findings prod) (sites-findings sites t) (dl/findings in {:now last-success})) (if (fs/exists? sf) (edn/read-string (slurp sf)) {}) (tracked)
                        #(if (pr/production-key? %) (pr/unjudged? prod %) (dl/unjudged? in {:now last-success} %)))
         acked (pr-str (into (sorted-map) (:acked res)))
         ack (when (some #(= :notify (:disposition %)) (:items res)) (str day "-" (subs (sha256 acked) 0 12)))
         f (str (fs/path dir (str day ".md")))]
     (when-not dry?
-      (atomic! f (report day res windows prod effs))
+      (atomic! f (report day res windows prod effs sites t))
       (atomic! sf (pr-str (:state res)))
       ;; 知らせた値は、知らせた後の --ack で残す（途中で止まったら次も notify）
       (atomic! (str (fs/path dir "pending-ack.edn")) (pr-str {:ack ack :state acked})))
-    (when dry? (binding [*out* *err*] (println (report day res windows prod effs))))
+    (when dry? (binding [*out* *err*] (println (report day res windows prod effs sites t))))
     (println (json/generate-string {:day day :report (when-not dry? f) :dry_run dry? :ack (when-not dry? ack)
                                     :notify (for [i (:items res) :when (= :notify (:disposition i))] (select-keys i [:key :value :text]))
                                     :items (map #(select-keys % [:key :value :disposition :ticket :text]) (:items res))

@@ -15,6 +15,9 @@
 (ns dm)
 (clojure.core/load-file (clojure.core/str user/root "/argoproj/codex-workspace/delivery-metrics/delivery_metrics.bb"))
 (ns user)
+;; 本番サイト（BOXP-1420）は sites-test.bb で確かめる。ここでは GitHub を読まず、読めて所見のない結果に固定する
+(defn quiet-sites [at] (into {} (for [app (keys @(resolve 'lolice.sites/sites))] [app {:ok true :last-success at :windows (update-vals (dl/windows [] [] {:now at :pending []}) (fn [w] {:dora w :unread 0}))}])))
+(alter-var-root (var dm/collect-sites) (constantly (fn [_] (quiet-sites (quot (System/currentTimeMillis) 1000)))))
 
 (def D 86400)
 (def A (apply str (repeat 40 "a")))
@@ -235,7 +238,9 @@
 (defn production-edn [m]
   (pr-str (merge {:now quiet-week :prev quiet-week :lead {} :failed 0 :deployments 0 :reference 0 :collector 0 :checked 3 :log-gaps 0 :uncheckable []
                   :routes [] :incidents {:total 0 :deployment [] :non-deployment 0 :unconfirmed 0} :audit {}} m)))
-(defn quiet-production! [root at] (spit (str root "/production.edn") (production-edn {:at at})))
+(defn quiet-production! [root at]
+  (spit (str root "/production.edn") (production-edn {:at at}))
+  (spit (str root "/sites.edn") (pr-str (quiet-sites at))))
 
 (deftest review-findings
   (testing "CI の実行が長い（queue は短い）"
@@ -409,6 +414,7 @@
     (try
       (fs/create-dirs (str tmp "/d")) (fs/create-dirs (str tmp "/v/Tickets")) (fs/create-dirs (str tmp "/v/Projects/lolice-dora-metrics"))
       (spit (str tmp "/d/review-input.edn") (pr-str {:last-success t :steps [] :windows (dl/windows [] [] {:now t :pending []}) :ci [] :deploy-runs [] :ci-pending []}))
+      (spit (str tmp "/d/sites.edn") (pr-str (quiet-sites t)))
       (testing "照合の食い違いは notify、前週比は同じ記録の本番の節に出る"
         (prod! {})
         (let [r (go)]
