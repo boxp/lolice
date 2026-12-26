@@ -38,7 +38,7 @@ spec:
         runAsGroup: 101
       containers:
         - name: create-view
-          image: docker.io/clickhouse/clickhouse-server:26.12.4.14
+          image: docker.io/clickhouse/clickhouse-server:26.12.5.12
           # ClickHouse 26.12 images have no shell. clickhouse-client reads CLICKHOUSE_PASSWORD itself.
           command:
             - clickhouse-client
