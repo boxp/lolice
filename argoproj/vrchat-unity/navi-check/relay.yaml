@@ -5,7 +5,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: navi-relay-20261226-1
+  name: navi-relay-20261226-2
   namespace: vrchat-unity
   annotations:
     # 待っているあいだ、本番の Application の状態を Progressing にしない。
