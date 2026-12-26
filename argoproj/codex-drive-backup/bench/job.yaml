@@ -1,0 +1,122 @@
+# BOXP-1438（Obsidian Projects/codex-drive-backup/spec.md §5-3a）: 起動時の索引の並列読みを実 Drive で測る（1 回限り）。
+# 本番の置き場は一覧だけ。書込と削除は新しく作る boxp1438-bench だけ（idx-bench.clj が限定する）。
+# 本人保管の鍵（drive-backup-restic）は渡さない。置き場の条件は中継・codex-pack と同じ（本体と同居しない）。
+# backoffLimit 0: やり直しは名前を変えた Job を別 PR で。計測後、このディレクトリごと撤去する。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: boxp1438-idx-bench-1
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 5400
+  template:
+    metadata:
+      labels:
+        # 通信の許可は準備 Job と同じ（受信なし、kube-dns と公開 HTTPS だけ）。
+        app: codex-drive-backup-setup
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      priorityClassName: drive-backup-low
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              namespaces: [codex-workspace]
+              labelSelector:
+                matchLabels:
+                  app: codex-workspace
+      hostAliases:
+        - ip: 172.217.221.95
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.112.4
+          hostnames: [oauth2.googleapis.com]
+        - ip: 172.217.119.4
+          hostnames: [oauth2.googleapis.com]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: rclone-bin
+          image: docker.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+          command: ["cp", "/usr/local/bin/rclone", "/rbin/rclone"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: rbin
+              mountPath: /rbin
+      containers:
+        - name: bench
+          image: docker.io/babashka/babashka:1.13.232@sha256:2a55803da73f41375e10b0eb77d688ade54e81c60d7230de8b83045cef991675
+          command: ["bb", "/app/idx-bench.clj"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: RCLONE_CONFIG
+              value: /dev/null
+            - name: RCLONE_CONFIG_GD_TYPE
+              value: drive
+            - name: RCLONE_CONFIG_GD_SCOPE
+              value: drive.file
+            - name: RCLONE_CONFIG_GD_USE_TRASH
+              value: "false"
+            - name: RCLONE_CONFIG_GD_CLIENT_ID
+              valueFrom:
+                secretKeyRef: {name: drive-backup-client, key: client_id}
+            - name: RCLONE_CONFIG_GD_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: drive-backup-client, key: client_secret}
+            - name: RCLONE_CONFIG_GD_TOKEN
+              valueFrom:
+                secretKeyRef: {name: drive-backup-token, key: token}
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: app
+              mountPath: /app
+              readOnly: true
+            - name: rbin
+              mountPath: /rbin
+              readOnly: true
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: app
+          configMap:
+            name: boxp1438-idx-bench-script
+        - name: rbin
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: work
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
