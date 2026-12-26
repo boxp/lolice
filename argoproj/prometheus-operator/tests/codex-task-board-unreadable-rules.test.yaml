@@ -61,7 +61,7 @@ tests:
       - expr: count(ALERTS{alertname="CodexTaskBoardRunnerRestartLoop",alertstate="firing"})
         eval_time: 85m
         exp_samples: []
-  # R2: 30 分に 6 回の配備（Pod の入れ替え）と、1 つの Pod の 3 回の再起動、ほかのコンテナの再起動では出ない。
+  # R2: 30 分に 6 回の配備（Pod の入れ替え）（入れ替え前の Pod の 2 回の再起動を足すと 5 回）と、1 つの Pod の 3 回の再起動、ほかのコンテナの再起動では出ない。
   - interval: 1m
     input_series:
       - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner",pod="p1"}'
@@ -73,7 +73,7 @@ tests:
       - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner",pod="p4"}'
         values: '_x14 0x4 stale'
       - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner",pod="p5"}'
-        values: '_x19 0x4 stale'
+        values: '_x19 0x1 1x1 2x1 stale'
       - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner",pod="p6"}'
         values: '_x24 0x2 1x2 2x2 3x60'
       - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="obsidian-sync",pod="p6"}'

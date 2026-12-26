@@ -48,11 +48,11 @@ spec:
               runner は新しい run を始めない（動いている run は続く）。上限以下に戻れば自動で再開する。
             runbook_next_actions: 許可 = 読めない票の一覧（runner のログ）と同期の状態の調査、Owner への報告。禁止 = 承認のない票の削除・上書き、上限の変更、Runner の再起動。
         - alert: CodexTaskBoardRunnerRestartLoop
-          # 同じ Pod の中の再起動だけを数える（配備による Pod の入れ替えは新しい系列が 0 から始まり、数えない）。
+          # Pod ごとの再起動だけを数える（配備による Pod の入れ替えは新しい系列が 0 から始まり、数えない）。
           # changes は整数なので「3 回超 = 4 回以上」。increase は外挿で 3 回が 3.1 になり誤報する。
           # 2026-11-26〜12-26 の再生: 12-25 の連続終了（06:11 開始）で 06:25 に成立、それ以外の最大は 3 回。
           expr: |
-            sum(changes(kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner"}[30m])) > 3
+            max(changes(kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner"}[30m])) > 3
           keep_firing_for: 30m
           labels:
             severity: warning
