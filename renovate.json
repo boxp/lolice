@@ -429,13 +429,13 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "BOXP-459: codex-pack は作り直すと索引の読み直しに約 4 時間かかり、その間 Drive バックアップが失敗する。日次（02:00 UTC 開始）に重ならない 07:00〜18:59 UTC にだけ自動 merge する。platformAutomerge が有効だと automergeSchedule が守られないので切る",
+      "description": "BOXP-459: codex-pack は作り直すと索引の読み直しに約 4〜6 時間かかり（索引が増えるほど延びる）、その間 Drive バックアップが失敗する。日次（02:00 UTC 開始）に重ならないよう、13 時間以上前の 07:00〜12:59 UTC にだけ自動 merge する。platformAutomerge が有効だと automergeSchedule が守られないので切る",
       "matchFileNames": [
         "argoproj/codex-drive-backup/codex-pack.yaml"
       ],
       "groupName": "codex-pack",
       "automergeSchedule": [
-        "* 7-18 * * *"
+        "* 7-12 * * *"
       ],
       "platformAutomerge": false
     }
