@@ -4,8 +4,8 @@
 # 残す場面（本人の Unity・流している途中）は、ほかの場面から見えてしまうので、後で1つずつ流す。
 # 使い方: bash tests/vrchat-unity/navi-check-run-test.sh（本番と同じイメージの中でも流せる）
 set -u
-H="${NAVI_SRC:-$(cd "$(dirname "$0")/../../argoproj/vrchat-unity/navi-check" && pwd)}"; T=$(mktemp -d)
-trap 'kill $(jobs -p) $inside 2>/dev/null; pkill -f "$T/" 2>/dev/null; rm -rf "${T:?}"' EXIT
+H="${NAVI_SRC:-$(cd "$(dirname "$0")/../../argoproj/vrchat-unity/navi-check" && pwd)}"; T=$(mktemp -d); V=$(mktemp -d -p /var/tmp) # 本人の物（原本・HOME）の役は V に置く。検査の囲いは /tmp への書き込みを許すため
+trap 'kill $(jobs -p) $inside 2>/dev/null; pkill -f "$T/" 2>/dev/null; rm -rf "${T:?}" "${V:?}"' EXIT
 ok() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; [ -n "${C:-}" ] && { tail -n 4 "$C/log"; tr '\n' ',' < "$C/calls"; echo; } 2>/dev/null | sed "s/^/       /"; touch "$T/failed"; fi; }
 C=; inside=; . "$H/run.sh" || exit 1
 
@@ -33,13 +33,15 @@ j=$(grep -oE 'NaviCheck\.(Edit|Play)' <<< "$*" | tr 'A-Z' 'a-z' | cut -d. -f2); 
 echo "$j ${VGL:+gpu}${VGL:-plain} plan=$NAVI_PLAN" | sed 's/gpu1/gpu/' >> "$FAKE/calls"; env | sort > "$FAKE/env.$j"; ls -A "$HOME" "$HOME/.config/unity3d/Unity/licenses" > "$FAKE/home.$j" 2>&1
 log=$(grep -oE -- '-logFile [^ ]+' <<< "$*" | cut -d' ' -f2); echo "import ok" > "$log"; echo "[Licensing] serial number XX-1234" >> "$log"
 for n in 443 "$INSIDE"; do (exec 3<>"/dev/tcp/127.0.0.1/$n") 2>&1 | grep -m1 -oE "Permission denied|refused" || echo ok; done > "$FAKE/net.$j" # 子の子から、外の番号と内側の番号へつなぐ
+try() { if ("$@") >/dev/null 2>&1; then echo -n "$t:できた "; else echo -n "$t:だめ "; fi; }; add() { echo x >> "$1"; }; both() { mkdir "$p/x1" "$p/x2" && touch "$p/x1/f" && mv "$p/x1/f" "$p/x2/g" && ln "$p/x2/g" "$p/x1/h" && rm -r "$p/x1" "$p/x2"; }
+{ t=原本を見る try ls "$ORIG"; t=原本を読む try cat "$ORIG/Assets/a b.png"; t=原本に書く try add "$ORIG/Assets/a b.png"; t=原本に作る try touch "$ORIG/Assets/new"; t=原本から消す try rm "$ORIG/Assets/csc.rsp"; t=クッキーを読む try cat "$OWNER/.config/VRChat/cookie"; t=本人の所に作る try touch "$OWNER/new"; t=ほかの控えを読む try ls "$ORIG/../../.ops/navi-check/state"; t=写しで作る・移す・消す try both; t=一時の場所に書く try touch "$TMPDIR/x"; } > "$FAKE/fs.$j"
 ls "$p/Library" >/dev/null 2>&1 && echo kept >> "$FAKE/library" || echo new >> "$FAKE/library"; mkdir -p "$p/Library"
 (cd "$p" && find . -type f | sort) > "$FAKE/files.$j"; cp "$p/ProjectSettings/ProjectSettings.asset" "$FAKE/settings.asset"; cp "$p/Packages/manifest.json" "$FAKE/manifest.json"
 end() { echo "合格 $j" > "$NAVI_OUT/check.txt"; echo x > "$NAVI_OUT/$j.png"; [ "$j" = edit ] && touch "$p/Assets/NaviCheck/work.unity"; echo "終わり $1" >> "$NAVI_OUT/check.txt"; exit "$1"; }
 case "$(cat "$FAKE/$j")" in
   ok) end 0 ;; bad) end 2 ;; crash) exit 139 ;; crash-gpu) [ -n "${VGL:-}" ] && exit 139; end 0 ;;
   cs) echo "Assets/NaviCheck/Editor/NaviCheck.cs(1,1): error CS1002: ; expected" >> "$log"; exit 1 ;;
-  touch) echo changed >> "$ORIG/Assets/a b.png"; end 0 ;;
+  wait) touch "$FAKE/waiting"; for _ in $(seq 200); do [ -e "$FAKE/go" ] && break; sleep 0.1; done; end 0 ;;
   hold) exec -a /x/Editor/Unity sleep 300 ;;
   hub) exec -a /x/Editor/Unity python3 -I -c 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(300)' "$HUB" ;;
 esac
@@ -50,8 +52,8 @@ for _ in $(seq 50); do [ -s "$T/inside" ] && break; sleep 0.1; done; export INSI
 mkdir -p "$T/k/navi/KohakoNavi" "$T/k/navi/NaviCheck/Editor"; touch "$T/k/navi/KohakoNavi/k.fbx" "$T/k/navi/NaviCheck/Editor/NaviCheck.cs"; echo trimmed > "$T/k/navi/NaviCheck/target.unity"
 sum() { sha256sum < "$1" | cut -c1-64; }
 new() { # $1=名前 $2=編集時の振る舞い $3=再生中の振る舞い
-  C="$T/$1"; O="$C/work/projects/vrchat_9-Migrated-Migrated"; S="$C/work/.ops/navi-check"; mkdir -p "$C/one" "$C/home/.config/unity3d/Unity/licenses" "$C/home/.config/VRChat" "$O/Assets/Scenes" "$O/Assets/other" "$O/ProjectSettings/Packages/com.vrchat.base" "$O/Library/PackageCache" "$S/in"
-  echo lic > "$C/home/.config/unity3d/Unity/licenses/UnityEntitlementLicense.xml"; echo cookie > "$C/home/.config/VRChat/cookie"
+  C="$T/$1"; A="$V/$1/home"; O="$V/$1/work/projects/vrchat_9-Migrated-Migrated"; S="$V/$1/work/.ops/navi-check"; mkdir -p "$C/one" "$A/.config/unity3d/Unity/licenses" "$A/.config/VRChat" "$O/Assets/Scenes" "$O/Assets/other" "$O/ProjectSettings/Packages/com.vrchat.base" "$O/Library/PackageCache" "$S/in"
+  echo lic > "$A/.config/unity3d/Unity/licenses/UnityEntitlementLicense.xml"; echo cookie > "$A/.config/VRChat/cookie"
   echo scene-1 > "$O/Assets/Scenes/SampleScene.unity"; echo png > "$O/Assets/a b.png"; echo meta > "$O/Assets/a b.png.meta"; echo rsp > "$O/Assets/csc.rsp"; echo no > "$O/Assets/other/x.cs"
   local d; for d in com.vrchat.base com.vrchat.avatars com.vrcfury.vrcfury com.vrchat.core.vpm-resolver jp.boxp.ops-probe; do mkdir -p "$O/Packages/$d"; echo "{}" > "$O/Packages/$d/package.json"; done
   for d in com.unity.burst@1.8.12 com.unity.mathematics@1.2.6 com.unity.ads@4.4.2 com.unity.test-framework@1.1.33 com.unity.ext.nunit@1.0.6; do mkdir -p "$O/Library/PackageCache/$d/.Runtime"; echo "{\"name\":\"${d%@*}\"}" > "$O/Library/PackageCache/$d/package.json"; echo lib > "$O/Library/PackageCache/$d/.Runtime/x.so"; done; echo big > "$O/Library/ArtifactDB"
@@ -59,12 +61,12 @@ new() { # $1=名前 $2=編集時の振る舞い $3=再生中の振る舞い
   echo '{"dependencies":{"com.unity.ads":{"version":"4.4.2","source":"registry","dependencies":{}},"com.unity.burst":{"version":"1.8.12","source":"registry","dependencies":{"com.unity.mathematics":"1.2.1"}},"com.unity.mathematics":{"version":"1.2.6","source":"registry","dependencies":{}},"com.unity.test-framework":{"version":"1.1.33","source":"registry","dependencies":{"com.unity.ext.nunit":"1.0.6"}},"com.unity.ext.nunit":{"version":"1.0.6","source":"registry","dependencies":{}},"com.unity.ugui":{"version":"1.0.0","source":"builtin","dependencies":{}},"com.vrchat.base":{"version":"file:com.vrchat.base","source":"embedded","dependencies":{"com.unity.burst":"1.8.12"}}}}' > "$O/Packages/packages-lock.json"
   printf 'PlayerSettings:\n  cloudProjectId: abc-123\n  projectName: my\n  organizationId: me\n  m_ActiveColorSpace: 1\n' > "$O/ProjectSettings/ProjectSettings.asset"; printf 'EditorSettings:\n  m_EnterPlayModeOptionsEnabled: 1\n' > "$O/ProjectSettings/EditorSettings.asset"; echo 'm_EditorVersion: 2022.3.22f1' > "$O/ProjectSettings/ProjectVersion.txt"; echo '{}' > "$O/ProjectSettings/Packages/com.vrchat.base/settings.json"
   cp -r "$T/k" "$C/k"; { printf '%s\tAssets/a b.png\n' "$(sum "$O/Assets/a b.png")"; printf '%s\tAssets/csc.rsp\n' "$(sum "$O/Assets/csc.rsp")"; } > "$C/k/navi/files.txt"; sum "$O/Assets/Scenes/SampleScene.unity" > "$C/k/navi/scene.sha256"; kit "$C/kit.tgz"
-  cp "$H/run.sh" "$H/offline.py" "$C/one/"; echo "$1" > "$C/one/id"; echo "$(sum "$C/kit.tgz") $(stat -c %s "$C/kit.tgz")" > "$C/one/kit.txt"
+  cp "$H/run.sh" "$H/fence.py" "$C/one/"; echo "$1" > "$C/one/id"; echo "$(sum "$C/kit.tgz") $(stat -c %s "$C/kit.tgz")" > "$C/one/kit.txt"
   echo "$2" > "$C/edit"; echo "$3" > "$C/play"; : > "$C/calls"; : > "$C/log"; before=$(census)
 }
 kit() { tar -C "$C/k" -czf "$1" navi; }
 census() { (cd "$O" && find . -type f -printf '%P %s %T@ %C@\n' | sort); }
-go() { env PATH="$T/bin:$PATH" HOME="$C/home" VRCHAT_UNITY_WORK="$C/work" NAVI_TMP="$C/tmp/navi" NAVI_HUB="$C/hub.sock" HUB="$C/hub.sock" NAVI_START="${START:-0}" NAVI_TICK=0.2 NAVI_STALL_SECONDS="${STALL:-600}" NAVI_QUIET="${QUIET:-2}" NAVI_MAX_SECONDS="${MAX:-600}" NAVI_MIN_FREE=0 FAKE="$C" ORIG="$O" DISPLAY= DBUS_SESSION_BUS_ADDRESS=unix:x GNOME_KEYRING_CONTROL=/x SSH_AUTH_SOCK=/x bash "$C/one/run.sh" >> "$C/log" 2>&1 & pid=$!; }
+go() { env PATH="$T/bin:$PATH" HOME="$A" VRCHAT_UNITY_WORK="${O%/projects/*}" OWNER="$A" NAVI_TMP="$C/tmp/navi" NAVI_HUB="$C/hub.sock" HUB="$C/hub.sock" NAVI_START="${START:-0}" NAVI_TICK=0.2 NAVI_STALL_SECONDS="${STALL:-600}" NAVI_QUIET="${QUIET:-2}" NAVI_MAX_SECONDS="${MAX:-600}" NAVI_MIN_FREE=0 FAKE="$C" ORIG="$O" DISPLAY= DBUS_SESSION_BUS_ADDRESS=unix:x GNOME_KEYRING_CONTROL=/x SSH_AUTH_SOCK=/x bash "$C/one/run.sh" >> "$C/log" 2>&1 & pid=$!; }
 put() { cp "$1" "$S/in/.p" && mv "$S/in/.p" "$S/in/$2"; }
 plan() { echo "$1" > "$C/p"; put "$C/p" plan; }
 until_() { for _ in $(seq 200); do eval "$1" && return 0; sleep 0.1; done; return 1; }
@@ -89,7 +91,9 @@ e="$C/env.edit"; ok "本人の設定フォルダーは見えない。ライセ�
 ok "本人の鍵束へつながらない・外へ出ない" '! grep -qE "^(DBUS_SESSION_BUS_ADDRESS|GNOME_KEYRING_CONTROL|SSH_AUTH_SOCK)=" $e && grep -qx "https_proxy=http://127.0.0.1:9" $e && grep -qx "HTTPS_PROXY=http://127.0.0.1:9" $e'
 ok "公式 CLI に、本人の Hub につながない・認証の係を残さないよう頼む" 'grep -qx UNITY_NO_EDITOR_IDENTITY_SERVER=1 $e && grep -qx UNITY_NO_AUTH_BROKER=1 $e'
 ok "検査の Unity とその子は、外の番号（443）へつなげない。内側へはつながる" '[ "$(tr "\n" , < "$C/net.edit")" = "Permission denied,ok," ] && [ "$(tr "\n" , < "$C/net.play")" = "Permission denied,ok," ]'
-ok "ほかのプロセスには効かない" '! (exec 3<>/dev/tcp/127.0.0.1/443) 2>&1 | grep -q "Permission denied"'
+want="原本を見る:だめ 原本を読む:だめ 原本に書く:だめ 原本に作る:だめ 原本から消す:だめ クッキーを読む:だめ 本人の所に作る:だめ ほかの控えを読む:だめ 写しで作る・移す・消す:できた 一時の場所に書く:できた "
+ok "原本と本人の設定フォルダーは、検査の Unity とその子からは読めず、書けない。写しの中は全部できる" '[ "$(cat "$C/fs.edit")" = "$want" ] && [ "$(cat "$C/fs.play")" = "$want" ]'
+ok "囲いは、ほかのプロセスには効かない" '! (exec 3<>/dev/tcp/127.0.0.1/443) 2>&1 | grep -q "Permission denied" && ls "$O" "$A" >/dev/null'
 ok "原本は、前と同じ" '[ "$(census)" = "$before" ] && [ "$(jq -r .original "$S/out/status.json")" = same ] && [ "$(jq -r .scene "$S/out/status.json")" = same ]'
 kill $pid; wait $pid 2>/dev/null; go; ok "Pod が作り直されても、済んだ依頼は流し直さない" 'until_ "[ \$(grep -c 流し終わりました $C/log) -ge 2 ]" && sleep 0.5 && [ "$(calls)" = "edit play " ]'
 for p in '2; rm x' '1 play' '2 build'; do plan "$p"; done; sleep 0.6; ok "決めた言葉でない依頼・前と同じ番号では何もしない" '[ "$(calls)" = "edit play " ]'
@@ -127,8 +131,8 @@ new playcrash ok crash; put "$C/kit.tgz" kit.tgz; go; ok "再生中は、控え�
 s_bad() {
 new bad bad ok; put "$C/kit.tgz" kit.tgz; go; ok "検査の不合格は落ちたのとは違う。再生へ進む" 'until_ "state idle" && [ "$(calls)" = "edit play " ]'; off
 }
-s_stall() {
-local STALL=3; new stall hold ok; put "$C/kit.tgz" kit.tgz; go; ok "記録が進まなければ、固まったとみなして止め、落ちた時と同じに扱う" 'until_ "[ \"\$(calls 2)\" = \"gpu plain \" ]" && grep -q 途中で落ちました "$C/log"'; echo ok > "$C/edit"; off
+s_stall() { # 混んだ機械でも、始まる前に「固まった」とならない長さにする
+local STALL=8; new stall hold ok; put "$C/kit.tgz" kit.tgz; go; until_ '[ -s "$C/calls" ]'; echo ok > "$C/edit"; ok "記録が進まなければ、固まったとみなして止め、落ちた時と同じに扱う" 'until_ "state idle" && [ "$(calls 2)" = "gpu plain plain " ] && [ "$(calls)" = "edit edit play " ] && grep -q "途中で落ちました（gpu）" "$C/log"'; off
 }
 
 # ---- 例: 場面が変わっていた・原本が変わった・期限・一式の差し替え・設定が無い
@@ -136,10 +140,10 @@ s_scene() {
 new scene ok ok; echo scene-2 > "$O/Assets/Scenes/SampleScene.unity"; put "$C/kit.tgz" kit.tgz; go; ok "いまの場面が違えば、いまの場面の写しを使い、知らせる" 'until_ "state idle" && grep -qx ./Assets/NaviCheck/full.unity "$C/files.edit" && ! grep -q target.unity "$C/files.edit" && [ "$(jq -r .scene "$S/out/status.json")" = changed ]'; off
 }
 s_touch() {
-new touch touch ok; put "$C/kit.tgz" kit.tgz; go; ok "原本が変わったら、戻さずに知らせる" 'until_ "state idle" && [ "$(jq -r .original "$S/out/status.json")" = changed ] && grep -q changed "$O/Assets/a b.png" && tar xOf "$S"/out/*-1.tar --wildcards "*/original.txt" | grep -q "a b.png"'; off
+new touch wait ok; put "$C/kit.tgz" kit.tgz; go; until_ '[ -e "$C/waiting" ]'; echo changed >> "$O/Assets/a b.png"; touch "$C/go"; ok "流している間に原本が変わったら、戻さずに知らせる" 'until_ "state idle" && [ "$(jq -r .original "$S/out/status.json")" = changed ] && grep -q changed "$O/Assets/a b.png" && tar xOf "$S"/out/*-1.tar --wildcards "*/original.txt" | grep -q "a b.png"'; off
 }
 s_late() {
-local MAX=3; new late hold ok; put "$C/kit.tgz" kit.tgz; go; ok "期限で止まり、新しい依頼も受けない" 'until_ "grep -q edit $C/calls" && until_ "state rest" && ! pgrep -f "^/x/Editor/Unity" >/dev/null && plan "2 edit" && sleep 0.5 && [ "$(calls)" = "edit " ]'
+local MAX=8; new late hold ok; put "$C/kit.tgz" kit.tgz; go; ok "期限で止まり、新しい依頼も受けない" 'until_ "grep -q edit $C/calls" && until_ "state rest" && ! pgrep -f "^/x/Editor/Unity" >/dev/null && plan "2 edit" && sleep 0.5 && [ "$(calls)" = "edit " ]'
 kill $pid; wait $pid 2>/dev/null; go; ok "Pod が作り直されても、期限は延びない" 'sleep 1; state rest && [ "$(calls)" = "edit " ]'; off; ok "期限の後も片付く" gone
 }
 s_swap() {
@@ -150,10 +154,10 @@ s_running() {
 new running hold ok; put "$C/kit.tgz" kit.tgz; go; until_ 'pgrep -f "^/x/Editor/Unity" >/dev/null'; ok "流している間に外されたら、止めて片付ける" 'off && gone && [ "$(census)" = "$before" ]'
 }
 s_open() {
-new open ok ok; echo "raise SystemExit(3)" > "$C/one/offline.py"; put "$C/kit.tgz" kit.tgz; go; ok "接続を断る仕組みが使えなければ、Unity を起こさずに知らせる" 'until_ "state idle" && [ ! -s "$C/calls" ] && grep -q "つながらない形にできない" "$C/log"'; off
+new open ok ok; echo "raise SystemExit(3)" > "$C/one/fence.py"; put "$C/kit.tgz" kit.tgz; go; ok "囲いを作れなければ、Unity を起こさずに知らせる" 'until_ "state idle" && [ ! -s "$C/calls" ] && grep -q "囲いを作れない" "$C/log"'; off
 }
 s_start() {
-local START=3; new start ok ok; put "$C/kit.tgz" kit.tgz; go; ok "起動してすぐは、一式があっても流さない（本人の Hub が先）" 'until_ "state wait" && sleep 1.5 && [ ! -s "$C/calls" ] && until_ "state idle" && [ "$(calls)" = "edit play " ]'; off
+local START=6; new start ok ok; put "$C/kit.tgz" kit.tgz; go; ok "起動してすぐは、一式があっても流さない（本人の Hub が先）" 'until_ "state wait" && sleep 1.5 && [ ! -s "$C/calls" ] && until_ "state idle" && [ "$(calls)" = "edit play " ]'; off
 }
 s_hub() {
 new hub hub ok; python3 -I -c 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); k = [s.accept() for _ in range(2)]; time.sleep(300)' "$C/hub.sock" & hub=$!

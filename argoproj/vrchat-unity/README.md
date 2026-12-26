@@ -227,7 +227,7 @@ Deployment の受け口は、外すと Pod が作り直されるので空のま�
 ちびコハコを肩に付けた時の負荷・追従・視界・干渉・ほかの仕掛けを比べる。決まりと例は vault `Projects/kohako-vrchat-companion/navi-companion-spec.md` の7節。
 
 - 原本のプロジェクトは読むだけ。写しは `/work/.ops/navi-check/project` に作る。ログイン・Build・アップロードはしない。HOME は空の別の場所を使う。
-- 検査の Unity とその子は、外とつながらない。カーネルの Landlock で、1024 番より小さい番号への TCP の接続を断ってから起こす（`offline.py`。この Pod から外へ開いているのは 443 番だけ）。断れない時は起こさない。本人の Unity・Hub には効かない。
+- 検査の Unity とその子は、カーネル（Landlock）の囲いの中で動かす（`fence.py`）。原本（`/work`）と本人の HOME は読むことも書くこともできず、使えるのは写し・結果・空の HOME・`/tmp` だけ。1024 番より小さい番号への TCP の接続もできないので、外へ出られない（この Pod から外へ開いているのは 443 番だけ）。囲えない時は起こさない。本人の Unity・Hub には効かない。
 - 検査の Unity は、本人の Hub にもつながない。公式 CLI の `UNITY_NO_EDITOR_IDENTITY_SERVER=1` で止める（付けないと、CLI が Hub に話しかけ、Editor にも `-hubIPC` を渡す）。Hub の受け口の場所は HOME を変えても同じなので、もしつながったら、その回を止めて知らせる。
 - **検査中に本人が Unity を開いても困らない**。検査の Unity だけがすぐ止まって譲り、閉じて2分たつと続きから流す。Pod の起動から2分は流さない（Hub が先）。長くても12時間で自分から止まる。
 - 一式（公開しない素材と検査の台本）は git に置かない。`navi-check/kit.txt` の大きさと sha256 が同じ物だけを使う。

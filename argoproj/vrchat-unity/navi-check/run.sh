@@ -6,7 +6,8 @@
 # - 本人が Unity を開いたら、こちらの Unity だけを止めて譲る。
 # - 一式（公開しない素材と検査の台本）は、一時 Job navi-relay が $S/in に置く。kit.txt の sha256 と違う物は使わない。
 # - ログイン・Build・アップロードはしない。認証情報は読まない（ライセンスのファイルだけ、中身を見ずに写しを使う）。
-# - 検査の Unity とその子は、外とつながらない（offline.py。本人の Unity には効かない）。本人の Hub にもつながない。
+# - 検査の Unity とその子は、囲いの中で動かす（fence.py）。原本と本人の HOME は読めず、書けず、外とつながらない。本人の Unity には効かない。
+#   本人の Hub にもつながない。
 # - 標準出力（Loki）には決めた行と、検査の台本が書いた行だけを出す。Unity は公式 CLI だけで動かす（BOXP-865 CD-04）。
 # - 消す行の変数は、空なら止まる形（${名前:?}）で書く。
 set -uo pipefail
@@ -139,7 +140,7 @@ check_original() { # 流す前の一覧と比べる。違っても戻さない�
 }
 
 # ---- Unity を流す
-offline() { python3 -I "$ONE/offline.py" "$@"; } # このコマンドとその子だけを、外とつながらない形で起こす
+FENCE=(python3 -I "$ONE/fence.py" --hide "$W" --hide "$OWNER_HOME" --write "$P" --write "$S/res" --write "$R" --write /tmp --write /dev --write /proc --) # この後のコマンドとその子だけを囲う
 tidy_log() { # $1→$2。ライセンスの行は、失敗の理由だけを値を伏せて残す。メールと長い値も伏せる
   [ -f "$1" ] || return 0
   sed -E -e '/licens|entitlement|serial number|machine ?(id|binding)|access ?token|session ?id/I{/error|fail|invalid|expired|mismatch|unable|no valid|not (found|active|valid)/I!d;s/[[:alnum:]_.+\/=-]*[0-9][[:alnum:]_.+\/=-]{4,}/<…>/g}' \
@@ -154,9 +155,9 @@ stage() { # $1=edit | play $2=gpu | plain → 0 最後まで流れた / 1 途中
     unset DBUS_SESSION_BUS_ADDRESS GNOME_KEYRING_CONTROL SSH_AUTH_SOCK XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
     export "${MARK?}" HOME="$R/home" TMPDIR="$R/tmp" XDG_RUNTIME_DIR="$R/run" NAVI_OUT="$L" NAVI_PLAN="$PLAN"
     export UNITY_NO_EDITOR_IDENTITY_SERVER=1 UNITY_NO_AUTH_BROKER=1 # 公式 CLI の切り替え。本人の Hub に話しかけず、Editor にも -useHub・-hubIPC を渡さない。認証の係も残さない
-    export http_proxy=http://127.0.0.1:9 no_proxy=localhost,127.0.0.1,::1 # つながらない中継先。断るのは offline.py で、これは待たずに済ませるため
+    export http_proxy=http://127.0.0.1:9 no_proxy=localhost,127.0.0.1,::1 # つながらない中継先。断るのは囲いで、これは待たずに済ませるため
     export https_proxy="$http_proxy" HTTP_PROXY="$http_proxy" HTTPS_PROXY="$http_proxy" NO_PROXY="$no_proxy"
-    exec nice -n 10 python3 -I "$ONE/offline.py" "${how[@]}" unity --non-interactive open "$P" --editor-path "$EDITOR_BIN" --build-target StandaloneWindows64 --wait --batchmode \
+    exec nice -n 10 "${FENCE[@]}" "${how[@]}" unity --non-interactive open "$P" --editor-path "$EDITOR_BIN" --build-target StandaloneWindows64 --wait --batchmode \
       --args "-logFile $L/editor.raw -executeMethod KohakoNavi.Check.NaviCheck.${1^}"
   ) > "$L/cli.raw" 2>&1 &
   pid=$!; t=$SECONDS; beat=$t; moved=$t
@@ -195,7 +196,7 @@ run_request() { # 残っている依頼を1つ流す。途中で止めた時は�
   if [ "$(df -B1 --output=avail "$W" | tail -n1)" -le "${NAVI_MIN_FREE:-21474836480}" ]; then say "空きが 20GB より少ないので流しません"; jobs=(); fi
   [[ " $PLAN " == *" fresh "* ]] && rm -rf "${P:?}/Library"
   rm -f "${ST:?}/owner-used"; census > "$ST/before"; clean_home || jobs=()
-  offline true || { say "検査の Unity を外とつながらない形にできないので、流しません"; jobs=(); }
+  mkdir -p "$P" && "${FENCE[@]}" true || { say "検査の Unity の囲いを作れないので、流しません"; jobs=(); }
   for j in "${jobs[@]}"; do
     if [ "$j" = edit ]; then rm -f "${ST:?}/${TAG:?}.edit"; copy_project || break; fi
     attempt "$j"; rc=$?; editor_open owner && touch "$ST/owner-used"
