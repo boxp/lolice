@@ -49,6 +49,9 @@ class KohakoKanbanReadTest(unittest.TestCase):
         (self.vault / 'Tickets' / 'BOXP-1.md').write_text('---\nid: BOXP-1\n---\n\n# t\r\n\n## Notes\n\n- 全文\n')
         (Path(tmp.name) / 'secret.md').write_text('outside')
         os.environ['KOHAKO_VAULT_ROOT'] = str(self.vault)
+        self.media = Path(tmp.name) / 'media'
+        os.environ['KOHAKO_NOTE_MEDIA_ROOT'] = str(self.media)
+        self.addCleanup(os.environ.pop, 'KOHAKO_NOTE_MEDIA_ROOT', None)
         self.addCleanup(os.environ.pop, 'KOHAKO_VAULT_ROOT', None)
         sys.path.insert(0, str(app))
         self.addCleanup(sys.path.remove, str(app))
@@ -136,6 +139,49 @@ class KohakoNoteReadTest(KohakoKanbanReadTest):
         self.assertEqual(original.read_bytes(), data)
         for marker in ('owner', 'alias', 'private-content'):
             self.assertNotIn(marker, out.getvalue())
+
+    def test_media_is_read_only_from_its_own_root(self):
+        """BOXP-1441: expected values from note-preview-spec.md「素材置き場（vault の外）」."""
+        import contextlib
+        import io
+        folder = self.media / 'Projects/a/media'
+        folder.mkdir(parents=True)
+        (folder / 'clip.WEBM').write_bytes(b'synthetic-movie')
+        (folder / 'inside.png').symlink_to(folder / 'real.png')
+        (folder / 'real.png').write_bytes(b'png')
+        outside = self.media.parent / 'secret.png'
+        outside.write_bytes(b'outside')
+        (folder / 'escape.png').symlink_to(outside)
+        (folder / 'alias.png').symlink_to(folder / 'note.md')
+        (folder / 'note.md').write_text('note')
+        (folder / '.hidden.png').write_bytes(b'hidden')
+        (self.vault / 'vault-only.png').write_bytes(b'vault')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.request('/media?path=Projects/a/media/clip.WEBM'), (200, b'synthetic-movie'))
+            self.assertEqual(self.request('/media?path=Projects/a/media/inside.png'), (200, b'png'))
+            for path in ('Projects/a/media/none.png', 'Projects/a/media/escape.png', 'Projects/a/media/alias.png',
+                         'Projects/a/media/note.md', 'Projects/a/media/.hidden.png', 'Projects/a/media', 'vault-only.png',
+                         '../secret.png', 'Projects/../../secret.png', str(outside), 'x.svg', '', 'a.png&path=b.png'):
+                status, body = self.request('/media?path=' + path)
+                self.assertEqual(status, 404, path)
+                self.assertNotIn(b'outside', body)
+            self.assertEqual(self.request('/media')[0], 404)
+            self.assertEqual(self.request('/files?path=Projects/a/media/clip.WEBM')[0], 404)
+            for method in ('POST', 'PUT', 'DELETE', 'PATCH'):
+                self.assertEqual(self.request('/media?path=Projects/a/media/clip.WEBM', method)[0], 405)
+        self.assertNotIn('clip', out.getvalue())
+
+    def test_media_limits(self):
+        self.media.mkdir()
+        for name, limit in (('a.png', 5 * 1024 * 1024), ('a.webm', 30 * 1024 * 1024), ('a.wav', 30 * 1024 * 1024)):
+            with (self.media / name).open('wb') as f:
+                f.truncate(limit)
+            status, data = self.request('/media?path=' + name)
+            self.assertEqual((status, len(data)), (200, limit))
+            with (self.media / name).open('ab') as f:
+                f.write(b'x')
+            self.assertEqual(self.request('/media?path=' + name)[0], 413)
 
     def test_pdf_limit(self):
         path = self.vault / 'large.pdf'
