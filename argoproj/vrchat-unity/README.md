@@ -210,26 +210,6 @@ ConfigMap `vrchat-unity-oneshot` がある間だけ、ops の最後に中の `ru
 BOXP-1409 では、本人が承認した「おかえりの一室」1件の新規・非公開の送信にだけ使い、2026-12-25 に送信を確かめて外した（中身は lolice #2167）。
 Deployment の受け口は、外すと Pod が作り直されるので空のまま残す。次に使うときも、中身ごとに本人の承認が要る。
 
-## ひとはこ第18版の検査と非公開の送信（`hitohako/`、BOXP-1397、一時）
-
-本人が承認した1回限りの作業（BOXP-1397 CD-08）。仕様は vault `Projects/hitohako-3d/vrchat-upload-spec.md`。作りは BOXP-1436（#2197・#2200・#2201）と同じ。
-上の受け口で `hitohako/run.sh` が動き、次の段を流す。
-
-1. `build`: 編集用のプロジェクトに「ひとはこ」第18版を `Assets/Hitohako` として置き、新しい場面 `Assets/Scenes/Hitohako.unity` に組み立てる。SDK の検査・試しの組み立て・見た目の撮影まで行い、送らない。
-2. `upload`: 担当が 1 の結果を見て頼んだ時だけ、別アバターとして新規・非公開で1回送る。**ログインと権利の確認の窓は本人だけが操作する。**
-3. `verify`: 送信の成否が分からない時（「送信中」の印が残っている時）だけ、2 の代わりにサーバーを読む。送らない。
-
-- どの段も前後で控えと比べ、前からあったファイルが変わっていたら戻す。増えてよいのは `Assets/Hitohako` と新しい場面だけ。
-- 本人の Unity が開いている間は何もせず、閉じて2分たつまで待つ。
-- 一式は公開しない素材なので git に置かず、sha256（`kit.txt`）だけを決める。一時 Job `hitohako-relay` が codex-workspace から受け取る:
-  `curl --noproxy '*' -T kit.tgz http://<Pod の IP>/kit`、依頼は `/plan` へ（例 `2 upload`）、様子は `/state`、結果は `/out/<名前>`。
-  この Job に Unity は入っておらず、受け渡しのフォルダーしか見えず、外へは何も出ない（BOXP-1397 CD-07 が止めている一時 Unity Job とは別の物）。
-- 様子は Loki の `hitohako[<id>]:` の行と、デスクトップ右下の窓に出る。始めてから3日で、もう何も流さなくなる。
-- 試験: `tests/vrchat-unity/hitohako-run-test.sh`・`hitohako-relay-test.sh`。`hitohako-guard-test.sh` は同じイメージの中で、公式 SDK を置いて流す。
-
-片付け: `kustomization.yaml` の `- hitohako` と `hitohako/`・試験・Renovate の例外を外す（Pod は作り直さない）。`run.sh` は外されたのを見て、控えを消して終わる。
-新しい場面と `Assets/Hitohako` は残る。
-
 ## 一式の直接配置（`drop/`、BOXP-1409）
 
 公開しない一式1つを、codex-workspace から project の PVC の専用フォルダーへ、クラスタの中だけで1回置く。`unity-editor` の Pod は作り直さない。

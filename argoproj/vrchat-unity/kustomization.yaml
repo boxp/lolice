@@ -9,14 +9,13 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
-  # ひとはこ第18版の検査と、新しい別アバターとしての非公開の送信（BOXP-1397、一時）。使い終わったら、この行と hitohako/ ごと外す。
-  - hitohako
   # 一式の直接配置（drop/）は使う時だけ `- drop` を足す（README「一式の直接配置」）。BOXP-1409 では 2026-12-24 に1回使って外した。
   # BOXP-884 TD-05（CD-06・CD-07）: 初回取り込み前の短期スナップショット vrchat-unity-project-pre-import-20261201-1 は、
   # 取り込み結果（import-20261201-1）を確かめたので git から外した（Prune=false のため Argo は消さない。
   # Longhorn の trim/cleanup で消えたあと selfHeal が同名で撮り直さないように外す）。以後の戻し先は staging 原本。
   # 写しの上でのアバターの検査（navi-check/、BOXP-1433）は、2026-12-26 に使って外した。作りと使い方は #2190 の README。
   # ちびコハコの取り付けと、別アバターとしての非公開の送信（shoulder/、BOXP-1436）も、2026-12-26 に使って外した。作りと使い方は #2197・#2200・#2201 の README。
+  # ひとはこ第18版の検査と、新しい別アバターとしての非公開の送信（hitohako/、BOXP-1397）も、2026-12-26 に使って外した。作りと使い方は #2210 の README。
 
 # boxp/arch の .github/workflows/build-vrchat-unity-image.yml が main で push するタグに固定する。
 images:
