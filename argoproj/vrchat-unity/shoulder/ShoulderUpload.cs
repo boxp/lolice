@@ -6,7 +6,7 @@
 // - 書き出すのは決めた文だけ。作者の名前・メール・認証情報は書かない。
 using System; using System.Collections.Generic; using System.IO; using System.Linq; using System.Reflection; using System.Security.Cryptography; using System.Text; using System.Text.RegularExpressions; using System.Threading.Tasks;
 using UnityEditor; using UnityEditor.SceneManagement; using UnityEngine; using UnityEngine.SceneManagement;
-using VRC.Core; using VRC.SDK3A.Editor; using VRC.SDK3.Avatars.Components; using VRC.SDKBase.Editor; using VRC.SDKBase.Editor.Api;
+using UnityEngine.UIElements; using VRC.Core; using VRC.SDK3A.Editor; using VRC.SDK3A.Editor.Elements; using VRC.SDK3.Avatars.Components; using VRC.SDKBase.Editor; using VRC.SDKBase.Editor.Api;
 
 public static class ShoulderUpload
 {
@@ -145,7 +145,9 @@ public static class ShoulderUpload
         pipe = Only(); target = pipe.gameObject;
         if (Sha(Scene) != saved || target.name != Copy || !target.activeSelf || !string.IsNullOrWhiteSpace(pipe.blueprintId)) { End("failed: 書き出しの試しで場面が変わった"); return; }
         if (!VRCSdkControlPanel.TryGetBuilder<IVRCSdkAvatarBuilderApi>(out builder)) { End("failed: SDK の送信の入口が取れない"); return; } // 場面を開き直した後の物
-        panel.Focus(); builder.SelectAvatar(target); await Task.Delay(5000);
+        // 開き直した直後は、SDK の画面の一覧に、閉じた場面のアバターが残っている。その間に SelectAvatar を呼ぶと、消えた物の名前を読んで落ちる。SDK が1秒ごとの見直しで、この複製に替えるのを待つ
+        var shown = target.GetComponent<VRCAvatarDescriptor>(); panel.Focus(); for (var n = 0; panel.rootVisualElement.Q<AvatarSelector>()?.SelectedAvatar != shown; n++) { if (n >= 60) { End("failed: SDK の画面が、開き直した場面に替わらない"); return; } await Task.Delay(1000); }
+        await Task.Delay(5000);
 
         File.WriteAllLines(State("before"), mine.Select(Line)); if (File.Exists(State("id"))) File.Delete(State("id"));
         var guard = new AvatarIdGuard(builder, () => pipe.blueprintId, v => pipe.blueprintId = v, mine.Select(a => a.id)); var agreed = false; var uploading = false;
