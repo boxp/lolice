@@ -131,6 +131,7 @@ esac
                                (not (contains? (secret-refs adapter) "drive-backup-restic"))))
   (check "adapter secrets are Drive auth + S3 key only"
          (= #{"drive-backup-client" "drive-backup-token" "codex-pack-s3-key"} (secret-refs adapter)))
+  (check "boot reads the idx with 4 readers (BOXP-1438)" (= "4" (envv adapter "PACK_BOOT_READERS")))
   (check "adapter writes through crypt" (= "gdc:" (envv adapter "PACK_REMOTE")))
   (check "bucket/access key codex" (= ["codex" "codex"] [(envv adapter "PACK_BUCKET") (envv adapter "PACK_ACCESS_KEY")]))
   (check "rclone log rotates" (and (= "64M" (envv adapter "RCLONE_LOG_FILE_MAX_SIZE")) (= "1" (envv adapter "RCLONE_LOG_FILE_MAX_BACKUPS"))))
