@@ -252,7 +252,7 @@ jobs:
               # ServiceMonitor CRD は本番の kube-prometheus (argoproj/prometheus-operator) が
               # 使う prometheus-operator 版に固定し、CRD ファイルの digest も検証する。
               # kube-prometheus 側の pin が進んだら、版と digest を同時に更新する。
-              PROM_OPERATOR_VERSION=0.94.1
+              PROM_OPERATOR_VERSION=0.96.0
               PROM_OPERATOR_CRD_SHA256=31bdff398b54ac2bc993a33f5dcb0472792a77104a6a609d264c8f1f17829769
               KUBE_PROM_REF="$(yq '.resources[] | select(contains("kube-prometheus?ref=")) | split("?ref=")[1]' "${REPO_ROOT}/argoproj/prometheus-operator/kustomization.yaml")"
               test -n "$KUBE_PROM_REF"
