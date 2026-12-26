@@ -26,6 +26,10 @@ kubectl port-forward svc/grafana -n monitoring 3000:3000
 
 `ai-provider-quota-rules.yaml` は Claude の利用枠の不足を `AiProviderQuotaExhausted`（`scope=shared` または `scope=model`）で、観測の不足を `AiProviderQuotaObservationStale`（`reason=window_stale`、`window_expired`、`source_unavailable`）で示します。成果 SLO の burn rate とは別の入力です。severity は `info` で、Alertmanager からメールを送りません。エージェントは run の開始時に読みます。定義は `quota/v1-draft` で、観測の古さの閾値 24 時間は暫定です。
 
+## 読めない票と runner の連続再起動（BOXP-1434）
+
+`codex-task-board-unreadable-rules.yaml` は、壊れた票（0 バイトなど）を票 ID 付きの `CodexTaskBoardTicketUnreadable`、読めない票が多く新しい run を止めている状態を `CodexTaskBoardIntegrityHold`、task-board-runner の再起動が 30 分に 4 回以上を `CodexTaskBoardRunnerRestartLoop` で示します。どれも warning・`notify_hermes` で、通知だけです。票の系列は runner が `ai-ops/wait.prom` に書き、票 ID と決まった理由だけを含みます。`CodexTaskBoardRunnerDown` は起動の合間に ready になる連続再起動では鳴らないため、別に見ます。仕様は vault `Projects/task-board-unreadable-ticket/spec.md`。
+
 ## agent CLI の再ログイン期限前通知（BOXP-204）
 
 `agent-auth-expiry-rules.yaml`（定義 `agent-auth/v1`）は、agent CLI の手動再ログインが必要になる前に Owner へ知らせます。入力は codex-workspace の task-board runner が毎分書く `ai-ops/agent-auth.prom`（arch `docker/codex-workspace/task-board/agent_auth_expiry.bb`）で、期限の時刻・最終更新時刻・enum だけです。token や account 情報は含みません。
