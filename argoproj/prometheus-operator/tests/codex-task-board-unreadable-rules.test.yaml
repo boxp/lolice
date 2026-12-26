@@ -1,0 +1,84 @@
+rule_files: [__RULE_FILE__]
+evaluation_interval: 1m
+tests:
+  # N2: 票 ID 付きで 5 分後。一瞬だけの系列（BOXP-2、2 分）は出さない。Pod が入れ替わっても続く。
+  - interval: 1m
+    input_series:
+      - series: 'codex_task_board_ticket_unreadable{job="codex-workspace-ai-ops-metrics",pod="a",ticket="BOXP-1",reason="empty"}'
+        values: '1x7 _x40'
+      - series: 'codex_task_board_ticket_unreadable{job="codex-workspace-ai-ops-metrics",pod="b",ticket="BOXP-1",reason="empty"}'
+        values: '_x7 1x12 stale'
+      - series: 'codex_task_board_ticket_unreadable{job="codex-workspace-ai-ops-metrics",pod="a",ticket="BOXP-2",reason="empty"}'
+        values: '1x2 stale'
+      - series: 'codex_task_board_start_hold{job="codex-workspace-ai-ops-metrics",pod="a"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="CodexTaskBoardTicketUnreadable",alertstate="firing"})
+        eval_time: 4m
+        exp_samples: []
+      - expr: count by (ticket) (ALERTS{alertname="CodexTaskBoardTicketUnreadable",alertstate="firing"})
+        eval_time: 6m
+        exp_samples: [{labels: '{ticket="BOXP-1"}', value: 1}]
+      - expr: count by (ticket) (ALERTS{alertname="CodexTaskBoardTicketUnreadable",alertstate="firing"})
+        eval_time: 15m
+        exp_samples: [{labels: '{ticket="BOXP-1"}', value: 1}]
+      - expr: count(ALERTS{alertname="CodexTaskBoardTicketUnreadable",alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="CodexTaskBoardIntegrityHold"})
+        eval_time: 30m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'codex_task_board_start_hold{job="codex-workspace-ai-ops-metrics",pod="a"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CodexTaskBoardIntegrityHold
+        exp_alerts:
+          - exp_labels: {severity: warning, component: task-board, notify_hermes: "true"}
+            exp_annotations:
+              summary: Task Board runner が新しい run を止めている（読めない票が多い）
+              description: |
+                未完了の票のうち読めないものが上限（既定 5 件）を超えたか、票の置き場所を読めない。
+                runner は新しい run を始めない（動いている run は続く）。上限以下に戻れば自動で再開する。
+              runbook_next_actions: 許可 = 読めない票の一覧（runner のログ）と同期の状態の調査、Owner への報告。禁止 = 承認のない票の削除・上書き、上限の変更、Runner の再起動。
+  # R1・R3: 5 分ごとの再起動（12-25 の形）。4 回目の 20 分で出て、止まった後 30 分は続き、その後に消える。
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner",pod="a"}'
+        values: '0x4 1x4 2x4 3x4 4x4 5x4 6x120'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="CodexTaskBoardRunnerRestartLoop",alertstate="firing"})
+        eval_time: 19m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="CodexTaskBoardRunnerRestartLoop",alertstate="firing"})
+        eval_time: 20m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="CodexTaskBoardRunnerRestartLoop",alertstate="firing"})
+        eval_time: 65m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: count(ALERTS{alertname="CodexTaskBoardRunnerRestartLoop",alertstate="firing"})
+        eval_time: 85m
+        exp_samples: []
+  # R2: 30 分に 6 回の配備（Pod の入れ替え）と、1 つの Pod の 3 回の再起動、ほかのコンテナの再起動では出ない。
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner",pod="p1"}'
+        values: '0x4 stale'
+      - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner",pod="p2"}'
+        values: '_x4 0x4 stale'
+      - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner",pod="p3"}'
+        values: '_x9 0x4 stale'
+      - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner",pod="p4"}'
+        values: '_x14 0x4 stale'
+      - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner",pod="p5"}'
+        values: '_x19 0x4 stale'
+      - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner",pod="p6"}'
+        values: '_x24 0x2 1x2 2x2 3x60'
+      - series: 'kube_pod_container_status_restarts_total{namespace="codex-workspace",container="obsidian-sync",pod="p6"}'
+        values: '0+1x90'
+    promql_expr_test:
+      - expr: count_over_time(ALERTS{alertname="CodexTaskBoardRunnerRestartLoop"}[90m])
+        eval_time: 90m
+        exp_samples: []
