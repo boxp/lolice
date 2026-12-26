@@ -233,6 +233,6 @@ Deployment の受け口は、外すと Pod が作り直されるので空のま�
 1. 反映の直前に、Editor が開かれておらず、画面（noVNC）につながっていないことを確かめる。反映で Pod が1回だけ作り直される。
 2. 一式を送る: `curl --noproxy '*' -T kit.tgz http://<navi-relay の Pod の IP>/kit`。検査は自分で始まる。様子は `GET /state` と Loki の `navi[…]` の行。
 3. 結果を取る: `curl --noproxy '*' -O http://<同じ IP>/out/<名前>.tar`。もう一度流す時は `PUT /plan`（例 `2 play only=head`）。
-4. 終わったら、次の PR で `navi-check/` と `kustomization.yaml` の行を外す。検査が作った物は自分で全部消し、Pod は作り直されない。
+4. 終わったら、次の PR で `navi-check/`・`kustomization.yaml` の行・試験2つ・`.github/renovate-coverage-exceptions.yaml` の1件を外す。検査が作った物は自分で全部消し、Pod は作り直されない。
 
 試験は `tests/vrchat-unity/navi-check-run-test.sh` と `navi-check-relay-test.sh`。
