@@ -1,4 +1,4 @@
-// AvatarIdGuard の試験（BOXP-1436）。期待値は vault の navi-companion-spec.md 8節（9・10、「VRChat の既存のアバターを消さない・上書きしない」）から決めた。
+// AvatarIdGuard の試験（BOXP-1397。元は BOXP-1436）。期待値は vault の Projects/hitohako-3d/vrchat-upload-spec.md 1節（前からあるアバターは変えない）と3節の4・5から決めた。
 // 代役: 画面の部品、VRChat（予約・削除を記録する）、書き出しと送信。時間は 1/50 に縮める。
 using System; using System.Collections.Concurrent; using System.Collections.Generic; using System.Linq; using System.Reflection; using System.Threading; using System.Threading.Tasks;
 
