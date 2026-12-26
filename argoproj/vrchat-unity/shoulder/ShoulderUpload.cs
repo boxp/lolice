@@ -10,7 +10,7 @@ using VRC.Core; using VRC.SDK3A.Editor; using VRC.SDK3.Avatars.Components; using
 
 public static class ShoulderUpload
 {
-    const string K = "shoulder.", Source = "Assets/Scenes/SampleScene.unity", Scene = "Assets/Scenes/IchihakoKohako.unity";
+    const string K = "shoulder.", Source = "Assets/Scenes/SampleScene.unity", Scene = "Assets/Scenes/IchihakoKohako.unity", Dry = "Assets/ShoulderUpload/DryRun.unity";
     const string Target = "一箱-春浦-2024-05-30-001-PS-FTTemplate(VRChat)", Copy = "一箱さん_ちびコハコ", AvatarName = "一箱さん（ちびコハコ）", OldId = "avtr_6b1ce8f3";
     const string CamName = "CameraTan", CamFrom = "Assets/OcutanBot/Gimmick/CameraTan/Prefabs/CameraTan.prefab";
     static double t0; static int phase; static bool over, told; static Task task; static EditorWindow panel;
@@ -137,10 +137,14 @@ public static class ShoulderUpload
         SessionState.SetBool(K + "called", true);
 
         // 予約を作る前に、別の一時的な複製で書き出しだけを試す（通信なし。だめなら、VRChat に何も作らずに止まる）
-        Say("送る前に、書き出しだけを試しています"); var dry = UnityEngine.Object.Instantiate(target); dry.name = target.name + "_書き出し"; target.SetActive(false);
+        // SDK は書き出しの途中で、開いている場面をファイルへ保存する。だから、道具と一緒に消える写しの場面を開いて試し、新しい場面は後で開き直す
+        Say("送る前に、書き出しだけを試しています"); File.Copy(Scene, Dry, true); AssetDatabase.ImportAsset(Dry); EditorSceneManager.OpenScene(Dry); target = Only().gameObject;
+        var dry = UnityEngine.Object.Instantiate(target); dry.name = target.name + "_書き出し"; target.SetActive(false);
         try { dry.GetComponent<PipelineManager>().AssignId(PipelineManager.ContentType.avatar); VRC_SdkBuilder.ActiveBuildType = VRC_SdkBuilder.BuildType.Publish; var path = await builder.Build(dry); Say("書き出しの試しは合格 " + (new FileInfo(path).Length / 1048576f).ToString("0.0") + "MB"); }
-        finally { if (dry != null) UnityEngine.Object.DestroyImmediate(dry); target.SetActive(true); }
-        if (Sha(Scene) != saved || Only() != pipe || !string.IsNullOrWhiteSpace(pipe.blueprintId)) { End("failed: 書き出しの試しで場面が変わった"); return; }
+        finally { if (dry != null) UnityEngine.Object.DestroyImmediate(dry); EditorSceneManager.OpenScene(Scene); }
+        pipe = Only(); target = pipe.gameObject;
+        if (Sha(Scene) != saved || target.name != Copy || !target.activeSelf || !string.IsNullOrWhiteSpace(pipe.blueprintId)) { End("failed: 書き出しの試しで場面が変わった"); return; }
+        if (!VRCSdkControlPanel.TryGetBuilder<IVRCSdkAvatarBuilderApi>(out builder)) { End("failed: SDK の送信の入口が取れない"); return; } // 場面を開き直した後の物
         panel.Focus(); builder.SelectAvatar(target); await Task.Delay(5000);
 
         File.WriteAllLines(State("before"), mine.Select(Line)); if (File.Exists(State("id"))) File.Delete(State("id"));
