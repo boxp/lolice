@@ -692,10 +692,19 @@
           (pos? (+ (n "actions_open") (n "actions_unverified"))) ["actions_pending" "再発防止策の実施（action done）と実施検証（action verify）→ close"]
           :else ["ready_to_close" "再発防止策に漏れが無いか確かめて close"])))
 
-(defn handoff-instructions [id]
+(def capacity-key "codex-task-board-runner/new-work-blocked")
+
+(defn handoff-instructions [id key]
   (str "- 通常の承認範囲（調査・切り分け・レビューを通る修正・検証・記録）は止まらず、記録が close できるまで進める。"
        "再発防止策は `action add --ticket` で票にし、実施（done）と実施検証（verify）まで追う。\n"
-       "- 本番の復旧操作（再起動・rollback・手作業）、削除、権限の変更など新しい承認が要る操作は実行しない。"
+       ;; BOXP-1439（仕様 13.3）: 容量の停止だけは、本人の常設承認の範囲の回収を都度の承認なしで行ってよい。
+       (when (= capacity-key key)
+         (str "- 救済票: 本人の常設承認（BOXP-1439）により、手順 [[Incidents/Runbooks/codex-workspace-capacity-relief]] の範囲の回収"
+              "（PVC codex-workspace-home の、期限を過ぎた完了票の不要な作業コピーと再生成できる一時物だけ）は都度の承認なしで行う。"
+              "直前に排他・参照・復元性を 1 件ずつ確かめ、試みは 3 回まで。届かない・開始しないときはすぐ blocked（owner-decision）で返す。"
+              "待っていた票の実際の開始まで確かめる。\n"))
+       (if (= capacity-key key) "- この範囲を超える" "- ")
+       "本番の復旧操作（再起動・rollback・手作業）、削除、権限の変更など新しい承認が要る操作は実行しない。"
        "理由と次の一手を Notes に書いて blocked で返す（承認後に票が Ready に戻れば再開する）。\n"
        "- 復旧・完了は証拠で確かめる。起票時刻・アラートの解除・票の状態だけで confirm / close しない。確かめられないことは「未確認」と書く。\n"
        "- 時間の経過や外部を待つだけなら、再確認の時刻つきの blocked で返す。\n"
@@ -777,7 +786,7 @@
               (if-let [t (first (filter #(and (linked (:id %)) (not= :done (:state %)) (re-find back-link (:text %))) tickets))]
                 (do (ticket-note! vault (:id t)
                                   (str "障害記録 [[" dir id "|" id "]] の対応票として自動で引き継いだ（今の段階: " stage "。次: " next-step "）。\n"
-                                       "  incident-response-of:: " id "\n" (str/replace (handoff-instructions id) #"(?m)^" "  ")))
+                                       "  incident-response-of:: " id "\n" (str/replace (handoff-instructions id (fm "dedupe_key")) #"(?m)^" "  ")))
                     [t "adopted"])
                 (let [k (inc (count marked))
                       title (str (when synthetic "【訓練】") id " 対応" (when (> k 1) (str "（続き " k "）")) ": " title)
@@ -787,7 +796,7 @@
                                :summary (str "incident-response-of:: " id "\n\n"
                                              "障害記録 [[" dir id "|" id "]]（service " (fm "service") "、" (fm "severity") "）の対応票（自動引継ぎ"
                                              (when (> k 1) (str "、" k " 枚目")) "）。記録を今の段階から対応完了（close）まで進める。\n\n"
-                                             "- 今の段階: " stage "\n- 次にすること: " next-step "\n" (handoff-instructions id))
+                                             "- 今の段階: " stage "\n- 次にすること: " next-step "\n" (handoff-instructions id (fm "dedupe_key")))
                                :acceptance (str "- [ ] " id " が close 済み（利用者影響の解消の根拠・ポストモーテム・再発防止策の実施検証）。未確認事項は記録に明示する")})]
                   [{:id new-id :assignee assignee :card? true :state (if (= lane "Blocked") :blocked :live)} "created"])))]
     (when holder (handoff-record! vault id (:id holder) (:assignee holder)))

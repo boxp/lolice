@@ -1218,6 +1218,9 @@ spec:
             # BOXP-785: runner 側の自動起票サイドカーの状態（数値だけ）と、訓練の期限つきスイッチ
             - name: INCIDENT_WATCH_STATUS_FILE
               value: /home/boxp/.codex-task-board/incident-watch/status.json
+            # BOXP-1439: runner が空き容量のために開始を待たせている票の数と時刻
+            - name: START_GUARD_FILE
+              value: /home/boxp/.codex-task-board/start-guard.json
             - name: INCIDENT_DRILL_FILE
               value: /home/boxp/.codex-task-board/incident-watch/drill.json
             # BOXP-800: 対応票への引継ぎの巡回の状態（数だけ）
@@ -1257,7 +1260,8 @@ spec:
         # runner の新規着手ガード（disk-guard の hard 段階: 空き 8GiB 未満 / 空き inode 3% 未満）と同じ条件を
         # 60 秒ごとに測り、5 回続いたら incident.bb auto-open で Incident Board に起票する。
         # するのは起票・合流の記録だけ: 削除・拡張・再起動などの復旧操作も、解消の確認もしない。LLM も起動しない。
-        # 警告の段階（空き 16GiB 未満など）では起票しない。ガードの値を変えるときは runner の
+        # 空きが 16GiB 未満でも、runner が実際に開始を待たせている票（start-guard.json）があれば同じ停止として起票する
+        # （BOXP-1439、仕様 13 章）。待つ票の無い警告の段階では起票しない。ガードの値を変えるときは runner の
         # CODEX_TASK_BOARD_MIN_FREE_BYTES・アラート CodexTaskBoardNewWorkBlocked と合わせる。
         # 止めるにはこのコンテナを消す（Hermes 側の入口と催促のアラートは別に動く）。
         - name: incident-watch

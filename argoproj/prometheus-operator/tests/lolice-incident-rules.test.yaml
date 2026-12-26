@@ -40,9 +40,9 @@ tests:
               namespace: codex-workspace
               persistentvolumeclaim: codex-workspace-home
             exp_annotations:
-              summary: Task Board runner が新規依頼を開始しない（codex-workspace の空き容量がガード未満）
-              description: "PVC codex-workspace-home の空きが新規着手ガード（8GiB、または空き inode 3%）を 10 分下回っている。\nrunner は通常の新規依頼を開始しない（続行中の票と容量回復の票は動く）。障害記録を自動で起票する。\n空きが戻っても記録は自動では閉じない。利用者影響の解消は人が確かめて confirm する。\n"
-              runbook_next_actions: 許可 = 起票・合流の記録、担当と初動の記録（ack）、空きの内訳の調査と Owner への報告。禁止 = 承認のない削除・PVC 拡張・Pod 再起動、アラートの抑制、確認なしの confirm。
+              summary: Task Board runner が新規依頼を開始しない（codex-workspace の空き容量不足）
+              description: "PVC codex-workspace-home の空きが新規着手ガード（8GiB、または空き inode 3%）を 10 分下回っている、または空き容量のために開始を待つ票が 10 分ある（空き 16GiB 未満）。\nrunner は通常の新規依頼を開始しない（容量回復の票は動く）。障害記録を自動で起票し、対応票（救済票）が決まった範囲の回収を行う。\n空きが戻っても記録は自動では閉じない。利用者影響の解消は人が確かめて confirm する。\n"
+              runbook_next_actions: 許可 = 起票・合流の記録、担当と初動の記録（ack）、空きの内訳の調査と Owner への報告、救済票による Runbook codex-workspace-capacity-relief の範囲の回収。禁止 = その範囲を超える削除・PVC 拡張・Pod 再起動、アラートの抑制、確認なしの confirm。
   - name: 容量 - 空き inode 3% 未満も同じ扱い
     interval: 1m
     input_series:
@@ -69,9 +69,191 @@ tests:
               namespace: codex-workspace
               persistentvolumeclaim: codex-workspace-home
             exp_annotations:
-              summary: Task Board runner が新規依頼を開始しない（codex-workspace の空き容量がガード未満）
-              description: "PVC codex-workspace-home の空きが新規着手ガード（8GiB、または空き inode 3%）を 10 分下回っている。\nrunner は通常の新規依頼を開始しない（続行中の票と容量回復の票は動く）。障害記録を自動で起票する。\n空きが戻っても記録は自動では閉じない。利用者影響の解消は人が確かめて confirm する。\n"
-              runbook_next_actions: 許可 = 起票・合流の記録、担当と初動の記録（ack）、空きの内訳の調査と Owner への報告。禁止 = 承認のない削除・PVC 拡張・Pod 再起動、アラートの抑制、確認なしの confirm。
+              summary: Task Board runner が新規依頼を開始しない（codex-workspace の空き容量不足）
+              description: "PVC codex-workspace-home の空きが新規着手ガード（8GiB、または空き inode 3%）を 10 分下回っている、または空き容量のために開始を待つ票が 10 分ある（空き 16GiB 未満）。\nrunner は通常の新規依頼を開始しない（容量回復の票は動く）。障害記録を自動で起票し、対応票（救済票）が決まった範囲の回収を行う。\n空きが戻っても記録は自動では閉じない。利用者影響の解消は人が確かめて confirm する。\n"
+              runbook_next_actions: 許可 = 起票・合流の記録、担当と初動の記録（ack）、空きの内訳の調査と Owner への報告、救済票による Runbook codex-workspace-capacity-relief の範囲の回収。禁止 = その範囲を超える削除・PVC 拡張・Pod 再起動、アラートの抑制、確認なしの confirm。
+  # 13.2（BOXP-1439）: 空き 15GiB でも、待つ票が 10 分あれば同じ停止。そのまま 7GiB に下がっても同じアラート。
+  - name: 容量 - 開始を待つ票が続くと、ガード以上でも鳴る
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '16106127360x39 7516192768x100'
+      - series: 'kubelet_volume_stats_inodes_free{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '80x200'
+      - series: 'kubelet_volume_stats_inodes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '100x200'
+      - series: 'codex_task_board_start_guard_heartbeat_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x200'
+      - series: 'codex_task_board_start_guard_waiting{job="codex-workspace-ai-ops-metrics"}'
+        values: '0x19 1x60 0x100'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts: []
+      - eval_time: 29m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              auto_incident: "true"
+              incident_key: codex-task-board-runner/new-work-blocked
+              incident_service: codex-task-board-runner
+              definition_version: incident/v1
+              namespace: codex-workspace
+              persistentvolumeclaim: codex-workspace-home
+            exp_annotations:
+              summary: Task Board runner が新規依頼を開始しない（codex-workspace の空き容量不足）
+              description: "PVC codex-workspace-home の空きが新規着手ガード（8GiB、または空き inode 3%）を 10 分下回っている、または空き容量のために開始を待つ票が 10 分ある（空き 16GiB 未満）。\nrunner は通常の新規依頼を開始しない（容量回復の票は動く）。障害記録を自動で起票し、対応票（救済票）が決まった範囲の回収を行う。\n空きが戻っても記録は自動では閉じない。利用者影響の解消は人が確かめて confirm する。\n"
+              runbook_next_actions: 許可 = 起票・合流の記録、担当と初動の記録（ack）、空きの内訳の調査と Owner への報告、救済票による Runbook codex-workspace-capacity-relief の範囲の回収。禁止 = その範囲を超える削除・PVC 拡張・Pod 再起動、アラートの抑制、確認なしの confirm。
+      - eval_time: 45m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              auto_incident: "true"
+              incident_key: codex-task-board-runner/new-work-blocked
+              incident_service: codex-task-board-runner
+              definition_version: incident/v1
+              namespace: codex-workspace
+              persistentvolumeclaim: codex-workspace-home
+            exp_annotations:
+              summary: Task Board runner が新規依頼を開始しない（codex-workspace の空き容量不足）
+              description: "PVC codex-workspace-home の空きが新規着手ガード（8GiB、または空き inode 3%）を 10 分下回っている、または空き容量のために開始を待つ票が 10 分ある（空き 16GiB 未満）。\nrunner は通常の新規依頼を開始しない（容量回復の票は動く）。障害記録を自動で起票し、対応票（救済票）が決まった範囲の回収を行う。\n空きが戻っても記録は自動では閉じない。利用者影響の解消は人が確かめて confirm する。\n"
+              runbook_next_actions: 許可 = 起票・合流の記録、担当と初動の記録（ack）、空きの内訳の調査と Owner への報告、救済票による Runbook codex-workspace-capacity-relief の範囲の回収。禁止 = その範囲を超える削除・PVC 拡張・Pod 再起動、アラートの抑制、確認なしの confirm。
+      - eval_time: 90m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              auto_incident: "true"
+              incident_key: codex-task-board-runner/new-work-blocked
+              incident_service: codex-task-board-runner
+              definition_version: incident/v1
+              namespace: codex-workspace
+              persistentvolumeclaim: codex-workspace-home
+            exp_annotations:
+              summary: Task Board runner が新規依頼を開始しない（codex-workspace の空き容量不足）
+              description: "PVC codex-workspace-home の空きが新規着手ガード（8GiB、または空き inode 3%）を 10 分下回っている、または空き容量のために開始を待つ票が 10 分ある（空き 16GiB 未満）。\nrunner は通常の新規依頼を開始しない（容量回復の票は動く）。障害記録を自動で起票し、対応票（救済票）が決まった範囲の回収を行う。\n空きが戻っても記録は自動では閉じない。利用者影響の解消は人が確かめて confirm する。\n"
+              runbook_next_actions: 許可 = 起票・合流の記録、担当と初動の記録（ack）、空きの内訳の調査と Owner への報告、救済票による Runbook codex-workspace-capacity-relief の範囲の回収。禁止 = その範囲を超える削除・PVC 拡張・Pod 再起動、アラートの抑制、確認なしの confirm。
+  - name: 容量 - 待つ票が 3 分で開始、または runner の状態が古いときは鳴らない
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '16106127360x200'
+      - series: 'kubelet_volume_stats_inodes_free{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '80x200'
+      - series: 'kubelet_volume_stats_inodes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '100x200'
+      - series: 'codex_task_board_start_guard_heartbeat_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x40 2400x160'
+      - series: 'codex_task_board_start_guard_waiting{job="codex-workspace-ai-ops-metrics"}'
+        values: '0x9 1x2 0x24 1x160'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts: []
+      - eval_time: 46m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts: []
+      - eval_time: 120m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts: []
+  - name: 容量 - 待つ票の無い 15GiB は鳴らない。開始抑止の指標が無くても鳴らない
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '16106127360x200'
+      - series: 'kubelet_volume_stats_inodes_free{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '80x200'
+      - series: 'kubelet_volume_stats_inodes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '100x200'
+      - series: 'codex_task_board_start_guard_heartbeat_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x100'
+      - series: 'codex_task_board_start_guard_waiting{job="codex-workspace-ai-ops-metrics"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: CodexTaskBoardNewWorkBlocked
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: CodexTaskBoardReliefCannotStart
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: CodexTaskBoardStartBlockedTooLong
+        exp_alerts: []
+  # 13.4: 救済票も開始できない（4GiB 未満が 5 分）。6GiB では鳴らない。
+  - name: 容量 - 救済票の下限
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '6442450944x29 3221225472x100'
+      - series: 'kubelet_volume_stats_inodes_free{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '80x200'
+      - series: 'kubelet_volume_stats_inodes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '100x200'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: CodexTaskBoardReliefCannotStart
+        exp_alerts: []
+      - eval_time: 34m
+        alertname: CodexTaskBoardReliefCannotStart
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: CodexTaskBoardReliefCannotStart
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+              namespace: codex-workspace
+              persistentvolumeclaim: codex-workspace-home
+            exp_annotations:
+              summary: codex-workspace の空きが足りず、容量を回復する票も開始できない
+              description: "PVC codex-workspace-home の空きが 4GiB、または空き inode が 3% を 5 分下回っている。runner は救済票も開始しない（動いている票と定期回収は続く）。\n自動の回復は期待できないので、人が内訳を見て決める。手順と消してよい範囲: vault の Incidents/Runbooks/codex-workspace-capacity-relief。\n"
+              runbook_next_actions: 許可 = 空きの内訳の調査、Runbook の範囲の回収、Owner への報告。禁止 = 範囲を超える削除・保護の解除・PVC 拡張・Pod 再起動。
+  # 13.4: 同じ停止が 2 時間続く。
+  - name: 容量 - 停止が 2 時間続く
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '16106127360x200'
+      - series: 'kubelet_volume_stats_inodes_free{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '80x200'
+      - series: 'kubelet_volume_stats_inodes{namespace="codex-workspace",persistentvolumeclaim="codex-workspace-home",job="kubelet"}'
+        values: '100x200'
+      - series: 'codex_task_board_start_guard_heartbeat_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x200'
+      - series: 'codex_task_board_start_guard_waiting{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x200'
+      - series: 'codex_task_board_start_guard_since_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0x200'
+    alert_rule_test:
+      - eval_time: 119m
+        alertname: CodexTaskBoardStartBlockedTooLong
+        exp_alerts: []
+      - eval_time: 124m
+        alertname: CodexTaskBoardStartBlockedTooLong
+        exp_alerts: []
+      - eval_time: 127m
+        alertname: CodexTaskBoardStartBlockedTooLong
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 空き容量のために依頼の開始が 2 時間以上止まっている
+              description: "runner が空き容量のために開始を待たせている状態が 2h 7m 0s 続いている。前倒し回収（3 回まで）と救済票で直っていない。\n確認: Incident Board の障害記録と対応票の Notes、/home/boxp/.codex-task-board/start-guard.json。\n"
+              runbook_next_actions: 許可 = 記録と対応票の確認、空きの内訳の調査、Runbook の範囲の回収、Owner への報告。禁止 = 範囲を超える削除・保護の解除・PVC 拡張・Pod 再起動、アラートの抑制。
   # 7.1: runner 停止。Pod の入れ替え（数分）では鳴らない。Pod が無くなっても（系列が消えても）鳴る。
   - name: runner 停止 - 入れ替えでは鳴らず、15 分続くと鳴る（Pod が無い場合も）
     interval: 1m
@@ -322,7 +504,7 @@ tests:
               definition_version: incident/v1
             exp_annotations:
               summary: 障害記録の自動起票（runner 側）が失敗している、または止まっている
-              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error と measurement_ok、サイドカーのログ。\n"
+              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上。または runner の開始抑止の状態が無い・古い・未判定）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error・measurement_ok・start_guard_ok、runner の start-guard.json、サイドカーのログ。\n"
               runbook_next_actions: 許可 = 状態ファイルとログの調査、手での起票（incident.bb open）、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
   # 7.3: 起票に失敗したまま空きが戻る。成否は消え、戻った時刻から 1 時間だけ出て自分で止まる
   - name: 起票の失敗 - 失敗のまま機能停止が終わると 1 時間で止まる
@@ -350,7 +532,7 @@ tests:
               definition_version: incident/v1
             exp_annotations:
               summary: 障害記録の自動起票（runner 側）が失敗している、または止まっている
-              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error と measurement_ok、サイドカーのログ。\n"
+              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上。または runner の開始抑止の状態が無い・古い・未判定）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error・measurement_ok・start_guard_ok、runner の start-guard.json、サイドカーのログ。\n"
               runbook_next_actions: 許可 = 状態ファイルとログの調査、手での起票（incident.bb open）、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
       - eval_time: 95m
         alertname: LoliceIncidentAutoFileFailing
@@ -361,7 +543,7 @@ tests:
               definition_version: incident/v1
             exp_annotations:
               summary: 障害記録の自動起票（runner 側）が失敗している、または止まっている
-              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error と measurement_ok、サイドカーのログ。\n"
+              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上。または runner の開始抑止の状態が無い・古い・未判定）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error・measurement_ok・start_guard_ok、runner の start-guard.json、サイドカーのログ。\n"
               runbook_next_actions: 許可 = 状態ファイルとログの調査、手での起票（incident.bb open）、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
       - eval_time: 97m
         alertname: LoliceIncidentAutoFileFailing
@@ -389,7 +571,7 @@ tests:
               definition_version: incident/v1
             exp_annotations:
               summary: 障害記録の自動起票（runner 側）が失敗している、または止まっている
-              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error と measurement_ok、サイドカーのログ。\n"
+              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上。または runner の開始抑止の状態が無い・古い・未判定）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error・measurement_ok・start_guard_ok、runner の start-guard.json、サイドカーのログ。\n"
               runbook_next_actions: 許可 = 状態ファイルとログの調査、手での起票（incident.bb open）、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
   # 7.3: サイドカーは動いて時刻を更新しているが、機能停止を判定できない（空きも空き inode も測れない、または片方だけ測れてガード以上）。
   - name: 起票の失敗 - 空きを測れない状態が続くと鳴り、1 回だけなら鳴らない
@@ -420,7 +602,41 @@ tests:
               definition_version: incident/v1
             exp_annotations:
               summary: 障害記録の自動起票（runner 側）が失敗している、または止まっている
-              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error と measurement_ok、サイドカーのログ。\n"
+              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上。または runner の開始抑止の状態が無い・古い・未判定）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error・measurement_ok・start_guard_ok、runner の start-guard.json、サイドカーのログ。\n"
+              runbook_next_actions: 許可 = 状態ファイルとログの調査、手での起票（incident.bb open）、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
+      - eval_time: 62m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts: []
+  # 13.2: runner の開始抑止の状態が無い・古い・未判定のまま続く
+  - name: 起票の失敗 - 開始抑止の状態が読めない状態が続くと鳴り、1 回だけなら鳴らない
+    interval: 1m
+    input_series:
+      - series: 'lolice_incident_watch_status_present{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x120'
+      - series: 'lolice_incident_watch_heartbeat_timestamp_seconds{job="codex-workspace-ai-ops-metrics"}'
+        values: '0+60x120'
+      - series: 'lolice_incident_watch_last_file_ok{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x120'
+      # 5 分目に 1 回だけ測れない → 20 分目から測れないまま → 60 分目に戻る
+      - series: 'lolice_incident_watch_start_guard_ok{job="codex-workspace-ai-ops-metrics"}'
+        values: '1x4 0 1x13 0x39 1x60'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts: []
+      - eval_time: 28m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts: []
+      - eval_time: 32m
+        alertname: LoliceIncidentAutoFileFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              notify_hermes: "true"
+              definition_version: incident/v1
+            exp_annotations:
+              summary: 障害記録の自動起票（runner 側）が失敗している、または止まっている
+              description: "incident-watch サイドカーの起票が失敗している（機能停止が続いている間）、起票できないまま機能停止が終わってから 1 時間以内、状態ファイルが無い、10 分より古い、または機能停止を判定できない（空きか空き inode が測れず、測れた方はガード以上。または runner の開始抑止の状態が無い・古い・未判定）。\n機能停止が起きても runner 側からは起票されない可能性がある（Hermes 側の入口は別に動く）。\n確認: /home/boxp/.codex-task-board/incident-watch/status.json の last_error・measurement_ok・start_guard_ok、runner の start-guard.json、サイドカーのログ。\n"
               runbook_next_actions: 許可 = 状態ファイルとログの調査、手での起票（incident.bb open）、Owner への報告。禁止 = 承認のない Pod 再起動・マニフェスト変更。
       - eval_time: 62m
         alertname: LoliceIncidentAutoFileFailing
