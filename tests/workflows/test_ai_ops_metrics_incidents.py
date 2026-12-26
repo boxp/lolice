@@ -527,6 +527,36 @@ class IncidentFollowupTest(IncidentMetricsTest):
         self.assertEqual(m['lolice_incident_watch_last_file_ok'], 0)
         self.assertEqual(m['lolice_incident_watch_last_file_timestamp_seconds'], NOW - 120)
 
+    # 13.1・13.2: runner が書く開始抑止の状態。票の ID は出さず数だけ
+    def start_guard(self, text):
+        f = self.root / 'start-guard.json'
+        f.unlink(missing_ok=True)
+        if text is not None:
+            f.write_text(text)
+        old = server.START_GUARD_FILE
+        server.START_GUARD_FILE = str(f)
+        try:
+            return self.watch('{"start_guard_ok":false,"measurement_ok":true}')
+        finally:
+            server.START_GUARD_FILE = old
+
+    def test_start_guard(self):
+        m = self.start_guard('{"heartbeat":"2026-11-28T23:59:00Z","decided":true,"stage":"soft","waiting":["BOXP-1","BOXP-2"],'
+                             '"episode":{"started_at":"2026-11-28T23:50:00Z","prunes":2}}')
+        self.assertEqual(m['codex_task_board_start_guard_heartbeat_timestamp_seconds'], NOW - 60)
+        self.assertEqual(m['codex_task_board_start_guard_waiting'], 2)
+        self.assertEqual(m['codex_task_board_start_guard_since_timestamp_seconds'], NOW - 600)
+        self.assertEqual(m['codex_task_board_start_guard_prunes'], 2)
+        self.assertEqual(m['lolice_incident_watch_start_guard_ok'], 0)
+        m = self.start_guard('{"heartbeat":"2026-11-28T23:59:00Z","decided":true,"stage":"none","waiting":[],"episode":null}')
+        self.assertEqual(m['codex_task_board_start_guard_waiting'], 0)
+        self.assertNotIn('codex_task_board_start_guard_since_timestamp_seconds', m)
+
+    def test_start_guard_unknown_is_not_zero(self):
+        for text in (None, '{', '[]', '{}', '{"heartbeat":"2026-11-28T23:59:00Z","decided":false,"waiting":["BOXP-1"]}',
+                     '{"heartbeat":"2026-11-28T23:59:00Z","decided":true,"waiting":"BOXP-1"}'):
+            self.assertNotIn('codex_task_board_start_guard_waiting', self.start_guard(text), text)
+
     def test_watch_unfiled_after_recovery(self):
         # 仕様 7.3: 起票できないまま機能停止が終わった。成否は出さず、その時刻を出す
         m = self.watch('{"consecutive":0,"blocked":false,"measurement_ok":true,"heartbeat":"2026-11-28T23:59:00Z",'

@@ -362,11 +362,19 @@
 ;; ---- 7.1 / 7.4 runner 側サイドカー ----
 
 (def gib (* 1024 1024 1024))
+(def ^:dynamic *guard*
+  "runner が書く start-guard.json（仕様 13.1）。:auto = 今の時刻で待つ票なし。nil = ファイル無し。文字列 = その中身。"
+  :auto)
+(defn guard-file! [state-dir now]
+  (let [f (str (fs/path state-dir "start-guard.json")) g (if (= :auto *guard*) {} *guard*)]
+    (if (nil? g) (fs/delete-if-exists f)
+        (spit f (if (string? g) g (json/generate-string (merge {:decided true :stage "none" :waiting [] :heartbeat now} g)))))
+    f))
 (defn watch-once [v state-dir now free & more]
   (apply p/shell {:out :string :err :string :continue true
                   :extra-env {"INCIDENT_NOW" now "INCIDENT_CLI" cli}}
          "bb" watch "once" "--vault" v "--state-dir" state-dir "--free-bytes" (str free)
-         "--free-inode-percent" "50" more))
+         "--free-inode-percent" "50" "--start-guard" (guard-file! state-dir now) more))
 (defn status [state-dir] (json/parse-string (slurp (str (fs/path state-dir "status.json"))) true))
 (defn t [m] (format "2026-11-28T10:%02d:00Z" m))
 
@@ -480,6 +488,67 @@
       (watch-once v s (t 6) (* 20 gib))
       (is (true? (:last_file_ok (status s))))
       (is (nil? (:last_unfiled_at (status s)))))))
+
+;; ---- 13.2 開始を待たされる票がある（soft 段階でも機能停止） ----
+
+(def waiting {:stage "soft" :waiting ["BOXP-1"]})
+
+(deftest watch-start-guard-files-once
+  (let [v (vault 5) s (str (fs/create-temp-dir))]
+    (testing "空き 15GiB で BOXP-1 が 4 回待つ → まだ起票しない。5 回目で 1 件"
+      (binding [*guard* waiting]
+        (doseq [m (range 4)] (watch-once v s (t m) (* 15 gib)))
+        (is (= 4 (:consecutive (status s))))
+        (is (not (fs/exists? (path-of v "INC-6"))))
+        (watch-once v s (t 4) (* 15 gib)))
+      (is (= key ((fm v "INC-6") "dedupe_key")))
+      (is (str/includes? (text v "INC-6") "BOXP-1"))
+      (is (true? (:start_guard_ok (status s)))))
+    (testing "Hermes も検知 → 同じ記録に合流"
+      (is (= "merged INC-6" (out (auto v (t 10) "hermes")))))
+    (testing "7GiB へ下がっても同じ記録"
+      (binding [*guard* (assoc waiting :stage "hard")] (doseq [m (range 11 17)] (watch-once v s (t m) (* 7 gib))))
+      (is (= ["INC-6.md"] (filter #(re-matches #"INC-([6-9]|\d\d)\.md" %) (map (comp str fs/file-name) (fs/list-dir (fs/path v "Incidents/Tickets")))))))
+    (testing "待つ票が無くなる → 0。記録は閉じない"
+      (watch-once v s (t 17) (* 20 gib))
+      (is (= [0 false] ((juxt :consecutive :blocked) (status s))))
+      (is (= "" ((fm v "INC-6") "closed"))))))
+
+(deftest watch-start-guard-short-wait-does-not-file
+  (let [v (vault 5) s (str (fs/create-temp-dir))]
+    (binding [*guard* waiting] (doseq [m (range 3)] (watch-once v s (t m) (* 15 gib))))
+    (watch-once v s (t 3) (* 15 gib))
+    (is (= 0 (:consecutive (status s))) "空き 15GiB のままでも、待つ票が無ければ止まっていない")
+    (is (not (fs/exists? (path-of v "INC-6"))))))
+
+(deftest watch-start-guard-unknown
+  (doseq [[label g] {"無い" nil "読めない" "{" "配列" "[]" "判定できない回" (assoc waiting :decided false)
+                     "5 分より古い" (assoc waiting :heartbeat "2026-11-28T09:50:00Z") "時刻が無い" (assoc waiting :heartbeat nil)
+                     "未来の時刻" (assoc waiting :heartbeat "2026-11-28T12:00:00Z") "待つ票が読めない" {:waiting "BOXP-1"}}]
+    (testing label
+      (let [v (vault 5) s (str (fs/create-temp-dir))]
+        (binding [*guard* waiting] (doseq [m (range 4)] (watch-once v s (t m) (* 15 gib))))
+        (binding [*guard* g] (doseq [m (range 4 7)] (watch-once v s (t m) (* 15 gib))))
+        (is (= [4 false true] ((juxt :consecutive :start_guard_ok :measurement_ok) (status s))) "停止とも正常とも見なさない")
+        (is (not (fs/exists? (path-of v "INC-6"))))
+        (testing "実測がガード未満なら、それだけで停止"
+          (binding [*guard* g] (watch-once v s (t 7) (* 7 gib)))
+          (is (fs/exists? (path-of v "INC-6")))))))
+  (testing "起票の後に不明になっても、やり直しの起票はしない"
+    (let [v (vault 5) s (str (fs/create-temp-dir))]
+      (binding [*guard* waiting] (doseq [m (range 5)] (watch-once v s (t m) (* 15 gib))))
+      (binding [*guard* nil] (watch-once v s (t 20) (* 15 gib)))
+      (is (= ["created INC-6" true] ((juxt :last_result :blocked) (status s)))))))
+
+(deftest watch-synthetic-ignores-the-real-guard
+  (let [go (fn [& more]
+             (let [v (vault 5) s (str (fs/create-temp-dir)) root (str (fs/create-temp-dir))]
+               (spit (str (fs/path root "start-guard.json")) (json/generate-string (merge {:decided true :heartbeat (t 0)} waiting)))
+               (json/parse-string
+                (:out (apply p/shell {:out :string :extra-env {"INCIDENT_NOW" (t 0) "INCIDENT_CLI" cli "INCIDENT_WATCH_ROOT" root}}
+                             "bb" watch "once" "--vault" v "--state-dir" s "--free-bytes" (str (* 50 gib)) "--free-inode-percent" "50" more)) true)))]
+    (is (= 0 (:consecutive (go "--synthetic"))) "訓練は本番の待ち票を数えない")
+    (is (= 1 (:consecutive (go))) "既定の場所は INCIDENT_WATCH_ROOT/start-guard.json")))
 
 (deftest watch-synthetic
   (let [v (vault 5) s (str (fs/create-temp-dir))]
