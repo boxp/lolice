@@ -34,7 +34,9 @@ spec:
         # 本人が Hub で -force-vulkan（イメージ既存の Mesa lavapipe）を付けて開き直す試行のため（本人承認）。
         # 20261205-gpu: 本番を golyat-3 の GPU 描画へ移す（CD-11）。nodeSelector 等の変更でも作り直されるが記録として変える。
         # 20261224: 一回限りの処理の受け口（下の oneshot、optional）を足す。作り直しはこの1回だけ（BOXP-1409 CD-04）。
-        lolice.io/recreate: "BOXP-1409-20261224-oneshot"
+        # 20261226-navi: ops は起動ごとに1回だけ動くので、写しの上でのアバターの検査（navi-check/、本人承認 BOXP-1433 CD-03）を始めるために作り直す。
+        # 反映の直前に、Editor が開かれておらず画面につながっていないことを確かめる。検査を外す時は、この値を変えない（作り直さない）。
+        lolice.io/recreate: "BOXP-1433-20261226-navi"
       labels:
         app: unity-editor
     spec:

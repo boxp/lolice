@@ -220,3 +220,19 @@ Deployment の受け口は、外すと Pod が作り直されるので空のま�
 
 大きさと sha256 が同じ物だけを置く。受取済みなら受けず、同じ名前の別の物は上書きしない。Job に見えるのは subPath の中だけで、出る通信は全部止まる。
 試験は `tests/vrchat-unity/kit-drop-test.sh`。
+
+## アバターの検査（`navi-check/`、BOXP-1433、一時）
+
+本人が承認した1回限りの検査（BOXP-1433 CD-03）。編集用の Pod の中で、本人のアバター1体だけの写しを Unity で開き、カメラたんを外した時と
+ちびコハコを肩に付けた時の負荷・追従・視界・干渉・ほかの仕掛けを比べる。決まりと例は vault `Projects/kohako-vrchat-companion/navi-companion-spec.md` の7節。
+
+- 原本のプロジェクトは読むだけ。写しは `/work/.ops/navi-check/project` に作る。ログイン・Build・アップロードはしない。HOME は空の別の場所を使う。
+- **検査中に本人が Unity を開いても困らない**。検査の Unity だけがすぐ止まって譲り、閉じて2分たつと続きから流す。長くても12時間で自分から止まる。
+- 一式（公開しない素材と検査の台本）は git に置かない。`navi-check/kit.txt` の大きさと sha256 が同じ物だけを使う。
+
+1. 反映の直前に、Editor が開かれておらず、画面（noVNC）につながっていないことを確かめる。反映で Pod が1回だけ作り直される。
+2. 一式を送る: `curl --noproxy '*' -T kit.tgz http://<navi-relay の Pod の IP>/kit`。検査は自分で始まる。様子は `GET /state` と Loki の `navi[…]` の行。
+3. 結果を取る: `curl --noproxy '*' -O http://<同じ IP>/out/<名前>.tar`。もう一度流す時は `PUT /plan`（例 `2 play only=head`）。
+4. 終わったら、次の PR で `navi-check/` と `kustomization.yaml` の行を外す。検査が作った物は自分で全部消し、Pod は作り直されない。
+
+試験は `tests/vrchat-unity/navi-check-run-test.sh` と `navi-check-relay-test.sh`。
