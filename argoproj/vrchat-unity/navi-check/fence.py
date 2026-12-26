@@ -61,7 +61,8 @@ def fence(hide, write):
         fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
         if not stat.S_ISDIR(os.fstat(fd).st_mode):
             access &= ON_FILE
-        call(445, rules, 1, struct.pack("=Qi", access, fd), 0)
+        # カーネルが読むのは先頭の 12 バイト（packed。security/landlock/syscalls.c が大きさを確かめている）。後ろの 4 バイトは 0
+        call(445, rules, 1, struct.pack("=Qi4x", access, fd), 0)
         os.close(fd)
 
     for top in (os.path.realpath(e.path) for e in os.scandir("/")):

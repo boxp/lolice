@@ -155,7 +155,7 @@ stage() { # $1=edit | play $2=gpu | plain → 0 最後まで流れた / 1 途中
     unset DBUS_SESSION_BUS_ADDRESS GNOME_KEYRING_CONTROL SSH_AUTH_SOCK XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
     export "${MARK?}" HOME="$R/home" TMPDIR="$R/tmp" XDG_RUNTIME_DIR="$R/run" NAVI_OUT="$L" NAVI_PLAN="$PLAN"
     export UNITY_NO_EDITOR_IDENTITY_SERVER=1 UNITY_NO_AUTH_BROKER=1 # 公式 CLI の切り替え。本人の Hub に話しかけず、Editor にも -useHub・-hubIPC を渡さない。認証の係も残さない
-    export http_proxy=http://127.0.0.1:9 no_proxy=localhost,127.0.0.1,::1 # つながらない中継先。断るのは囲いで、これは待たずに済ませるため
+    export http_proxy=http://127.0.0.1:65535 no_proxy=localhost,127.0.0.1,::1 # 誰も聞いていない中継先。外を断るのは囲いで、これは待たずに「断られた」で済ませるため
     export https_proxy="$http_proxy" HTTP_PROXY="$http_proxy" HTTPS_PROXY="$http_proxy" NO_PROXY="$no_proxy"
     exec nice -n 10 "${FENCE[@]}" "${how[@]}" unity --non-interactive open "$P" --editor-path "$EDITOR_BIN" --build-target StandaloneWindows64 --wait --batchmode \
       --args "-logFile $L/editor.raw -executeMethod KohakoNavi.Check.NaviCheck.${1^}"
