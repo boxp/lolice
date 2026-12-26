@@ -9,6 +9,8 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
+  # ひとはこ第18版の検査と、新しい別アバターとしての非公開の送信（BOXP-1397、一時）。使い終わったら、この行と hitohako/ ごと外す。
+  - hitohako
   # 一式の直接配置（drop/）は使う時だけ `- drop` を足す（README「一式の直接配置」）。BOXP-1409 では 2026-12-24 に1回使って外した。
   # BOXP-884 TD-05（CD-06・CD-07）: 初回取り込み前の短期スナップショット vrchat-unity-project-pre-import-20261201-1 は、
   # 取り込み結果（import-20261201-1）を確かめたので git から外した（Prune=false のため Argo は消さない。
