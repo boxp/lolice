@@ -210,25 +210,6 @@ ConfigMap `vrchat-unity-oneshot` がある間だけ、ops の最後に中の `ru
 BOXP-1409 では、本人が承認した「おかえりの一室」1件の新規・非公開の送信にだけ使い、2026-12-25 に送信を確かめて外した（中身は lolice #2167）。
 Deployment の受け口は、外すと Pod が作り直されるので空のまま残す。次に使うときも、中身ごとに本人の承認が要る。
 
-## ちびコハコの取り付けと非公開の送信（`shoulder/`、BOXP-1436、一時）
-
-本人が承認した1回限りの作業（BOXP-1436 CD-01・CD-02）。仕様は vault `Projects/kohako-vrchat-companion/navi-companion-spec.md` 7節・8節。
-上の受け口で `shoulder/run.sh` が動き、次の段を順に流す。
-
-1. `attach`: 編集用のプロジェクトで現用アバターの複製を作り、カメラたんを外してちびコハコを付け、新しい場面 `Assets/Scenes/IchihakoKohako.unity` に保存する。元の場面は保存しない。
-2. `edit`・`play`: その場面をプロジェクトの写しへ持って行き、外とつながらない囲い（`fence.py`）の中で検査する。
-3. `upload`: 担当が結果を見て頼んだ時だけ、別アバターとして新規・非公開で1回送る。**ログインと著作権同意の窓は本人だけが操作する。**
-
-- 1 と 3 は、前後で控えと比べ、前からあったファイルが変わっていたら戻す。増えてよいのは `Assets/KohakoNavi` と新しい場面だけ。
-- 送信の成否が分からない時は「送信中」の印が残り、次からはサーバーを読むだけで送らない。
-- 一式は公開しない素材なので git に置かず、sha256（`kit.txt`）だけを決める。一時 Job `shoulder-relay` が codex-workspace から受け取る:
-  `curl --noproxy '*' -T kit.tgz http://<Pod の IP>/kit`、依頼は `/plan` へ（例 `2 upload`）、様子は `/state`、結果は `/out/<名前>`。
-- 様子は Loki の `navi[<id>]:` の行と、デスクトップ右下の窓に出る。始めてから3日で、もう何も流さなくなる。
-- 試験: `tests/vrchat-unity/shoulder-run-test.sh`・`shoulder-relay-test.sh`。`shoulder-guard-test.sh` は同じイメージの中で、公式 SDK を置いて流す。
-
-片付け: `kustomization.yaml` の `- shoulder` と `shoulder/`・試験・Renovate の例外を外す（Pod は作り直さない）。`run.sh` は外されたのを見て、控えと写しを消して終わる。
-複製の場面と `Assets/KohakoNavi` は残る。
-
 ## 一式の直接配置（`drop/`、BOXP-1409）
 
 公開しない一式1つを、codex-workspace から project の PVC の専用フォルダーへ、クラスタの中だけで1回置く。`unity-editor` の Pod は作り直さない。
