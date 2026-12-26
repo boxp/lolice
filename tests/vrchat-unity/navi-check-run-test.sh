@@ -5,9 +5,9 @@
 # 使い方: bash tests/vrchat-unity/navi-check-run-test.sh（本番と同じイメージの中でも流せる）
 set -u
 H="${NAVI_SRC:-$(cd "$(dirname "$0")/../../argoproj/vrchat-unity/navi-check" && pwd)}"; T=$(mktemp -d)
-trap 'kill $(jobs -p) 2>/dev/null; pkill -f "$T/" 2>/dev/null; rm -rf "${T:?}"' EXIT
+trap 'kill $(jobs -p) $inside 2>/dev/null; pkill -f "$T/" 2>/dev/null; rm -rf "${T:?}"' EXIT
 ok() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; [ -n "${C:-}" ] && { tail -n 4 "$C/log"; tr '\n' ',' < "$C/calls"; echo; } 2>/dev/null | sed "s/^/       /"; touch "$T/failed"; fi; }
-C=; . "$H/run.sh" || exit 1
+C=; inside=; . "$H/run.sh" || exit 1
 
 # ---- 次にすることの表（上から最初に当てはまる行。- はどちらでも）。32通りを全部流す
 table='no - - - - leave
@@ -32,6 +32,7 @@ cat > "$T/bin/unity" <<'S'
 j=$(grep -oE 'NaviCheck\.(Edit|Play)' <<< "$*" | tr 'A-Z' 'a-z' | cut -d. -f2); p=$4; [ "$3" = open ] && p=$4 || p=$3
 echo "$j ${VGL:+gpu}${VGL:-plain} plan=$NAVI_PLAN" | sed 's/gpu1/gpu/' >> "$FAKE/calls"; env | sort > "$FAKE/env.$j"; ls -A "$HOME" "$HOME/.config/unity3d/Unity/licenses" > "$FAKE/home.$j" 2>&1
 log=$(grep -oE -- '-logFile [^ ]+' <<< "$*" | cut -d' ' -f2); echo "import ok" > "$log"; echo "[Licensing] serial number XX-1234" >> "$log"
+for n in 443 "$INSIDE"; do (exec 3<>"/dev/tcp/127.0.0.1/$n") 2>&1 | grep -m1 -oE "Permission denied|refused" || echo ok; done > "$FAKE/net.$j" # 子の子から、外の番号と内側の番号へつなぐ
 ls "$p/Library" >/dev/null 2>&1 && echo kept >> "$FAKE/library" || echo new >> "$FAKE/library"; mkdir -p "$p/Library"
 (cd "$p" && find . -type f | sort) > "$FAKE/files.$j"; cp "$p/ProjectSettings/ProjectSettings.asset" "$FAKE/settings.asset"; cp "$p/Packages/manifest.json" "$FAKE/manifest.json"
 end() { echo "合格 $j" > "$NAVI_OUT/check.txt"; echo x > "$NAVI_OUT/$j.png"; [ "$j" = edit ] && touch "$p/Assets/NaviCheck/work.unity"; echo "終わり $1" >> "$NAVI_OUT/check.txt"; exit "$1"; }
@@ -40,9 +41,12 @@ case "$(cat "$FAKE/$j")" in
   cs) echo "Assets/NaviCheck/Editor/NaviCheck.cs(1,1): error CS1002: ; expected" >> "$log"; exit 1 ;;
   touch) echo changed >> "$ORIG/Assets/a b.png"; end 0 ;;
   hold) exec -a /x/Editor/Unity sleep 300 ;;
+  hub) exec -a /x/Editor/Unity python3 -I -c 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(300)' "$HUB" ;;
 esac
 S
 chmod +x "$T/bin/"*
+python3 -I -c 'import socket, time; s = socket.create_server(("127.0.0.1", 0)); print(s.getsockname()[1], flush=True); time.sleep(900)' > "$T/inside" & inside=$!; disown
+for _ in $(seq 50); do [ -s "$T/inside" ] && break; sleep 0.1; done; export INSIDE="$(cat "$T/inside")"
 mkdir -p "$T/k/navi/KohakoNavi" "$T/k/navi/NaviCheck/Editor"; touch "$T/k/navi/KohakoNavi/k.fbx" "$T/k/navi/NaviCheck/Editor/NaviCheck.cs"; echo trimmed > "$T/k/navi/NaviCheck/target.unity"
 sum() { sha256sum < "$1" | cut -c1-64; }
 new() { # $1=名前 $2=編集時の振る舞い $3=再生中の振る舞い
@@ -55,12 +59,12 @@ new() { # $1=名前 $2=編集時の振る舞い $3=再生中の振る舞い
   echo '{"dependencies":{"com.unity.ads":{"version":"4.4.2","source":"registry","dependencies":{}},"com.unity.burst":{"version":"1.8.12","source":"registry","dependencies":{"com.unity.mathematics":"1.2.1"}},"com.unity.mathematics":{"version":"1.2.6","source":"registry","dependencies":{}},"com.unity.test-framework":{"version":"1.1.33","source":"registry","dependencies":{"com.unity.ext.nunit":"1.0.6"}},"com.unity.ext.nunit":{"version":"1.0.6","source":"registry","dependencies":{}},"com.unity.ugui":{"version":"1.0.0","source":"builtin","dependencies":{}},"com.vrchat.base":{"version":"file:com.vrchat.base","source":"embedded","dependencies":{"com.unity.burst":"1.8.12"}}}}' > "$O/Packages/packages-lock.json"
   printf 'PlayerSettings:\n  cloudProjectId: abc-123\n  projectName: my\n  organizationId: me\n  m_ActiveColorSpace: 1\n' > "$O/ProjectSettings/ProjectSettings.asset"; printf 'EditorSettings:\n  m_EnterPlayModeOptionsEnabled: 1\n' > "$O/ProjectSettings/EditorSettings.asset"; echo 'm_EditorVersion: 2022.3.22f1' > "$O/ProjectSettings/ProjectVersion.txt"; echo '{}' > "$O/ProjectSettings/Packages/com.vrchat.base/settings.json"
   cp -r "$T/k" "$C/k"; { printf '%s\tAssets/a b.png\n' "$(sum "$O/Assets/a b.png")"; printf '%s\tAssets/csc.rsp\n' "$(sum "$O/Assets/csc.rsp")"; } > "$C/k/navi/files.txt"; sum "$O/Assets/Scenes/SampleScene.unity" > "$C/k/navi/scene.sha256"; kit "$C/kit.tgz"
-  cp "$H/run.sh" "$C/one/"; echo "$1" > "$C/one/id"; echo "$(sum "$C/kit.tgz") $(stat -c %s "$C/kit.tgz")" > "$C/one/kit.txt"
+  cp "$H/run.sh" "$H/offline.py" "$C/one/"; echo "$1" > "$C/one/id"; echo "$(sum "$C/kit.tgz") $(stat -c %s "$C/kit.tgz")" > "$C/one/kit.txt"
   echo "$2" > "$C/edit"; echo "$3" > "$C/play"; : > "$C/calls"; : > "$C/log"; before=$(census)
 }
 kit() { tar -C "$C/k" -czf "$1" navi; }
 census() { (cd "$O" && find . -type f -printf '%P %s %T@ %C@\n' | sort); }
-go() { env PATH="$T/bin:$PATH" HOME="$C/home" VRCHAT_UNITY_WORK="$C/work" NAVI_TMP="$C/tmp/navi" NAVI_TICK=0.2 NAVI_STALL_SECONDS="${STALL:-600}" NAVI_QUIET="${QUIET:-2}" NAVI_MAX_SECONDS="${MAX:-600}" NAVI_MIN_FREE=0 FAKE="$C" ORIG="$O" DISPLAY= DBUS_SESSION_BUS_ADDRESS=unix:x GNOME_KEYRING_CONTROL=/x SSH_AUTH_SOCK=/x bash "$C/one/run.sh" >> "$C/log" 2>&1 & pid=$!; }
+go() { env PATH="$T/bin:$PATH" HOME="$C/home" VRCHAT_UNITY_WORK="$C/work" NAVI_TMP="$C/tmp/navi" NAVI_HUB="$C/hub.sock" HUB="$C/hub.sock" NAVI_START="${START:-0}" NAVI_TICK=0.2 NAVI_STALL_SECONDS="${STALL:-600}" NAVI_QUIET="${QUIET:-2}" NAVI_MAX_SECONDS="${MAX:-600}" NAVI_MIN_FREE=0 FAKE="$C" ORIG="$O" DISPLAY= DBUS_SESSION_BUS_ADDRESS=unix:x GNOME_KEYRING_CONTROL=/x SSH_AUTH_SOCK=/x bash "$C/one/run.sh" >> "$C/log" 2>&1 & pid=$!; }
 put() { cp "$1" "$S/in/.p" && mv "$S/in/.p" "$S/in/$2"; }
 plan() { echo "$1" > "$C/p"; put "$C/p" plan; }
 until_() { for _ in $(seq 200); do eval "$1" && return 0; sleep 0.1; done; return 1; }
@@ -83,6 +87,9 @@ ok "公式の部品は、使う物だけを決まった版の tgz で渡す" '[ 
 ok "写しの設定に、クラウドの番号・組織名が無い" '! grep -qE "abc-123|: me$|: my$" "$C/settings.asset" && grep -q "m_ActiveColorSpace: 1" "$C/settings.asset"'
 e="$C/env.edit"; ok "本人の設定フォルダーは見えない。ライセンスは写し" 'grep -qx "HOME=$C/tmp/navi/home" $e && ! grep -q VRChat "$C/home.edit" && grep -q UnityEntitlementLicense.xml "$C/home.edit" && [ ! -L "$C/tmp/navi/home/.config/unity3d/Unity/licenses/UnityEntitlementLicense.xml" ]'
 ok "本人の鍵束へつながらない・外へ出ない" '! grep -qE "^(DBUS_SESSION_BUS_ADDRESS|GNOME_KEYRING_CONTROL|SSH_AUTH_SOCK)=" $e && grep -qx "https_proxy=http://127.0.0.1:9" $e && grep -qx "HTTPS_PROXY=http://127.0.0.1:9" $e'
+ok "公式 CLI に、本人の Hub につながない・認証の係を残さないよう頼む" 'grep -qx UNITY_NO_EDITOR_IDENTITY_SERVER=1 $e && grep -qx UNITY_NO_AUTH_BROKER=1 $e'
+ok "検査の Unity とその子は、外の番号（443）へつなげない。内側へはつながる" '[ "$(tr "\n" , < "$C/net.edit")" = "Permission denied,ok," ] && [ "$(tr "\n" , < "$C/net.play")" = "Permission denied,ok," ]'
+ok "ほかのプロセスには効かない" '! (exec 3<>/dev/tcp/127.0.0.1/443) 2>&1 | grep -q "Permission denied"'
 ok "原本は、前と同じ" '[ "$(census)" = "$before" ] && [ "$(jq -r .original "$S/out/status.json")" = same ] && [ "$(jq -r .scene "$S/out/status.json")" = same ]'
 kill $pid; wait $pid 2>/dev/null; go; ok "Pod が作り直されても、済んだ依頼は流し直さない" 'until_ "[ \$(grep -c 流し終わりました $C/log) -ge 2 ]" && sleep 0.5 && [ "$(calls)" = "edit play " ]'
 for p in '2; rm x' '1 play' '2 build'; do plan "$p"; done; sleep 0.6; ok "決めた言葉でない依頼・前と同じ番号では何もしない" '[ "$(calls)" = "edit play " ]'
@@ -142,12 +149,24 @@ ok "決めた sha256 が変わったら、新しい一式を待つ" 'until_ "sta
 s_running() {
 new running hold ok; put "$C/kit.tgz" kit.tgz; go; until_ 'pgrep -f "^/x/Editor/Unity" >/dev/null'; ok "流している間に外されたら、止めて片付ける" 'off && gone && [ "$(census)" = "$before" ]'
 }
+s_open() {
+new open ok ok; echo "raise SystemExit(3)" > "$C/one/offline.py"; put "$C/kit.tgz" kit.tgz; go; ok "接続を断る仕組みが使えなければ、Unity を起こさずに知らせる" 'until_ "state idle" && [ ! -s "$C/calls" ] && grep -q "つながらない形にできない" "$C/log"'; off
+}
+s_start() {
+local START=3; new start ok ok; put "$C/kit.tgz" kit.tgz; go; ok "起動してすぐは、一式があっても流さない（本人の Hub が先）" 'until_ "state wait" && sleep 1.5 && [ ! -s "$C/calls" ] && until_ "state idle" && [ "$(calls)" = "edit play " ]'; off
+}
+s_hub() {
+new hub hub ok; python3 -I -c 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); k = [s.accept() for _ in range(2)]; time.sleep(300)' "$C/hub.sock" & hub=$!
+until_ '[ -S "$C/hub.sock" ]'; python3 -I -c 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(300)' "$C/hub.sock" & other=$!; until_ 'grep -q " 03 .*$C/hub.sock" /proc/net/unix' # 前からつながっている物は、数に入れない
+put "$C/kit.tgz" kit.tgz; go; ok "こちらの Unity が本人の Hub につながったら、止めて知らせ、流し直さない" 'until_ "state idle" && [ "$(calls)" = "edit " ] && grep -q "Hub につながった" "$C/log" && ! pgrep -f "^/x/Editor/Unity" >/dev/null'
+ok "Hub 役と、前からつながっていた物は動いたまま" 'kill -0 $hub && kill -0 $other'; off; kill $hub $other
+}
 s_none() {
 new none ok ok; rm "${C:?}/one/id"; go; ok "設定が無ければ何もしない" 'until_ "! kill -0 $pid 2>/dev/null" && [ ! -s "$C/calls" ]'
 }
 
 # ---- 流す
-par=(s_normal s_gpu s_crash s_cs s_playcrash s_bad s_scene s_touch s_swap s_none); seq=(s_owner s_late s_running s_stall)
+par=(s_normal s_gpu s_crash s_cs s_playcrash s_bad s_scene s_touch s_swap s_open s_start s_none); seq=(s_owner s_late s_running s_stall s_hub)
 [ $# = 0 ] || { par=(); seq=("$@"); } # 名前を渡すと、その場面だけを流す
 for f in "${par[@]}"; do $f > "$T/$f.out" 2>&1 & done; wait
 for f in "${par[@]}"; do cat "$T/$f.out"; done; for f in "${seq[@]}"; do $f; done

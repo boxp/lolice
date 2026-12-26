@@ -6,6 +6,7 @@
 # - 本人が Unity を開いたら、こちらの Unity だけを止めて譲る。
 # - 一式（公開しない素材と検査の台本）は、一時 Job navi-relay が $S/in に置く。kit.txt の sha256 と違う物は使わない。
 # - ログイン・Build・アップロードはしない。認証情報は読まない（ライセンスのファイルだけ、中身を見ずに写しを使う）。
+# - 検査の Unity とその子は、外とつながらない（offline.py。本人の Unity には効かない）。本人の Hub にもつながない。
 # - 標準出力（Loki）には決めた行と、検査の台本が書いた行だけを出す。Unity は公式 CLI だけで動かす（BOXP-865 CD-04）。
 # - 消す行の変数は、空なら止まる形（${名前:?}）で書く。
 set -uo pipefail
@@ -62,6 +63,7 @@ editor_open() { # $1=owner | ours。その Unity Editor が動いているか
   done
   return 1
 }
+hub_links() { grep -cE " 03 +[0-9]+ ${NAVI_HUB:-/tmp/Unity-hubIPCService.sock}\$" /proc/net/unix; } # 本人の Hub の受け口につながっている数（場所は Unity の決まりで、HOME を変えても同じ）
 stop_ours() { # こちらの印がある物だけを止める
   local i p
   for ((i = 0; i < 60; i++)); do
@@ -137,27 +139,30 @@ check_original() { # 流す前の一覧と比べる。違っても戻さない�
 }
 
 # ---- Unity を流す
+offline() { python3 -I "$ONE/offline.py" "$@"; } # このコマンドとその子だけを、外とつながらない形で起こす
 tidy_log() { # $1→$2。ライセンスの行は、失敗の理由だけを値を伏せて残す。メールと長い値も伏せる
   [ -f "$1" ] || return 0
   sed -E -e '/licens|entitlement|serial number|machine ?(id|binding)|access ?token|session ?id/I{/error|fail|invalid|expired|mismatch|unable|no valid|not (found|active|valid)/I!d;s/[[:alnum:]_.+\/=-]*[0-9][[:alnum:]_.+\/=-]{4,}/<…>/g}' \
     -e 's/[[:alnum:]._%+-]+@[[:alnum:]-]+\.[[:alnum:].-]+/<…>/g' -e 's/[[:alnum:]_+=-]{40,}/<…>/g' "$1" > "$2"; rm -f "${1:?}"
 }
-stage() { # $1=edit | play $2=gpu | plain → 0 最後まで流れた / 1 途中で落ちた / 2 こちらから止めた / 3 台本の書き間違い
-  local L="$O/$1" how=() limit pid t beat moved size last='' why='' f
+stage() { # $1=edit | play $2=gpu | plain → 0 最後まで流れた / 1 途中で落ちた / 2 こちらから止めた / 3 流し直しても同じ（台本の書き間違い・Hub につながった）
+  local L="$O/$1" how=() limit pid t beat moved size last='' why='' f hub links; hub="$(hub_links)"
   if [ "$1" = edit ]; then limit="${NAVI_EDIT_SECONDS:-7200}"; else limit="${NAVI_PLAY_SECONDS:-5400}"; fi
   [ "$2" = gpu ] && how=(vrchat-unity-vgl)
   rm -rf "${L:?}"; mkdir -p "$L"
   (
     unset DBUS_SESSION_BUS_ADDRESS GNOME_KEYRING_CONTROL SSH_AUTH_SOCK XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
     export "${MARK?}" HOME="$R/home" TMPDIR="$R/tmp" XDG_RUNTIME_DIR="$R/run" NAVI_OUT="$L" NAVI_PLAN="$PLAN"
-    export http_proxy=http://127.0.0.1:9 no_proxy=localhost,127.0.0.1,::1 # つながらない中継先
+    export UNITY_NO_EDITOR_IDENTITY_SERVER=1 UNITY_NO_AUTH_BROKER=1 # 公式 CLI の切り替え。本人の Hub に話しかけず、Editor にも -useHub・-hubIPC を渡さない。認証の係も残さない
+    export http_proxy=http://127.0.0.1:9 no_proxy=localhost,127.0.0.1,::1 # つながらない中継先。断るのは offline.py で、これは待たずに済ませるため
     export https_proxy="$http_proxy" HTTP_PROXY="$http_proxy" HTTPS_PROXY="$http_proxy" NO_PROXY="$no_proxy"
-    exec nice -n 10 "${how[@]}" unity --non-interactive open "$P" --editor-path "$EDITOR_BIN" --build-target StandaloneWindows64 --wait --batchmode \
+    exec nice -n 10 python3 -I "$ONE/offline.py" "${how[@]}" unity --non-interactive open "$P" --editor-path "$EDITOR_BIN" --build-target StandaloneWindows64 --wait --batchmode \
       --args "-logFile $L/editor.raw -executeMethod KohakoNavi.Check.NaviCheck.${1^}"
   ) > "$L/cli.raw" 2>&1 &
   pid=$!; t=$SECONDS; beat=$t; moved=$t
   while kill -0 "$pid" 2>/dev/null || { ! grep -qs '^終わり ' "$L/check.txt" && editor_open ours; }; do
-    if ! wanted || ! in_time || editor_open owner; then why=stop; elif [ $((SECONDS - t)) -ge "$limit" ]; then why=limit; elif [ $((SECONDS - moved)) -ge "${NAVI_STALL_SECONDS:-1200}" ]; then why=stall; fi
+    links="$(hub_links)" # 本人の Unity を見る前に数える（本人がつないだ分を、こちらの分と間違えない）
+    if ! wanted || ! in_time || editor_open owner; then why=stop; elif [ "$links" -gt "$hub" ]; then why=hub; elif [ $((SECONDS - t)) -ge "$limit" ]; then why=limit; elif [ $((SECONDS - moved)) -ge "${NAVI_STALL_SECONDS:-1200}" ]; then why=stall; fi
     [ -n "$why" ] && break
     size="$(stat -c %s "$L"/* 2>/dev/null)"; [ "$size" = "$last" ] || { last=$size; moved=$SECONDS; } # 記録か絵が増えていれば、進んでいる
     if [ $((SECONDS - beat)) -ge 300 ]; then beat=$SECONDS; say "$1 $(((SECONDS - t) / 60))分 メモリ$(($(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo 0) >> 20))MB $(tail -n1 "$L/check.txt" 2>/dev/null | cut -c1-120)"; fi
@@ -166,6 +171,7 @@ stage() { # $1=edit | play $2=gpu | plain → 0 最後まで流れた / 1 途中
   stop_ours; wait "$pid" 2>/dev/null
   tidy_log "$L/editor.raw" "$L/editor.log"; tidy_log "$L/cli.raw" "$L/cli.txt"
   echo "$1 $2 $((SECONDS - t))秒 ${why:-end} $(tail -n1 "$L/check.txt" 2>/dev/null | cut -c1-80)" >> "$O/stages.txt"
+  if [ "$why" = hub ]; then say "$1 の Unity が、本人の Hub につながったので止めました"; return 3; fi
   if grep -qs '^終わり ' "$L/check.txt"; then return 0; elif [ "$why" = stop ]; then return 2; elif grep -qsE 'error CS[0-9]+' "$L/editor.log"; then return 3; fi
   for f in "$P"/Logs/*.log; do [ -f "$f" ] && tail -n 400 "$f" > "$L/worker.raw" && tidy_log "$L/worker.raw" "$L/${f##*/}"; done
   grep -E ' - (WARN|ERROR) *- ' "$R/home/.config/unity3d/Unity/Unity.Licensing.Client.log" > "$L/licensing.raw" 2>/dev/null; tidy_log "$L/licensing.raw" "$L/licensing.txt"; return 1
@@ -189,6 +195,7 @@ run_request() { # 残っている依頼を1つ流す。途中で止めた時は�
   if [ "$(df -B1 --output=avail "$W" | tail -n1)" -le "${NAVI_MIN_FREE:-21474836480}" ]; then say "空きが 20GB より少ないので流しません"; jobs=(); fi
   [[ " $PLAN " == *" fresh "* ]] && rm -rf "${P:?}/Library"
   rm -f "${ST:?}/owner-used"; census > "$ST/before"; clean_home || jobs=()
+  offline true || { say "検査の Unity を外とつながらない形にできないので、流しません"; jobs=(); }
   for j in "${jobs[@]}"; do
     if [ "$j" = edit ]; then rm -f "${ST:?}/${TAG:?}.edit"; copy_project || break; fi
     attempt "$j"; rc=$?; editor_open owner && touch "$ST/owner-used"
@@ -208,11 +215,12 @@ leave() { # 外された、または設定が変わった
 }
 
 main() {
-  local calm
+  local calm=$SECONDS
   stop_ours # 前の起動の残り
   [ -n "${DISPLAY:-}" ] && ! pgrep -f "tail -n 7 -F $S/progress.txt" >/dev/null && {
     touch "$S/progress.txt"; (for _ in 1 2 3 4 5 6; do xterm -fa 'Noto Sans Mono CJK JP' -fs 11 -geometry 96x9-10-10 -title "アバターの検査（写しだけを使います）" -e tail -n 7 -F "$S/progress.txt" && break; sleep 5; done) >/dev/null 2>&1 &
   }
+  state wait "始めました。ご本人の Hub が立ち上がるのを待っています"; while wanted && [ $((SECONDS - calm)) -lt "${NAVI_START:-120}" ]; do sleep "$TICK"; done
   while :; do
     case "$(next_action "$(yn wanted)" "$(yn in_time)" "$(yn editor_open owner)" "$(yn kit_ready)" "$(if [ -n "$(request)" ]; then echo yes; else echo no; fi)")" in
       leave) leave ;;

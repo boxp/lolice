@@ -12,6 +12,7 @@ configMapGenerator:
       disableNameSuffixHash: true
     files:
       - run.sh
+      - offline.py
       - id
       - kit.txt
   # 送る・受け取る口（relay.yaml）が読む物。
