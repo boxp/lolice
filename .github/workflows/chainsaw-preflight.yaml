@@ -158,7 +158,7 @@ jobs:
           # v0.33.0 writes kubeadm v1beta4 for Kubernetes >= 1.36.
           # v0.31.0 used v1beta3, removed by Kubernetes 1.37.
           version: v0.33.0
-          kubectl_version: v1.37.4
+          kubectl_version: v1.38.0
           node_image: ${{ matrix.kind_image }}
           # kind uses "<cluster>-control-plane" as the node hostname, which must
           # stay <= 64 chars (sethostname); "chainsaw-preflight-candidate-
@@ -196,7 +196,7 @@ jobs:
           tar -xzf kustomize.tar.gz kustomize
           sudo install -m 555 kustomize /usr/local/bin/kustomize
           rm kustomize kustomize.tar.gz
-          KUBECTL_VERSION=v1.37.4
+          KUBECTL_VERSION=v1.38.0
           KUBECTL_SHA256=dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
           curl --fail-with-body --location --silent --show-error -o kubectl \
             "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
