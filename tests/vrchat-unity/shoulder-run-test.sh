@@ -39,7 +39,7 @@ if [ -n "$j" ]; then # 本物のプロジェクトを開く段
   save() { echo "copy $(date +%N)" > "$N"; echo meta > "$N.meta"; echo m > "$p/Assets/KohakoNavi.meta"; }
   case "$j $m" in
     "attach ok") save; end ok ;; "attach dirty") dirty; save; end ok ;; "attach fail") dirty; save; end "failed: x" ;; "attach crash") dirty; exit 139 ;; "attach wait") dirty; save; waits; end ok ;;
-    "upload ok") echo t > "$K/sending"; dirty; echo "avtr_new private" > "$K/sent"; echo with-id >> "$N"; end "ok avtr_new" ;; "upload early") end "failed: 送る前に止まった" ;;
+    "upload ok") echo t > "$K/sending"; dirty; echo "avtr_new private" > "$K/sent"; echo with-id >> "$N"; end "ok avtr_new" ;; "upload early") echo dry >> "$N"; end "failed: 送る前に止まった" ;;
     "upload cut") echo t > "$K/sending"; exit 139 ;; "upload wait") echo t > "$K/sending"; echo "本人の操作待ち: 窓" > "$SHOULDER_OUT/ui.txt"; waits; echo "avtr_new private" > "$K/sent"; end "ok avtr_new" ;;
     "verify absent") mv "$K/sending" "$SHOULDER_OUT/"; end "failed: サーバーに無い" ;; "verify unknown") end "要確認 予約だけが残っている" ;; "verify ok") echo "avtr_new private" > "$K/sent"; end "ok avtr_new" ;;
   esac; exit 1
@@ -235,7 +235,13 @@ s_changed() {
 new changed ok ok; ship; go; until_ 'state idle'; echo x >> "$O/Assets/Scenes/IchihakoKohako.unity"; plan '2 upload'; ok "確かめた後に場面が変わっていたら、送らない" 'done_n 2 && [ "$(real)" = "attach " ]'; off
 }
 s_retry() {
-new retry ok ok ok early; ship; go; until_ 'state idle'; plan '2 upload'; done_n 2; echo ok > "$C/upload"; plan '3 upload'; ok "予約の前に止まったなら、頼み直せば送れる" 'done_n 3 && [ "$(real)" = "attach upload upload " ]'; off
+new retry ok ok ok early; ship; go; until_ 'state idle'; plan '2 upload'; done_n 2; echo ok > "$C/upload"; plan '3 upload'; ok "予約の前に止まったなら、頼み直せば送れる" 'done_n 3 && [ "$(real)" = "attach upload upload " ]'; ok "その時、書き出しで変わった場面は、確かめた時の中身へ戻してから送る" 'N="$O/Assets/Scenes/IchihakoKohako.unity"; grep -q "中身へ戻しました" "$C/log" && ! grep -q dry "$N" && grep -q with-id "$N"'; off
+}
+s_retrynew() { # 本番で起きた順: 前の番号で止まり、番号を変えて始め直すと、残っている同じ依頼がもう一度流れる
+new retrynew ok ok ok early; ship; go; until_ 'state idle'; plan '2 upload'; done_n 2; echo ok > "$C/upload"; echo retry2 > "$C/one/id"; ok "番号を変えて始め直しても、戻してから1回だけ送る" 'until_ "[ -e $S/mark/sent ]" && until_ "state idle" && [ "$(real)" = "attach upload upload " ] && [ "$(calls)" = "edit play " ] && ! grep -q dry "$O/Assets/Scenes/IchihakoKohako.unity"'; off
+}
+s_retryedited() {
+new retryedited ok ok ok early; ship; go; until_ 'state idle'; plan '2 upload'; done_n 2; echo mine >> "$O/Assets/Scenes/IchihakoKohako.unity"; echo ok > "$C/upload"; plan '3 upload'; ok "止まった後に本人が場面に手を入れていたら、戻さず、送らない" 'done_n 3 && [ "$(real)" = "attach upload " ] && grep -q mine "$O/Assets/Scenes/IchihakoKohako.unity"'; off
 }
 s_lost() {
 new lost ok ok ok cut; ship; go; until_ 'state idle'; plan '2 upload'; done_n 2; echo unknown > "$C/verify"; plan '3 upload'; ok "送る途中で切れたら、次はサーバーを読むだけ" 'done_n 3 && [ "$(real)" = "attach upload verify " ] && [ -e "$S/mark/sending" ]'
@@ -253,7 +259,7 @@ new upowner ok ok; ship; go; until_ 'state idle'; open_owner; until_ 'state yiel
 }
 
 # ---- 流す
-par=(s_attach s_attachbad s_attachthere s_edited s_cut s_early s_upload s_changed s_retry s_lost s_lostoff s_waiting s_normal s_gpu s_crash s_cs s_playcrash s_bad s_scene s_touch s_swap s_open s_start s_none); seq=(s_cutowner s_uploadowner s_owner s_late s_running s_stall s_hub)
+par=(s_attach s_attachbad s_attachthere s_edited s_cut s_early s_upload s_changed s_retry s_retrynew s_retryedited s_lost s_lostoff s_waiting s_normal s_gpu s_crash s_cs s_playcrash s_bad s_scene s_touch s_swap s_open s_start s_none); seq=(s_cutowner s_uploadowner s_owner s_late s_running s_stall s_hub)
 case "${want[*]}" in "") ;; par) seq=() ;; seq) par=() ;; *) par=(); seq=("${want[@]}") ;; esac # par・seq で半分ずつ（別々のコンテナなら同時に流せる）。名前を渡すと、その場面だけを流す
 for f in "${par[@]}"; do $f > "$T/$f.out" 2>&1 & done; wait
 for f in "${par[@]}"; do cat "$T/$f.out"; done; for f in "${seq[@]}"; do $f; done

@@ -263,6 +263,17 @@ do_attach() { # 一式が替わった時は、前に付けた物（手が入っ�
   if real_stage attach && [ -f "$SRC/$NEW_SCENE" ]; then sha256sum < "$SRC/$NEW_SCENE" | cut -c1-64 > "$K/attached"; cp -p "$SRC/$NEW_SCENE" "$O/attach/"; return 0; fi
   drop_new; return 1
 }
+undo_trial() { # 送る前に止まった回が書き換えた新しい場面を、確かめた時の中身へ戻す。その回の終わりの大きさ・時刻と同じ時だけ（後から手が入った物は戻さない）
+  local f now want ours= good= new="$SRC/$NEW_SCENE"; want="$(cat "$K/checked")"
+  [ "$(sha256sum < "$new" | cut -c1-64)" != "$want" ] || return 0
+  now="$NEW_SCENE$(find "$new" -printf '\t%s\t%T@')"
+  for f in "$S"/out/*.tar; do
+    tar xOf "$f" --wildcards '*/upload/after.txt' 2>/dev/null | grep -xF -- "$now" >/dev/null && ours=1
+    [ "$(tar xOf "$f" --wildcards "*/attach/${NEW_SCENE##*/}" 2>/dev/null | sha256sum | cut -c1-64)" = "$want" ] && good=$f
+  done
+  [ -n "$ours" ] && [ -n "$good" ] && tar xOf "$good" --wildcards "*/attach/${NEW_SCENE##*/}" > "$S/scene.new" && [ "$(sha256sum < "$S/scene.new" | cut -c1-64)" = "$want" ] && mv -f "$S/scene.new" "$new" &&
+    say "前の回の書き出しで変わった新しい場面を、確かめた時の中身へ戻しました"
+}
 do_upload() {
   local a; a="$(upload_action "$(yn test -f "$K/sent")" "$(yn test -f "$K/sending")")"
   case "$a" in
@@ -270,6 +281,7 @@ do_upload() {
     verify) say "前の送信が途中で切れたので、サーバーを読むだけにします（送りません）"; real_stage verify ;;
     upload)
       [ -f "$K/attached" ] && [ -f "$K/checked" ] && [ -s "$K/thumb.png" ] || { say "確かめる段が済んでいないので送りません"; return 1; }
+      undo_trial
       [ "$(sha256sum < "$SRC/$NEW_SCENE" | cut -c1-64)" = "$(cat "$K/checked")" ] || { say "確かめた後に、新しい場面が変わっているので送りません"; return 1; }
       real_stage upload ;;
   esac
