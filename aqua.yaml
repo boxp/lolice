@@ -9,7 +9,7 @@ checksum:
     - linux/amd64
 registries:
   - type: standard
-    ref: v4.609.0 # renovate: depName=aquaproj/aqua-registry
+    ref: v4.610.0 # renovate: depName=aquaproj/aqua-registry
 packages:
   - name: mikefarah/yq@v4.55.1
   - name: open-policy-agent/conftest@v0.71.1
