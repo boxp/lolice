@@ -16,7 +16,7 @@ imagePullSecrets:
 
 resources:
   requests:
-    cpu: 500m
+    cpu: 100m
     memory: 256Mi
   # limits:
   #   cpu: 100m
@@ -148,7 +148,8 @@ deschedulerPolicy:
             - RemovePodsViolatingNodeAffinity
             - RemovePodsViolatingInterPodAntiAffinity
 
-priorityClassName: system-cluster-critical
+# BOXP-1458: wait for free capacity; never evict codex-pack or langfuse (priority -100).
+priorityClassName: descheduler-no-preempt
 
 nodeSelector: {}
 #  foo: bar
