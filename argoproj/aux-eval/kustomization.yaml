@@ -4,4 +4,4 @@ resources:
   - namespace.yaml
   - client-networkpolicy.yaml
   - clef2.yaml
-  # jev.yaml は、本人が SSM に鍵を登録したあとで載せる。
+  - jev.yaml
