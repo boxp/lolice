@@ -133,8 +133,8 @@
             "。意図した変更なら、台帳の manual_deps に依存を書くか manual に移す"))
      (for [e (:auto policy), dep (:manual_deps e) :when (not-any? #(= dep (:dep %)) (mapcat by-file (:paths e)))]
        (str (str/join ", " (:paths e)) ": 台帳の manual_deps の " dep " が見つからない"))
-     ;; 種類が違う更新も、branch が同じなら 1 つの PR になる。
-     (for [[branch us] (group-by :branch (filter normal? upgrades))
+     ;; 種類が違う更新も、branch が同じなら 1 つの PR になる。承認が要る側は major・pin 等も含める。
+     (for [[branch us] (group-by :branch (filter #(or (normal? %) (and (= "normal" (:scenario %)) (approval (:file %)))) upgrades))
            :let [held (filter #(approval (:file %)) us)
                  dragged (filter #(and (not (strict (:file %))) (true? (:automerge %))) us)]
            :when (and (seq held) (seq dragged))]
