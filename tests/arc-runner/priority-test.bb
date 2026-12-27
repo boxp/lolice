@@ -22,4 +22,12 @@
   (check (str f ": ci-runner を使う")
          (= "ci-runner" (get-in (yaml/parse-string (slurp f)) [:template :spec :priorityClassName]))))
 
+;; 30分ごとの descheduler も、起動中の codex-pack を押し出さない（2026-12-27 08:00 UTC に発生）。
+(def descheduler (yaml/parse-string (slurp "argoproj/descheduler/helm/values.yaml")))
+(def descheduler-class (get classes (:priorityClassName descheduler)))
+(check "descheduler: 優先度 0" (= 0 (:value descheduler-class)))
+(check "descheduler: 押し出す側にならない" (= "Never" (:preemptionPolicy descheduler-class)))
+(check "descheduler: 既定にしない" (and descheduler-class (not (:globalDefault descheduler-class))))
+(check "descheduler: CPU 要求は 100m" (= "100m" (get-in descheduler [:resources :requests :cpu])))
+
 (when (pos? @failures) (System/exit 1))
