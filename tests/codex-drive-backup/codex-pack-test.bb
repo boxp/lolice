@@ -200,10 +200,10 @@ esac
 ;; §6-4e-3: hermes の隔離復元も合格を記録して片付けた。次に隔離復元を足すときはここへ名前を入れる。
 ;; §6-4g: 追加確認（§6-4f）の隔離復元 3 つも結果を記録して片付けた。
 ;; §6-4h: 案B反映前の ark 世代の隔離復元も合格を記録して片付けた。
-;; §6-4i（BOXP-1438）: 索引を並列で読むアダプタの反映後に etcd の 12/27 世代を隔離復元する。
-(def isolated-restores #{"etcd-drive-verify-1438"})
+;; §6-4i（BOXP-1438）: 索引を並列で読むアダプタの反映後に行った etcd の 12/27 世代の隔離復元も合格を記録して片付けた。
+(def isolated-restores #{})
 ;; 復元が済んで検査の資源（PV/PVC・Job・ConfigMap）を足したもの。手順 1 の間は空。
-(def checked-restores #{"etcd-drive-verify-1438"})
+(def checked-restores #{})
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
@@ -332,22 +332,21 @@ esac
   (check (str "s6-4h: file removed " p) (not (fs/exists? p))))
 (check "s6-4h: renovate rule no longer lists the removed file" (not (str/includes? (slurp "renovate.json") "ark-verify-1361-fsck.yaml")))
 
-;; §6-4i 手順 1（BOXP-1438）: etcd-snapshots の 12/27 世代を別名 volume へ復元。本番の etcd volume には触れない。
-(let [v (doc-of tdocs "Volume" "etcd-drive-verify-1438")
-      sp (:spec v)]
-  (check "s6-4i: restores the 12/27 codex-drive generation of etcd-snapshots"
-         (= "s3://codex@us-east-1/?backup=backup-4d74981c6f924fee&volume=pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"
-            (:fromBackup sp)))
-  (check "s6-4i: from the codex-drive target, not a clone" (and (= "codex-drive" (:backupTargetName sp)) (nil? (:dataSource sp))))
-  (check "s6-4i: size equals the backup volumeSize" (= "10737418240" (str (:size sp))))
-  (check "s6-4i: one replica on usb-ssd" (= [1 ["usb-ssd"]] [(:numberOfReplicas sp) (:diskSelector sp)]))
-  (check "s6-4i: blockdev / rwo / v1" (= ["blockdev" "rwo" "v1"] [(:frontend sp) (:accessMode sp) (:dataEngine sp)]))
-  (check "s6-4i: no recurring jobs on the restore"
-         (empty? (filter #(str/starts-with? (name %) "recurring-job") (keys (get-in v [:metadata :labels])))))
-  (check "s6-4i: no Prune=false" (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
-  (check "s6-4i: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace])))
-  (check "s6-4i: the production etcd patch is unchanged"
-         (= {:backupTargetName "codex-drive"} (:spec (doc-of tdocs "Volume" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c")))))
+(println "--- codex-drive: §6-4i etcd の検証用資源の片付け（BOXP-1438 段 1） ---")
+(check "s6-4i: removed Volume/etcd-drive-verify-1438" (nil? (doc-of tdocs "Volume" "etcd-drive-verify-1438")))
+(check "s6-4i: the production etcd patch is unchanged"
+       (= {:backupTargetName "codex-drive"} (:spec (doc-of tdocs "Volume" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"))))
+(doseq [[kind n] [["PersistentVolume" "etcd-drive-verify-1438"] ["PersistentVolumeClaim" "etcd-drive-verify-1438"]
+                  ["Job" "etcd-drive-verify-1438-check"] ["NetworkPolicy" "etcd-drive-verify-1438-check"]]]
+  (check (str "s6-4i: removed " kind "/" n) (nil? (doc-of docs kind n))))
+(doseq [p ["argoproj/codex-drive-backup/target/etcd-verify-1438-volume.yaml" "argoproj/codex-drive-backup/etcd-verify-1438-check.yaml"
+           "argoproj/codex-drive-backup/etcd-list-1438/job.yaml" "argoproj/codex-drive-backup/etcd-list-1438/etcd-files.sh"]]
+  (check (str "s6-4i: file removed " p) (not (fs/exists? p))))
+;; 段 1 の間だけ: Application は中身を空にして残す（argocd-prune-guard の決まり）。段 2 で外す。
+(check "s6-4i: the list app manages nothing"
+       (= [] (:resources (yaml/parse-string (slurp "argoproj/codex-drive-backup/etcd-list-1438/kustomization.yaml")))))
+(check "s6-4i: renovate rule no longer lists the removed files"
+       (not (re-find #"etcd-verify-1438|etcd-list-1438" (slurp "renovate.json"))))
 
 ;; verify-fsck.sh の分岐（スタブ e2fsck/dumpe2fs、期待値は §5-6c の表）
 (def fsck-path "argoproj/codex-drive-backup/scripts/verify-fsck.sh")

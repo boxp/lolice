@@ -1,16 +1,5 @@
-# BOXP-1438（Obsidian Projects/codex-drive-backup/spec.md §6-4i 手順 2・§6-4d-2）:
-# 本番の etcd-snapshots PVC を読取専用で付け、復元側と同じ形式のファイル一覧（パスの sha256・サイズ・中身の sha256）を出す
-# 1 回限りの Job。Application etcd-snapshot-store は prune しない設定なので、そこには置かず専用の Application
-# （codex-drive-backup-etcd-list-1438、prune あり）に置く。合格を記録したら Application ごと外す。
+# BOXP-1438（Obsidian Projects/codex-drive-backup/spec.md §6-4i）: 合格を記録したので中身を空にした（片付け 段 1）。
+# Argo CD の prune で Job・NetworkPolicy・ConfigMap が消えたら、段 2 でこのディレクトリと Application を外す。
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: etcd-snapshots
-
-resources:
-  - job.yaml
-
-configMapGenerator:
-  # ../scripts/etcd-files.sh と同じバイト列（kustomize は上の階層を読めないので写しを置く。テストで同一を確認）。
-  - name: etcd-snapshots-list-script
-    files:
-      - etcd-files.sh
+resources: []
