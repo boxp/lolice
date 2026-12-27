@@ -378,9 +378,20 @@
         "argoproj/even-g2-lab/deployment-kohako-stt-haas.yaml"
       ],
       "matchDatasources": [
-        "docker"
+        "docker",
+        "kubernetes-api"
       ],
       "groupName": "kohako-stt-haas image",
+      "automerge": false,
+      "addLabels": [
+        "manual-review-required"
+      ]
+    },
+    {
+      "description": "BOXP-1475: tigera/operator の版が Calico の版を決め、全ノードの通信部品が入れ替わる。chart（下の規則で手動 merge）と同じ扱いにする",
+      "matchFileNames": [
+        "argoproj/calico/values.yaml"
+      ],
       "automerge": false,
       "addLabels": [
         "manual-review-required"

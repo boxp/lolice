@@ -856,6 +856,88 @@ jobs:
           GITHUB_COM_TOKEN: ${{ github.token }}
         run: scripts/renovate-coverage/run.sh
 
+  # BOXP-1475: 更新で止まり、止める時を本人が決めるサービスの Renovate 更新が、自動 merge に戻る変更を止める。
+  # 分類は .github/renovate-automerge-policy.yaml。固定版の Renovate 本体で実効の automerge を計算する。
+  renovate-automerge-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      BABASHKA_VERSION: 1.13.232
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Install Babashka
+        run: |
+          set -eux
+          tmp="$(mktemp -d)"
+          curl --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -fsSL \
+            "https://github.com/babashka/babashka/releases/download/v${BABASHKA_VERSION}/babashka-${BABASHKA_VERSION}-linux-amd64-static.tar.gz" \
+            -o "${tmp}/bb.tar.gz"
+          tar -xzf "${tmp}/bb.tar.gz" -C "${tmp}"
+          sudo install -m 0755 "$(find "${tmp}" -type f -name bb | head -n 1)" /usr/local/bin/bb
+
+      - name: Unit tests of the guard
+        run: bb tests/renovate-automerge-guard/guard_test.bb
+
+      - name: Install Renovate
+        run: |
+          set -eu
+          . scripts/renovate-coverage/renovate-version.env
+          npm install --prefix "$RUNNER_TEMP/renovate" --no-audit --no-fund --loglevel=error "renovate@${RENOVATE_VERSION}"
+          echo "RENOVATE_DIR=$RUNNER_TEMP/renovate/node_modules/renovate" >> "$GITHUB_ENV"
+
+      - name: Broken settings must be rejected
+        run: bb tests/renovate-automerge-guard/effective_test.bb
+
+      - name: Check the effective automerge of this repository
+        env:
+          GITHUB_COM_TOKEN: ${{ github.token }}
+        run: scripts/renovate-automerge-guard/run.sh
+
+  # BOXP-1475: 停止の承認が要る Renovate PR は、今の head への承認があるまで失敗のままにする。
+  # 後から自動 merge が有効になっても、status-check が通らないので merge されない。
+  # 承認を書いた後は、この job だけを再実行する。
+  renovate-stop-approval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      BABASHKA_VERSION: 1.13.232
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Install Babashka
+        run: |
+          set -eux
+          tmp="$(mktemp -d)"
+          curl --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -fsSL \
+            "https://github.com/babashka/babashka/releases/download/v${BABASHKA_VERSION}/babashka-${BABASHKA_VERSION}-linux-amd64-static.tar.gz" \
+            -o "${tmp}/bb.tar.gz"
+          tar -xzf "${tmp}/bb.tar.gz" -C "${tmp}"
+          sudo install -m 0755 "$(find "${tmp}" -type f -name bb | head -n 1)" /usr/local/bin/bb
+
+      - name: Require an approval for updates that stop a service
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/renovate-automerge-guard/pr-check.sh "$REPO" "$PR_NUMBER" "$HEAD_SHA"
+
   # main の ruleset 509073 で required status check にしている集約 job (BOXP-266)。
   # 対象外で skip された job (chainsaw / renovate-config-validator) は成功扱い、
   # failure / cancelled が 1 つでもあれば失敗にする。新しい job を足したら needs にも足すこと。
@@ -866,6 +948,8 @@ jobs:
       - static-policy
       - renovate-config-validator
       - renovate-coverage
+      - renovate-automerge-guard
+      - renovate-stop-approval
       - chainsaw
       - grafana-docker
       - calico-upgrade
