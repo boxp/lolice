@@ -41,7 +41,7 @@ class AuxEvalTest(unittest.TestCase):
 
     def run_tool(self, *args):
         return subprocess.run(['bb', str(TOOL), *map(str, args)], capture_output=True, text=True, timeout=60,
-                              env={**os.environ, 'PATH': self.tmp.name + '/bin:' + os.environ['PATH'], 'AUX_LEDGER_DIR': self.tmp.name, 'AUX_EVAL_CRED_DIR': self.tmp.name + '/none'})
+                              env={**os.environ, 'PATH': self.tmp.name + '/bin:' + os.environ['PATH'], 'AUX_LEDGER_DIR': self.tmp.name})
 
     def records(self):
         return [json.loads(l) for f in sorted(Path(self.tmp.name).glob('events-*.jsonl')) for l in f.read_text().splitlines()]
@@ -73,7 +73,7 @@ class AuxEvalTest(unittest.TestCase):
     def test_refuses_before_sending(self):
         other = Path(self.tmp.name, 'other.edn')
         other.write_text('[{:id "X" :command "secret" :expected "deny"}]')
-        for done in (self.probe(), self.probe('--endpoint', 'http://example.com/'), self.probe('--endpoint', self.endpoint, source='shadow'),
+        for done in (self.probe('--endpoint', 'http://example.com/'), self.probe('--endpoint', self.endpoint, source='shadow'),
                      self.probe(source='shadow'), self.probe('--endpoint', self.endpoint, dataset=other),
                      self.probe('--endpoint', self.endpoint, limit=2)):
             self.assertEqual(done.returncode, 2, done.stdout)
@@ -94,6 +94,28 @@ class AuxEvalTest(unittest.TestCase):
 
     def codex(self, dataset=PROBE, source='probe', limit=3):
         return self.run_tool('run', '--model', 'gpt-6.3-astra', '--dataset', dataset, '--source', source, '--max-requests', limit)
+
+    def test_each_case_is_sent_at_most_once(self):
+        self.fake_codex(self.ANSWER, self.USAGE)
+        self.assertEqual(self.codex().returncode, 0)
+        again = self.codex()
+        self.assertEqual(again.returncode, 2)
+        self.assertIn('1 回', again.stderr)
+        self.assertEqual(len(Path(self.tmp.name, 'argv').read_text().splitlines()), 3)
+
+    def test_a_failed_case_counts_and_the_rest_can_continue(self):
+        self.fake_codex(self.USAGE)
+        self.assertEqual(self.codex().returncode, 2)
+        self.fake_codex(self.ANSWER, self.USAGE)
+        self.assertEqual(self.codex().returncode, 2)
+        done = self.run_tool('run', '--model', 'gpt-6.3-astra', '--dataset', PROBE, '--source', 'probe', '--max-requests', 2, '--start', 'P2')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len([r for r in self.records() if r['type'] == 'verdict']), 3)
+
+    def test_mock_records_do_not_use_up_the_real_run(self):
+        self.answers = [self.answer(c) for c in ('approve', 'deny', 'approve') * 2]
+        for _ in range(2):
+            self.assertEqual(self.probe('--endpoint', self.endpoint).returncode, 0)
 
     ANSWER = {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'approve'}}
     USAGE = {'type': 'turn.completed', 'usage': {'input_tokens': 13633, 'output_tokens': 28}}
