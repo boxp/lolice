@@ -114,5 +114,16 @@
            (current-sources [{:metadata {:name "a"} :spec {:source {:repoURL lolice :path "argoproj"}}}
                              {:metadata {:name "b"} :spec {:sources [{:repoURL lolice :path "argoproj/b"} {:repoURL "https://c" :chart "x"}]}}])))))
 
+(deftest remediations-from-main
+  (with-redefs [mirror (str (fs/path repo ".git"))]
+    (is (= [] (dora/read-remediations git-out)) "main にファイルがない")
+    (fs/create-dirs (fs/path repo "docs/dora"))
+    (let [d [{:app "x" :failed (subs A 0 8) :fixed (subs B 0 8) :incident "INC-1" :reason "r"}]]
+      (spit (str (fs/path repo dora/remediations-path)) (pr-str d))
+      (commit! "docs: declare")
+      (is (= d (dora/read-remediations git-out)))))
+  (with-redefs [mirror (str (fs/path work "none"))]
+    (is (thrown? Exception (dora/read-remediations git-out)) "git の失敗は宣言なしにしない")))
+
 (let [{:keys [fail error]} (try (run-tests) (finally (fs/delete-tree work)))]
   (System/exit (if (zero? (+ fail error)) 0 1)))

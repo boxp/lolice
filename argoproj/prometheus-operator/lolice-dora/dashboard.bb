@@ -34,7 +34,7 @@
     ""
     "- **本番配備** = Argo CD の成功した同期のうち、revision が変わり、その app の source path（Helm の ref は values file）の git tree が変わったもの。PR の merge だけ・同じ revision の再同期・自分の path が変わらない同期は数えません（下の「除外した同期」）。"
     "- **変更リードタイム** = 配備に含まれる commit ごとに、PR の最初の commit（なければ commit）の author 時刻から配備まで。image-updater の commit はアプリ側 repo の build 時間を含みません。"
-    "- **変更失敗率 / 復旧時間 / 手直し率** = 7 日以内の revert（`Revert \"… (#N)\"`・`This reverts commit`）、古い commit への rollback、`Hotfix-For: #N` trailer で配備どうしを関連づけたもの。障害記録（INC-*）からの復旧時間は下の「障害記録と復旧時間」に別に出します。hotfix は記録開始（下の時刻）より前は数えられません。"
+    "- **変更失敗率 / 復旧時間 / 手直し率** = 7 日以内の revert（`Revert \"… (#N)\"`・`This reverts commit`）、古い commit への rollback、`Hotfix-For: #N` trailer、手当ての宣言（lolice の docs/dora/remediations.edn）で配備どうしを関連づけたもの。障害記録（INC-*）からの復旧時間は下の「障害記録と復旧時間」に別に出します。hotfix は記録開始（下の時刻）より前は数えられません。"
     "- 空欄は 0 ではありません。状態列が **対象0件**（配備や失敗がない）/ **変更一覧の取得失敗**（git から変更が読めなかった配備が期間内にあり、次の収集で再取得）/ **未計測**（外部 chart だけの app のリードタイム等）/ **観測が期間の一部**（台帳の観測起点が期間の途中）/ **未観測** を示します。Argo CD は 1 app 10 件しか履歴を残さないので、観測起点より前は分かりません。"]))
 
 (def panels

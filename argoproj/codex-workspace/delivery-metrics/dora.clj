@@ -4,8 +4,10 @@
     {:tree      (fn [rev path] tree-sha / :absent（revision はあるが path が無い）/ nil（revision が無い）)
      :changes   (fn [from to paths] [{:sha :subject :body :time} ...])  ; :time は仕様 3.1 の変更時刻
      :ancestor? (fn [a b] bool)                                       ; a が b の祖先か
-     :read-files (fn [rev path app] {path sha} / :absent / nil)}      ; 下の read-files（仕様 1.1 の対象の app だけに使う）"
+     :read-files (fn [rev path app] {path sha} / :absent / nil)       ; 下の read-files（仕様 1.1 の対象の app だけに使う）
+     :remediations [{:app :failed :fixed ...}]}                       ; 手当ての宣言（仕様 3.2 の 3b。なくてもよい）"
   (:require [clj-yaml.core :as yaml]
+            [clojure.edn :as edn]
             [clojure.string :as str]))
 
 (def day 86400)
@@ -188,6 +190,31 @@
   (some (fn [c] (if sha (str/starts-with? (or (:sha c) "") sha) (= pr (pr-of (:subject c)))))
         (:changes d)))
 
+(def remediations-path "docs/dora/remediations.edn")
+
+(defn parse-remediations
+  "手当ての宣言（仕様 3.2 の 3b）。形が違えば投げる（宣言なしとして数えない）。"
+  [text]
+  (let [ds (edn/read-string text)
+        sha? #(and (string? %) (re-matches #"[0-9a-f]{7,40}" %))
+        text? #(and (string? %) (not (str/blank? %)))]
+    (when-not (and (vector? ds)
+                   (every? #(and (map? %) (= #{:app :failed :fixed :incident :reason} (set (keys %)))
+                                 (text? (:app %)) (sha? (:failed %)) (sha? (:fixed %)) (text? (:reason %))
+                                 (string? (:incident %)) (re-matches #"INC-\d+" (:incident %)))
+                           ds))
+      (throw (ex-info "invalid remediations" {})))
+    ds))
+
+(defn read-remediations
+  "lolice の main にある宣言を読む。git-out は git の引数 → 出力、失敗なら nil。ファイルがなければ []、読めなければ投げる。"
+  [git-out]
+  (let [ls (git-out "ls-tree" "refs/heads/main" "--" remediations-path)]
+    (cond (nil? ls) (throw (ex-info "remediations unreadable" {}))
+          (str/blank? ls) []
+          :else (parse-remediations (or (git-out "cat-file" "blob" (second (re-find #"blob ([0-9a-f]+)" ls)))
+                                        (throw (ex-info "remediations unreadable" {})))))))
+
 (defn- link
   "deployment ごとに手当て（rework）を判定し、手当てされた配備に :failed? と :recovery-s を付ける。"
   [git events]
@@ -205,6 +232,10 @@
                              idx-of-deps)
              {:keys [revert hotfix]} (->> (:changes e) (map targets)
                                           (apply merge-with concat {:revert [] :hotfix []}))
+             declared (for [d (:remediations git)
+                            :when (and (= (:app d) (:app e)) (contains-target? e {:sha (:fixed d)}))]
+                        {:sha (:failed d)})
+             hotfix (concat hotfix declared)
              find-f (fn [ts] (filter (fn [j] (some #(contains-target? (v j) %) ts)) earlier))
              erev (lolice-rev e) prev-rev (some-> (:prev e) lolice-rev)
              ;; 祖先関係を git が答えられない（nil）ときは「rollback でない」とせず不明にする（仕様 3.1 の 5）

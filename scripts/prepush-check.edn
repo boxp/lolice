@@ -53,7 +53,7 @@
   {:id "DORA・障害記録" :how ".github/actions/static-tests/action.yml の lolice DORA collector tests の各行"
    :when {:paths ["scripts/incident/**" "argoproj/**/incident/**" "argoproj/prometheus-operator/lolice-dora/**"
                   "argoproj/prometheus-operator/dashboards/lolice-dora.json" "argoproj/codex-workspace/delivery-metrics/**"
-                  "argoproj/hermes-agent/**" "tests/incident/**" "tests/lolice-dora/**" "tests/delivery-metrics/**"]}}
+                  "argoproj/hermes-agent/**" "tests/incident/**" "tests/lolice-dora/**" "tests/delivery-metrics/**" "docs/dora/**"]}}
   {:id "Argo CD の取り込み" :how "bash tests/argocd-upstream/test.sh && scripts/argocd-upstream/vendor.sh --check"
    :when {:paths ["argoproj/argocd/**" "scripts/argocd-upstream/**" "tests/argocd-upstream/**"]}}
   {:id "workflow の単体テスト" :how "python3 -B -m unittest discover -s tests/workflows"

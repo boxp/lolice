@@ -156,7 +156,13 @@
                  (> (abs (- (:t d) at)) 3600) :time-mismatch
                  (and (:failed? d) (if (and back fixed) (> (abs (- back fixed)) 3600) (or back fixed))) :recovery-mismatch
                  (:failed? d) :linked
+                 (and back (> (- back (:t d)) dora/rework-window)) :outside-window
                  :else :not-counted)}))
+
+(defn unlinked
+  "audit:failure-link の値に数える結び付き。outside-window は決まりどおり変更失敗に入らないので数えない（表には出す）。"
+  [links]
+  (remove (comp #{:linked :outside-window} :link) links))
 
 (defn incidents
   "(to−28 日, to] の障害記録（合成・重複・旧形式を除く）を、配備起因（確認済み）・配備起因でない・原因未確認に分ける。
