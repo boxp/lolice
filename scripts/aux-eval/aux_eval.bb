@@ -6,6 +6,7 @@
 ;;   aux_eval.bb import --file OUT.jsonl --provider P --model M --task T --at ISO8601Z   ; 既存の測定 {"ms","tok","status"}
 ;;
 ;; - 送るのは registered の sha256 と一致する合成例だけ。鍵はファイルから読み、表示も記録もしない。
+;; - 各例は 1 回だけ。台帳の件数と合わせて合成例の件数を超えるなら送らない（失敗も 1 回と数える）。
 ;; - 再試行しない。失敗したらその 1 件を記録して止まる。続きは --start で次の例から送る（同じ例を二重に数えない）。
 ;; - 比較（shadow）は、Clef 2 と Jev の実際の提供元への probe が両方成功するまで動かない。
 ;; - gpt-6.3-astra は Codex CLI（定額枠・道具なし）で送る。CLI の指示が上乗せされるので、比べるのは精度だけ。
@@ -49,18 +50,26 @@
    :questions {:q {:type "choice" :instructions instructions :criteria criteria}}})
 
 (def models
-  {"clef-2" {:provider "cloudflare-workers-ai" :key "cloudflare-api-token"
-             :url #(str "https://api.cloudflare.com/client/v4/accounts/" (read-cred "cloudflare-account-id") "/ai/run/@cf/cloudflare/clef-2")}
-   "jev-1.16.0" {:provider "typesafe" :key "typesafe-api-key" :url (constantly "https://api.typesafe.ai/v1/systemone")}
+  ;; 鍵は測定専用の中継（argoproj/codex-workspace/aux-eval-clef2）だけが持つ。
+  {"clef-2" {:provider "cloudflare-workers-ai" :url "http://aux-eval-clef2-relay.codex-workspace.svc.cluster.local:8080/clef-2"}
+   "jev-1.16.0" {:provider "typesafe" :key "typesafe-api-key" :url "https://api.typesafe.ai/v1/systemone"}
    "gpt-6.3-astra" {:provider "codex-exec"}})
+
+(defn ledger []
+  (for [f (when (fs/exists? (ledger-dir)) (fs/glob (ledger-dir) "events-*.jsonl"))
+        line (str/split-lines (slurp (str f)))
+        :let [r (try (json/parse-string line true) (catch Exception _ nil))] :when (map? r)]
+    r))
 
 (defn measured?
   "その提供元への実際の probe が 1 件でも成功したか。"
   [{:keys [provider]} model]
-  (some (fn [f] (some (fn [line] (let [r (try (json/parse-string line true) (catch Exception _ nil))]
-                                   (= ["call" "probe" "success" provider model] ((juxt :type :source :outcome :provider :model) r))))
-                      (str/split-lines (slurp (str f)))))
-        (when (fs/exists? (ledger-dir)) (fs/glob (ledger-dir) "events-*.jsonl"))))
+  (some #(= ["call" "probe" "success" provider model] ((juxt :type :source :outcome :provider :model) %)) (ledger)))
+
+(defn sent
+  "そのモデルへ、その合成例を実際に送った件数（失敗も 1 回）。"
+  [provider model dataset]
+  (count (filter #(= ["verdict" provider model dataset] ((juxt :type :provider :model :dataset) %)) (ledger))))
 
 (defn ask-codex [model c]
   (let [prompt (str instructions "\nAnswer with exactly one word, the name of the criterion that fits. Do not use any tool.\n"
@@ -85,7 +94,7 @@
 
 (defn ask [url key model c]
   (let [t0 (System/nanoTime)
-        res (try (http/post url {:headers {"Authorization" (str "Bearer " key) "Content-Type" "application/json"}
+        res (try (http/post url {:headers (cond-> {"Content-Type" "application/json"} key (assoc "Authorization" (str "Bearer " key)))
                                  :body (json/generate-string (body model c)) :timeout 30000 :throw false})
                  (catch java.net.http.HttpTimeoutException _ {:status :timeout})
                  (catch Exception _ {:status :error}))
@@ -110,12 +119,15 @@
         _ (when (= source "shadow")
             (doseq [m ["clef-2" "jev-1.16.0"]]
               (when-not (measured? (models m) m) (die m " の実際の計測がまだ確認できていないため、比較を始めません"))))
-        cases (cond->> (edn/read-string (slurp dataset)) start (drop-while #(not= start (:id %))))
+        all-cases (edn/read-string (slurp dataset))
+        cases (cond->> all-cases start (drop-while #(not= start (:id %))))
         _ (when (empty? cases) (die "--start の例がありません"))
         _ (when (> (count cases) limit) (die "例 " (count cases) " 件が上限 " limit " を超えます"))
+        _ (when (and (not endpoint) (> (+ (sent provider model nm) (count cases)) (count all-cases)))
+            (die "各例は 1 回だけ送ります。送信済みの例があります（続きは --start）"))
         base {:source source :task "approval" :model model :provider (if endpoint "mock-local" provider)}
         secret (cond endpoint "mock" key (read-cred key))
-        target (or endpoint (when url (url)))]
+        target (or endpoint url)]
     (doseq [c cases]
       (let [{:keys [ms status verdict usage outcome]} (if target (ask target secret model c) (ask-codex model c)) at (now)]
         (append! (merge base {:type "call" :at at :outcome outcome :latency_ms ms :fallback false

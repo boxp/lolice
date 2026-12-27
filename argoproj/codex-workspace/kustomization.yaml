@@ -40,6 +40,8 @@ resources:
   - drive-backup/job-run-1.yaml
   # 段階 2: 初回の隔離復元照合（spec §3-6）。
   - drive-backup/job-verify-1.yaml
+  # BOXP-1459: Clef 2 の測定専用の中継（一時的。測定が済んだら消す）。
+  - aux-eval-clef2/relay.yaml
 
 configMapGenerator:
   # BOXP-1078: 本番 Drive バックアップ Job のスクリプト。
