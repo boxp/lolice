@@ -12,6 +12,8 @@ minRunners: 0
 maxRunners: 2
 template:
   spec:
+    # BOXP-1458: wait for free capacity; never evict codex-pack or langfuse (priority -100).
+    priorityClassName: ci-runner
     # The runner image is amd64 only; the arm64 control-plane nodes cannot run it.
     nodeSelector:
       kubernetes.io/arch: amd64

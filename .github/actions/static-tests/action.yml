@@ -83,6 +83,11 @@ runs:
       shell: bash
       run: bb tests/chainsaw/langfuse/run-config.bb
 
+    # BOXP-1458: CI runner は他の Pod を押し出さない（codex-drive-backup spec §5-3）。
+    - name: CI runner priority tests
+      shell: bash
+      run: bb tests/arc-runner/priority-test.bb
+
     # BOXP-1078: 本番 Drive バックアップの同意ページと復元鍵（模擬 Google・模擬 Kubernetes API 相手、実 Google・実クラスタは呼ばない）。
     - name: codex-drive-backup consent page tests
       shell: bash
