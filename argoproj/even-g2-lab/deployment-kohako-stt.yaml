@@ -34,7 +34,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: fetch-models
-          image: ghcr.io/ggml-org/whisper.cpp:main@sha256:6b700de0c4b5b6eaa91f80e01f60f2348332c17c0477c53f1c9b9627c8c37d7a
+          image: ghcr.io/ggml-org/whisper.cpp:main@sha256:0920c0978156bb015d292fda6399c939e3724ae10c60aad34ab7d2ca1123ad78
           command:
             - sh
             - -c
@@ -65,7 +65,7 @@ spec:
               mountPath: /models
       containers:
         - name: whisper
-          image: ghcr.io/ggml-org/whisper.cpp:main@sha256:6b700de0c4b5b6eaa91f80e01f60f2348332c17c0477c53f1c9b9627c8c37d7a
+          image: ghcr.io/ggml-org/whisper.cpp:main@sha256:0920c0978156bb015d292fda6399c939e3724ae10c60aad34ab7d2ca1123ad78
           command:
             - /app/build/bin/whisper-server
           args:
