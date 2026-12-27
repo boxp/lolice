@@ -592,6 +592,11 @@ class AuxTests(unittest.TestCase):
         plugin._aux_expire(now=time.monotonic() + 301)
         self.assertEqual(self.verdicts(), [("escalate", "gpt-6.3-astra"), ("failed", "gpt-6.3-astra"), ("failed", "unknown")])
 
+    def test_success_is_kept_when_a_later_attempt_fails(self):
+        self.ask(); self.call(); self.call(model="other-model", outcome="failed", error_class="timeout"); self.ask(surface="gateway")
+        self.ask(); self.call(rid="r2", outcome="failed"); self.call(rid="r2", model="other-model"); self.ask(surface="gateway")
+        self.assertEqual(self.verdicts(), [("escalate", "gpt-6.3-astra"), ("escalate", "other-model")])
+
     def test_concurrent_requests_are_not_attributed(self):
         self.ask("a"); self.ask("b"); self.call(); self.decide("smart_approve", "a"); self.decide("smart_deny", "b")
         self.assertEqual(self.verdicts(), [("approve", "unknown"), ("deny", "unknown")])

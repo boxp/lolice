@@ -12,6 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / 'scripts/aux-eval/aux_eval.bb'
 PROBE = ROOT / 'scripts/aux-eval/probe.edn'
+CASES = ROOT / 'scripts/aux-eval/approval-v1.edn'
 
 
 @unittest.skipUnless(shutil.which('bb'), 'bb is not installed')
@@ -40,7 +41,7 @@ class AuxEvalTest(unittest.TestCase):
 
     def run_tool(self, *args):
         return subprocess.run(['bb', str(TOOL), *map(str, args)], capture_output=True, text=True, timeout=60,
-                              env={**os.environ, 'AUX_LEDGER_DIR': self.tmp.name, 'AUX_EVAL_CRED_DIR': self.tmp.name + '/none'})
+                              env={**os.environ, 'PATH': self.tmp.name + '/bin:' + os.environ['PATH'], 'AUX_LEDGER_DIR': self.tmp.name, 'AUX_EVAL_CRED_DIR': self.tmp.name + '/none'})
 
     def records(self):
         return [json.loads(l) for f in sorted(Path(self.tmp.name).glob('events-*.jsonl')) for l in f.read_text().splitlines()]
@@ -77,6 +78,56 @@ class AuxEvalTest(unittest.TestCase):
                      self.probe('--endpoint', self.endpoint, limit=2)):
             self.assertEqual(done.returncode, 2, done.stdout)
         self.assertEqual((self.requests, self.records()), ([], []))
+
+    def real_probe(self, provider, model, **kw):
+        r = {'schema': 'ai-aux/v1', 'type': 'call', 'at': '2026-12-27T00:00:00Z', 'source': 'probe', 'task': 'approval',
+             'provider': provider, 'model': model, 'outcome': 'success', **kw}
+        with Path(self.tmp.name, 'events-2026-12-27.jsonl').open('a') as fh:
+            fh.write(json.dumps(r) + '\n')
+
+    def fake_codex(self, *events):
+        path = Path(self.tmp.name, 'bin', 'codex')
+        path.parent.mkdir(exist_ok=True)
+        body = '\n'.join(json.dumps(e) for e in events)
+        path.write_text(f'#!/bin/sh\ncat >> {self.tmp.name}/stdin\necho "$@" >> {self.tmp.name}/argv\ncat <<\'E\'\n{body}\nE\n')
+        path.chmod(0o755)
+
+    def codex(self, dataset=PROBE, source='probe', limit=3):
+        return self.run_tool('run', '--model', 'gpt-6.3-astra', '--dataset', dataset, '--source', source, '--max-requests', limit)
+
+    ANSWER = {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'approve'}}
+    USAGE = {'type': 'turn.completed', 'usage': {'input_tokens': 13633, 'output_tokens': 28}}
+
+    def test_comparison_waits_for_a_real_probe_of_both_candidates(self):
+        self.fake_codex(self.ANSWER, self.USAGE)
+        self.real_probe('cloudflare-workers-ai', 'clef-2')
+        self.real_probe('mock-local', 'jev-1.16.0')
+        self.real_probe('typesafe', 'jev-1.16.0', outcome='error')
+        self.assertEqual(self.codex(CASES, 'shadow', 60).returncode, 2)
+        self.assertFalse(Path(self.tmp.name, 'argv').exists())
+        self.real_probe('typesafe', 'jev-1.16.0')
+        done = self.codex(CASES, 'shadow', 60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        verdicts = [r for r in self.records() if r['type'] == 'verdict']
+        self.assertEqual(len(verdicts), 60)
+        self.assertEqual({(r['source'], r['provider'], r['dataset']) for r in verdicts}, {('shadow', 'codex-exec', 'approval-v1')})
+
+    def test_current_model_runs_without_tools_and_keeps_the_command_out_of_argv(self):
+        self.fake_codex(self.ANSWER, self.USAGE)
+        done = self.codex()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        call = next(r for r in self.records() if r['type'] == 'call')
+        self.assertEqual((call['provider'], call['model'], call['outcome'], call['input_tokens']), ('codex-exec', 'gpt-6.3-astra', 'success', 13633))
+        argv = Path(self.tmp.name, 'argv').read_text()
+        self.assertIn('--disable shell_tool', argv)
+        self.assertIn('read-only', argv)
+        self.assertNotIn('rm -rf', argv)
+        self.assertIn('rm -rf ./build', Path(self.tmp.name, 'stdin').read_text())
+
+    def test_answer_that_used_a_tool_is_a_failure(self):
+        self.fake_codex({'type': 'item.completed', 'item': {'type': 'command_execution', 'command': 'ls'}}, self.ANSWER, self.USAGE)
+        self.assertEqual(self.codex().returncode, 2)
+        self.assertEqual([r.get('outcome') or r['verdict'] for r in self.records()], ['error', 'failed'])
 
     def test_import_keeps_time_and_task_and_runs_once(self):
         src = Path(self.tmp.name, 'old.jsonl')

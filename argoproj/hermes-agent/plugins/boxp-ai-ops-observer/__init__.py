@@ -263,7 +263,7 @@ def _aux_called(aux_task=None, provider=None, model=None, api_duration=None, out
             for pending in _aux_pending.values() if task == "approval" else ():
                 if pending["shared"]:
                     pending["ok"] = pending["ok"] or result == "success"
-                else:  # the only request waiting: this is its call
+                elif result == "success" or not pending["ok"]:  # the only request waiting: a later failure keeps the answer
                     pending.update(route=route, ok=result == "success")
         usage = usage if isinstance(usage, dict) else {}
         tokens = {name: usage.get(key) for name, key in _AUX_TOKENS}

@@ -184,8 +184,9 @@ def metrics(directory, now=None):
            [(_labels(**base[k]), int(last[k])) for k in keys if k in last])
     # A path check or another use (e.g. ci_decision) is not a trial of the command approval.
     called = {(k[2], k[3]) for k in last if k[0] != "probe" and k[1] == "approval"}
-    absent = "no_calls" if readable else "unknown"  # an unread ledger does not show that nothing was tried
-    metric("ai_aux_candidate_state", "Whether a compared model has any approval call in this ledger (path checks excluded).",
+    # An unread file or line may hold the call, so it does not show that nothing was recorded.
+    absent = "no_calls" if readable and not invalid else "unknown"
+    metric("ai_aux_candidate_state", "Whether a compared model has any approval call in the retained ledger (path checks excluded).",
            [(_labels(provider=p, model=m, state="recorded" if (p, m) in called else absent), 1) for p, m in CANDIDATES])
     since = recording_since(directory)
     metric("ai_aux_recording_since_timestamp_seconds", "When this ledger started recording.",
