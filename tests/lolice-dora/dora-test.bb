@@ -101,6 +101,40 @@
       (is (= 2 (:failed m)) "B（hotfix された）と C（revert された）")
       (is (= {:n 2 :p50 (- (+ t0 H 100) (+ t0 100))} (:recovery m)) "nearest-rank 中央値は短い方 3600"))))
 
+
+;; 仕様 3.2 の 3b（BOXP-1443）: image の自動更新は Hotfix-For を書けないので、PR で書いた宣言を同じ意味に扱う。
+(deftest declared-remediation
+  (let [A "aaaaaaa1" B "bbbbbbb2"
+        run (fn [decls fixed-t]
+              (let [git (assoc (chain-git ["A" "B" "C"]
+                                          {["A" "B"] [{:sha A :subject "build: automatic update of x" :body "" :time t0}]
+                                           ["B" "C"] [{:sha B :subject "build: automatic update of x" :body "" :time (+ t0 H)}]})
+                               :remediations decls)
+                    ev (dora/analyze [(rec 1 (- t0 100) "A") (rec 2 t0 "B") (rec 3 fixed-t "C")] git)
+                    m (dora/window-metrics ev {:now (+ t0 (* 10 D)) :window-s (* 28 D) :lead-measurable? true})]
+                [(:failed m) (:hotfix (:rework m)) (:recovery m)]))
+        decl {:app "x" :failed "aaaaaaa" :fixed "bbbbbbb" :incident "INC-1" :reason "r"}]
+    (is (= [1 1 {:n 1 :p50 (* 9 H)}] (run [decl] (+ t0 (* 9 H)))) "宣言あり → 失敗 1・hotfix 1・復旧 9 時間")
+    (is (= [0 0 {:n 0}] (run nil (+ t0 (* 9 H)))) "宣言なし → 見えない")
+    (is (= [0 0 {:n 0}] (run [(assoc decl :app "y")] (+ t0 (* 9 H)))) "ほかの app の宣言は効かない")
+    (is (= [0 0 {:n 0}] (run [(assoc decl :fixed "ccccccc")] (+ t0 (* 9 H)))) "直した commit が配備にない")
+    (is (= [0 1 {:n 0}] (run [decl] (+ t0 (* 8 D)))) "8 日後の直し → 失敗にしない（手直しには数える）")))
+
+(deftest read-remediations
+  (let [ok {:app "x" :failed "aaaaaaa" :fixed "bbbbbbb" :incident "INC-1" :reason "r"}
+        read* (fn [ls body] (dora/read-remediations (fn [cmd & _] (case cmd "ls-tree" ls "cat-file" body))))
+        ls "100644 blob 0123456789abcdef0123456789abcdef01234567\tdocs/dora/remediations.edn\n"]
+    (is (= [ok] (read* ls (pr-str [ok]))))
+    (is (= [] (read* "" nil)) "ファイルがない → 宣言なし")
+    (testing "読めない・形が違う → 宣言なしにせず失敗"
+      (is (thrown? Exception (read* nil nil)))
+      (is (thrown? Exception (read* ls nil)))
+      (doseq [bad ["" "[{" "{}" (pr-str [(dissoc ok :reason)]) (pr-str [(assoc ok :reason " ")]) (pr-str [(assoc ok :failed "abc")])
+                   (pr-str [(assoc ok :fixed "zzzzzzz")]) (pr-str [(assoc ok :incident "BOXP-1")]) (pr-str [(assoc ok :x 1)])]]
+        (is (thrown? Exception (read* ls bad)) bad)))
+    (testing "repo にある宣言の形が正しい（壊れたまま main に入ると収集が止まる）"
+      (is (vector? (dora/parse-remediations (slurp (str (fs/path root dora/remediations-path)))))))))
+
 (deftest rollback
   (testing "古い commit へ戻した同期は rollback。間の配備が失敗"
     (let [git (chain-git ["A" "B" "C"] {["A" "B"] [{:sha "b" :subject "x" :body "" :time t0}]

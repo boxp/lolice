@@ -128,6 +128,13 @@
       (is (= :recovery-mismatch (link (inc-record {:recovery_at ""}) {:failed? true :recovery-s 600})) "収集器だけが復旧済み")
       (is (= :linked (link (inc-record {:recovery_at ""}) {:failed? true})) "どちらもまだ"))
     (is (= :not-counted (link (inc-record {}))) "普通の PR で直した")
+    (testing "配備から 7 日より後の復旧は、変更失敗の決まり（7 日以内の手当て）の外"
+      (let [old {:cause_deployed_at (iso (- T (* 9 D)))}]
+        (is (= :outside-window (link (inc-record (assoc old :recovery_at (iso (- T 3600)))) {:t (- T (* 9 D))})))
+        (is (= :not-counted (link (inc-record (assoc old :recovery_at (iso (- T (* 2 D))))) {:t (- T (* 9 D))})) "ちょうど 7 日")
+        (is (= :not-counted (link (inc-record (assoc old :recovery_at "")) {:t (- T (* 9 D))})) "復旧がまだ"))
+      (is (= ["INC-2"] (map :id (pr/unlinked [{:id "INC-1" :link :linked} {:id "INC-2" :link :not-counted} {:id "INC-3" :link :outside-window}])))
+          "値には入れない"))
     (is (= :linked (link (inc-record {:cause_revision (sha "b")}) {:failed? true :recovery-s (- D 3600)})) "配備の revision で書いてもよい")
     (is (= :time-mismatch (link (inc-record {:cause_deployed_at (iso (- T D 7200))}))))
     (is (= :not-found (link (inc-record {:cause_revision "ccccccc"}))))

@@ -33,6 +33,8 @@
 
 (defn git [& args] (apply p/shell {:out :string :err :string :continue true} "git" "-C" mirror args))
 
+(defn git-out [& args] (let [r (apply git args)] (when (zero? (:exit r)) (:out r))))
+
 (defn sync-mirror! []
   (when-not (fs/exists? (fs/path mirror "HEAD"))
     (fs/delete-tree mirror)
@@ -163,6 +165,7 @@
         by-app (group-by :app (vals (:records ledger)))
         now (quot (System/currentTimeMillis) 1000)
         sources (current-sources apps)
+        git-fns (assoc git-fns :remediations (dora/read-remediations git-out))
         out (vec (for [a (sort-by #(get-in % [:metadata :name]) apps)
                        :let [nm (get-in a [:metadata :name])
                              kind (source-kind a)

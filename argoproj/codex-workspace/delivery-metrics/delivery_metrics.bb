@@ -651,7 +651,7 @@
         argo @argo*]
     {:t t :now @now* :prev @prev* :logs @logs* :history (mapcat app-history argo)
      :sources (into {} (for [a argo] [(get-in a [:metadata :name]) (app-sources a)]))
-     :git (prod-git @dir*) :incidents (read-incidents) :routes @runs* :undeclared @undeclared*}))
+     :git (assoc (prod-git @dir*) :remediations (dora/read-remediations (partial git-ok @dir*))) :incidents (read-incidents) :routes @runs* :undeclared @undeclared*}))
 
 (defn week-row [{:keys [windows]} events to]
   (let [ms (vals (get windows "7d"))]
@@ -686,7 +686,7 @@
           kinds (group-by :kind cmp)
           inc (pr/incidents incidents {:to to :now t})
           links (mapv #(pr/link-incident % by-app) (:deployment inc))
-          unlinked (remove #(= :linked (:link %)) links)
+          unlinked (pr/unlinked links)
           missing (pr/app-diff (:argo-apps now) known)
           times (filter in-week? time-mismatch)
           live (filter #(pos? (:now %)) routes)
@@ -769,6 +769,7 @@
 (defn- fmt-q [q] (if q (str (fmt-h (:p50 q)) " / " (fmt-h (:p90 q)) "（n=" (:n q) "）") "対象なし"))
 
 (def link-ja {:linked "一致" :not-counted "配備は特定、収集器では失敗に数えていない（復旧時刻も照合できない）" :time-mismatch "時刻が 1 時間より離れている"
+              :outside-window "復旧が配備の 7 日より後なので、決まりどおり変更失敗に数えない（食い違いに入れない）"
               :recovery-mismatch "失敗は一致、復旧の時刻が 1 時間より離れているか片方にしかない"
               :not-found "原因の revision が lolice の配備にない" :order-error "復旧が原因の配備より前"})
 (def verdict-ja {:improved "改善" :worse "悪化" :unchanged "変化なし" :undecided "判定できない" :waiting "観測待ち（完了から 7 日未満）"})
@@ -789,7 +790,7 @@
                 (row "うち merge → 配備" (lead :merge-to-deploy))
                 (row "リードタイム 中央値 / p90: image の自動更新" (lead :auto))
                 (row "PR 番号のない変更（分位点に入れない）" #(get-in % [:lead :other] 0))
-                (row "変更失敗 / 配備（revert・rollback・Hotfix-For で見えたものだけ）" #(if (nil? (:failed %)) "値なし" (str (:failed %) " / " (or (:failed-of %) "値なし") (part % :failed))))
+                (row "変更失敗 / 配備（revert・rollback・Hotfix-For・手当ての宣言で見えたものだけ）" #(if (nil? (:failed %)) "値なし" (str (:failed %) " / " (or (:failed-of %) "値なし") (part % :failed))))
                 (row "失敗配備からの復旧（app ごとの中央値）" #(cond (nil? (:recoveries %)) "値なし"
                                                                  (seq (:recovery %)) (str (str/join "、" (map fmt-h (:recovery %))) "（n=" (:recoveries %) "）" (part % :recoveries))
                                                                  :else (str "対象なし" (part % :recoveries))))
