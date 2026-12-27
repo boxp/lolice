@@ -27,7 +27,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       initContainers:
         - name: fetch-verified-artifacts
-          image: docker.io/library/python:3.12-slim@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
+          image: docker.io/library/python:3.15-slim@sha256:82b100fe5a2c095d1a0fa420414f8a0aff2703543f886fa20938c1b75aceeb20
           command: [python3, -c]
           args:
             - |
@@ -58,7 +58,7 @@ spec:
             - {name: artifacts, mountPath: /artifacts}
       containers:
         - name: haas
-          image: docker.io/library/python:3.12-slim@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
+          image: docker.io/library/python:3.15-slim@sha256:82b100fe5a2c095d1a0fa420414f8a0aff2703543f886fa20938c1b75aceeb20
           # Suppress both streams for the full process lifetime, including errors.
           command: [sh, -c, 'exec /artifacts/speech serve /artifacts/model.gguf --host 0.0.0.0 --port 8080 --threads 2 --device cpu >/dev/null 2>&1']
           env:
