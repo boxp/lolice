@@ -25,6 +25,9 @@ const UPDATES = {
   unknown: { newValue: "unknown" },
 };
 
+// registry を調べるまで合うか分からない条件。架空の版では、合わないように見えてしまう。
+const NEEDS_LOOKUP = ["matchNewValue", "matchCurrentAge", "matchConfidence", "matchSourceUrls", "matchJsonata", "matchIsBreaking"];
+
 function fail(message) {
   console.error(`effective.mjs: ${message}`);
   process.exit(2);
@@ -57,6 +60,17 @@ try {
     semanticCommits: "disabled",
     repoIsOnboarded: true,
   };
+
+  for (const [rules, risky] of [
+    [base.packageRules ?? [], /"automerge":true/],
+    // preset の monorepo のまとまりは配布元の URL で決まるが、承認が要るものは専用の groupName が後から上書きする。
+    [migratedConfig.packageRules ?? [], /"automerge":true|"groupName":/],
+  ]) {
+    for (const rule of rules) {
+      const key = NEEDS_LOOKUP.find((k) => k in rule);
+      if (key && risky.test(JSON.stringify(rule))) fail(`${key} の規則が自動 merge か PR のまとまりを決めるので判定できない: ${JSON.stringify(rule)}`);
+    }
+  }
 
   const report = JSON.parse(await readFile(args.report, "utf8"));
   const extracted = Object.values(report.repositories ?? {})[0]?.packageFiles;

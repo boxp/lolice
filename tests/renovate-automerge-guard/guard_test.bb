@@ -42,6 +42,16 @@
   (fails (config {:effective (conj good (branch "digest" "python" (up haas true)))}) haas "digest"))
 (deftest c5-mixed-group
   (fails (config {:effective (conj good (branch "digest" "python" (up haas false) (up gateway true)))}) gateway "巻き添え"))
+(deftest c11-mixed-types ; 種類が違っても、同じ branch なら 1 つの PR
+  (fails (config {:effective (conj good (branch "digest" "all" (up haas false)) (branch "minor" "all" (up gateway true)))}) gateway "巻き添え"))
+(deftest c12-one-type-stopped
+  (let [stopped (conj (filterv #(not= ["digest" "python"] ((juxt :type :branch) %)) good) (branch "digest" "python" (up gateway false)))]
+    (fails (config {:effective stopped}) gateway "python" "digest" "止まっている")
+    (testing "意図した依存だけ外せる"
+      (is (zero? (:exit (config {:effective stopped :policy* (assoc-in policy [:auto 0 :manual_deps] ["python"])}))))
+      (fails (config {:effective stopped :policy* (assoc-in policy [:auto 0 :manual_deps] ["other"])}) gateway "other"))
+    (testing "承認が要る側では使えない"
+      (fails (config {:policy* (assoc-in policy [:approval 0 :manual_deps] ["python"])}) "manual_deps"))))
 (deftest c6-renamed
   (fails (config {:files* {"argoproj/stt/new.yaml" recreate gateway recreate}
                   :effective [(branch "digest" "python" (up "argoproj/stt/new.yaml" true) (up gateway true))]})
