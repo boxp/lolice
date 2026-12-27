@@ -9,11 +9,15 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 // 架空の新しい版。同じ依存の同じ種類の更新は同じ版になる (実際の Renovate と同じく 1 本の PR にまとまる)。
+const version = (newMajor, newMinor, newPatch) => {
+  const v = [newMajor, newMinor, newPatch].join(".");
+  return { newMajor, newMinor, newPatch, newValue: v, newVersion: v };
+};
 const UPDATES = {
-  major: { newMajor: 9999, newMinor: 0, newPatch: 0, newValue: "9999.0.0", newVersion: "9999.0.0", isBreaking: true },
-  minor: { newMajor: 1, newMinor: 9999, newPatch: 0, newValue: "1.9999.0", newVersion: "1.9999.0" },
-  patch: { newMajor: 1, newMinor: 1, newPatch: 9999, newValue: "1.1.9999", newVersion: "1.1.9999" },
-  pin: { newMajor: 1, newMinor: 1, newPatch: 1, isPin: true, newValue: "1.1.1", newVersion: "1.1.1" },
+  major: { ...version(9999, 0, 0), isBreaking: true },
+  minor: version(1, 9999, 0),
+  patch: version(1, 1, 9999),
+  pin: { ...version(1, 1, 1), isPin: true },
   pinDigest: { isPinDigest: true, newDigest: `sha256:${"a".repeat(64)}` },
   digest: { newDigest: `sha256:${"b".repeat(64)}` },
   replacement: { newName: "example.invalid/replacement", newValue: "1.0.0" },
