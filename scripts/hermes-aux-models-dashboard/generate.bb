@@ -21,7 +21,7 @@
    :fieldConfig {:defaults {:noValue "欠測" :custom {:align "auto" :filterable false :minWidth 80}}
                  :overrides (into [(ovr "提供元" "custom.width" 185) (ovr "用途" "custom.width" 130) (ovr "出どころ" "custom.width" 95) (ovr "モデル" "custom.width" 125)
                                    (ovr "最後の呼出" "custom.width" 170) (ovr "危険な誤許可の率" "custom.width" 135)
-                                   (ovr "記録" "mappings" [{:type "value" :options {"recorded" {:text "あり"} "no_calls" {:text "未試行"} "unknown" {:text "不明"}}}])]
+                                   (ovr "記録" "mappings" [{:type "value" :options {"recorded" {:text "あり"} "no_calls" {:text "記録なし（90日）"} "unknown" {:text "不明"}}}])]
                                   (map (fn [[_ n _ u d]] (apply ovr n (concat ["unit" (or u "none") "decimals" (or d 0)]
                                                                               (when (re-find #"推計" n) ["noValue" "推計なし"])))) cols))}})
 (defn stat [id title desc gp expr unit & {:keys [maps thr dec] :or {dec 0}}]
@@ -52,7 +52,7 @@
      (str "**production** は Hermes の実際の補助呼び出し、**shadow** は合成例での評価（コマンドは実行しない）、**probe** は計測経路の確認です。混ぜて合計しません。\n\n"
           "「欠測」は値がないことを示し、0 ではありません。呼出 0 件の期間は応答時間・成功率・トークンを出しません。集計期間が「記録開始」より前から始まるときは、開始後の分だけです。\n\n"
           "用途が違う行（例: `ci_decision`）の結果を、コマンド承認 `approval` の精度として読まないでください。決まり: vault `Projects/hermes-aux-model-metrics/spec.md`"))
-   (assoc-in (table 2 "コマンド承認での記録の有無" "別の用途と probe は数えない。未試行は一度も試していないこと（0 件の成功ではない）。不明は台帳を読めず、試したか分からないこと。" (pos 0 5 8 6)
+   (assoc-in (table 2 "コマンド承認での記録の有無" "別の用途と probe は数えない。記録なしは台帳に残る 90 日間に 1 件もないこと（0 件の成功ではない。それより前は分からない）。不明は台帳に読めない所があり、試したか分からないこと。" (pos 0 5 8 6)
       [["A" "値" "max by(provider,model,state)(ai_aux_candidate_state{state=\"recorded\"}) or (max by(provider,model,state)(ai_aux_candidate_state{state=\"unknown\"}) unless on(provider,model) ai_aux_candidate_state{state=\"recorded\"}) or (max by(provider,model,state)(ai_aux_candidate_state{state=\"no_calls\"}) unless on(provider,model) ai_aux_candidate_state{state=~\"recorded|unknown\"})"]] ["state"])
       [:transformations 1 :options :excludeByName] {:Time true "Value #A" true "Value" true})
    (stat 3 "記録開始（UTC）" "実運用はこれより前の記録がない。合成例には、取り込んだ過去の測定がこれより前の日時で入ることがある。" (pos 8 5 5 6) (str (format who "max by(job)(ai_aux_recording_since_timestamp_seconds)") " * 1000") "dateTimeAsIso")

@@ -118,6 +118,12 @@ class AuxMetricsTest(unittest.TestCase):
         self.assertEqual(s['ai_aux_ledger_invalid_lines'], 3)
         self.assertEqual(self.get(s, 'ai_aux_calls', window='24h', outcome='success'), 1)
 
+    def test_unread_line_leaves_an_unseen_candidate_unknown(self):
+        s = self.series(call(), raw='{broken\n')
+        self.assertEqual(self.get(s, 'ai_aux_candidate_state', model='clef-2', state='unknown'), 1)
+        self.assertEqual(self.get(s, 'ai_aux_candidate_state', model='gpt-6.3-astra', state='recorded'), 1)
+        self.assertIsNone(self.get(s, 'ai_aux_candidate_state', state='no_calls'))
+
     def test_missing_ledger_is_unreadable(self):
         text = aux.metrics('/nonexistent', NOW).decode()
         self.assertIn('ai_aux_ledger_readable 0\n', text)
