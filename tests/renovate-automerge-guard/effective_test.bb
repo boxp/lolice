@@ -46,11 +46,16 @@
    ["C11 種類の違う更新が同じ PR にまとまる" (-> (on-haas #(assoc % :minor {:groupName "haas other"} :patch {:groupName "haas other"}))
                                               (update :packageRules conj {:matchFileNames [gateway] :matchUpdateTypes ["minor"] :groupName "kohako-stt-haas image"}))
     1 [gateway "巻き添え"]]
+   ["C11 承認が要る major と通常の更新が同じ PR にまとまる" (-> (add-rule {:matchFileNames [haas] :matchUpdateTypes ["major"] :groupName "shared"})
+                                                                  (update :packageRules conj {:matchFileNames [gateway] :matchUpdateTypes ["minor"] :groupName "major-shared"}))
+    1 [gateway "巻き添え"]]
    ["C12 gateway の digest だけ手動" (add-rule {:matchFileNames [gateway] :matchUpdateTypes ["digest"] :automerge false}) 1 [gateway "digest" "止まっている"]]
    ["C13 新しい版で決まる自動 merge" (add-rule {:matchFileNames [haas] :matchNewValue "/^3\\.13/" :automerge true}) 2 []]
    ["C13 配布元の URL で決まる自動 merge" (add-rule {:matchSourceUrls ["https://github.com/**"] :digest {:automerge true}}) 2 []]
    ["C13 新しい版で決まるまとまり" (add-rule {:matchNewValue "/^3\\.13/" :groupName "all images"}) 2 []]
-   ["C13 手動にするだけなら判定できる" (add-rule {:matchNewValue "/^3\\.13/" :automerge false}) 0 []]
+   ["C13 新しい版で決まる手動化は、auto の自動 merge を止め得る" (add-rule {:matchNewValue "/^3\\.13/" :automerge false}) 2 []]
+   ["C13 種類ごとの設定で手動にしても同じ" (add-rule {:matchFileNames [haas gateway] :matchNewValue "/^3\\.13/" :minor {:automerge false}}) 2 []]
+   ["C13 承認が要るファイルだけの手動化は成功" (add-rule {:matchFileNames [haas] :matchNewValue "/^3\\.13/" :automerge false}) 0 []]
    ["C9 脆弱性の更新だけ自動" (assoc config :vulnerabilityAlerts {:automerge true}) 1 [haas "vulnerability"]]
    ["C9 digest の設定で自動に戻す" (on-haas #(assoc % :digest {:automerge true})) 1 [haas "digest"]]
    ["force で自動に戻す" (assoc config :force {:automerge true}) 1 [haas "digest"]]

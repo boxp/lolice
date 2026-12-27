@@ -61,10 +61,13 @@ try {
     repoIsOnboarded: true,
   };
 
+  // 手動にする規則も、無関係の自動 merge を止め得る。承認か確認が要るファイルだけが対象なら影響しない。
+  const onlyStrict = (rule) => rule.matchFileNames?.length > 0 && rule.matchFileNames.every((f) => strict.has(f));
   for (const [rules, risky] of [
     [base.packageRules ?? [], /"automerge":true/],
     // preset の monorepo のまとまりは配布元の URL で決まるが、承認が要るものは専用の groupName が後から上書きする。
     [migratedConfig.packageRules ?? [], /"automerge":true|"groupName":/],
+    [(migratedConfig.packageRules ?? []).filter((r) => !onlyStrict(r)), /"automerge":false/],
   ]) {
     for (const rule of rules) {
       const key = NEEDS_LOOKUP.find((k) => k in rule);

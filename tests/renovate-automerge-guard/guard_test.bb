@@ -43,6 +43,8 @@
 (deftest c5-mixed-group
   (fails (config {:effective (conj good (branch "digest" "python" (up haas false) (up gateway true)))}) gateway "巻き添え"))
 (deftest c11-mixed-types ; 種類が違っても、同じ branch なら 1 つの PR
+  (doseq [t ["major" "pin" "pinDigest" "replacement"]]
+    (fails (config {:effective (conj good (branch t "all" (up haas false)) (branch "minor" "all" (up gateway true)))}) gateway "巻き添え"))
   (fails (config {:effective (conj good (branch "digest" "all" (up haas false)) (branch "minor" "all" (up gateway true)))}) gateway "巻き添え"))
 (deftest c12-one-type-stopped
   (let [stopped (conj (filterv #(not= ["digest" "python"] ((juxt :type :branch) %)) good) (branch "digest" "python" (up gateway false)))]
