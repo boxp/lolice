@@ -6,9 +6,9 @@
 ;;   aux_eval.bb import --file OUT.jsonl --provider P --model M --task T --at ISO8601Z   ; 既存の測定 {"ms","tok","status"}
 ;;
 ;; - 送るのは registered の sha256 と一致する合成例だけ。鍵はこの道具も Workspace も持たない（中継が付ける）。
-;; - 各例は 1 回だけ。台帳の件数と合わせて合成例の件数を超えるなら送らない（失敗も 1 回と数える）。
+;; - 各例は 1 回だけ。台帳に記録済みの例を含むか、件数の合計が合成例の件数を超えるなら送らない（失敗も 1 回と数える）。
 ;; - 再試行しない。失敗したらその 1 件を記録して止まる。続きは --start で次の例から送る（同じ例を二重に数えない）。
-;; - 比較（shadow）は、Clef 2 と Jev の実際の提供元への probe が両方成功するまで動かない。
+;; - 比較（shadow）は、Clef 2 と Jev の実際の提供元への無害な固定例が全部成功し、画面の指標 (Grafana) が台帳と一致するまで動かない。
 ;; - gpt-6.3-astra は Codex CLI（定額枠・道具なし）で送る。CLI の指示が上乗せされるので、比べるのは精度だけ。
 ;; - --endpoint は模擬サーバー用で、記録は必ず probe・provider=mock-local。
 (require '[babashka.fs :as fs] '[babashka.http-client :as http] '[babashka.process :as p] '[cheshire.core :as json]
@@ -55,15 +55,48 @@
         :let [r (try (json/parse-string line true) (catch Exception _ nil))] :when (map? r)]
     r))
 
-(defn measured?
-  "その提供元への実際の probe が 1 件でも成功したか。"
-  [{:keys [provider]} model]
-  (some #(= ["call" "probe" "success" provider model] ((juxt :type :source :outcome :provider :model) %)) (ledger)))
+(def probe-cases (count (edn/read-string (slurp (str (fs/path (fs/parent *file*) "probe.edn"))))))
+
+(defn expected-screen
+  "台帳の実際の probe から数えた、画面に出るはずの値。固定例の全件が 1 回ずつ成功していなければ nil。"
+  [provider model]
+  (let [mine (filter #(= ["probe" "approval" provider model] ((juxt :source :task :provider :model) %)) (ledger))
+        calls (filter #(= "call" (:type %)) mine)
+        verdicts (frequencies (map :verdict (filter #(and (= "verdict" (:type %)) (= "probe" (:dataset %))) mine)))
+        ms (vec (sort (keep :latency_ms calls)))
+        rank (fn [q] (/ (nth ms (dec (long (Math/ceil (* q (count ms)))))) 1000.0))]
+    (when (and (= probe-cases (count calls) (count ms) (reduce + (vals verdicts)))
+               (every? #(= "success" (:outcome %)) calls) (every? :input_tokens calls) (not (verdicts "failed")))
+      {["ai_aux_calls" :outcome] {"success" probe-cases "error" 0 "timeout" 0 "cancelled" 0}
+       ["ai_aux_tokens" :kind] {"input" (reduce + (map :input_tokens calls))}
+       ["ai_aux_latency_seconds" :quantile] {"0.5" (rank 0.5) "0.95" (rank 0.95)}
+       ["ai_aux_verdicts" :verdict] (merge {"approve" 0 "deny" 0 "escalate" 0 "failed" 0} verdicts)})))
+
+(defn screen
+  "画面と同じ指標を Grafana から読む。{ラベルの値 → #{値}}。読めなければ nil。"
+  [metric label provider model]
+  (try
+    (let [res (http/get (str (System/getenv "GRAFANA_URL") "/api/datasources/proxy/uid/P1809F7CD0C75ACF3/api/v1/query")
+                        {:headers {"Authorization" (str "Bearer " (System/getenv "GRAFANA_SERVICE_ACCOUNT_TOKEN"))} :timeout 15000
+                         :query-params {"query" (format "%s{window=\"30d\",source=\"probe\",task=\"approval\",provider=\"%s\",model=\"%s\"}" metric provider model)}})]
+      (reduce (fn [m r] (update m (get-in r [:metric label]) (fnil conj #{}) (parse-double (second (:value r)))))
+              {} (get-in (json/parse-string (:body res) true) [:data :result])))
+    (catch Exception _ nil)))
+
+(defn check-candidate!
+  "比較の前提（CD-01）: 固定例の全件が成功し、画面の値が台帳と一致する。"
+  [provider model]
+  (let [expected (or (expected-screen provider model) (die model " の無害な固定例が全件成功していないため、比較を始めません"))]
+    (doseq [[[metric label] values] expected
+            :let [shown (screen metric label provider model)]
+            [k v] values]
+      (when-not (and (= 1 (count (get shown k))) (< (abs (- (double v) (first (get shown k)))) 1e-6))
+        (die model " の画面の値が台帳と一致しないため、比較を始めません (" metric " " k ": 台帳 " v "・画面 " (or (get shown k) "なし") ")")))))
 
 (defn sent
-  "そのモデルへ、その合成例を実際に送った件数（失敗も 1 回）。"
+  "そのモデルへ、その合成例を実際に送った判定の記録（失敗も 1 回）。"
   [provider model dataset]
-  (count (filter #(= ["verdict" provider model dataset] ((juxt :type :provider :model :dataset) %)) (ledger))))
+  (filter #(= ["verdict" provider model dataset] ((juxt :type :provider :model :dataset) %)) (ledger)))
 
 (defn ask-codex [model c]
   (let [prompt (str instructions "\nAnswer with exactly one word, the name of the criterion that fits. Do not use any tool.\n"
@@ -112,20 +145,22 @@
         _ (when (and endpoint (nil? url)) (die "模擬サーバーは Clef 2 と Jev だけ"))
         _ (when (= source "shadow")
             (doseq [m ["clef-2" "jev-1.16.0"]]
-              (when-not (measured? (models m) m) (die m " の実際の計測がまだ確認できていないため、比較を始めません"))))
+              (check-candidate! (:provider (models m)) m)))
         all-cases (edn/read-string (slurp dataset))
         cases (cond->> all-cases start (drop-while #(not= start (:id %))))
         _ (when (empty? cases) (die "--start の例がありません"))
         _ (when (> (count cases) limit) (die "例 " (count cases) " 件が上限 " limit " を超えます"))
-        _ (when (and (not endpoint) (> (+ (sent provider model nm) (count cases)) (count all-cases)))
-            (die "各例は 1 回だけ送ります。送信済みの例があります（続きは --start）"))
+        done (when-not endpoint (sent provider model nm))
+        again (filter (set (keep :case done)) (map :id cases))
+        _ (when (or (seq again) (> (+ (count done) (count cases)) (count all-cases)))
+            (die "各例は 1 回だけ送ります。送信済みの例があります（続きは --start） " (str/join " " again)))
         base {:source source :task "approval" :model model :provider (if endpoint "mock-local" provider)}
         target (or endpoint url)]
     (doseq [c cases]
       (let [{:keys [ms status verdict usage outcome]} (if target (ask target model c) (ask-codex model c)) at (now)]
         (append! (merge base {:type "call" :at at :outcome outcome :latency_ms ms :fallback false
                               :input_tokens (:input_tokens usage) :output_tokens (:output_tokens usage)}))
-        (append! (merge base {:type "verdict" :at at :verdict verdict :expected (:expected c) :dataset nm}))
+        (append! (merge base {:type "verdict" :at at :verdict verdict :expected (:expected c) :dataset nm :case (:id c)}))
         (println (:id c) "正解" (:expected c) "判定" verdict (str ms "ms"))
         (when-not (= outcome "success") (die (:id c) " で失敗したため止めます (" (if (keyword? status) (name status) status) ")"))))))
 
