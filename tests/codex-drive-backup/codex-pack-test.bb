@@ -200,7 +200,10 @@ esac
 ;; §6-4e-3: hermes の隔離復元も合格を記録して片付けた。次に隔離復元を足すときはここへ名前を入れる。
 ;; §6-4g: 追加確認（§6-4f）の隔離復元 3 つも結果を記録して片付けた。
 ;; §6-4h: 案B反映前の ark 世代の隔離復元も合格を記録して片付けた。
-(def isolated-restores #{})
+;; §6-4i（BOXP-1438）: 索引を並列で読むアダプタの反映後に etcd の 12/27 世代を隔離復元する。
+(def isolated-restores #{"etcd-drive-verify-1438"})
+;; 復元が済んで検査の資源（PV/PVC・Job・ConfigMap）を足したもの。手順 1 の間は空。
+(def checked-restores #{})
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
@@ -280,7 +283,7 @@ esac
   (check (str "stage3c: removed " kind "/" n) (nil? (doc-of docs kind n))))
 ;; §6-4g・§6-4h: PV/PVC は検査中の隔離復元のものだけ。
 (check "s6-4g/s6-4h: the only PV/PVC in codex-drive-backup are those of the current isolated restores"
-       (= (set (for [k ["PersistentVolume" "PersistentVolumeClaim"] n isolated-restores] [k n]))
+       (= (set (for [k ["PersistentVolume" "PersistentVolumeClaim"] n checked-restores] [k n]))
           (set (map (juxt :kind #(get-in % [:metadata :name]))
                     (filter #(#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) docs)))))
 (check "stage3c: verify-fsck.sh stays in Git for the next isolated restore"
@@ -308,7 +311,7 @@ esac
                   ["Job" "hermes-drive-verify-1-fsck"] ["NetworkPolicy" "hermes-drive-verify-1-fsck"]]]
   (check (str "s6-4e-3: removed " kind "/" n) (nil? (doc-of docs kind n))))
 (check "s6-4e-3/s6-4h: the verify-fsck ConfigMap is generated only while an isolated restore is checked"
-       (= (count isolated-restores) (count (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs))))
+       (= (count checked-restores) (count (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs))))
 (check "s6-4e-3: file removed hermes-verify-1-fsck.yaml" (not (fs/exists? "argoproj/codex-drive-backup/hermes-verify-1-fsck.yaml")))
 (let [rv (json/parse-string (slurp "renovate.json") true)
       off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules rv))))]
@@ -328,6 +331,23 @@ esac
 (doseq [p ["argoproj/codex-drive-backup/ark-verify-1361-fsck.yaml" "argoproj/codex-drive-backup/target/ark-verify-1361-volume.yaml"]]
   (check (str "s6-4h: file removed " p) (not (fs/exists? p))))
 (check "s6-4h: renovate rule no longer lists the removed file" (not (str/includes? (slurp "renovate.json") "ark-verify-1361-fsck.yaml")))
+
+;; §6-4i 手順 1（BOXP-1438）: etcd-snapshots の 12/27 世代を別名 volume へ復元。本番の etcd volume には触れない。
+(let [v (doc-of tdocs "Volume" "etcd-drive-verify-1438")
+      sp (:spec v)]
+  (check "s6-4i: restores the 12/27 codex-drive generation of etcd-snapshots"
+         (= "s3://codex@us-east-1/?backup=backup-4d74981c6f924fee&volume=pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"
+            (:fromBackup sp)))
+  (check "s6-4i: from the codex-drive target, not a clone" (and (= "codex-drive" (:backupTargetName sp)) (nil? (:dataSource sp))))
+  (check "s6-4i: size equals the backup volumeSize" (= "10737418240" (str (:size sp))))
+  (check "s6-4i: one replica on usb-ssd" (= [1 ["usb-ssd"]] [(:numberOfReplicas sp) (:diskSelector sp)]))
+  (check "s6-4i: blockdev / rwo / v1" (= ["blockdev" "rwo" "v1"] [(:frontend sp) (:accessMode sp) (:dataEngine sp)]))
+  (check "s6-4i: no recurring jobs on the restore"
+         (empty? (filter #(str/starts-with? (name %) "recurring-job") (keys (get-in v [:metadata :labels])))))
+  (check "s6-4i: no Prune=false" (nil? (get-in v [:metadata :annotations :argocd.argoproj.io/sync-options])))
+  (check "s6-4i: in longhorn-system" (= "longhorn-system" (get-in v [:metadata :namespace])))
+  (check "s6-4i: the production etcd patch is unchanged"
+         (= {:backupTargetName "codex-drive"} (:spec (doc-of tdocs "Volume" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c")))))
 
 ;; verify-fsck.sh の分岐（スタブ e2fsck/dumpe2fs、期待値は §5-6c の表）
 (def fsck-path "argoproj/codex-drive-backup/scripts/verify-fsck.sh")
