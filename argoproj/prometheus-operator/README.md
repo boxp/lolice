@@ -90,6 +90,12 @@ S3 の使用タイプ別（BOXP-598）: `aws_cost_s3_usage_type_day_usd{usage_ty
 - トークンは arch `terraform/cloudflare/b0xp.io/workers-ai-usage` が作る専用のもの（Account Analytics Read のみ）で、SSM `/lolice/workers-ai-usage/cloudflare-api-token` から ExternalSecret でこの Pod にだけ渡します。Runner と Hermes には渡さず、両者は既存の Grafana 読取経路で上の指標を読みます。
 - 決まりは vault の `Projects/workers-ai-usage/spec.md`、テストは `tests/workflows/test_workers_ai_usage_metrics.py` です。
 
+## Hermes 補助判定のモデル比較 (BOXP-1459)
+
+- hermes-agent と codex-workspace の ai-ops-metrics が、本文のない台帳から `ai_aux_*`（呼出・応答時間・トークン・判定・正解付きの内訳）を出します。画面は `/d/hermes-aux-models/`。
+- 合成例の評価は `scripts/aux-eval/aux_eval.bb`（登録済みの例だけを送り、コマンドは実行しない）。
+- 決まりは vault の `Projects/hermes-aux-model-metrics/spec.md`、テストは `tests/workflows/test_aux_metrics.py`・`test_aux_eval.py` です。
+
 ## 監視の入口（BOXP-623）
 
 Grafana の `監視の入口：アラートと監視の健全性`（`/d/alert-entry/`）が運用の入口です。判定の正本は PrometheusRule、通知の正本は Alertmanager（メール / Hermes）のままで、この画面は読むだけです。Grafana が止まっても通知は届きます。

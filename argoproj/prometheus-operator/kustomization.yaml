@@ -90,6 +90,17 @@ configMapGenerator:
       app.kubernetes.io/name: grafana
       app.kubernetes.io/part-of: kube-prometheus
       app.kubernetes.io/version: 13.0.2
+- name: grafana-dashboard-hermes-aux-models
+  namespace: monitoring
+  files:
+  - hermes-aux-models.json=dashboards/hermes-aux-models.json
+  options:
+    disableNameSuffixHash: true
+    labels:
+      app.kubernetes.io/component: grafana
+      app.kubernetes.io/name: grafana
+      app.kubernetes.io/part-of: kube-prometheus
+      app.kubernetes.io/version: 13.0.2
 - name: grafana-dashboard-local-llm-gpu-overview
   namespace: monitoring
   files:

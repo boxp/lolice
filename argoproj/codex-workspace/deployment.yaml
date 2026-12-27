@@ -1166,6 +1166,9 @@ spec:
             # BOXP-1314: 週枠消費の推定・実測の照合・未推定のモデル（数値と列挙・モデル名だけ）
             - name: QUOTA_ESTIMATE_METRICS_FILE
               value: /home/boxp/.codex-task-board/ai-ops/quota-estimate.prom
+            # BOXP-1459: 補助判定モデルの合成例での評価（用途・モデル・結果・時間・トークンだけ）
+            - name: AI_AUX_LEDGER_DIR
+              value: /home/boxp/.codex-task-board/ai-ops/aux-ledger
             # BOXP-570: ticket titles for the Grafana ticket usage dashboard (all ticket files + run dirs)
             - name: TICKET_RUNS_DIR
               value: /home/boxp/.codex-task-board/runs
