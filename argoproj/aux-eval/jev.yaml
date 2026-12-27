@@ -1,7 +1,6 @@
 # BOXP-1459 (CD-02): 補助判定の候補 Jev（TypeSafe）を無害な 3 件 + 架空の合成例 60 件・各 1 回だけ測るための一時的な中継。
 # 鍵を持つのはこの Pod だけ。Workspace の SA が exec できない namespace aux-eval に置く。測定が済んだら消す。
 # 仕様: vault Projects/hermes-aux-model-metrics/spec.md §5.1。鍵は本人が SSM に直接登録する（Git・Terraform state・ログに値を置かない）。
-# 登録が済むまで kustomization.yaml に載せない（ExternalSecret が同期に失敗し続けるため）。
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
