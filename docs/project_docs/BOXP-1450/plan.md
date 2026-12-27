@@ -40,3 +40,8 @@
 ## 中止・相談の条件
 
 RSS 3GiB 超、OOM、容量不足、副本の不健全が出たら次へ進まず Owner に相談する。PVC は縮小できないため、戻す場合は保持設定だけを 60d / 100GB に戻す。
+
+## 実施記録
+
+- 2026-12-27 06:36 UTC: 直前の再測定（副本 2 つ healthy、余裕 golyat-1 USB SSD 349GB・golyat-4 201GB・golyat-3 USB SSD 398GB、RSS 7 日ピーク 1.96GiB、OOM 0）で条件を満たし、手順 1（#2225）を merge。06:39 UTC に PVC と Longhorn volume が 200Gi、副本 2 つ healthy、Pod の再起動なし。
+- 手順 2（保持設定）はこの後の PR で行う。
