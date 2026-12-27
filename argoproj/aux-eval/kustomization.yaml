@@ -1,7 +1,5 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-resources:
-  - namespace.yaml
-  - client-networkpolicy.yaml
-  - clef2.yaml
-  - jev.yaml
+# BOXP-1459: 測定は 2026-12-27 に済んだ。片付けの 1 段目として資源を空にし、namespace ごと prune させる。
+# 消えたことを確かめてから、2 段目でこのディレクトリと Application を消す。
+resources: []

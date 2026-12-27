@@ -93,6 +93,13 @@ class AuxEvalTest(unittest.TestCase):
             self.assertEqual(done.returncode, 2, done.stdout)
         self.assertEqual((self.requests, self.records()), ([], []))
 
+    def test_real_candidates_are_refused_after_the_relays_are_removed(self):
+        for model in ('clef-2', 'jev-1.16.0'):
+            done = self.run_tool('run', '--model', model, '--dataset', PROBE, '--source', 'probe', '--max-requests', 3)
+            self.assertEqual(done.returncode, 2, done.stdout)
+            self.assertIn('撤去済み', done.stderr)
+        self.assertEqual(self.records(), [])
+
     def real_probe(self, provider, model, **kw):
         base = {'schema': 'ai-aux/v1', 'at': '2026-12-27T00:00:00Z', 'source': 'probe', 'task': 'approval', 'provider': provider, 'model': model}
         call = {**base, 'type': 'call', 'outcome': 'success', 'latency_ms': 309, 'input_tokens': 259, 'output_tokens': 0, **kw}

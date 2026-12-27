@@ -5,7 +5,8 @@
 ;;   aux_eval.bb run --model clef-2|jev-1.16.0|gpt-6.3-astra --dataset FILE --source shadow|probe --max-requests N [--start ID] [--endpoint http://127.0.0.1:PORT/..]
 ;;   aux_eval.bb import --file OUT.jsonl --provider P --model M --task T --at ISO8601Z   ; 既存の測定 {"ms","tok","status"}
 ;;
-;; - 送るのは registered の sha256 と一致する合成例だけ。鍵はこの道具も Workspace も持たない（中継が付ける）。
+;; - 送るのは registered の sha256 と一致する合成例だけ。
+;; - Clef 2 と Jev への実送信は 2026-12-27 の測定で終わり、鍵を持つ中継も撤去した。いま送れるのは模擬サーバー (--endpoint) だけ。
 ;; - 各例は 1 回だけ。台帳に記録済みの例を含むか、件数の合計が合成例の件数を超えるなら送らない（失敗も 1 回と数える）。
 ;; - 再試行しない。失敗したらその 1 件を記録して止まる。続きは --start で次の例から送る（同じ例を二重に数えない）。
 ;; - 比較（shadow）は、Clef 2 と Jev の実際の提供元への無害な固定例が全部成功し、画面の指標 (Grafana) が台帳と一致するまで動かない。
@@ -44,9 +45,8 @@
    :questions {:q {:type "choice" :instructions instructions :criteria criteria}}})
 
 (def models
-  ;; 鍵は測定専用の中継（argoproj/aux-eval）だけが持つ。
-  {"clef-2" {:provider "cloudflare-workers-ai" :url "http://aux-eval-clef2-relay.aux-eval.svc.cluster.local:8080/clef-2"}
-   "jev-1.16.0" {:provider "typesafe" :url "http://aux-eval-jev-relay.aux-eval.svc.cluster.local:8080/jev"}
+  {"clef-2" {:provider "cloudflare-workers-ai"}
+   "jev-1.16.0" {:provider "typesafe"}
    "gpt-6.3-astra" {:provider "codex-exec"}})
 
 (defn ledger []
@@ -134,7 +134,7 @@
      :outcome (cond ok "success" (= :timeout (:status res)) "timeout" :else "error")}))
 
 (defn run [{:keys [model dataset source max-requests endpoint start]}]
-  (let [{:keys [provider url]} (or (models model) (die "--model は " (str/join " か " (keys models))))
+  (let [{:keys [provider]} (or (models model) (die "--model は " (str/join " か " (keys models))))
         _ (when-not (#{"shadow" "probe"} source) (die "--source は shadow か probe"))
         limit (or (some-> max-requests parse-long) (die "--max-requests を指定してください"))
         _ (when (and endpoint (not (re-find #"^http://127\.0\.0\.1:\d+/" endpoint))) (die "--endpoint は http://127.0.0.1:PORT/ だけ"))
@@ -142,7 +142,9 @@
         nm (or (some (fn [[k v]] (when (and dataset (fs/exists? dataset) (= v (sha256 dataset))) k)) registered)
                (die "登録済みの合成例ではありません"))
         _ (when (and (= nm "probe") (not= source "probe")) (die "probe の例は精度の評価に使えません"))
-        _ (when (and endpoint (nil? url)) (die "模擬サーバーは Clef 2 と Jev だけ"))
+        codex? (= provider "codex-exec")
+        _ (when (and endpoint codex?) (die "模擬サーバーは Clef 2 と Jev だけ"))
+        _ (when-not (or endpoint codex?) (die model " へ送る中継は撤去済みです。また測るには本人の承認と中継の作り直しが要ります"))
         _ (when (= source "shadow")
             (doseq [m ["clef-2" "jev-1.16.0"]]
               (check-candidate! (:provider (models m)) m)))
@@ -154,10 +156,9 @@
         again (filter (set (keep :case done)) (map :id cases))
         _ (when (or (seq again) (> (+ (count done) (count cases)) (count all-cases)))
             (die "各例は 1 回だけ送ります。送信済みの例があります（続きは --start） " (str/join " " again)))
-        base {:source source :task "approval" :model model :provider (if endpoint "mock-local" provider)}
-        target (or endpoint url)]
+        base {:source source :task "approval" :model model :provider (if endpoint "mock-local" provider)}]
     (doseq [c cases]
-      (let [{:keys [ms status verdict usage outcome]} (if target (ask target model c) (ask-codex model c)) at (now)]
+      (let [{:keys [ms status verdict usage outcome]} (if endpoint (ask endpoint model c) (ask-codex model c)) at (now)]
         (append! (merge base {:type "call" :at at :outcome outcome :latency_ms ms :fallback false
                               :input_tokens (:input_tokens usage) :output_tokens (:output_tokens usage)}))
         (append! (merge base {:type "verdict" :at at :verdict verdict :expected (:expected c) :dataset nm :case (:id c)}))

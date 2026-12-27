@@ -1,7 +1,0 @@
-# BOXP-1459: 補助判定の候補の測定用（一時的）。Workspace の SA は codex-workspace と hermes-agent に exec できるため、鍵はここへ分ける。
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: aux-eval
-  labels:
-    pod-security.kubernetes.io/enforce: restricted
