@@ -44,15 +44,23 @@ BOXP-1156 (INC-14 AI-2): also serves codex_review_* from the runner's review usa
 number of distinct PRs stopped by a provider safety refusal. Labels are model, result and window
 only; PR URLs are read only to count distinct PRs and never exported (spec: Obsidian
 Projects/codex-review-refusal-monitoring/spec.md).
+
+BOXP-1459: also serves ai_aux_* (auxiliary model evaluation calls and verdicts on synthetic cases) from
+the JSONL ledger that aux_eval.bb appends to; see aux_metrics.py.
 """
 import os
 import json
 import math
 import re
+import sys
 from datetime import datetime, timezone
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import aux_metrics  # BOXP-1459: same file in both ai-ops-metrics
+
+AUX_LEDGER_DIR = os.environ.get("AI_AUX_LEDGER_DIR", "")
 PATH = os.environ.get("AI_OPS_METRICS_FILE", "/data/ai-ops/metrics.prom")
 SUBSCRIPTION_PATH = os.environ.get("AI_SUBSCRIPTION_METRICS_FILE", "")
 AGENT_AUTH_PATH = os.environ.get("AI_AGENT_AUTH_METRICS_FILE", "")
@@ -968,6 +976,7 @@ class Handler(BaseHTTPRequestHandler):
             out += cached_incidents()
         if TICKET_RUNS_DIR:
             out += cached_review_refusal()
+        out += aux_metrics.cached(AUX_LEDGER_DIR)
         out += watch_metrics(int(time.time()))
         self._send(200, out, "text/plain; version=0.0.4")
 

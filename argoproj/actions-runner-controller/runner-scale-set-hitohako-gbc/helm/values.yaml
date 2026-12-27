@@ -12,6 +12,8 @@ minRunners: 0
 maxRunners: 2
 template:
   spec:
+    # BOXP-1458: wait for free capacity; never evict codex-pack or langfuse (priority -100).
+    priorityClassName: ci-runner
     # The runner image is amd64 only; the arm64 control-plane nodes cannot run it.
     nodeSelector:
       kubernetes.io/arch: amd64
@@ -36,10 +38,13 @@ template:
       command:
       - /home/runner/run.sh
       resources:
+        # BOXP-1458: request the same 500m as the is01-linux runners. With 1000m this runner
+        # waited 39 minutes on full nodes: each freed 500m was taken by a smaller runner, so
+        # a 1000m gap did not form. The CPU limit is unchanged.
         # The emulator auto-play, Lean and headless Chrome are CPU bound; the
         # toolchains (GBDK, SameBoy, Lean, node_modules, Chrome) need disk space.
         requests:
-          cpu: 1000m
+          cpu: 500m
           memory: 2Gi
           ephemeral-storage: 10Gi
         limits:

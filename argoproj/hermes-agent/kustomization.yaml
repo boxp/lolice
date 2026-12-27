@@ -115,3 +115,4 @@ configMapGenerator:
   - name: hermes-agent-ai-ops-metrics
     files:
       - ai-ops-metrics/server.py
+      - ai-ops-metrics/aux_metrics.py

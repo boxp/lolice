@@ -1,6 +1,6 @@
 name: boxp-ai-ops-observer
 version: 0.1.0
-description: Metadata-only AI ops ledger (BOXP-360). Records turn / approval lifecycle IDs, status and timing; never bodies, prompts, tool args or results.
+description: Metadata-only AI ops ledger (BOXP-360). Records turn / approval lifecycle IDs, status and timing, and auxiliary model calls by task, model, outcome, latency and tokens (BOXP-1459); never bodies, prompts, tool args or results.
 author: boxp
 provides_hooks:
   - pre_llm_call
@@ -8,3 +8,4 @@ provides_hooks:
   - pre_approval_request
   - post_approval_response
   - api_request_error
+  - post_auxiliary_call
