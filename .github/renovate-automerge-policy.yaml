@@ -2,6 +2,7 @@
 #   approval: 止める時を本人が決める。自動 merge 禁止。Renovate の PR には、その head への停止の承認が要る
 #   manual:   移行や手順があり、人が確かめて merge する。自動 merge 禁止
 #   auto:     止まり得るが、今までどおり自動で更新する。自動 merge が止まったら検査が失敗する
+#             1 つの依存だけ手動にするなら、その項目に manual_deps: [依存の名前] を足す
 # Recreate・StatefulSet・DaemonSet・PVC を使う Deployment・Helm chart 等を足したら、どれかに書く (未分類は失敗)。
 # approval から外すのは、本人が停止を気にしないと決めた時だけ。公開ファイルなので、秘密や非公開の事情は書かない。
 approval:

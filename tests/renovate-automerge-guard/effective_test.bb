@@ -43,6 +43,14 @@
    ["C5 後の規則が全 docker をまとめる" (add-rule {:matchDatasources ["docker"] :groupName "all images"}) 1 [gateway "巻き添え"]]
    ["C6 規則のファイル名が違う" (on-haas #(assoc % :matchFileNames ["argoproj/even-g2-lab/old.yaml"])) 1 [haas]]
    ["C8 全部を手動にする" (add-rule {:matchFileNames ["**"] :automerge false}) 1 [gateway "止まっている"]]
+   ["C11 種類の違う更新が同じ PR にまとまる" (-> (on-haas #(assoc % :minor {:groupName "haas other"} :patch {:groupName "haas other"}))
+                                              (update :packageRules conj {:matchFileNames [gateway] :matchUpdateTypes ["minor"] :groupName "kohako-stt-haas image"}))
+    1 [gateway "巻き添え"]]
+   ["C12 gateway の digest だけ手動" (add-rule {:matchFileNames [gateway] :matchUpdateTypes ["digest"] :automerge false}) 1 [gateway "digest" "止まっている"]]
+   ["C13 新しい版で決まる自動 merge" (add-rule {:matchFileNames [haas] :matchNewValue "/^3\\.13/" :automerge true}) 2 []]
+   ["C13 配布元の URL で決まる自動 merge" (add-rule {:matchSourceUrls ["https://github.com/**"] :digest {:automerge true}}) 2 []]
+   ["C13 新しい版で決まるまとまり" (add-rule {:matchNewValue "/^3\\.13/" :groupName "all images"}) 2 []]
+   ["C13 手動にするだけなら判定できる" (add-rule {:matchNewValue "/^3\\.13/" :automerge false}) 0 []]
    ["C9 脆弱性の更新だけ自動" (assoc config :vulnerabilityAlerts {:automerge true}) 1 [haas "vulnerability"]]
    ["C9 digest の設定で自動に戻す" (on-haas #(assoc % :digest {:automerge true})) 1 [haas "digest"]]
    ["force で自動に戻す" (assoc config :force {:automerge true}) 1 [haas "digest"]]
@@ -52,7 +60,7 @@
 (defn run-case [i [label cfg exit texts]]
   (let [conf (str tmp "/" i ".json") eff (str tmp "/" i ".effective.json")
         _ (spit conf (json/generate-string cfg))
-        node (p/sh "node" (str scripts "effective.mjs") "--renovate" renovate-dir "--config" conf
+        node (p/sh {:extra-env {"NODE_COMPILE_CACHE" (str tmp "/node-cache")}} "node" (str scripts "effective.mjs") "--renovate" renovate-dir "--config" conf
                    "--report" (str tmp "/report.json") "--strict" (str haas "," calico))
         _ (spit eff (:out node))
         r (if (zero? (:exit node))
@@ -65,8 +73,9 @@
       (when-not ok (println (:out r) (:err r))))
     ok))
 
-;; 2 つずつ並べて動かす。
-(let [results (->> (map-indexed vector cases) (partition-all 2)
+;; JOBS 個ずつ並べて動かす (既定 2。1 個で 1 CPU と数百 MB を使う)。
+(def jobs (or (some-> (System/getenv "JOBS") parse-long) 2))
+(let [results (->> (map-indexed vector cases) (partition-all jobs)
                    (mapcat (fn [pair] (mapv deref (mapv (fn [[i c]] (future (run-case i c))) pair)))) doall)]
   (fs/delete-tree tmp)
   (println (count (filter true? results)) "/" (count cases) "ok")

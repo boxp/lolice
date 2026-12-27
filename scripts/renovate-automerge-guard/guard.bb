@@ -41,6 +41,8 @@
    (for [c classes, e (get policy c), k [:service :paths :reason :basis]
          :when (if (= k :paths) (empty? (:paths e)) (str/blank? (str (get e k))))]
      (str "台帳: " (name c) " の「" (:service e) "」に " (name k) " が無い"))
+   (for [c [:approval :manual], e (get policy c) :when (:manual_deps e)]
+     (str "台帳: manual_deps は auto だけに書ける (" (name c) " の「" (:service e) "」)"))
    (for [[path n] (frequencies (mapcat #(paths-of policy %) classes)) :when (> n 1)]
      (str "台帳: " path " が " n " 回書かれている"))))
 
@@ -106,6 +108,7 @@
         [approval manual auto] (map #(set (paths-of policy %)) classes)
         strict (into approval manual)
         known (into strict auto)
+        manual-dep? (set (for [e (:auto policy), f (:paths e), d (:manual_deps e)] [f d]))
         recreated (memoize (partial recreated-names root))
         normal? #(and (= "normal" (:scenario %)) (#{"minor" "patch" "digest"} (:type %)))]
     (when (empty? upgrades) (cannot-judge! "Renovate の実効設定に更新が 1 つも無い"))
@@ -123,15 +126,19 @@
             (str/join "、" (for [[[dep scenario] us] (group-by (juxt :dep :scenario) bad)]
                               (str dep (when-not (= "normal" scenario) (str " (" scenario ")")) " の " (str/join "/" (distinct (map :type us))))))))
      (for [f (sort auto)
-           :let [us (filter normal? (by-file f))]
-           :when (and (seq us) (not-any? #(true? (:automerge %)) us))]
-       (str f ": 台帳は auto だが、自動 merge が全部止まっている"))
-     (for [b branches
-           :when (normal? b)
-           :let [held (filter #(approval (:file %)) (:upgrades b))
-                 dragged (filter #(and (not (strict (:file %))) (true? (:automerge %))) (:upgrades b))]
+           [dep us] (group-by :dep (filter normal? (by-file f)))
+           :let [stopped (remove #(true? (:automerge %)) us)]
+           :when (and (seq stopped) (not (manual-dep? [f dep])))]
+       (str f ": 台帳は auto だが、自動 merge が止まっている: " dep " の " (str/join "/" (distinct (map :type stopped)))
+            "。意図した変更なら、台帳の manual_deps に依存を書くか manual に移す"))
+     (for [e (:auto policy), dep (:manual_deps e) :when (not-any? #(= dep (:dep %)) (mapcat by-file (:paths e)))]
+       (str (str/join ", " (:paths e)) ": 台帳の manual_deps の " dep " が見つからない"))
+     ;; 種類が違う更新も、branch が同じなら 1 つの PR になる。
+     (for [[branch us] (group-by :branch (filter normal? upgrades))
+           :let [held (filter #(approval (:file %)) us)
+                 dragged (filter #(and (not (strict (:file %))) (true? (:automerge %))) us)]
            :when (and (seq held) (seq dragged))]
-       (str (str/join ", " (distinct (map :file dragged))) ": 承認が要る " (:file (first held)) " と同じ PR (" (:branch b) "、" (:type b)
+       (str (str/join ", " (distinct (map :file dragged))) ": 承認が要る " (:file (first held)) " と同じ PR (" branch "、" (str/join "/" (distinct (map :type us)))
             ") にまとまり、巻き添えで自動 merge が止まる。承認が要る方を専用の groupName に分ける"))
      (for [f (sort versioned)
            :when (and (str/starts-with? f "argoproj/") (not (known f)) (may-stop? root recreated f))]
