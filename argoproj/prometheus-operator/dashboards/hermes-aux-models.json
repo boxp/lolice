@@ -110,7 +110,7 @@
       "content" : "**production** は Hermes の実際の補助呼び出し、**shadow** は合成例での評価（コマンドは実行しない）、**probe** は計測経路の確認です。混ぜて合計しません。\n\n「欠測」は値がないことを示し、0 ではありません。呼出 0 件の期間は応答時間・成功率・トークンを出しません。集計期間が「記録開始」より前から始まるときは、開始後の分だけです。\n\n用途が違う行（例: `ci_decision`）の結果を、コマンド承認 `approval` の精度として読まないでください。決まり: vault `Projects/hermes-aux-model-metrics/spec.md`"
     }
   }, {
-    "description" : "別の用途と probe は数えない。未試行は一度も試していないこと（0 件の成功ではない）。",
+    "description" : "別の用途と probe は数えない。未試行は一度も試していないこと（0 件の成功ではない）。不明は台帳を読めず、試したか分からないこと。",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -154,7 +154,7 @@
     "type" : "table",
     "targets" : [ {
       "refId" : "A",
-      "expr" : "max by(provider,model,state)(ai_aux_candidate_state{state=\"recorded\"}) or (max by(provider,model,state)(ai_aux_candidate_state{state=\"no_calls\"}) unless on(provider,model) ai_aux_candidate_state{state=\"recorded\"})",
+      "expr" : "max by(provider,model,state)(ai_aux_candidate_state{state=\"recorded\"}) or (max by(provider,model,state)(ai_aux_candidate_state{state=\"unknown\"}) unless on(provider,model) ai_aux_candidate_state{state=\"recorded\"}) or (max by(provider,model,state)(ai_aux_candidate_state{state=\"no_calls\"}) unless on(provider,model) ai_aux_candidate_state{state=~\"recorded|unknown\"})",
       "instant" : true,
       "range" : false,
       "format" : "table",
@@ -243,6 +243,9 @@
               },
               "no_calls" : {
                 "text" : "未試行"
+              },
+              "unknown" : {
+                "text" : "不明"
               }
             }
           } ]
@@ -278,7 +281,7 @@
     "gridPos" : {
       "x" : 8,
       "y" : 5,
-      "w" : 6,
+      "w" : 5,
       "h" : 6
     },
     "type" : "stat",
@@ -329,9 +332,9 @@
       "uid" : "${datasource}"
     },
     "gridPos" : {
-      "x" : 14,
+      "x" : 13,
       "y" : 5,
-      "w" : 5,
+      "w" : 4,
       "h" : 6
     },
     "type" : "stat",
@@ -394,9 +397,9 @@
       "uid" : "${datasource}"
     },
     "gridPos" : {
-      "x" : 19,
+      "x" : 17,
       "y" : 5,
-      "w" : 5,
+      "w" : 3,
       "h" : 6
     },
     "type" : "stat",
@@ -433,6 +436,71 @@
       "overrides" : [ ]
     },
     "id" : 5,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "textMode" : "value_and_name",
+      "colorMode" : "value",
+      "graphMode" : "none"
+    }
+  }, {
+    "description" : "出どころ・用途・モデルの組が 40 を超えると、最後の記録が新しい 40 組だけを出す。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 20,
+      "y" : 5,
+      "w" : 4,
+      "h" : 6
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "expr" : "label_replace(label_replace(max by(job)(ai_aux_series_truncated),\"who\",\"実運用\",\"job\",\"hermes.*\"),\"who\",\"合成例\",\"job\",\"codex.*\")",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "{{who}}",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    } ],
+    "title" : "モデルの表示範囲",
+    "fieldConfig" : {
+      "defaults" : {
+        "unit" : "none",
+        "decimals" : 0,
+        "noValue" : "欠測（0 ではない）",
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "0" : {
+              "text" : "すべて",
+              "color" : "green"
+            },
+            "1" : {
+              "text" : "一部だけ",
+              "color" : "red"
+            }
+          }
+        } ],
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "text",
+            "value" : null
+          } ]
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 14,
     "options" : {
       "reduceOptions" : {
         "calcs" : [ "lastNotNull" ],
@@ -678,6 +746,9 @@
               },
               "no_calls" : {
                 "text" : "未試行"
+              },
+              "unknown" : {
+                "text" : "不明"
               }
             }
           } ]
@@ -801,7 +872,7 @@
       }
     }
   }, {
-    "description" : "トークンは応答に書かれた実測。neurons・USD は公開単価からの推計で、請求額ではない。「推計なし」は 0 ではない（定額の GPT はモデル別の費用・枠消費の提供がない。単位が違うモデルも同じ）。",
+    "description" : "トークンは応答に書かれた実測。「使用量なし」は成功したのに入力・出力の量が書かれなかった件数で、1 以上なら合計は一部だけの値。neurons・USD は公開単価からの推計で、請求額ではない。「推計なし」は 0 ではない（定額の GPT はモデル別の費用・枠消費の提供がない。単位が違うモデルも同じ）。",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -823,22 +894,24 @@
         },
         "indexByName" : {
           "Value #D" : 7,
-          "Value #E" : 8,
+          "Value #E" : 9,
           "model" : 3,
           "Value #A" : 4,
+          "Value #G" : 8,
           "provider" : 2,
           "task" : 1,
           "source" : 0,
-          "Value #F" : 9,
+          "Value #F" : 10,
           "Value #B" : 5,
           "Value #C" : 6
         },
         "renameByName" : {
-          "Value #D" : "使用量なしの成功",
+          "Value #D" : "入力の使用量なし",
           "Value #E" : "neurons（推計）",
           "model" : "モデル",
           "dataset" : "合成例",
           "Value #A" : "入力トークン（実測）",
+          "Value #G" : "出力の使用量なし",
           "provider" : "提供元",
           "task" : "用途",
           "source" : "出どころ",
@@ -885,7 +958,18 @@
       }
     }, {
       "refId" : "D",
-      "expr" : "sum by(source,task,provider,model)(ai_aux_calls_without_usage{window=\"$window\",source=~\"$source\",task=~\"$task\"})",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_calls_without_usage{window=\"$window\",source=~\"$source\",task=~\"$task\",kind=\"input\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "G",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_calls_without_usage{window=\"$window\",source=~\"$source\",task=~\"$task\",kind=\"output\"})",
       "instant" : true,
       "range" : false,
       "format" : "table",
@@ -996,6 +1080,9 @@
               },
               "no_calls" : {
                 "text" : "未試行"
+              },
+              "unknown" : {
+                "text" : "不明"
               }
             }
           } ]
@@ -1039,7 +1126,19 @@
       }, {
         "matcher" : {
           "id" : "byName",
-          "options" : "使用量なしの成功"
+          "options" : "入力の使用量なし"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出力の使用量なし"
         },
         "properties" : [ {
           "id" : "unit",
@@ -1271,6 +1370,9 @@
               },
               "no_calls" : {
                 "text" : "未試行"
+              },
+              "unknown" : {
+                "text" : "不明"
               }
             }
           } ]
@@ -1568,6 +1670,9 @@
               },
               "no_calls" : {
                 "text" : "未試行"
+              },
+              "unknown" : {
+                "text" : "不明"
               }
             }
           } ]

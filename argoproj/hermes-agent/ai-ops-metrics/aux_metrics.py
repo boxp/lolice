@@ -135,9 +135,11 @@ def metrics(directory, now=None):
         lines.extend((f"# HELP {name} {help_text}", f"# TYPE {name} gauge"))
         lines.extend(f"{name}{{{lbl}}} {v}" if lbl else f"{name} {v}" for lbl, v in samples)
 
-    keys = sorted(set(last) | {r["key"] for r in records})
-    truncated = int(len(keys) > MAX_SERIES)
-    keys = keys[:MAX_SERIES]
+    recent = dict(last)
+    for r in records:
+        recent[r["key"]] = max(recent.get(r["key"], 0), r["at"])
+    truncated = int(len(recent) > MAX_SERIES)
+    keys = sorted(sorted(recent, key=lambda k: (-recent[k], k))[:MAX_SERIES])  # retired models go first
     base = {k: dict(zip(("source", "task", "provider", "model"), k)) for k in keys}
     calls, falls, lat, nousage, tokens, units, verdicts, evals = [], [], [], [], [], [], [], []
     for window, seconds in WINDOWS:
@@ -153,7 +155,7 @@ def metrics(directory, now=None):
             if times:
                 lat += [(_labels(**b, quantile=q), round(rank(times, float(q)), 3)) for q in ("0.5", "0.95")]
             if ok:
-                nousage.append((_labels(**b), sum("input_tokens" not in r["tokens"] for r in ok)))
+                nousage += [(_labels(**b, kind=t), sum(t + "_tokens" not in r["tokens"] for r in ok)) for t in ("input", "output")]
             for t in TOKENS:
                 got = [r["tokens"][t] for r in mine if t in r["tokens"]]
                 if got:
@@ -173,7 +175,7 @@ def metrics(directory, now=None):
     metric("ai_aux_calls", "Auxiliary provider attempts in the window by outcome.", calls)
     metric("ai_aux_fallback_calls", "Attempts sent to another model or provider than the first attempt of the same call.", falls)
     metric("ai_aux_latency_seconds", "Nearest-rank latency of successful attempts (absent without samples).", lat)
-    metric("ai_aux_calls_without_usage", "Successful attempts that reported no token usage.", nousage)
+    metric("ai_aux_calls_without_usage", "Successful attempts that reported no input or no output tokens.", nousage)
     metric("ai_aux_tokens", "Reported tokens (input includes cache_read). Absent when never reported.", tokens)
     metric("ai_aux_estimated_units", "Usage computed from reported input tokens and the published price; not a bill.", units)
     metric("ai_aux_verdicts", "Judgements in the window.", verdicts)
@@ -182,8 +184,9 @@ def metrics(directory, now=None):
            [(_labels(**base[k]), int(last[k])) for k in keys if k in last])
     # A path check or another use (e.g. ci_decision) is not a trial of the command approval.
     called = {(k[2], k[3]) for k in last if k[0] != "probe" and k[1] == "approval"}
+    absent = "no_calls" if readable else "unknown"  # an unread ledger does not show that nothing was tried
     metric("ai_aux_candidate_state", "Whether a compared model has any approval call in this ledger (path checks excluded).",
-           [(_labels(provider=p, model=m, state="recorded" if (p, m) in called else "no_calls"), 1) for p, m in CANDIDATES])
+           [(_labels(provider=p, model=m, state="recorded" if (p, m) in called else absent), 1) for p, m in CANDIDATES])
     since = recording_since(directory)
     metric("ai_aux_recording_since_timestamp_seconds", "When this ledger started recording.",
            [("", int(since))] if since is not None else [])

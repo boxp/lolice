@@ -64,8 +64,20 @@ class AuxMetricsTest(unittest.TestCase):
 
     def test_missing_usage_is_not_zero_tokens(self):
         s = self.series(call(input_tokens=None, output_tokens=None))
-        self.assertEqual(self.get(s, 'ai_aux_calls_without_usage', window='24h'), 1)
+        self.assertEqual(self.get(s, 'ai_aux_calls_without_usage', window='24h', kind='input'), 1)
         self.assertIsNone(self.get(s, 'ai_aux_tokens', window='24h', kind='input'))
+
+    def test_missing_output_usage_is_counted_apart_from_input(self):
+        s = self.series(call(), call(output_tokens=None))
+        self.assertEqual(self.get(s, 'ai_aux_calls_without_usage', window='24h', kind='input'), 0)
+        self.assertEqual(self.get(s, 'ai_aux_calls_without_usage', window='24h', kind='output'), 1)
+
+    def test_series_limit_keeps_the_most_recent_models(self):
+        old = [call(ago=40 * 86400, model=f'a{i:02}') for i in range(40)]
+        s = self.series(*old, call(provider='typesafe', model='jev-1.16.0'))
+        self.assertEqual(self.get(s, 'ai_aux_calls', window='24h', model='jev-1.16.0', outcome='success'), 1)
+        self.assertEqual(s['ai_aux_series_truncated'], 1)
+        self.assertEqual(self.series(call())['ai_aux_series_truncated'], 0)
 
     def test_quiet_window_has_zero_calls_but_no_latency_tokens_or_cost(self):
         s = self.series(call(ago=3 * 86400, provider='typesafe', model='jev-1.16.0', input_tokens=1000000))
@@ -107,7 +119,10 @@ class AuxMetricsTest(unittest.TestCase):
         self.assertEqual(self.get(s, 'ai_aux_calls', window='24h', outcome='success'), 1)
 
     def test_missing_ledger_is_unreadable(self):
-        self.assertIn(b'ai_aux_ledger_readable 0\n', aux.metrics('/nonexistent', NOW))
+        text = aux.metrics('/nonexistent', NOW).decode()
+        self.assertIn('ai_aux_ledger_readable 0\n', text)
+        self.assertEqual(len(re.findall(r'^ai_aux_candidate_state\{.*state="unknown"\} 1$', text, re.M)), 3)
+        self.assertNotIn('no_calls', text)
 
     def test_recording_since(self):
         self.assertEqual(self.series(since='2026-12-27T00:00:00Z')['ai_aux_recording_since_timestamp_seconds'], NOW - 43200)
