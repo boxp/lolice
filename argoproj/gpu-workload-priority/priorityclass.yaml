@@ -16,3 +16,14 @@ value: -200
 globalDefault: false
 preemptionPolicy: Never
 description: Trial workloads that yield memory and CPU to every other workload.
+---
+# BOXP-1458: self-hosted CI runners. Same priority as ordinary Pods (0), so a running job is not
+# evicted by them, but a runner never evicts others (codex-pack, langfuse at -100): it waits for room.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: ci-runner
+value: 0
+globalDefault: false
+preemptionPolicy: Never
+description: CI runners that wait for free capacity instead of evicting lower-priority workloads.
