@@ -373,6 +373,20 @@
       ]
     },
     {
+      "description": "BOXP-1469: Haas（家・G2 の音声認識）は strategy が Recreate で、digest だけの更新でも音声認識が数分止まる。停止する時間帯は本人が決めるので自動 merge しない。sd-gateway など同じ python を使う他のファイルと PR が混ざらないように分ける（speech.cpp は上の規則で手動 merge）",
+      "matchFileNames": [
+        "argoproj/even-g2-lab/deployment-kohako-stt-haas.yaml"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "groupName": "kohako-stt-haas image",
+      "automerge": false,
+      "addLabels": [
+        "manual-review-required"
+      ]
+    },
+    {
       "description": "BOXP-852: argocd manager の対象を全 application.yaml に広げた。以前から追っていた 3 app 以外の chart / source は手動 upgrade (BOXP-190 系) だったので自動 merge しない",
       "matchManagers": [
         "argocd"
