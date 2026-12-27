@@ -1,6 +1,6 @@
-"""BOXP-1459: the temporary Clef 2 measurement relay (vault Projects/hermes-aux-model-metrics/spec.md 5.1).
+"""BOXP-1459: the temporary Clef 2 and Jev measurement relays (vault Projects/hermes-aux-model-metrics/spec.md 5.1).
 
-Expected results come from the spec: only POST /clef-2 is forwarded, with the relay's key replacing the
+Expected results come from the spec: only POST on one path is forwarded, with the relay's key replacing the
 caller's; bodies over 8KB are refused; the 64th request is refused and 404s are not counted; nothing is
 retried; only the relay holds the key. A fake upstream and a made-up key are used, without any network.
 """
@@ -15,10 +15,9 @@ import uuid
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = ROOT / 'argoproj/codex-workspace'
+BASE = ROOT / 'argoproj/aux-eval'
 PYTHON = 'python:3.12-slim@sha256:6b25cbe6577518889d553cdd5a5da97d259348d8f6e45b527dd731caaba27a07'
 KEY = 'cfut_SYNTHETICboxp1459notarealkey000000deadbeef'
-UPSTREAM_PATH = '/client/v4/accounts/1984a4314b3e75f3bedce97c7a8e0c81/ai/run/@cf/cloudflare/clef-2'
 RELAY = 'http://127.0.0.1:8080'
 
 SERVER = '''
@@ -54,51 +53,55 @@ def docker(*args):
     return subprocess.check_output(['docker', *args], text=True, stderr=subprocess.PIPE).strip()
 
 
-def resources():
-    docs = [d for d in yaml.safe_load_all((BASE / 'aux-eval-clef2/relay.yaml').read_text()) if d]
-    return {(d['kind'], d['metadata']['name']): d for d in docs}
+class Base:
+    @classmethod
+    def resources(cls):
+        docs = [d for d in yaml.safe_load_all((BASE / cls.FILE).read_text()) if d]
+        return {(d['kind'], d['metadata']['name']): d for d in docs}
 
+    @classmethod
+    def relay(cls):
+        return cls.resources()['Deployment', cls.NAME + '-relay']['spec']['template']['spec']
 
-def relay():
-    return resources()['Deployment', 'aux-eval-clef2-relay']['spec']['template']['spec']
+    @classmethod
+    def envoy_config(cls):
+        return yaml.safe_load(cls.resources()['ConfigMap', cls.NAME + '-relay']['data']['envoy.yaml'])
 
-
-def envoy_config():
-    return yaml.safe_load(resources()['ConfigMap', 'aux-eval-clef2-relay']['data']['envoy.yaml'])
-
-
-class ManifestTest(unittest.TestCase):
-    def test_only_the_relay_holds_the_measurement_key(self):
-        secret = resources()['ExternalSecret', 'aux-eval-clef2']
-        self.assertEqual([d['remoteRef']['key'] for d in secret['spec']['data']], ['/lolice/aux-eval-clef2/cloudflare-api-token'])
-        self.assertEqual(relay()['containers'][0]['env'][0]['valueFrom']['secretKeyRef']['name'], 'aux-eval-clef2')
-        self.assertNotIn('aux-eval-clef2', (BASE / 'deployment.yaml').read_text())
-        self.assertFalse(relay()['automountServiceAccountToken'])
+    def test_only_the_relay_holds_the_key_outside_the_workspace_namespaces(self):
+        # The workspace service account can exec into codex-workspace and hermes-agent.
+        self.assertEqual({d['metadata']['namespace'] for d in self.resources().values()}, {'aux-eval'})
+        secret = self.resources()['ExternalSecret', self.NAME]
+        self.assertEqual([d['remoteRef']['key'] for d in secret['spec']['data']], [self.SSM])
+        self.assertEqual(self.relay()['containers'][0]['env'][0]['valueFrom']['secretKeyRef']['name'], self.NAME)
+        self.assertFalse(self.relay()['automountServiceAccountToken'])
+        bindings = [p for p in (ROOT / 'argoproj').rglob('*.yaml')
+                    if 'RoleBinding' in p.read_text() and 'namespace: aux-eval' in p.read_text()]
+        self.assertEqual(bindings, [])
 
     def test_only_the_workspace_reaches_the_relay_and_it_only_leaves_for_https(self):
-        policy = resources()['NetworkPolicy', 'aux-eval-clef2-relay']['spec']
-        self.assertEqual([r['source'] for r in policy['ingress']], [{'selector': "app == 'codex-workspace'"}])
-        ports = [r['destination']['ports'] for r in policy['egress']]
-        self.assertEqual(ports, [[53], [53], [443]])
+        policy = self.resources()['NetworkPolicy', self.NAME + '-relay']['spec']
+        self.assertEqual([r['source'] for r in policy['ingress']],
+                         [{'selector': "app == 'codex-workspace'", 'namespaceSelector': "kubernetes.io/metadata.name == 'codex-workspace'"}])
+        self.assertEqual([r['destination']['ports'] for r in policy['egress']], [[53], [53], [443]])
         self.assertIn('192.178.0.0/16', policy['egress'][2]['destination']['notNets'])
 
-    def test_upstream_is_workers_ai_over_verified_tls_and_nothing_is_logged(self):
-        config = envoy_config()
+    def test_upstream_is_the_provider_over_verified_tls_and_nothing_is_logged(self):
+        config = self.envoy_config()
         cluster = config['static_resources']['clusters'][0]
         address = cluster['load_assignment']['endpoints'][0]['lb_endpoints'][0]['endpoint']['address']['socket_address']
-        self.assertEqual(address, {'address': 'api.cloudflare.com', 'port_value': 443})
-        tls = cluster['transport_socket']['typed_config']['common_tls_context']['validation_context']
-        self.assertEqual(tls['match_typed_subject_alt_names'][0]['matcher'], {'exact': 'api.cloudflare.com'})
-        self.assertTrue(tls['trusted_ca']['filename'])
+        self.assertEqual(address, {'address': self.HOST, 'port_value': 443})
+        tls = cluster['transport_socket']['typed_config']
+        self.assertEqual(tls['sni'], self.HOST)
+        validation = tls['common_tls_context']['validation_context']
+        self.assertEqual(validation['match_typed_subject_alt_names'][0]['matcher'], {'exact': self.HOST})
+        self.assertTrue(validation['trusted_ca']['filename'])
         self.assertNotIn('admin', config)
         self.assertNotIn('access_log', json.dumps(config))
 
-
-class RelayTest(unittest.TestCase):
     def setUp(self):
         self.ids = []
         self.addCleanup(lambda: subprocess.run(['docker', 'rm', '-f', *self.ids], capture_output=True))
-        config = envoy_config()
+        config = self.envoy_config()
         cluster = config['static_resources']['clusters'][0]
         del cluster['transport_socket'], cluster['dns_lookup_family']
         cluster['type'] = 'STATIC'
@@ -111,7 +114,7 @@ class RelayTest(unittest.TestCase):
                 Path(directory, name).write_text(text)
                 docker('cp', str(Path(directory, name)), self.backend + ':/' + name)
         docker('start', self.backend)
-        container = relay()['containers'][0]
+        container = self.relay()['containers'][0]
         context = container['securityContext']
         self.assertEqual(container['args'][:2], ['-c', '/etc/envoy/envoy.yaml'])
         self.envoy = docker('create', '--network', 'container:' + self.backend, '-e', container['env'][0]['name'] + '=' + KEY,
@@ -136,17 +139,17 @@ class RelayTest(unittest.TestCase):
         return [json.loads(l) for l in docker('exec', self.backend, 'sh', '-c', 'cat /tmp/received.jsonl 2>/dev/null || true').splitlines()]
 
     def test_forwards_one_route_with_its_own_key_and_never_retries(self):
-        seen = [self.call('POST', '/clef-2', '{"model":"clef-2"}', {'Authorization': 'Bearer caller'})]
+        seen = [self.call('POST', self.PATH, '{"model":"clef-2"}', {'Authorization': 'Bearer caller'})]
         self.assertEqual(seen[0][0], 200)
         self.assertEqual([(r['method'], r['path'], r['host'], r['authorization']) for r in self.received()],
-                         [('POST', UPSTREAM_PATH, 'api.cloudflare.com', ['Bearer ' + KEY])])
-        for method, path in (('GET', '/clef-2'), ('PUT', '/clef-2'), ('POST', '/clef-2/x'), ('POST', UPSTREAM_PATH)):
+                         [('POST', self.UPSTREAM, self.HOST, ['Bearer ' + KEY])])
+        for method, path in (('GET', self.PATH), ('PUT', self.PATH), ('POST', self.PATH + '/x'), ('POST', self.UPSTREAM)):
             seen.append(self.call(method, path, '' if method == 'GET' else '{}'))
             self.assertEqual(seen[-1][0], 404, (method, path))
-        seen.append(self.call('POST', '/clef-2', 'x' * 8193))
+        seen.append(self.call('POST', self.PATH, 'x' * 8193))
         self.assertEqual(seen[-1][0], 413)
         self.assertEqual(len(self.received()), 1)
-        self.assertEqual(self.call('POST', '/clef-2', 'fail')[0], 503)
+        self.assertEqual(self.call('POST', self.PATH, 'fail')[0], 503)
         self.assertEqual(len(self.received()), 2)
         logs = subprocess.run(['docker', 'logs', self.envoy], capture_output=True, text=True)
         self.assertNotIn(KEY, json.dumps(seen) + logs.stdout + logs.stderr)
@@ -154,8 +157,20 @@ class RelayTest(unittest.TestCase):
     def test_the_64th_request_is_refused_and_404s_are_not_counted(self):
         for _ in range(3):
             self.assertEqual(self.call('GET', '/other')[0], 404)
-        self.assertEqual([self.call('POST', '/clef-2', '{}')[0] for _ in range(64)], [200] * 63 + [429])
+        self.assertEqual([self.call('POST', self.PATH, '{}')[0] for _ in range(64)], [200] * 63 + [429])
         self.assertEqual(len(self.received()), 63)
+
+
+class Clef2Test(Base, unittest.TestCase):
+    FILE, NAME, PATH, HOST = 'clef2.yaml', 'aux-eval-clef2', '/clef-2', 'api.cloudflare.com'
+    SSM = '/lolice/aux-eval-clef2/cloudflare-api-token'
+    UPSTREAM = '/client/v4/accounts/1984a4314b3e75f3bedce97c7a8e0c81/ai/run/@cf/cloudflare/clef-2'
+
+
+class JevTest(Base, unittest.TestCase):
+    FILE, NAME, PATH, HOST = 'jev.yaml', 'aux-eval-jev', '/jev', 'api.typesafe.ai'
+    SSM = '/lolice/aux-eval-jev/typesafe-api-key'
+    UPSTREAM = '/v1/systemone'
 
 
 if __name__ == '__main__':

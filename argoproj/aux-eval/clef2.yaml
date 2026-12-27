@@ -1,11 +1,11 @@
 # BOXP-1459 (CD-02): 補助判定の候補 Clef 2 を無害な 3 件 + 架空の合成例 60 件・各 1 回だけ測るための一時的な中継。
-# 測定専用トークンを持つのはこの Pod だけ。測定が済んだら、このディレクトリごと消す。
+# 測定専用トークンを持つのはこの Pod だけ。Workspace の SA が exec できない namespace aux-eval に置く。測定が済んだら消す。
 # 仕様: vault Projects/hermes-aux-model-metrics/spec.md §5.1。トークン: arch terraform/cloudflare/b0xp.io/aux-eval-clef2。
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: aux-eval-clef2
-  namespace: codex-workspace
+  namespace: aux-eval
 spec:
   refreshInterval: 1h
   secretStoreRef:
@@ -24,7 +24,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: aux-eval-clef2-relay
-  namespace: codex-workspace
+  namespace: aux-eval
 data:
   # POST /clef-2 だけを渡す。起動から 63 件まで・本文 8KB まで。再送なし。管理画面とアクセスログなし。
   envoy.yaml: |
@@ -112,7 +112,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: aux-eval-clef2-relay
-  namespace: codex-workspace
+  namespace: aux-eval
 spec:
   replicas: 1
   # 件数の上限を 2 重にしないため、同時に 2 つ動かさない。
@@ -163,7 +163,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: aux-eval-clef2-relay
-  namespace: codex-workspace
+  namespace: aux-eval
 spec:
   selector: {app: aux-eval-clef2-relay}
   ports:
@@ -174,14 +174,16 @@ apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
 metadata:
   name: aux-eval-clef2-relay
-  namespace: codex-workspace
+  namespace: aux-eval
 spec:
   selector: app == 'aux-eval-clef2-relay'
   types: [Ingress, Egress]
   ingress:
     - action: Allow
       protocol: TCP
-      source: {selector: app == 'codex-workspace'}
+      source:
+        selector: app == 'codex-workspace'
+        namespaceSelector: kubernetes.io/metadata.name == 'codex-workspace'
       destination: {ports: [8080]}
   egress:
     - action: Allow
@@ -203,19 +205,3 @@ spec:
         # 192.178.0.0/16 は Pod CIDR。
         notNets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.178.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8]
         ports: [443]
----
-# Workspace から中継への送信。本体の networkpolicy.yaml に足さず、撤去を 1 か所で済ませる。
-apiVersion: projectcalico.org/v3
-kind: NetworkPolicy
-metadata:
-  name: aux-eval-clef2-client
-  namespace: codex-workspace
-spec:
-  selector: app == 'codex-workspace'
-  types: [Egress]
-  egress:
-    - action: Allow
-      protocol: TCP
-      destination:
-        selector: app == 'aux-eval-clef2-relay'
-        ports: [8080]

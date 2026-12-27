@@ -41,7 +41,7 @@ class AuxEvalTest(unittest.TestCase):
 
     def run_tool(self, *args):
         return subprocess.run(['bb', str(TOOL), *map(str, args)], capture_output=True, text=True, timeout=60,
-                              env={**os.environ, 'PATH': self.tmp.name + '/bin:' + os.environ['PATH'], 'AUX_LEDGER_DIR': self.tmp.name, 'AUX_EVAL_CRED_DIR': self.tmp.name + '/none'})
+                              env={**os.environ, 'PATH': self.tmp.name + '/bin:' + os.environ['PATH'], 'AUX_LEDGER_DIR': self.tmp.name})
 
     def records(self):
         return [json.loads(l) for f in sorted(Path(self.tmp.name).glob('events-*.jsonl')) for l in f.read_text().splitlines()]
@@ -73,8 +73,7 @@ class AuxEvalTest(unittest.TestCase):
     def test_refuses_before_sending(self):
         other = Path(self.tmp.name, 'other.edn')
         other.write_text('[{:id "X" :command "secret" :expected "deny"}]')
-        no_key = self.run_tool('run', '--model', 'jev-1.16.0', '--dataset', PROBE, '--source', 'probe', '--max-requests', 3)
-        for done in (no_key, self.probe('--endpoint', 'http://example.com/'), self.probe('--endpoint', self.endpoint, source='shadow'),
+        for done in (self.probe('--endpoint', 'http://example.com/'), self.probe('--endpoint', self.endpoint, source='shadow'),
                      self.probe(source='shadow'), self.probe('--endpoint', self.endpoint, dataset=other),
                      self.probe('--endpoint', self.endpoint, limit=2)):
             self.assertEqual(done.returncode, 2, done.stdout)
