@@ -27,3 +27,14 @@ value: 0
 globalDefault: false
 preemptionPolicy: Never
 description: CI runners that wait for free capacity instead of evicting lower-priority workloads.
+---
+# BOXP-1458: the half-hourly descheduler Job. It ran as system-cluster-critical and evicted codex-pack
+# (-100) in the middle of its long start-up; a run that finds no room waits instead.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: descheduler-no-preempt
+value: 0
+globalDefault: false
+preemptionPolicy: Never
+description: Descheduler runs that wait for free capacity instead of evicting lower-priority workloads.
