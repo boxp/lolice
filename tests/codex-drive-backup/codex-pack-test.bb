@@ -203,7 +203,7 @@ esac
 ;; §6-4i（BOXP-1438）: 索引を並列で読むアダプタの反映後に etcd の 12/27 世代を隔離復元する。
 (def isolated-restores #{"etcd-drive-verify-1438"})
 ;; 復元が済んで検査の資源（PV/PVC・Job・ConfigMap）を足したもの。手順 1 の間は空。
-(def checked-restores #{})
+(def checked-restores #{"etcd-drive-verify-1438"})
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
