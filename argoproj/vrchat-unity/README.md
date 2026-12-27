@@ -222,6 +222,7 @@ Deployment の受け口は、外すと Pod が作り直されるので空のま�
 
 - どの段も前後で控えと比べ、前からあったファイルが変わっていたら戻す。第18版の `Assets/Hitohako` と場面もその中に入る。増えてよいのは `Assets/Hitohako21` と新しい場面だけ。
 - 第18版と並べて置けるように、一式の中の名前と番号（guid）は変えてある。形・絵・数値は配布物と同じ。
+- 追従の部品に入っている調整用の窓（`MA_ARKit_Debug`）は付けない。三角形が 220 増えて VRChat の上限 70,000 を超え、性能ランクが VeryPoor になるため（1回目の検査で不合格）。顔の動きには関わらない。
 - 本人の Unity が開いている間は何もせず、閉じて2分たつまで待つ。
 - 一式は公開しない素材なので git に置かず、sha256（`kit.txt`）だけを決める。一時 Job `hitohako-relay` が codex-workspace から受け取る:
   `curl --noproxy '*' -T kit.tgz http://<Pod の IP>/kit`、依頼は `/plan` へ（例 `2 upload`）、様子は `/state`、結果は `/out/<名前>`。
