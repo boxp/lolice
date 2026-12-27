@@ -180,8 +180,9 @@ def metrics(directory, now=None):
     metric("ai_aux_labelled_verdicts", "Judgements on labelled synthetic cases, expected against returned.", evals)
     metric("ai_aux_last_call_timestamp_seconds", "Last attempt in the retained ledger.",
            [(_labels(**base[k]), int(last[k])) for k in keys if k in last])
-    called = {(k[2], k[3]) for k in last if k[0] != "probe"}  # a path check is not a trial
-    metric("ai_aux_candidate_state", "Whether a compared model has any call in this ledger.",
+    # A path check or another use (e.g. ci_decision) is not a trial of the command approval.
+    called = {(k[2], k[3]) for k in last if k[0] != "probe" and k[1] == "approval"}
+    metric("ai_aux_candidate_state", "Whether a compared model has any approval call in this ledger (path checks excluded).",
            [(_labels(provider=p, model=m, state="recorded" if (p, m) in called else "no_calls"), 1) for p, m in CANDIDATES])
     since = recording_since(directory)
     metric("ai_aux_recording_since_timestamp_seconds", "When this ledger started recording.",

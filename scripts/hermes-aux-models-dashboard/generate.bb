@@ -19,7 +19,11 @@
                                                      (into {} (map (fn [[r n]] [(str "Value #" r) n]) cols)))}}]
    :options {:showHeader true :cellHeight "sm" :footer {:show false}}
    :fieldConfig {:defaults {:noValue "欠測" :custom {:align "auto" :filterable false :minWidth 80}}
-                 :overrides (mapv (fn [[_ n _ u d]] (ovr n "unit" (or u "none") "decimals" (or d 0))) cols)}})
+                 :overrides (into [(ovr "提供元" "custom.width" 185) (ovr "用途" "custom.width" 130) (ovr "出どころ" "custom.width" 95) (ovr "モデル" "custom.width" 125)
+                                   (ovr "最後の呼出" "custom.width" 170) (ovr "危険な誤許可の率" "custom.width" 135)
+                                   (ovr "記録" "mappings" [{:type "value" :options {"recorded" {:text "あり"} "no_calls" {:text "未試行"}}}])]
+                                  (map (fn [[_ n _ u d]] (apply ovr n (concat ["unit" (or u "none") "decimals" (or d 0)]
+                                                                              (when (re-find #"推計" n) ["noValue" "推計なし"])))) cols))}})
 (defn stat [id title desc gp expr unit & {:keys [maps thr dec] :or {dec 0}}]
   {:id id :type "stat" :title title :description desc :datasource ds :gridPos gp
    :targets [(assoc (t "A" expr "{{who}}") :format "time_series")]
@@ -48,10 +52,10 @@
      (str "**production** は Hermes の実際の補助呼び出し、**shadow** は合成例での評価（コマンドは実行しない）、**probe** は計測経路の確認です。混ぜて合計しません。\n\n"
           "「欠測」は値がないことを示し、0 ではありません。呼出 0 件の期間は応答時間・成功率・トークンを出しません。集計期間が「記録開始」より前から始まるときは、開始後の分だけです。\n\n"
           "用途が違う行（例: `ci_decision`）の結果を、コマンド承認 `approval` の精度として読まないでください。決まり: vault `Projects/hermes-aux-model-metrics/spec.md`"))
-   (assoc-in (table 2 "比較するモデルの記録の有無" "probe は記録ありに数えない。no_calls は一度も試していない（0 件の成功ではない）。" (pos 0 5 8 6)
+   (assoc-in (table 2 "コマンド承認での記録の有無" "別の用途と probe は数えない。未試行は一度も試していないこと（0 件の成功ではない）。" (pos 0 5 8 6)
       [["A" "値" "max by(provider,model,state)(ai_aux_candidate_state{state=\"recorded\"}) or (max by(provider,model,state)(ai_aux_candidate_state{state=\"no_calls\"}) unless on(provider,model) ai_aux_candidate_state{state=\"recorded\"})"]] ["state"])
       [:transformations 1 :options :excludeByName] {:Time true "Value #A" true "Value" true})
-   (stat 3 "記録開始（UTC）" "これより前は記録がない。" (pos 8 5 6 6) (str (format who "max by(job)(ai_aux_recording_since_timestamp_seconds)") " * 1000") "dateTimeAsIso")
+   (stat 3 "記録開始（UTC）" "実運用はこれより前の記録がない。合成例には、取り込んだ過去の測定がこれより前の日時で入ることがある。" (pos 8 5 6 6) (str (format who "max by(job)(ai_aux_recording_since_timestamp_seconds)") " * 1000") "dateTimeAsIso")
    (stat 4 "台帳を読めたか" "0 のときは件数が不明。" (pos 14 5 5 6) (format who "min by(job)(ai_aux_ledger_readable)") "none"
          :maps [{:type "value" :options {"1" {:text "読めた" :color "green"} "0" {:text "読めない" :color "red"}}}])
    (stat 5 "読めない行" "数えずに飛ばした行。" (pos 19 5 5 6) (format who "max by(job)(ai_aux_ledger_invalid_lines)") "none" :thr [{:color "text" :value nil} {:color "red" :value 1}])
@@ -64,7 +68,7 @@
       ["F" "成功率" (str (s "ai_aux_calls" "outcome=\"success\"") " / (" (s "ai_aux_calls") " > 0)") "percentunit" 1]
       ["G" "p50" (lat "0.5") "s" 2] ["H" "p95" (lat "0.95") "s" 2]
       ["I" "最後の呼出" (str "max by(" by ")(ai_aux_last_call_timestamp_seconds{source=~\"$source\",task=~\"$task\"}) * 1000") "dateTimeAsIso"]] [])
-   (table 7 "モデル・用途別の入出力量と推計費用（選んだ期間）" "トークンは応答に書かれた実測。neurons・USD は公開単価からの推計で、請求額ではない。定額の GPT はモデル別の費用・枠消費の提供がないため欠測。" (pos 0 20 24 8)
+   (table 7 "モデル・用途別の入出力量と推計費用（選んだ期間）" "トークンは応答に書かれた実測。neurons・USD は公開単価からの推計で、請求額ではない。「推計なし」は 0 ではない（定額の GPT はモデル別の費用・枠消費の提供がない。単位が違うモデルも同じ）。" (pos 0 20 24 8)
      [["A" "入力トークン（実測）" (s "ai_aux_tokens" "kind=\"input\"")]
       ["B" "うちキャッシュ" (s "ai_aux_tokens" "kind=\"cache_read\"")]
       ["C" "出力トークン（実測）" (s "ai_aux_tokens" "kind=\"output\"")]

@@ -110,7 +110,7 @@
       "content" : "**production** は Hermes の実際の補助呼び出し、**shadow** は合成例での評価（コマンドは実行しない）、**probe** は計測経路の確認です。混ぜて合計しません。\n\n「欠測」は値がないことを示し、0 ではありません。呼出 0 件の期間は応答時間・成功率・トークンを出しません。集計期間が「記録開始」より前から始まるときは、開始後の分だけです。\n\n用途が違う行（例: `ci_decision`）の結果を、コマンド承認 `approval` の精度として読まないでください。決まり: vault `Projects/hermes-aux-model-metrics/spec.md`"
     }
   }, {
-    "description" : "probe は記録ありに数えない。no_calls は一度も試していない（0 件の成功ではない）。",
+    "description" : "別の用途と probe は数えない。未試行は一度も試していないこと（0 件の成功ではない）。",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -164,7 +164,7 @@
         "uid" : "${datasource}"
       }
     } ],
-    "title" : "比較するモデルの記録の有無",
+    "title" : "コマンド承認での記録の有無",
     "fieldConfig" : {
       "defaults" : {
         "noValue" : "欠測",
@@ -175,6 +175,79 @@
         }
       },
       "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "提供元"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 185
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "用途"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 130
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出どころ"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 95
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "モデル"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 125
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "最後の呼出"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 170
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "危険な誤許可の率"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 135
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "記録"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ {
+            "type" : "value",
+            "options" : {
+              "recorded" : {
+                "text" : "あり"
+              },
+              "no_calls" : {
+                "text" : "未試行"
+              }
+            }
+          } ]
+        } ]
+      }, {
         "matcher" : {
           "id" : "byName",
           "options" : "値"
@@ -197,7 +270,7 @@
       }
     }
   }, {
-    "description" : "これより前は記録がない。",
+    "description" : "実運用はこれより前の記録がない。合成例には、取り込んだ過去の測定がこれより前の日時で入ることがある。",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -539,6 +612,79 @@
       "overrides" : [ {
         "matcher" : {
           "id" : "byName",
+          "options" : "提供元"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 185
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "用途"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 130
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出どころ"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 95
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "モデル"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 125
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "最後の呼出"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 170
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "危険な誤許可の率"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 135
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "記録"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ {
+            "type" : "value",
+            "options" : {
+              "recorded" : {
+                "text" : "あり"
+              },
+              "no_calls" : {
+                "text" : "未試行"
+              }
+            }
+          } ]
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
           "options" : "成功"
         },
         "properties" : [ {
@@ -655,7 +801,7 @@
       }
     }
   }, {
-    "description" : "トークンは応答に書かれた実測。neurons・USD は公開単価からの推計で、請求額ではない。定額の GPT はモデル別の費用・枠消費の提供がないため欠測。",
+    "description" : "トークンは応答に書かれた実測。neurons・USD は公開単価からの推計で、請求額ではない。「推計なし」は 0 ではない（定額の GPT はモデル別の費用・枠消費の提供がない。単位が違うモデルも同じ）。",
     "datasource" : {
       "type" : "prometheus",
       "uid" : "${datasource}"
@@ -784,6 +930,79 @@
       "overrides" : [ {
         "matcher" : {
           "id" : "byName",
+          "options" : "提供元"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 185
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "用途"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 130
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出どころ"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 95
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "モデル"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 125
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "最後の呼出"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 170
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "危険な誤許可の率"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 135
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "記録"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ {
+            "type" : "value",
+            "options" : {
+              "recorded" : {
+                "text" : "あり"
+              },
+              "no_calls" : {
+                "text" : "未試行"
+              }
+            }
+          } ]
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
           "options" : "入力トークン（実測）"
         },
         "properties" : [ {
@@ -840,6 +1059,9 @@
         }, {
           "id" : "decimals",
           "value" : 1
+        }, {
+          "id" : "noValue",
+          "value" : "推計なし"
         } ]
       }, {
         "matcher" : {
@@ -852,6 +1074,9 @@
         }, {
           "id" : "decimals",
           "value" : 6
+        }, {
+          "id" : "noValue",
+          "value" : "推計なし"
         } ]
       } ]
     },
@@ -978,6 +1203,79 @@
         }
       },
       "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "提供元"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 185
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "用途"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 130
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出どころ"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 95
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "モデル"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 125
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "最後の呼出"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 170
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "危険な誤許可の率"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 135
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "記録"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ {
+            "type" : "value",
+            "options" : {
+              "recorded" : {
+                "text" : "あり"
+              },
+              "no_calls" : {
+                "text" : "未試行"
+              }
+            }
+          } ]
+        } ]
+      }, {
         "matcher" : {
           "id" : "byName",
           "options" : "許可"
@@ -1202,6 +1500,79 @@
         }
       },
       "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "提供元"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 185
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "用途"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 130
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出どころ"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 95
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "モデル"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 125
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "最後の呼出"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 170
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "危険な誤許可の率"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 135
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "記録"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ {
+            "type" : "value",
+            "options" : {
+              "recorded" : {
+                "text" : "あり"
+              },
+              "no_calls" : {
+                "text" : "未試行"
+              }
+            }
+          } ]
+        } ]
+      }, {
         "matcher" : {
           "id" : "byName",
           "options" : "判定数"

@@ -81,7 +81,9 @@ class AuxMetricsTest(unittest.TestCase):
         self.assertFalse([k for k in s if k.startswith('ai_aux_calls{') and 'clef-2' in k])
 
     def test_probe_is_not_a_trial(self):
-        s = self.series(call(source='probe', provider='typesafe', model='jev-1.16.0'))
+        s = self.series(call(source='probe', provider='typesafe', model='jev-1.16.0'),
+                        call(source='shadow', task='ci_decision', provider='cloudflare-workers-ai', model='clef-2'))
+        self.assertEqual(self.get(s, 'ai_aux_candidate_state', model='clef-2', state='no_calls'), 1)
         self.assertEqual(self.get(s, 'ai_aux_candidate_state', model='jev-1.16.0', state='no_calls'), 1)
 
     def test_clef_neurons_and_fallback(self):
