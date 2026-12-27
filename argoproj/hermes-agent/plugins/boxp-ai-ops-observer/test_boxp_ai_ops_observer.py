@@ -72,12 +72,23 @@ class ObserverTests(unittest.TestCase):
         with patch.object(plugin, "_start_worker"):
             plugin.register(ctx)
         self.assertEqual(set(ctx.hooks), {"pre_llm_call", "on_session_end", "pre_approval_request",
-                                          "post_approval_response", "api_request_error"})
+                                          "post_approval_response", "api_request_error", "post_auxiliary_call"})
         for name, cb in ctx.hooks.items():
             params = inspect.signature(cb).parameters.values()
             self.assertFalse(any(p.kind == p.VAR_KEYWORD for p in params), name)
-            self.assertFalse({"user_message", "conversation_history", "command", "description", "args"}
+            self.assertFalse({"user_message", "conversation_history", "command", "description", "args",
+                              "request", "response", "error", "base_url"}
                              & {p.name for p in params}, name)
+
+    def test_manifest_scalars_have_no_nested_mapping(self):
+        # ": " inside an unquoted value makes plugin.yaml unparsable, and Hermes then skips the plugin.
+        manifest = Path(__file__).with_name("plugin.yaml").read_text()
+        for line in manifest.splitlines():
+            self.assertLessEqual(line.count(": "), 1, line)
+        ctx = Ctx()
+        with patch.object(plugin, "_start_worker"):
+            plugin.register(ctx)
+        self.assertEqual({l[4:] for l in manifest.splitlines() if l.startswith("  - ")}, set(ctx.hooks))
 
     def test_turn_lifecycle_is_metadata_only(self):
         plugin._turn_started(session_id="telegram-123456", turn_id="t1")
@@ -519,6 +530,91 @@ class ObserverTests(unittest.TestCase):
         a = plugin._conv("session", "x")
         with patch.object(plugin, "_salt", "other"):
             self.assertNotEqual(a, plugin._conv("session", "x"))
+
+
+class AuxTests(unittest.TestCase):
+    """BOXP-1459: expected values from vault Projects/hermes-aux-model-metrics/spec.md section 3 (examples 3, 4, 10-12)."""
+    def setUp(self):
+        drain()
+        for f in Path(TMP).glob("aux-ledger/*"):
+            f.unlink()
+        plugin._aux_pending.clear()
+        plugin._aux_first.clear()
+
+    def lines(self):
+        drain()
+        return [json.loads(l) for f in sorted(Path(TMP, "aux-ledger").glob("events-*.jsonl"))
+                for l in f.read_text().splitlines()]
+
+    def call(self, rid="r1", model="gpt-6.3-astra", provider="openai-codex", outcome="success", error_class="none", usage=None, task="approval"):
+        plugin._aux_called(aux_task=task, provider=provider, model=model, api_duration=1.5, outcome=outcome,
+                           error_class=error_class, usage=usage, api_request_id=rid)
+
+    def ask(self, session="k", surface="smart"):
+        plugin._approval_requested(session_key=session, pattern_key="secret-pattern", surface=surface)
+
+    def decide(self, choice, session="k"):
+        plugin._approval_resolved(session_key=session, pattern_key="secret-pattern", choice=choice, decided_by="aux_llm")
+
+    def test_call_record(self):
+        self.call(usage={"prompt_tokens": 300, "input_tokens": 100, "output_tokens": 2, "cache_read_tokens": 200, "reasoning_tokens": 0})
+        e, = self.lines()
+        self.assertEqual((e["schema"], e["type"], e["source"], e["task"], e["model"], e["outcome"], e["latency_ms"], e["fallback"]),
+                         ("ai-aux/v1", "call", "production", "approval", "gpt-6.3-astra", "success", 1500, False))
+        self.assertEqual((e["input_tokens"], e["output_tokens"], e["cache_read_tokens"]), (300, 2, 200))
+        self.assertEqual(ledger_lines_with_aux(), [])
+
+    def test_missing_usage_timeout_and_fallback(self):
+        self.call(outcome="failed", error_class="timeout")
+        self.call()
+        self.call(model="other-model")
+        self.call(rid="r2", outcome="failed", error_class="rate_limit")
+        self.call(rid="r3", outcome="cancelled")
+        es = self.lines()
+        self.assertEqual([e["outcome"] for e in es], ["timeout", "success", "success", "error", "cancelled"])
+        self.assertEqual([e["fallback"] for e in es], [False, False, True, False, False])
+        self.assertTrue(all(e["input_tokens"] is None for e in es))
+
+    def verdicts(self):
+        return [(e["verdict"], e["model"]) for e in self.lines() if e["type"] == "verdict"]
+
+    def test_approve_and_deny_take_the_model_of_their_call(self):
+        self.ask(); self.call(); self.decide("smart_approve")
+        self.ask(); self.call(rid="r2"); self.decide("smart_deny")
+        self.assertEqual(self.verdicts(), [("approve", "gpt-6.3-astra"), ("deny", "gpt-6.3-astra")])
+
+    def test_no_decision_is_escalate_or_failed(self):
+        self.ask(); self.call(); self.ask(surface="gateway")
+        self.ask(); self.call(rid="r2", outcome="failed", error_class="timeout"); self.ask(surface="gateway")
+        self.ask()
+        plugin._aux_expire(now=time.monotonic() + 299)
+        self.assertEqual(len(self.verdicts()), 2)
+        plugin._aux_expire(now=time.monotonic() + 301)
+        self.assertEqual(self.verdicts(), [("escalate", "gpt-6.3-astra"), ("failed", "gpt-6.3-astra"), ("failed", "unknown")])
+
+    def test_concurrent_requests_are_not_attributed(self):
+        self.ask("a"); self.ask("b"); self.call(); self.decide("smart_approve", "a"); self.decide("smart_deny", "b")
+        self.assertEqual(self.verdicts(), [("approve", "unknown"), ("deny", "unknown")])
+
+    def test_request_left_after_a_concurrent_one_keeps_its_success(self):
+        self.ask("a"); self.ask("b"); self.decide("smart_approve", "a"); self.call(); self.ask("b", surface="gateway")
+        self.assertEqual(self.verdicts(), [("approve", "unknown"), ("escalate", "unknown")])
+
+    def test_human_decision_is_not_a_model_verdict(self):
+        self.ask(surface="gateway")
+        plugin._approval_resolved(session_key="k", pattern_key="p", choice="once")
+        self.call(task="title_generation")
+        self.assertEqual(self.verdicts(), [])
+
+    def test_no_identifiers_or_text(self):
+        self.ask("telegram-123456"); self.call(rid="aux-secret-id", model='bad "label"\n'); self.decide("smart_approve", "telegram-123456")
+        raw = json.dumps(self.lines())
+        for word in ("telegram", "123456", "secret", "bad"):
+            self.assertNotIn(word, raw)
+
+
+def ledger_lines_with_aux():
+    return [l for l in ledger_lines() if "ai-aux" in l]
 
 
 if __name__ == "__main__":

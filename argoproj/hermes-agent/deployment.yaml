@@ -1444,6 +1444,9 @@ spec:
               value: "9464"
             - name: AI_OPS_METRICS_FILE
               value: /data/ai-ops/metrics.prom
+            # BOXP-1459: auxiliary model calls (task, model, outcome, latency, tokens; no text or IDs)
+            - name: AI_AUX_LEDGER_DIR
+              value: /data/ai-ops/aux-ledger
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000

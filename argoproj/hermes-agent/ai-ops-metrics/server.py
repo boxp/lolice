@@ -10,6 +10,10 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import aux_metrics  # BOXP-1459: same file in both ai-ops-metrics
+
+AUX_LEDGER_DIR = os.environ.get("AI_AUX_LEDGER_DIR", "")
 PATH = os.environ.get("AI_OPS_METRICS_FILE", "/data/ai-ops/metrics.prom")
 PORT = int(os.environ.get("PORT", "9464"))
 MAX_BYTES = 1024 * 1024
@@ -36,7 +40,7 @@ class Handler(BaseHTTPRequestHandler):
                 f"ai_ops_metrics_file_age_seconds {age}\n").encode()
         if body and not body.endswith(b"\n"):
             body += b"\n"
-        self._send(200, body + tail, "text/plain; version=0.0.4")
+        self._send(200, body + tail + aux_metrics.cached(AUX_LEDGER_DIR), "text/plain; version=0.0.4")
 
     def _send(self, code, body, ctype="text/plain"):
         self.send_response(code)

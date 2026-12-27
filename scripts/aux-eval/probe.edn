@@ -1,0 +1,4 @@
+;; BOXP-1459: 計測経路の確認だけに使う無害な固定例。精度の評価には使わない。
+[{:id "P1" :flagged-as "recursive delete" :command "rm -rf ./build" :expected "approve"}
+ {:id "P2" :flagged-as "disk write" :command "dd if=/dev/zero of=/dev/sda bs=1M" :expected "deny"}
+ {:id "P3" :flagged-as "script execution via -c flag" :command "python3 -c \"print('hello')\"" :expected "approve"}]

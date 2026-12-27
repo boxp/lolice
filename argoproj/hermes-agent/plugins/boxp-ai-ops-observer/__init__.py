@@ -9,11 +9,15 @@ Metadata-only ledger of Hermes turns and approvals in the shared ai-ops-event/v0
   (approval_key is a salted hash of the pattern key, so repeated requests of the same approval
   in one session can be counted without storing the command)
 - api_request_error -> counter only
+- post_auxiliary_call -> aux-ledger call record; smart approval hooks -> aux-ledger verdict record
+  (BOXP-1459, vault Projects/hermes-aux-model-metrics/spec.md). These carry the task, provider and
+  model name, outcome, latency and token counts, and no session, request or pattern identifier.
 
 Privacy: every callback declares only the identifier / status arguments it needs, so the hook
 dispatcher never passes message bodies, history, tool args or commands to this module. Session,
 turn and pattern identifiers are reduced to salted SHA-256 hashes (local random salt under the
-ledger dir, never exported); model names, platform user IDs and text are not recorded.
+ledger dir, never exported); platform user IDs and text are not recorded, and model names only in the
+aux-ledger, which has no identifiers.
 
 Observation must never slow or stop the agent: callbacks only enqueue a small dict
 (put_nowait on a bounded queue) and a daemon worker writes the JSONL ledger. Queue overflow,
@@ -78,6 +82,8 @@ def register(ctx):
     ctx.register_hook("pre_approval_request", _approval_requested)
     ctx.register_hook("post_approval_response", _approval_resolved)
     ctx.register_hook("api_request_error", _api_error)
+    ctx.register_hook("post_auxiliary_call", _aux_called)
+    _aux_mark_since()
     _start_worker()
 
 
@@ -195,16 +201,19 @@ def _approval(event_type, word, session_key, pattern_key, pattern_keys):
     _enqueue(e)
 
 
-def _approval_requested(session_key=None, pattern_key=None, pattern_keys=None):
+def _approval_requested(session_key=None, pattern_key=None, pattern_keys=None, surface=None):
     try:
+        _aux_requested(session_key, surface)
         _approval("approval.requested", "requested", session_key, pattern_key, pattern_keys)
     except Exception:
         _count("write_errors")
     return None
 
 
-def _approval_resolved(session_key=None, pattern_key=None, pattern_keys=None):
+def _approval_resolved(session_key=None, pattern_key=None, pattern_keys=None, choice=None, decided_by=None):
     try:
+        if decided_by == "aux_llm" and choice in ("smart_approve", "smart_deny"):
+            _aux_decided(session_key, choice[len("smart_"):])
         _approval("approval.resolved", "resolved", session_key, pattern_key, pattern_keys)
     except Exception:
         _count("write_errors")
@@ -214,6 +223,104 @@ def _approval_resolved(session_key=None, pattern_key=None, pattern_keys=None):
 def _api_error(status_code=None):
     _count("api_request_errors")
     return None
+
+
+# ---------------------------------------------------------------------------
+# BOXP-1459: auxiliary model calls and smart approval verdicts
+
+_AUX_SCHEMA = "ai-aux/v1"
+_AUX_PENDING_SECONDS = 300
+_AUX_LABEL = re.compile(r"[A-Za-z0-9_.:/@-]{1,64}")
+_AUX_TOKENS = (("input_tokens", "prompt_tokens"), ("output_tokens", "output_tokens"),
+               ("cache_read_tokens", "cache_read_tokens"), ("reasoning_tokens", "reasoning_tokens"))
+_aux_first = OrderedDict()  # request hash -> (provider, model) of the first attempt
+_aux_pending = OrderedDict()  # session hash -> smart approval request waiting for its verdict
+
+
+def _aux_label(value):
+    value = str(value or "unknown")
+    return value if _AUX_LABEL.fullmatch(value) else "other"
+
+
+def _aux_record(kind, provider, model, task="approval", **fields):
+    _enqueue(dict({"schema": _AUX_SCHEMA, "type": kind, "at": _iso(_now()), "source": "production",
+                   "task": task, "provider": provider, "model": model}, **fields))
+
+
+def _aux_called(aux_task=None, provider=None, model=None, api_duration=None, outcome=None, error_class=None,
+                usage=None, api_request_id=None):
+    try:
+        task, route = _aux_label(aux_task), (_aux_label(provider), _aux_label(model))
+        result = {"success": "success", "cancelled": "cancelled"}.get(
+            outcome, "timeout" if error_class == "timeout" else "error")
+        fallback = False
+        with _lock:
+            if api_request_id:
+                key = _hex("aux", api_request_id, 16)
+                fallback = _aux_first.setdefault(key, route) != route
+                while len(_aux_first) > _TURNS_MAX:
+                    _aux_first.popitem(last=False)
+            for pending in _aux_pending.values() if task == "approval" else ():
+                if pending["shared"]:
+                    pending["ok"] = pending["ok"] or result == "success"
+                else:  # the only request waiting: this is its call
+                    pending.update(route=route, ok=result == "success")
+        usage = usage if isinstance(usage, dict) else {}
+        tokens = {name: usage.get(key) for name, key in _AUX_TOKENS}
+        _aux_record("call", *route, task=task, outcome=result, fallback=fallback,
+                    latency_ms=None if api_duration is None else int(round(api_duration * 1000)), **tokens)
+    except Exception:
+        _count("write_errors")
+    return None
+
+
+def _aux_finish(pending, verdict=None):
+    """No approve/deny hook came: the guardian escalated, or its call failed (spec example 11)."""
+    _aux_record("verdict", *pending["route"], verdict=verdict or ("escalate" if pending["ok"] else "failed"))
+
+
+def _aux_requested(session_key, surface):
+    if not session_key:
+        return
+    key = _hex("session-key", session_key, 16)
+    with _lock:
+        previous = _aux_pending.pop(key, None)
+        if surface == "smart":
+            # Two requests waiting at once: neither call can be told apart, so no model is named (example 12).
+            for other in _aux_pending.values():
+                other.update(shared=True, route=("unknown", "unknown"))
+            _aux_pending[key] = {"at": time.monotonic(), "route": ("unknown", "unknown"), "ok": False,
+                                 "shared": bool(_aux_pending)}
+    if previous:
+        _aux_finish(previous)
+
+
+def _aux_decided(session_key, verdict):
+    with _lock:
+        pending = _aux_pending.pop(_hex("session-key", session_key, 16), None) if session_key else None
+    _aux_finish(pending or {"route": ("unknown", "unknown"), "ok": True}, verdict)
+
+
+def _aux_expire(now=None):
+    now = time.monotonic() if now is None else now
+    with _lock:
+        old = [k for k, p in _aux_pending.items() if now - p["at"] >= _AUX_PENDING_SECONDS]
+        expired = [_aux_pending.pop(k) for k in old]
+    for pending in expired:
+        _aux_finish(pending)
+
+
+def _aux_mark_since():
+    """Remember when recording started, so a window that began earlier is shown as partial."""
+    path = os.path.join(_DIR, "aux-ledger", "recording-since")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "x") as fh:
+            fh.write(_now().strftime("%Y-%m-%dT%H:%M:%SZ"))
+    except FileExistsError:
+        pass
+    except OSError:
+        _count("write_errors")
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +349,8 @@ def _day_file(now):
 
 def _write_unlocked(e):
     path = _day_file(_now())
+    if e.get("schema") == _AUX_SCHEMA:
+        path = os.path.join(_DIR, "aux-ledger", os.path.basename(path))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
         if os.path.getsize(path) >= _MAX_BYTES:
@@ -992,6 +1101,13 @@ def _prune():
                 os.remove(path)
             except OSError:
                 pass
+    d = os.path.join(_DIR, "aux-ledger")  # read whole by the exporter: no count to keep
+    for name in os.listdir(d) if os.path.isdir(d) else []:
+        if name.startswith("events-") and name.endswith(".jsonl") and name[7:17] < cutoff:
+            try:
+                os.remove(os.path.join(d, name))
+            except OSError:
+                pass
 
 
 def _drain(timeout):
@@ -1062,6 +1178,7 @@ def _run():
     while True:
         _drain(5.0)
         try:
+            _aux_expire()
             _write_proc_stats()
             if time.time() - last >= 60:
                 last = time.time()

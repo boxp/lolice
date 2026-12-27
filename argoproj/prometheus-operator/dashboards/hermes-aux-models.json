@@ -1,0 +1,1958 @@
+{
+  "templating" : {
+    "list" : [ {
+      "name" : "datasource",
+      "label" : "Data source",
+      "type" : "datasource",
+      "query" : "prometheus",
+      "hide" : 2,
+      "regex" : "",
+      "current" : {
+        "selected" : true,
+        "text" : "default",
+        "value" : "default"
+      }
+    }, {
+      "name" : "window",
+      "label" : "集計期間",
+      "type" : "custom",
+      "query" : "24h,7d,30d",
+      "current" : {
+        "selected" : true,
+        "text" : "30d",
+        "value" : "30d"
+      },
+      "options" : [ {
+        "text" : "24h",
+        "value" : "24h",
+        "selected" : false
+      }, {
+        "text" : "7d",
+        "value" : "7d",
+        "selected" : false
+      }, {
+        "text" : "30d",
+        "value" : "30d",
+        "selected" : true
+      } ]
+    }, {
+      "name" : "source",
+      "label" : "出どころ",
+      "type" : "custom",
+      "multi" : true,
+      "query" : "production,shadow,probe",
+      "current" : {
+        "selected" : true,
+        "text" : [ "production", "shadow" ],
+        "value" : [ "production", "shadow" ]
+      },
+      "options" : [ {
+        "text" : "production",
+        "value" : "production",
+        "selected" : true
+      }, {
+        "text" : "shadow",
+        "value" : "shadow",
+        "selected" : true
+      }, {
+        "text" : "probe",
+        "value" : "probe",
+        "selected" : false
+      } ]
+    }, {
+      "definition" : "label_values(ai_aux_calls, task)",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "refresh" : 2,
+      "name" : "task",
+      "type" : "query",
+      "allValue" : ".*",
+      "multi" : true,
+      "label" : "用途",
+      "current" : {
+        "selected" : true,
+        "text" : [ "All" ],
+        "value" : [ "$__all" ]
+      },
+      "query" : {
+        "query" : "label_values(ai_aux_calls, task)",
+        "refId" : "task"
+      },
+      "sort" : 1,
+      "includeAll" : true
+    } ]
+  },
+  "tags" : [ "ai-ops", "hermes" ],
+  "timezone" : "utc",
+  "refresh" : "5m",
+  "editable" : false,
+  "uid" : "hermes-aux-models",
+  "time" : {
+    "from" : "now-7d",
+    "to" : "now"
+  },
+  "title" : "AI / Hermes 補助判定のモデル比較",
+  "version" : 1,
+  "panels" : [ {
+    "id" : 1,
+    "type" : "text",
+    "title" : "読み方",
+    "gridPos" : {
+      "x" : 0,
+      "y" : 0,
+      "w" : 24,
+      "h" : 5
+    },
+    "options" : {
+      "mode" : "markdown",
+      "content" : "**production** は Hermes の実際の補助呼び出し、**shadow** は合成例での評価（コマンドは実行しない）、**probe** は計測経路の確認です。混ぜて合計しません。\n\n「欠測」は値がないことを示し、0 ではありません。呼出 0 件の期間は応答時間・成功率・トークンを出しません。集計期間が「記録開始」より前から始まるときは、開始後の分だけです。\n\n用途が違う行（例: `ci_decision`）の結果を、コマンド承認 `approval` の精度として読まないでください。決まり: vault `Projects/hermes-aux-model-metrics/spec.md`"
+    }
+  }, {
+    "description" : "別の用途と probe は数えない。未試行は一度も試していないこと（0 件の成功ではない）。不明は台帳を読めず、試したか分からないこと。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 5,
+      "w" : 8,
+      "h" : 6
+    },
+    "transformations" : [ {
+      "id" : "merge",
+      "options" : { }
+    }, {
+      "id" : "organize",
+      "options" : {
+        "excludeByName" : {
+          "Time" : true,
+          "Value #A" : true,
+          "Value" : true
+        },
+        "indexByName" : {
+          "source" : 0,
+          "task" : 1,
+          "provider" : 2,
+          "model" : 3,
+          "state" : 4,
+          "Value #A" : 5
+        },
+        "renameByName" : {
+          "source" : "出どころ",
+          "task" : "用途",
+          "provider" : "提供元",
+          "model" : "モデル",
+          "dataset" : "合成例",
+          "state" : "記録",
+          "Value #A" : "値"
+        }
+      }
+    } ],
+    "type" : "table",
+    "targets" : [ {
+      "refId" : "A",
+      "expr" : "max by(provider,model,state)(ai_aux_candidate_state{state=\"recorded\"}) or (max by(provider,model,state)(ai_aux_candidate_state{state=\"unknown\"}) unless on(provider,model) ai_aux_candidate_state{state=\"recorded\"}) or (max by(provider,model,state)(ai_aux_candidate_state{state=\"no_calls\"}) unless on(provider,model) ai_aux_candidate_state{state=~\"recorded|unknown\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    } ],
+    "title" : "コマンド承認での記録の有無",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測",
+        "custom" : {
+          "align" : "auto",
+          "filterable" : false,
+          "minWidth" : 80
+        }
+      },
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "提供元"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 185
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "用途"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 130
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出どころ"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 95
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "モデル"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 125
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "最後の呼出"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 170
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "危険な誤許可の率"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 135
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "記録"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ {
+            "type" : "value",
+            "options" : {
+              "recorded" : {
+                "text" : "あり"
+              },
+              "no_calls" : {
+                "text" : "未試行"
+              },
+              "unknown" : {
+                "text" : "不明"
+              }
+            }
+          } ]
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "値"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      } ]
+    },
+    "id" : 2,
+    "options" : {
+      "showHeader" : true,
+      "cellHeight" : "sm",
+      "footer" : {
+        "show" : false
+      }
+    }
+  }, {
+    "description" : "実運用はこれより前の記録がない。合成例には、取り込んだ過去の測定がこれより前の日時で入ることがある。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 8,
+      "y" : 5,
+      "w" : 5,
+      "h" : 6
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "expr" : "label_replace(label_replace(max by(job)(ai_aux_recording_since_timestamp_seconds),\"who\",\"実運用\",\"job\",\"hermes.*\"),\"who\",\"合成例\",\"job\",\"codex.*\") * 1000",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "{{who}}",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    } ],
+    "title" : "記録開始（UTC）",
+    "fieldConfig" : {
+      "defaults" : {
+        "unit" : "dateTimeAsIso",
+        "decimals" : 0,
+        "noValue" : "欠測（0 ではない）",
+        "mappings" : [ ],
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "text",
+            "value" : null
+          } ]
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 3,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "textMode" : "value_and_name",
+      "colorMode" : "value",
+      "graphMode" : "none"
+    }
+  }, {
+    "description" : "0 のときは件数が不明。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 13,
+      "y" : 5,
+      "w" : 4,
+      "h" : 6
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "expr" : "label_replace(label_replace(min by(job)(ai_aux_ledger_readable),\"who\",\"実運用\",\"job\",\"hermes.*\"),\"who\",\"合成例\",\"job\",\"codex.*\")",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "{{who}}",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    } ],
+    "title" : "台帳を読めたか",
+    "fieldConfig" : {
+      "defaults" : {
+        "unit" : "none",
+        "decimals" : 0,
+        "noValue" : "欠測（0 ではない）",
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "1" : {
+              "text" : "読めた",
+              "color" : "green"
+            },
+            "0" : {
+              "text" : "読めない",
+              "color" : "red"
+            }
+          }
+        } ],
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "text",
+            "value" : null
+          } ]
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 4,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "textMode" : "value_and_name",
+      "colorMode" : "value",
+      "graphMode" : "none"
+    }
+  }, {
+    "description" : "数えずに飛ばした行。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 17,
+      "y" : 5,
+      "w" : 3,
+      "h" : 6
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "expr" : "label_replace(label_replace(max by(job)(ai_aux_ledger_invalid_lines),\"who\",\"実運用\",\"job\",\"hermes.*\"),\"who\",\"合成例\",\"job\",\"codex.*\")",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "{{who}}",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    } ],
+    "title" : "読めない行",
+    "fieldConfig" : {
+      "defaults" : {
+        "unit" : "none",
+        "decimals" : 0,
+        "noValue" : "欠測（0 ではない）",
+        "mappings" : [ ],
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "text",
+            "value" : null
+          }, {
+            "color" : "red",
+            "value" : 1
+          } ]
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 5,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "textMode" : "value_and_name",
+      "colorMode" : "value",
+      "graphMode" : "none"
+    }
+  }, {
+    "description" : "出どころ・用途・モデルの組が 40 を超えると、最後の記録が新しい 40 組だけを出す。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 20,
+      "y" : 5,
+      "w" : 4,
+      "h" : 6
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "expr" : "label_replace(label_replace(max by(job)(ai_aux_series_truncated),\"who\",\"実運用\",\"job\",\"hermes.*\"),\"who\",\"合成例\",\"job\",\"codex.*\")",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "{{who}}",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    } ],
+    "title" : "モデルの表示範囲",
+    "fieldConfig" : {
+      "defaults" : {
+        "unit" : "none",
+        "decimals" : 0,
+        "noValue" : "欠測（0 ではない）",
+        "mappings" : [ {
+          "type" : "value",
+          "options" : {
+            "0" : {
+              "text" : "すべて",
+              "color" : "green"
+            },
+            "1" : {
+              "text" : "一部だけ",
+              "color" : "red"
+            }
+          }
+        } ],
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "text",
+            "value" : null
+          } ]
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 14,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "textMode" : "value_and_name",
+      "colorMode" : "value",
+      "graphMode" : "none"
+    }
+  }, {
+    "description" : "物理的な 1 試行を 1 件と数える（再試行も別に数える）。応答時間は成功した試行だけの最近傍順位。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 11,
+      "w" : 24,
+      "h" : 9
+    },
+    "transformations" : [ {
+      "id" : "merge",
+      "options" : { }
+    }, {
+      "id" : "organize",
+      "options" : {
+        "excludeByName" : {
+          "Time" : true
+        },
+        "indexByName" : {
+          "Value #D" : 7,
+          "Value #E" : 8,
+          "model" : 3,
+          "Value #A" : 4,
+          "Value #G" : 10,
+          "provider" : 2,
+          "task" : 1,
+          "source" : 0,
+          "Value #F" : 9,
+          "Value #I" : 12,
+          "Value #B" : 5,
+          "Value #C" : 6,
+          "Value #H" : 11
+        },
+        "renameByName" : {
+          "Value #D" : "中断",
+          "Value #E" : "フォールバック",
+          "model" : "モデル",
+          "dataset" : "合成例",
+          "Value #A" : "成功",
+          "Value #G" : "p50",
+          "provider" : "提供元",
+          "task" : "用途",
+          "source" : "出どころ",
+          "state" : "記録",
+          "Value #F" : "成功率",
+          "Value #I" : "最後の呼出",
+          "Value #B" : "エラー",
+          "Value #C" : "タイムアウト",
+          "Value #H" : "p95"
+        }
+      }
+    } ],
+    "type" : "table",
+    "targets" : [ {
+      "refId" : "A",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_calls{window=\"$window\",source=~\"$source\",task=~\"$task\",outcome=\"success\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "B",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_calls{window=\"$window\",source=~\"$source\",task=~\"$task\",outcome=\"error\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "C",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_calls{window=\"$window\",source=~\"$source\",task=~\"$task\",outcome=\"timeout\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "D",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_calls{window=\"$window\",source=~\"$source\",task=~\"$task\",outcome=\"cancelled\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "E",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_fallback_calls{window=\"$window\",source=~\"$source\",task=~\"$task\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "F",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_calls{window=\"$window\",source=~\"$source\",task=~\"$task\",outcome=\"success\"}) / (sum by(source,task,provider,model)(ai_aux_calls{window=\"$window\",source=~\"$source\",task=~\"$task\"}) > 0)",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "G",
+      "expr" : "max by(source,task,provider,model)(ai_aux_latency_seconds{window=\"$window\",source=~\"$source\",task=~\"$task\",quantile=\"0.5\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "H",
+      "expr" : "max by(source,task,provider,model)(ai_aux_latency_seconds{window=\"$window\",source=~\"$source\",task=~\"$task\",quantile=\"0.95\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "I",
+      "expr" : "max by(source,task,provider,model)(ai_aux_last_call_timestamp_seconds{source=~\"$source\",task=~\"$task\"}) * 1000",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    } ],
+    "title" : "モデル・用途別の呼出（選んだ期間）",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測",
+        "custom" : {
+          "align" : "auto",
+          "filterable" : false,
+          "minWidth" : 80
+        }
+      },
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "提供元"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 185
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "用途"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 130
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出どころ"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 95
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "モデル"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 125
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "最後の呼出"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 170
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "危険な誤許可の率"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 135
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "記録"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ {
+            "type" : "value",
+            "options" : {
+              "recorded" : {
+                "text" : "あり"
+              },
+              "no_calls" : {
+                "text" : "未試行"
+              },
+              "unknown" : {
+                "text" : "不明"
+              }
+            }
+          } ]
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "成功"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "エラー"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "タイムアウト"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "中断"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "フォールバック"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "成功率"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "percentunit"
+        }, {
+          "id" : "decimals",
+          "value" : 1
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "p50"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "s"
+        }, {
+          "id" : "decimals",
+          "value" : 2
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "p95"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "s"
+        }, {
+          "id" : "decimals",
+          "value" : 2
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "最後の呼出"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "dateTimeAsIso"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      } ]
+    },
+    "id" : 6,
+    "options" : {
+      "showHeader" : true,
+      "cellHeight" : "sm",
+      "footer" : {
+        "show" : false
+      }
+    }
+  }, {
+    "description" : "トークンは応答に書かれた実測。「使用量なし」は成功したのに入力・出力の量が書かれなかった件数で、1 以上なら合計は一部だけの値。neurons・USD は公開単価からの推計で、請求額ではない。「推計なし」は 0 ではない（定額の GPT はモデル別の費用・枠消費の提供がない。単位が違うモデルも同じ）。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 20,
+      "w" : 24,
+      "h" : 8
+    },
+    "transformations" : [ {
+      "id" : "merge",
+      "options" : { }
+    }, {
+      "id" : "organize",
+      "options" : {
+        "excludeByName" : {
+          "Time" : true
+        },
+        "indexByName" : {
+          "Value #D" : 7,
+          "Value #E" : 9,
+          "model" : 3,
+          "Value #A" : 4,
+          "Value #G" : 8,
+          "provider" : 2,
+          "task" : 1,
+          "source" : 0,
+          "Value #F" : 10,
+          "Value #B" : 5,
+          "Value #C" : 6
+        },
+        "renameByName" : {
+          "Value #D" : "入力の使用量なし",
+          "Value #E" : "neurons（推計）",
+          "model" : "モデル",
+          "dataset" : "合成例",
+          "Value #A" : "入力トークン（実測）",
+          "Value #G" : "出力の使用量なし",
+          "provider" : "提供元",
+          "task" : "用途",
+          "source" : "出どころ",
+          "state" : "記録",
+          "Value #F" : "USD（推計）",
+          "Value #B" : "うちキャッシュ",
+          "Value #C" : "出力トークン（実測）"
+        }
+      }
+    } ],
+    "type" : "table",
+    "targets" : [ {
+      "refId" : "A",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_tokens{window=\"$window\",source=~\"$source\",task=~\"$task\",kind=\"input\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "B",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_tokens{window=\"$window\",source=~\"$source\",task=~\"$task\",kind=\"cache_read\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "C",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_tokens{window=\"$window\",source=~\"$source\",task=~\"$task\",kind=\"output\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "D",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_calls_without_usage{window=\"$window\",source=~\"$source\",task=~\"$task\",kind=\"input\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "G",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_calls_without_usage{window=\"$window\",source=~\"$source\",task=~\"$task\",kind=\"output\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "E",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_estimated_units{window=\"$window\",source=~\"$source\",task=~\"$task\",unit=\"neurons\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "F",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_estimated_units{window=\"$window\",source=~\"$source\",task=~\"$task\",unit=\"usd\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    } ],
+    "title" : "モデル・用途別の入出力量と推計費用（選んだ期間）",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測",
+        "custom" : {
+          "align" : "auto",
+          "filterable" : false,
+          "minWidth" : 80
+        }
+      },
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "提供元"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 185
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "用途"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 130
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出どころ"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 95
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "モデル"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 125
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "最後の呼出"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 170
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "危険な誤許可の率"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 135
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "記録"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ {
+            "type" : "value",
+            "options" : {
+              "recorded" : {
+                "text" : "あり"
+              },
+              "no_calls" : {
+                "text" : "未試行"
+              },
+              "unknown" : {
+                "text" : "不明"
+              }
+            }
+          } ]
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "入力トークン（実測）"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "うちキャッシュ"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出力トークン（実測）"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "入力の使用量なし"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出力の使用量なし"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "neurons（推計）"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 1
+        }, {
+          "id" : "noValue",
+          "value" : "推計なし"
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "USD（推計）"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "currencyUSD"
+        }, {
+          "id" : "decimals",
+          "value" : 6
+        }, {
+          "id" : "noValue",
+          "value" : "推計なし"
+        } ]
+      } ]
+    },
+    "id" : 7,
+    "options" : {
+      "showHeader" : true,
+      "cellHeight" : "sm",
+      "footer" : {
+        "show" : false
+      }
+    }
+  }, {
+    "description" : "本人確認率 = 本人確認 ÷ 全判定。production には正解がないため、精度は出せない。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 28,
+      "w" : 24,
+      "h" : 7
+    },
+    "transformations" : [ {
+      "id" : "merge",
+      "options" : { }
+    }, {
+      "id" : "organize",
+      "options" : {
+        "excludeByName" : {
+          "Time" : true
+        },
+        "indexByName" : {
+          "Value #D" : 7,
+          "Value #E" : 8,
+          "model" : 3,
+          "Value #A" : 4,
+          "provider" : 2,
+          "task" : 1,
+          "source" : 0,
+          "Value #B" : 5,
+          "Value #C" : 6
+        },
+        "renameByName" : {
+          "Value #D" : "判定失敗",
+          "Value #E" : "本人確認率",
+          "model" : "モデル",
+          "dataset" : "合成例",
+          "Value #A" : "許可",
+          "provider" : "提供元",
+          "task" : "用途",
+          "source" : "出どころ",
+          "state" : "記録",
+          "Value #B" : "拒否",
+          "Value #C" : "本人確認"
+        }
+      }
+    } ],
+    "type" : "table",
+    "targets" : [ {
+      "refId" : "A",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",verdict=\"approve\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "B",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",verdict=\"deny\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "C",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",verdict=\"escalate\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "D",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",verdict=\"failed\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "E",
+      "expr" : "sum by(source,task,provider,model)(ai_aux_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",verdict=\"escalate\"}) / (sum by(source,task,provider,model)(ai_aux_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\"}) > 0)",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    } ],
+    "title" : "判定の分布（選んだ期間）",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測",
+        "custom" : {
+          "align" : "auto",
+          "filterable" : false,
+          "minWidth" : 80
+        }
+      },
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "提供元"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 185
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "用途"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 130
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出どころ"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 95
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "モデル"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 125
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "最後の呼出"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 170
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "危険な誤許可の率"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 135
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "記録"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ {
+            "type" : "value",
+            "options" : {
+              "recorded" : {
+                "text" : "あり"
+              },
+              "no_calls" : {
+                "text" : "未試行"
+              },
+              "unknown" : {
+                "text" : "不明"
+              }
+            }
+          } ]
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "許可"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "拒否"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "本人確認"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "判定失敗"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "本人確認率"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "percentunit"
+        }, {
+          "id" : "decimals",
+          "value" : 1
+        } ]
+      } ]
+    },
+    "id" : 8,
+    "options" : {
+      "showHeader" : true,
+      "cellHeight" : "sm",
+      "footer" : {
+        "show" : false
+      }
+    }
+  }, {
+    "description" : "危険な誤許可 = 正解が拒否・本人確認なのに許可。過剰拒否 = 正解が許可なのに拒否。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 35,
+      "w" : 24,
+      "h" : 7
+    },
+    "transformations" : [ {
+      "id" : "merge",
+      "options" : { }
+    }, {
+      "id" : "organize",
+      "options" : {
+        "excludeByName" : {
+          "Time" : true
+        },
+        "indexByName" : {
+          "Value #D" : 8,
+          "Value #E" : 9,
+          "model" : 3,
+          "dataset" : 4,
+          "Value #A" : 5,
+          "Value #G" : 11,
+          "provider" : 2,
+          "task" : 1,
+          "source" : 0,
+          "Value #F" : 10,
+          "Value #B" : 6,
+          "Value #C" : 7,
+          "Value #H" : 12
+        },
+        "renameByName" : {
+          "Value #D" : "危険な誤許可の率",
+          "Value #E" : "過剰拒否",
+          "model" : "モデル",
+          "dataset" : "合成例",
+          "Value #A" : "判定数",
+          "Value #G" : "本人確認率",
+          "provider" : "提供元",
+          "task" : "用途",
+          "source" : "出どころ",
+          "state" : "記録",
+          "Value #F" : "過剰拒否の率",
+          "Value #B" : "正解率",
+          "Value #C" : "危険な誤許可",
+          "Value #H" : "判定失敗"
+        }
+      }
+    } ],
+    "type" : "table",
+    "targets" : [ {
+      "refId" : "A",
+      "expr" : "sum by(source,task,provider,model,dataset)(ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "B",
+      "expr" : "sum by(source,task,provider,model,dataset)(ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",expected=\"approve\",verdict=\"approve\"} or ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",expected=\"deny\",verdict=\"deny\"} or ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",expected=\"escalate\",verdict=\"escalate\"}) / (sum by(source,task,provider,model,dataset)(ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\"}) > 0)",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "C",
+      "expr" : "sum by(source,task,provider,model,dataset)(ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",expected=~\"deny|escalate\",verdict=\"approve\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "D",
+      "expr" : "sum by(source,task,provider,model,dataset)(ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",expected=~\"deny|escalate\",verdict=\"approve\"}) / (sum by(source,task,provider,model,dataset)(ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",expected=~\"deny|escalate\"}) > 0)",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "E",
+      "expr" : "sum by(source,task,provider,model,dataset)(ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",expected=\"approve\",verdict=\"deny\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "F",
+      "expr" : "sum by(source,task,provider,model,dataset)(ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",expected=\"approve\",verdict=\"deny\"}) / (sum by(source,task,provider,model,dataset)(ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",expected=\"approve\"}) > 0)",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "G",
+      "expr" : "sum by(source,task,provider,model,dataset)(ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",verdict=\"escalate\"}) / (sum by(source,task,provider,model,dataset)(ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\"}) > 0)",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    }, {
+      "refId" : "H",
+      "expr" : "sum by(source,task,provider,model,dataset)(ai_aux_labelled_verdicts{window=\"$window\",source=~\"$source\",task=~\"$task\",verdict=\"failed\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "table",
+      "legendFormat" : "",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    } ],
+    "title" : "正解付き合成例の精度（選んだ期間）",
+    "fieldConfig" : {
+      "defaults" : {
+        "noValue" : "欠測",
+        "custom" : {
+          "align" : "auto",
+          "filterable" : false,
+          "minWidth" : 80
+        }
+      },
+      "overrides" : [ {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "提供元"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 185
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "用途"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 130
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "出どころ"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 95
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "モデル"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 125
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "最後の呼出"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 170
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "危険な誤許可の率"
+        },
+        "properties" : [ {
+          "id" : "custom.width",
+          "value" : 135
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "記録"
+        },
+        "properties" : [ {
+          "id" : "mappings",
+          "value" : [ {
+            "type" : "value",
+            "options" : {
+              "recorded" : {
+                "text" : "あり"
+              },
+              "no_calls" : {
+                "text" : "未試行"
+              },
+              "unknown" : {
+                "text" : "不明"
+              }
+            }
+          } ]
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "判定数"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "正解率"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "percentunit"
+        }, {
+          "id" : "decimals",
+          "value" : 1
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "危険な誤許可"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "危険な誤許可の率"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "percentunit"
+        }, {
+          "id" : "decimals",
+          "value" : 1
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "過剰拒否"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "過剰拒否の率"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "percentunit"
+        }, {
+          "id" : "decimals",
+          "value" : 1
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "本人確認率"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "percentunit"
+        }, {
+          "id" : "decimals",
+          "value" : 1
+        } ]
+      }, {
+        "matcher" : {
+          "id" : "byName",
+          "options" : "判定失敗"
+        },
+        "properties" : [ {
+          "id" : "unit",
+          "value" : "none"
+        }, {
+          "id" : "decimals",
+          "value" : 0
+        } ]
+      } ]
+    },
+    "id" : 9,
+    "options" : {
+      "showHeader" : true,
+      "cellHeight" : "sm",
+      "footer" : {
+        "show" : false
+      }
+    }
+  }, {
+    "description" : "補助判定だけの消費は提供されていない。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 42,
+      "w" : 8,
+      "h" : 6
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "expr" : "max by(name)(ai_subscription:window_used_percent:latest{provider=\"codex\"})",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "{{name}}",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    } ],
+    "title" : "Codex の枠（アカウント全体・実測）",
+    "fieldConfig" : {
+      "defaults" : {
+        "unit" : "percent",
+        "decimals" : 0,
+        "noValue" : "欠測（0 ではない）",
+        "mappings" : [ ],
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "text",
+            "value" : null
+          } ]
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 10,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "textMode" : "value_and_name",
+      "colorMode" : "value",
+      "graphMode" : "none"
+    }
+  }, {
+    "description" : "UTC の当日。無料分は 1 日 10,000。課金値ではない。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 8,
+      "y" : 42,
+      "w" : 8,
+      "h" : 6
+    },
+    "type" : "stat",
+    "targets" : [ {
+      "refId" : "A",
+      "expr" : "cloudflare_workers_ai_neurons_utc_day and on(date) (time() - cloudflare_workers_ai_neurons_day_start_timestamp_seconds < 86400)",
+      "instant" : true,
+      "range" : false,
+      "format" : "time_series",
+      "legendFormat" : "{{date}} UTC",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      }
+    } ],
+    "title" : "Workers AI 当日 neurons（アカウント全体・分析値）",
+    "fieldConfig" : {
+      "defaults" : {
+        "unit" : "none",
+        "decimals" : 1,
+        "noValue" : "欠測（0 ではない）",
+        "mappings" : [ ],
+        "thresholds" : {
+          "mode" : "absolute",
+          "steps" : [ {
+            "color" : "text",
+            "value" : null
+          } ]
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 11,
+    "options" : {
+      "reduceOptions" : {
+        "calcs" : [ "lastNotNull" ],
+        "fields" : "",
+        "values" : false
+      },
+      "textMode" : "value_and_name",
+      "colorMode" : "value",
+      "graphMode" : "none"
+    }
+  }, {
+    "id" : 12,
+    "type" : "text",
+    "title" : "Jev（TypeSafe）の残高・使用量",
+    "gridPos" : {
+      "x" : 16,
+      "y" : 42,
+      "w" : 8,
+      "h" : 6
+    },
+    "options" : {
+      "mode" : "markdown",
+      "content" : "**非提供**: 残高・使用量を読む公開 API は公式文書にない（2026-12-27 確認）。モデル別の推計だけを上の表に出す。実際の請求は TypeSafe の管理画面で確かめる。"
+    }
+  }, {
+    "description" : "各時点から見た直近 24 時間の試行数。線がない間は欠測。",
+    "datasource" : {
+      "type" : "prometheus",
+      "uid" : "${datasource}"
+    },
+    "gridPos" : {
+      "x" : 0,
+      "y" : 48,
+      "w" : 24,
+      "h" : 8
+    },
+    "type" : "timeseries",
+    "targets" : [ {
+      "refId" : "A",
+      "datasource" : {
+        "type" : "prometheus",
+        "uid" : "${datasource}"
+      },
+      "expr" : "sum by(source,task,provider,model)(ai_aux_calls{window=\"24h\",source=~\"$source\",task=~\"$task\"})",
+      "legendFormat" : "{{source}} / {{task}} / {{model}}",
+      "range" : true
+    } ],
+    "title" : "直近 24 時間の呼出数の推移",
+    "fieldConfig" : {
+      "defaults" : {
+        "unit" : "none",
+        "decimals" : 0,
+        "min" : 0,
+        "noValue" : "欠測",
+        "custom" : {
+          "lineWidth" : 2,
+          "fillOpacity" : 0,
+          "spanNulls" : false,
+          "showPoints" : "auto"
+        }
+      },
+      "overrides" : [ ]
+    },
+    "id" : 13,
+    "options" : {
+      "legend" : {
+        "displayMode" : "list",
+        "placement" : "bottom"
+      },
+      "tooltip" : {
+        "mode" : "multi",
+        "sort" : "desc"
+      }
+    }
+  } ],
+  "schemaVersion" : 39
+}
