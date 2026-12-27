@@ -80,6 +80,16 @@ class ObserverTests(unittest.TestCase):
                               "request", "response", "error", "base_url"}
                              & {p.name for p in params}, name)
 
+    def test_manifest_scalars_have_no_nested_mapping(self):
+        # ": " inside an unquoted value makes plugin.yaml unparsable, and Hermes then skips the plugin.
+        manifest = Path(__file__).with_name("plugin.yaml").read_text()
+        for line in manifest.splitlines():
+            self.assertLessEqual(line.count(": "), 1, line)
+        ctx = Ctx()
+        with patch.object(plugin, "_start_worker"):
+            plugin.register(ctx)
+        self.assertEqual({l[4:] for l in manifest.splitlines() if l.startswith("  - ")}, set(ctx.hooks))
+
     def test_turn_lifecycle_is_metadata_only(self):
         plugin._turn_started(session_id="telegram-123456", turn_id="t1")
         plugin._turn_started(session_id="telegram-123456", turn_id="t1")  # second iteration of the turn
