@@ -6,6 +6,9 @@
    鍵は専用 namespace `argoproj/aux-eval` の中継 Pod（候補ごとに 1 つ、63 件まで）だけが持つ。Workspace の SA はそこへ exec できない。
    Clef 2 のトークンは arch で発行し 2027-01-10 に失効。Jev の鍵は本人が SSM に登録済みで、`jev.yaml` を載せた。測定後に撤去する。
 3. **比較**: 2 が両候補で済んでから、同じ正解付き合成例で判定だけを比べる。コマンドは実行しない。承認・拒否・cron の経路は変えない。
+4. **片付け**: 比較の実測が済んだら、中継・ExternalSecret・namespace を消す（1 段目: `argoproj/aux-eval` を空にして prune、
+   2 段目: ディレクトリと Application を削除）。続けて arch で Clef 2 のトークンと SSM を消す。Jev の鍵と SSM は本人が消す。
+   計測・画面・評価の道具は残す。道具から Clef 2 と Jev への実送信はできなくする。
 
 決まりの正本は vault `Projects/hermes-aux-model-metrics/spec.md`。Lean・TLA+ は使わない（並行した要求ではモデルの割り当てを諦める決まりで、
 順序に頼る性質がないため。例 10〜12 を直接テストする）。
