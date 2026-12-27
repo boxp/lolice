@@ -452,5 +452,118 @@
           (is (= (legacy-list @ps/state vol "/") (http-list vol "/"))))
         (is (<= 1 @visited 10))))))
 
+;; BOXP-1438 (spec.md §7.2-5 "索引の並列読み"): parallel idx reads at boot.
+
+(defn seg-json [n m] (.getBytes ^String (json/generate-string (assoc m "v" 1 "seq" n)) "UTF-8"))
+(defn boot-block [n] (block-of vol (ps/sha256-hex (str "boot" n))))
+
+(def boot-store
+  "40 idx: packs p1..p30 of 3 blocks, then deletes and moves that only give the right answer in
+  seq order. Boot removes the packs with no live block (p1: deleted; p3 = blocks 9-11 and
+  p4 = blocks 12-14: all moved to q2..q7) and the one with no idx (orphan)."
+  (let [add (fn [n] {"pack" (str "p" n) "size" 30
+                     "add" (vec (for [j (range 3)] [(boot-block (+ (* 3 n) j)) (* 10 j) 10 (ps/sha256-hex (str n "-" j))]))})
+        moved (fn [n k] {"pack" (str "q" n) "size" 10 "add" [[(boot-block k) 0 10 (ps/sha256-hex (str "q" n))]]})
+        segs (concat (map add (range 1 31))
+                     [{"del" (vec (for [j (range 3)] [(boot-block (+ 3 j)) "p1"]))}
+                      {"del" [[(boot-block 6) "p2"]]}
+                      (moved 1 6)
+                      {"del" [[(boot-block 6) "p2"]]}]
+                     (for [i (range 2 8)] (moved i (+ 7 i))))]
+    (into {"packs/orphan.pack" (byte-array 7)
+           (str "meta/" vol "volume.cfg") (.getBytes "{}")}
+          (concat (map-indexed (fn [i s] [(str "idx/" (ps/seg-name (inc i))) (seg-json (inc i) s)]) segs)
+                  (for [p (concat (map #(str "p" %) (range 1 31)) (map #(str "q" %) (range 1 8)))]
+                    [(str "packs/" p ".pack") (byte-array 30)])))))
+
+(defn run-boot
+  "boot! against an in-memory Drive. opts: :readers, :listing (fn [files] files), :get (fn [path bytes]
+  bytes or throws). Returns what boot did."
+  [store {:keys [readers listing get] :or {readers 4 listing identity get (fn [_ bs] bs)}}]
+  (let [dir (.toFile (java.nio.file.Files/createTempDirectory "pack-boot-" (make-array java.nio.file.attribute.FileAttribute 0)))
+        deleted (atom []) written (atom []) events (atom []) started (atom []) now (atom 0) peak (atom 0)]
+    (try
+      (with-redefs [ps/config (assoc ps/config :boot-readers readers :retry-ms [])
+                    ps/work-file (fn [& parts] (let [f (apply clojure.java.io/file dir parts)] (clojure.java.io/make-parents f) f))
+                    ps/put-file! (fn [_ path] (swap! written conj path))
+                    ps/get-file! (fn [path dst]
+                                   (when (str/starts-with? path "idx/")
+                                     (swap! started conj path)
+                                     (swap! peak max (swap! now inc)))
+                                   (try (Thread/sleep (long (rand-int 4)))
+                                        (clojure.java.io/copy (get path (store path)) dst)
+                                        (finally (when (str/starts-with? path "idx/") (swap! now dec)))))
+                    ps/delete-file! (fn [path] (swap! deleted conj path))
+                    ps/list-files (fn [_] (listing (shuffle (for [[p bs] store]
+                                                              {"Path" p "Name" (last (str/split p #"/")) "Size" (alength ^bytes bs)
+                                                               "ModTime" "2026-12-24T00:00:00Z"}))))
+                    ps/event! (fn [ev m] (swap! events conj (assoc m :ev ev)))
+                    ps/log-line (fn [& _])]
+        (reset! ps/state nil)
+        (let [err (try (ps/boot!) nil (catch Exception e e))]
+          {:err err :deleted (sort @deleted) :written @written :events @events :started (count @started) :peak @peak
+           :files-left (count (filter #(.isFile ^java.io.File %) (file-seq dir)))
+           :state (some-> @ps/state (select-keys [:durable :packs :seq :meta])
+                          (update :durable update-vals #(dissoc % :t))
+                          (update :meta update-vals #(dissoc % :bytes)))}))
+      (finally (doseq [f (reverse (file-seq dir))] (.delete ^java.io.File f))))))
+
+(defn event-of [r ev] (first (filter #(= ev (:ev %)) (:events r))))
+
+(deftest boot-parallel-equals-serial
+  (testing "§7.2-5: 1, 4 and 8 readers give the same index and the same cleanup"
+    (let [serial (run-boot boot-store {:readers 1})]
+      (is (nil? (:err serial)))
+      (is (= 1 (:peak serial)))
+      (is (= ["packs/orphan.pack" "packs/p1.pack" "packs/p3.pack" "packs/p4.pack"] (:deleted serial)))
+      ;; 30 packs x 3 blocks - 3 deleted with p1; block 6 deleted, then written again as q1.
+      (is (= 87 (count (get-in serial [:state :durable]))))
+      (is (= "q1" (get-in serial [:state :durable (boot-block 6) :pack])))
+      (is (= 40 (get-in serial [:state :seq])))
+      (doseq [n [4 8] _ (range 3)]
+        (let [r (run-boot boot-store {:readers n})]
+          (is (nil? (:err r)))
+          (is (<= 2 (:peak r) n))
+          (is (= (:state serial) (:state r)))
+          (is (= (:deleted serial) (:deleted r)))
+          (is (zero? (:files-left r)))
+          (is (= {:segments 40 :seq_gaps 0 :readers n} (select-keys (event-of r "boot") [:segments :seq_gaps :readers])))))))
+  (testing "a hole in the numbers is reported, not refused"
+    (let [r (run-boot (dissoc boot-store "idx/0000000034.json") {})]
+      (is (nil? (:err r)))
+      (is (= 1 (:seq_gaps (event-of r "boot")))))))
+
+(deftest boot-stops-without-deleting
+  (let [bad "idx/0000000017.json"
+        on-bad (fn [f] {:get (fn [path bs] (if (= path bad) (f bs) bs))})
+        same-size (fn [^bytes bs ^String s] (let [b (.getBytes s "UTF-8")] (java.util.Arrays/copyOf b (alength bs))))
+        cases {"download fails" [:download (on-bad (fn [_] (throw (ex-info "drive" {}))))]
+               "gone after the list" [:download (on-bad (fn [_] (throw (ex-info "rc failed" {:not-found true}))))]
+               "cut short" [:size (on-bad (fn [bs] (java.util.Arrays/copyOf ^bytes bs 40)))]
+               "empty" [:size (on-bad (fn [_] (byte-array 0)))]
+               "not JSON" [:json (on-bad (fn [bs] (same-size bs "{{{{")))]
+               "not an object" [:json (on-bad (fn [bs] (.getBytes (apply str "1" (repeat (dec (alength ^bytes bs)) " ")))))]
+               "another idx under this name" [:seq (on-bad (fn [_] (boot-store "idx/0000000018.json")))]
+               "unknown name in idx" [:name {:listing #(conj % {"Path" "idx/17.json" "Name" "17.json" "Size" 3})}]
+               "same name twice" [:duplicate {:listing #(conj % (first (filter (fn [f] (= bad (f "Path"))) %)))}]}]
+    (doseq [[what [why opts]] cases n [1 4 8]]
+      (testing (str what ", " n " readers")
+        (let [r (run-boot boot-store (assoc opts :readers n))]
+          (is (some? (:err r)))
+          (is (= [] (:deleted r)))
+          (is (= [] (:written r)))
+          (is (nil? (:state r)) "no state: 8080 is opened only after boot! returns")
+          (is (nil? (event-of r "boot")))
+          (is (= (name why) (:why (event-of r "boot-failed"))))
+          (is (zero? (:files-left r)))))))
+  (testing "after the first failure no further download starts"
+    (let [r (run-boot boot-store {:readers 4 :get (fn [path bs] (if (str/starts-with? path "idx/") (throw (ex-info "drive" {})) bs))})]
+      (is (some? (:err r)))
+      (is (<= (:started r) 8)))))
+
+(deftest boot-readers-setting
+  (doseq [n [0 -1 nil]]
+    (is (some? (:err (run-boot boot-store {:readers n}))) (str "readers " (pr-str n)))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

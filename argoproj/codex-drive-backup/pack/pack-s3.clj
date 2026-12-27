@@ -50,6 +50,7 @@
    :del-flush-ms (env-long "PACK_DEL_FLUSH_MS" 5000)
    :retry-ms [5000 10000 20000]
    :stats-ms (env-long "PACK_STATS_MS" 30000)
+   :boot-readers (env-long "PACK_BOOT_READERS" 4)
    :rclone-log (env "PACK_RCLONE_LOG" "/work/rclone.log")})
 
 ;; ---------------------------------------------------------------------------
@@ -678,15 +679,80 @@
 ;; ---------------------------------------------------------------------------
 ;; boot (§7.2-5)
 
+(declare scan-rclone-log!)
+
+(defn drive-errors [] (merge {:http403 0 :http429 0 :http5xx 0} (select-keys @stats [:http403 :http429 :http5xx])))
+
+(defn boot-stop! [why m] (throw (ex-info "boot stopped" (assoc m :why why))))
+
+(defn check-idx-names!
+  "§7.2-5 (1)(2): every file in idx/ is <10 digits>.json, once."
+  [files]
+  (when-let [bad (seq (remove #(re-matches #"idx/\d{10}\.json" (get % "Path")) files))]
+    (boot-stop! "name" {:files (count bad)}))
+  (when-not (or (empty? files) (apply distinct? (map #(get % "Path") files)))
+    (boot-stop! "duplicate" {:files (- (count files) (count (set (map #(get % "Path") files))))})))
+
+(defn read-idx!
+  "§7.2-5 (3)-(6): one idx segment, only when it is what the listing says."
+  [f]
+  (let [n (seg-seq (get f "Name"))
+        tmp (work-file "boot" (get f "Name"))]
+    (try
+      (try (get-file! (get f "Path") tmp)
+           (catch Exception _ (boot-stop! "download" {:idx n})))
+      (when-not (= (get f "Size") (.length tmp))
+        (boot-stop! "size" {:idx n :listed (get f "Size") :read (.length tmp)}))
+      (let [seg (try (json/parse-string (slurp tmp)) (catch Exception _ nil))]
+        (when-not (map? seg) (boot-stop! "json" {:idx n}))
+        (when-not (= n (get seg "seq")) (boot-stop! "seq" {:idx n}))
+        seg)
+      (finally (.delete tmp)))))
+
+(defn read-all-idx!
+  "§7.2-5: every idx segment, read by :boot-readers threads. Throws unless all of them were
+  read and checked; after the first failure no further download starts. Reads only."
+  [files]
+  (let [readers (:boot-readers config)
+        _ (when-not (and (integer? readers) (pos? readers)) (boot-stop! "readers" {}))
+        _ (check-idx-names! files)
+        t0 (now-ms) total (count files)
+        todo (atom (seq files))
+        segs (atom []) failed (atom nil)
+        work (fn []
+               (try
+                 (loop []
+                   (when-let [f (when-not @failed (ffirst (swap-vals! todo next)))]
+                     (let [seg (read-idx! f)] (swap! segs conj seg))
+                     (recur)))
+                 (catch Throwable e (compare-and-set! failed nil e))))
+        pool (Executors/newFixedThreadPool (int readers))]
+    (dotimes [_ readers] (.submit pool ^Runnable work))
+    (.shutdown pool)
+    (while (not (.awaitTermination pool (long (:stats-ms config)) TimeUnit/MILLISECONDS))
+      (scan-rclone-log!)
+      (event! "boot-progress" (merge (drive-errors) {:done (count @segs) :total total :secs (/ (- (now-ms) t0) 1000.0)})))
+    (when-let [e @failed] (throw e))
+    (when-not (= total (count @segs)) (boot-stop! "count" {:listed total :read (count @segs)}))
+    @segs))
+
+(defn boot-idx! [files]
+  (try (read-all-idx! files)
+       (catch Throwable e
+         (scan-rclone-log!)
+         (event! "boot-failed" (merge (drive-errors) {:why "error"} (ex-data e)))
+         (throw e))))
+
 (defn boot! []
   (let [t0 (now-ms)
         files (list-files "")
+        t-list (now-ms)
         by-dir (group-by #(first (str/split (get % "Path") #"/" 2)) files)
-        seg-files (filter #(seg-seq (get % "Name")) (get by-dir "idx"))
-        segs (doall (for [f seg-files]
-                      (let [tmp (work-file "boot" (get f "Name"))]
-                        (get-file! (get f "Path") tmp)
-                        (let [seg (json/parse-string (slurp tmp))] (.delete tmp) seg))))
+        seg-files (get by-dir "idx")
+        ;; Everything below may delete: it runs only when every listed idx was read and checked.
+        segs (boot-idx! seg-files)
+        t-idx (now-ms)
+        max-seq (reduce max 0 (map #(get % "seq") segs))
         index (rebuild segs)
         pack-files (into {} (for [f (get by-dir "packs")
                                   :let [[_ id] (re-matches #"^packs/(.+)\.pack$" (get f "Path"))] :when id]
@@ -709,12 +775,17 @@
       (doseq [f seg-files] (delete-file! (get f "Path"))))
     (reset! state {:durable (t-ms index) :pending {} :open nil :uploading {}
                    :packs (apply dissoc pack-files doomed) :meta meta :pdel []
-                   :seq (reduce max 0 (map #(get % "seq") segs)) :last-req (now-ms) :last-del 0})
-    (event! "boot" {:packs (count (:packs @state)) :blocks (count index)
-                    :block_bytes (reduce + 0 (map :len (vals index)))
-                    :pack_bytes (reduce + 0 (vals (:packs @state)))
-                    :meta (count meta) :segments (count segs) :removed_packs (count doomed)
-                    :secs (/ (- (now-ms) t0) 1000.0)})))
+                   :seq max-seq :last-req (now-ms) :last-del 0})
+    (scan-rclone-log!)
+    (event! "boot" (merge (drive-errors)
+                          {:packs (count (:packs @state)) :blocks (count index)
+                           :block_bytes (reduce + 0 (map :len (vals index)))
+                           :pack_bytes (reduce + 0 (vals (:packs @state)))
+                           :meta (count meta) :segments (count segs) :removed_packs (count doomed)
+                           :removed_pack_bytes (reduce + 0 (map pack-files doomed))
+                           :seq_gaps (- max-seq (count segs)) :readers (:boot-readers config)
+                           :list_secs (/ (- t-list t0) 1000.0) :idx_secs (/ (- t-idx t-list) 1000.0)
+                           :secs (/ (- (now-ms) t0) 1000.0)}))))
 
 ;; ---------------------------------------------------------------------------
 ;; compaction (§7.2-6)

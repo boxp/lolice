@@ -141,6 +141,9 @@ spec:
               value: /work
             - name: PACK_RCLONE_LOG
               value: /work/rclone.log
+            # BOXP-1438: 起動時に索引を読む同時数。Drive が 429 を返すなら下げる（1 で 1 個ずつ）。
+            - name: PACK_BOOT_READERS
+              value: "4"
             # spec §5-3: 長く動く本番 Pod で DEBUG ログが一時領域を使い切らないよう回す。
             - name: RCLONE_LOG_FILE_MAX_SIZE
               value: 64M
