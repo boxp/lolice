@@ -62,5 +62,8 @@
    :when {:paths ["argoproj/codex-workspace/**" "tests/codex-workspace/**"]}}
   {:id "Lean" :how "lean で chainsaw.yaml の「Lean models」の各行"
    :when {:paths ["tests/**/lean/**" "tests/**/*steps.txt"]}}
+  {:id "renovate-automerge-guard" :how "scripts/renovate-automerge-guard/run.sh"
+   :when {:paths [".github/renovate-automerge-policy.yaml" "argoproj/**" "renovate.json" "scripts/renovate-automerge-guard/**"
+                  "scripts/renovate-coverage/renovate-version.env"]}}
   {:id "renovate-coverage" :how "scripts/renovate-coverage/run.sh"
    :when {:paths [".github/**" "**/*.env" "argoproj/**" "aqua.yaml" "scripts/**" "tests/**" "renovate.json"]}}]}

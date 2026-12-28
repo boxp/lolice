@@ -1,6 +1,6 @@
 """Kohako vault image plugin (BOXP-542, moved out of the Hermes source by BOXP-556).
 
-Adds ``GET /v1/kohako/vault-image?path=<vault-relative path>`` to the Hermes API server through the
+Adds ``GET /v1/kohako/vault-image?path=<vault-relative path>[&raw=1]`` to the Hermes API server through the
 official ``register_platform_handler("api_server", ...)`` extension point (the same one as
 kohako-g2-realtime). Read-only image transport for Kohako Home: the root is always
 ``OBSIDIAN_VAULT_PATH``, never a request value; only the API server key holder may read.
@@ -13,10 +13,15 @@ from pathlib import PurePosixPath
 
 _log = logging.getLogger(__name__)
 MAX_BYTES = 5 * 1024 * 1024
+# BOXP-1485: images of a note opened in Kohako Home ("raw=1") may be larger. They are streamed as bytes,
+# so neither this process nor the BFF holds a whole image. Everything else keeps MAX_BYTES.
+RAW_MAX_BYTES = 30 * 1024 * 1024
+CHUNK_BYTES = 256 * 1024
 MIMES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp'}
 
 
-def read_image(root, relative):
+def open_image(root, relative, limit):
+    """Return (file at offset 0, size, mime) of a vault image no larger than limit. The caller closes the file."""
     if not root or not isinstance(relative, str) or len(relative) > 1500 or '\\' in relative or any(ord(c) < 32 for c in relative):
         raise ValueError('invalid_path')
     parts = relative.split('/')
@@ -34,24 +39,55 @@ def read_image(root, relative):
             os.close(fd)
             fd = nxt
         image_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-        with os.fdopen(image_fd, 'rb') as f:
-            meta = os.fstat(f.fileno())
-            if not stat.S_ISREG(meta.st_mode):
-                raise ValueError('invalid_file')
-            if meta.st_size > MAX_BYTES:
-                raise ValueError('too_large')
-            data = f.read(MAX_BYTES + 1)
     finally:
         os.close(fd)
+    try:
+        meta = os.fstat(image_fd)
+        if not stat.S_ISREG(meta.st_mode):
+            raise ValueError('invalid_file')
+        if meta.st_size > limit:
+            raise ValueError('too_large')
+        head = os.pread(image_fd, 12, 0)
+        detected = ('image/png' if head.startswith(b'\x89PNG\r\n\x1a\n') else
+                    'image/jpeg' if head.startswith(b'\xff\xd8\xff') else
+                    'image/gif' if head[:6] in (b'GIF87a', b'GIF89a') else
+                    'image/webp' if head[:4] == b'RIFF' and head[8:12] == b'WEBP' else None)
+        if detected != mime:
+            raise ValueError('unsupported_type')
+        return os.fdopen(image_fd, 'rb'), meta.st_size, mime
+    except BaseException:
+        os.close(image_fd)
+        raise
+
+
+def read_image(root, relative):
+    f, _, mime = open_image(root, relative, MAX_BYTES)
+    with f:
+        data = f.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise ValueError('too_large')
-    detected = ('image/png' if data.startswith(b'\x89PNG\r\n\x1a\n') else
-                'image/jpeg' if data.startswith(b'\xff\xd8\xff') else
-                'image/gif' if data[:6] in (b'GIF87a', b'GIF89a') else
-                'image/webp' if data[:4] == b'RIFF' and data[8:12] == b'WEBP' else None)
-    if detected != mime:
-        raise ValueError('unsupported_type')
     return {'mime': mime, 'data': base64.b64encode(data).decode('ascii')}
+
+
+async def stream_image(web, request, root, relative):
+    import asyncio
+    f, size, mime = await asyncio.to_thread(open_image, root, relative, RAW_MAX_BYTES)
+    try:
+        response = web.StreamResponse(status=200, headers={
+            'Content-Type': mime, 'Content-Length': str(size), 'Cache-Control': 'no-store'})
+        await response.prepare(request)
+        left = size
+        while left:
+            chunk = await asyncio.to_thread(f.read, min(CHUNK_BYTES, left))
+            if not chunk:
+                # The file shrank after the headers were sent: drop the connection, never end it as complete.
+                raise ConnectionResetError('image_truncated')
+            left -= len(chunk)
+            await response.write(chunk)
+        await response.write_eof()
+        return response
+    finally:
+        f.close()
 
 
 async def handle(adapter, request):
@@ -66,10 +102,19 @@ async def handle(adapter, request):
         return error
     if not getattr(adapter, "_api_key", None):
         return web.json_response({'error': 'forbidden'}, status=403)
+    root, relative = os.getenv('OBSIDIAN_VAULT_PATH'), request.query.get('path')
+    raw = request.query.get('raw') == '1'
     try:
-        result = await asyncio.to_thread(read_image, os.getenv('OBSIDIAN_VAULT_PATH'), request.query.get('path'))
+        if raw:
+            return await stream_image(web, request, root, relative)
+        result = await asyncio.to_thread(read_image, root, relative)
         return web.json_response(result, headers={'Cache-Control': 'no-store'})
-    except (ValueError, OSError):
+    except ConnectionError:
+        # The body may be partly sent; aiohttp closes the connection.
+        raise
+    except (ValueError, OSError) as error:
+        if raw and error.args == ('too_large',):
+            return web.json_response({'error': 'too_large'}, status=413, headers={'Cache-Control': 'no-store'})
         return web.json_response({'error': 'image_unavailable'}, status=404, headers={'Cache-Control': 'no-store'})
 
 

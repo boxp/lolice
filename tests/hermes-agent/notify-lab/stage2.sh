@@ -219,6 +219,13 @@ if x 'test -d /opt/data/plugins/kohako-vault-image'; then
   v image "-H 'Authorization: Bearer lab-api-key-0123456789abcdef0123456789abcdef'" attachments/lab.png
   v traversal "-H 'Authorization: Bearer lab-api-key-0123456789abcdef0123456789abcdef'" ../etc/passwd.png
   v fake-image "-H 'Authorization: Bearer lab-api-key-0123456789abcdef0123456789abcdef'" attachments/note.png
+  # BOXP-1485: raw=1 streams the bytes up to 30 MiB (413 above); without it the limit stays 5 MiB.
+  x 'cd /lab/vault/attachments && for n in 5242881 31457280 31457281; do cp lab.png "s$n.png"; truncate -s "$n" "s$n.png"; done'
+  v json-over "-H 'Authorization: Bearer lab-api-key-0123456789abcdef0123456789abcdef'" attachments/s5242881.png
+  v raw-no-key "" "attachments/lab.png&raw=1"
+  v raw-max "-H 'Authorization: Bearer lab-api-key-0123456789abcdef0123456789abcdef'" "attachments/s31457280.png&raw=1"
+  x 'cmp /tmp/v.out /lab/vault/attachments/s31457280.png && echo raw-bytes-equal'
+  v raw-over "-H 'Authorization: Bearer lab-api-key-0123456789abcdef0123456789abcdef'" "attachments/s31457281.png&raw=1"
   x 'grep -h "kohako-vault-image" /opt/data/logs/*.log | tail -2' || true
   mark "K1 (BOXP-556) the agent creates cron jobs from the CLI: the home Telegram becomes the channel, no target (origin) and local stay"
   for sc in cron-create cron-create-telegram cron-create-local; do
