@@ -46,7 +46,8 @@ spec:
         # 反映の直前に、Editor が開かれておらず画面につながっていないことを確かめた。送信は終わったので外した。この値は変えない（作り直さない）。
         # 20261228-hitohako26: 同じ理由で、ひとはこ第26版の検査と非公開の送信（hitohako/、本人承認 BOXP-1397 CD-12）を始めるために作り直す。
         # 反映の直前に、Editor が開かれておらず画面につながっていないことを確かめた。送信は終わったので外した。この値は変えない（作り直さない）。
-        lolice.io/recreate: "BOXP-1397-20261228-hitohako26"
+        # 20261229-hitohako6: 同じ理由で、ひとはこ6着の検査と非公開の送信（hitohako/、本人承認 BOXP-1493 CD-08）を始めるために作り直す。
+        lolice.io/recreate: "BOXP-1493-20261229-hitohako6"
       labels:
         app: unity-editor
     spec:
