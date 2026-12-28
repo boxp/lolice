@@ -41,7 +41,8 @@
                              (str/includes? log "job lab-tool-origin deliver=origin")
                              (str/includes? log "job lab-tool-local deliver=local")))
   (check "cron migration deliver and failure_deliver" (and (str/includes? migration "cron_job_migrated") (str/includes? migration "\"deliver\": \"boxp_notify:cron\"") (str/includes? migration "\"failure_deliver\": \"boxp_notify:cron\"")))
-  (check "image route" (every? #(str/includes? log %) ["no-key http=401" "wrong-key http=401" "image http=200" "traversal http=404" "fake-image http=404"]))
+  (check "image route" (every? #(str/includes? log %) ["no-key http=401" "wrong-key http=401" "image http=200" "traversal http=404" "fake-image http=404"
+                                                            "json-over http=404" "raw-no-key http=401" "raw-max http=200" "raw-bytes-equal" "raw-over http=413"]))
   (check "plugin validation" (and (str/includes? validate "Validation passed.") (not (str/includes? validate "Validation failed"))
                                   (every? #(str/includes? log (str "Validation passed.  <- " %)) ["boxp-notify" "kohako-g2-context" "kohako-g2-realtime" "kohako-vault-image" "boxp-ai-ops-observer" "boxp-langfuse-observer"])))
   (when @failed (System/exit 1)))
