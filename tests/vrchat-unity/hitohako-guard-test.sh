@@ -1,6 +1,7 @@
 #!/bin/bash
 # hitohako/HitohakoUpload.cs のうち、Unity が無くても動く所の試験（BOXP-1493。見張りの試験の元は BOXP-1436・1397）:
 #   AvatarIdGuard（本人の OK を待つ間、予約した ID を守る）・SendLine（送る順番）・AvatarList（前からあるアバターの比べ方）・ServerRead と Ending（送った後の読み方）・RankLine（性能の段階）
+# と、HitohakoGate.cs（道具の窓）の押し方の試験（二度押しで止まらないか）。
 # 本番と同じイメージの中で流す: リポジトリを /r、公式の com.vrchat.avatars と com.vrchat.base（3.10.1）を /sdk の下に置いて bash /r/tests/vrchat-unity/hitohako-guard-test.sh
 # 予約・同意の窓・書き出し・失敗時の削除・画面の見張りは、SDK の本物のコードをそのまま抜き出して組む。画面の部品・通信・書き出しの中身は代役。
 set -eu
@@ -25,5 +26,7 @@ member() { # $1=宣言の1行の形 $2=ファイル: 字下げ8の「}」まで�
   echo '}'
 } > "$T/sdk.cs"
 for s in 'VRCApi.CreateAvatarRecord' 'VRCApi.DeleteAvatar(pM.blueprintId)' 'pM.blueprintId = avatar.ID' 'if (!UiEnabled) return' 'You must agree to the ownership agreement to upload' 'Failed to agree to the ownership agreement'; do grep -qF "$s" "$T/sdk.cs" || { echo "FAIL 抜き出しに無い: $s"; exit 1; }; done
+"$M/bin-linux64/mono" "$M/lib/mono/4.5/csc.exe" -nologo -langversion:9.0 -nowarn:0649,0169,0067 -out:"$T/g.exe" "${S%/*}/HitohakoGate.cs" "$R/tests/vrchat-unity/hitohako-gate-test.cs"
+LC_ALL=C.UTF-8 "$M/bin-linux64/mono" "$T/g.exe"
 "$M/bin-linux64/mono" "$M/lib/mono/4.5/csc.exe" -nologo -langversion:9.0 -nowarn:0649,0414,0169,0067 -out:"$T/t.exe" "$T/guard.cs" "$T/sdk.cs" "$R/tests/vrchat-unity/hitohako-guard-test.cs"
 LC_ALL=C.UTF-8 "$M/bin-linux64/mono" "$T/t.exe"

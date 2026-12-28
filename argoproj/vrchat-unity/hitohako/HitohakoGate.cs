@@ -1,6 +1,7 @@
 // BOXP-1493（本人の承認 CD-08）: 送る前に本人が見る、道具の窓。着ごとに、送る名前（版）・受けている指摘・表紙・「送る」の印を出す。仕様: vault の vrchat-upload-spec.md 11節
 // - 印は、初めは1つも入っていない。印が無い間は「送り始める」を押せない。押すのを待つ間に期限は無い（取りやめの後だけ、道具の側で30分）。
 // - 送っている間は、権利の確認の窓がどの着の事かを出す（SDK の窓には、どのアバターかが出ない）。
+// - 「いまの着で終わりにする」は、「送り始める」を押した場所には出さず、押してから10秒は効かない（2026-12-28 に、同じ場所へすぐ出していて、6着とも送らずに終わった。二度押しで止まらないように）。何が押されて終わったのかは、記録に残す。
 // - この窓は、押された事を覚えておくだけ。送る・読む・印を残すのは HitohakoUpload.cs。日本語の字が出ない時のために、英語も短く添える。
 using System; using System.Collections.Generic; using System.IO; using System.Linq;
 using UnityEditor; using UnityEngine;
@@ -10,7 +11,9 @@ public class HitohakoGate : EditorWindow
     // 受けている指摘（BOXP-1493 TD-06・TD-07）。着ごとの分は sets.tsv の5列目
     const string Before = "今回送るのは、ご指摘を直す前の版です。直した版は、改めて許可をいただいてから、別に送ります。\n① 簡易フォーム・スクール水着・体操服の布の質感\n② 上半身（胸まわり）の形\n③ ひとはこさんの左の三つ編みの編み始め（6着とも同じ髪で、花飾りの無い4着で特に目立つ）\nThese are the versions BEFORE the fixes you asked for: (1) fabric look of three outfits, (2) chest shape, (3) the start of her left braid. Fixed versions will be uploaded separately, only with your new approval.";
     public class Row { public string Id, Name, Memo, Picture, State = ""; public bool On, Open; public Texture2D Image; }
-    public bool Later { get; private set; } // 「閉じて、あとにする」か「この着で終わりにする」が押された
+    public bool Later { get { return Why != ""; } } // 「閉じて、あとにする」か「いまの着で終わりにする」が押された
+    public string Why { get; private set; } = ""; // 終わる理由になったボタンの名前
+    const double Calm = 10; double started; // 「送り始める」を押した時。それから Calm 秒は「いまの着で終わりにする」を効かなくする
     List<Row> rows; bool busy, pressed; string now = "", doing = ""; int turn, turns; Vector2 scroll; GUIStyle head, text, small, memo, button; Font font;
 
     public static HitohakoGate Open(IEnumerable<Row> rows)
@@ -73,11 +76,14 @@ public class HitohakoGate : EditorWindow
         if (!busy)
         {
             if (GUILayout.Button("全部に印を入れる\nSelect all", button)) foreach (var r in rows) r.On = r.Open;
-            GUI.enabled = n > 0; if (GUILayout.Button("送り始める（" + n + "着）\nStart (" + n + ")", button)) { pressed = busy = true; now = ""; doing = "一覧を読んでいます / Reading the list"; } GUI.enabled = true;
-            if (GUILayout.Button("閉じて、あとにする\nNot now", button)) Later = true;
+            GUI.enabled = n > 0; if (GUILayout.Button("送り始める（" + n + "着）\nStart (" + n + ")", button)) { pressed = busy = true; started = EditorApplication.timeSinceStartup; now = ""; doing = "一覧を読んでいます / Reading the list"; } GUI.enabled = true;
+            if (GUILayout.Button("閉じて、あとにする\nNot now", button)) Why = "閉じて、あとにする";
         }
-        else if (Later) GUILayout.Label("いまの着で終わりにします。残りの着は送りません。 / Stopping after this one.", text);
-        else if (GUILayout.Button("いまの着で終わりにする（残りは送らない）\nStop after this one", button)) Later = true;
+        else
+        {
+            GUILayout.Label(Later ? "いまの着で終わりにします。残りの着は送りません。\nStopping after this one." : "送り始めました。終わると、Unity は自分で閉じます。それまで、この窓は閉じないでください。\nStarted. Unity closes by itself when done. Please keep this window open.", text, GUILayout.Width(position.width * 2 / 3)); // 「送り始める」のあった所（真ん中）には、押せる物を置かない
+            GUI.enabled = !Later && EditorApplication.timeSinceStartup - started > Calm; if (GUILayout.Button("いまの着で終わりにする\nStop after this one", button)) Why = "いまの着で終わりにする"; GUI.enabled = true;
+        }
         GUILayout.EndHorizontal(); GUILayout.Space(4);
     }
 }

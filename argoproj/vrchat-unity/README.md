@@ -219,6 +219,7 @@ Deployment の受け口は、外すと Pod が作り直されるので空のま�
 1. `build`: 1着ずつ Unity を開き直して、編集用のプロジェクトに `Assets/Hitohako<着>` を置き、新しい場面 `Assets/Scenes/Hitohako<着>.unity` に組み立てて、顔の追従と左の肩のちびコハコを付ける。
    検査・試しの書き出し・見た目の撮影（表紙を含む）まで行い、送らない。不合格の着だけを外して、次の着へ進む。結果は着ごとに分かれる。
 2. `upload`: 担当が 1 の結果を見て頼んだ時だけ、Unity を1回開く。照合と全部の書き出しの試しの後、道具の窓（`HitohakoGate.cs`）が出る。**本人が着に印を入れて「送り始める」を押すまで、VRChat には何も作らない。** 印の入った着を1着ずつ、別アバターとして新規・非公開で送る。**ログインと、1着ごとの権利の確認の窓は、本人だけが操作する。**
+   押した後は「いまの着で終わりにする」だけが残る。「送り始める」のあった場所には出さず、押してから10秒は効かない（2026-12-28 は、同じ場所へすぐ出していたため、6着とも送らずに終わった）。送らずに終わった理由（どのボタンか・窓を閉じたか・時間切れか）は、結果の行に出る。
 3. `verify`: 送信の成否が分からない着（「送信中」の印だけがある着）がある時は、2 の代わりに、その着をサーバーで読むだけ。どの着も送らない。
 
 - 依頼の言葉は `build`・`upload`。後ろに着を並べると、その着だけ（例 `3 upload seifuku taiso`）。
@@ -229,7 +230,7 @@ Deployment の受け口は、外すと Pod が作り直されるので空のま�
   `curl --noproxy '*' -T kit.tgz http://<Pod の IP>/kit`、依頼は `/plan` へ、様子は `/state`、結果は `/out/<名前>`。
   この Job に Unity は入っておらず、受け渡しのフォルダーしか見えず、外へは何も出ない（BOXP-1397 CD-07 が止めている一時 Unity Job とは別の物）。
 - 様子は Loki の `hitohako[<id>]:` の行と、デスクトップ右下の窓に出る。始めてから3日で、もう何も流さなくなる（道具の窓を待っている間は閉じない）。
-- 試験: `tests/vrchat-unity/hitohako-run-test.sh`・`hitohako-relay-test.sh`。`hitohako-guard-test.sh` は同じイメージの中で、公式 SDK を置いて流す。
+- 試験: `tests/vrchat-unity/hitohako-run-test.sh`・`hitohako-relay-test.sh`。`hitohako-guard-test.sh` は同じイメージの中で、公式 SDK を置いて流す（道具の窓の押し方の試験 `hitohako-gate-test.cs` も、この中で流れる）。
 
 片付け: `kustomization.yaml` の `- hitohako` と `hitohako/`・試験・Renovate の例外を外す（Pod は作り直さない）。`run.sh` は外されたのを見て、控えを消して終わる。送っている途中の着があれば、その着が終わるのを待つ。
 6着の場面と `Assets/Hitohako<着>` は残る。

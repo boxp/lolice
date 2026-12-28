@@ -396,6 +396,7 @@ public static class HitohakoUpload
     static void Note(string result, string text) { File.AppendAllText(Out("kekka.tsv"), cur.Id + "\t" + result + "\t" + text.Replace("\n", " ") + "\n"); Show(g => g.Mark(cur.Id, result)); }
     static SendLine.Result Halt(string why) { halted = why; Note("止めた", why); Say(why); return SendLine.Result.Stop; }
     static bool Still() { stopped |= File.Exists(Out("stop")); return !stopped && gate != null && !gate.Later; } // 道具の窓が開いていて、設定も外されていないか
+    static string Quit() { return gate == null ? "道具の窓が閉じられた" : gate.Later ? "本人が「" + gate.Why + "」を押した" : "30分押されなかった"; } // 残りを送らずに終わる理由
     static string Names(IEnumerable<string> ids) { return string.Join("、", ids); }
     static bool Named(List<ApiAvatar> mine, Outfit o) { return mine.Any(a => a.name == o.Name && a.releaseStatus != "hidden"); } // 同じ名前の物がもうあるか。hidden は、VRChat で消した物
 
@@ -425,7 +426,7 @@ public static class HitohakoUpload
             cur = o; Say("送る前に、書き出しだけを試しています: " + o.Name); var saved = Sha(Scene); Fresh(); await DryRun(Builder()); Fresh(); if (Sha(Scene) != saved) { End("failed: 書き出しの試しで場面が変わった（" + o.Id + "）"); return; } prints[o.Id] = Print();
         }
         var how = await SendLine.Run(outfits.Select(o => o.Id).ToArray(), Ask, SendOne, Still); var tally = "送った " + sent.Count + "着（" + Names(sent) + "）、送っていない " + (outfits.Length - sent.Count) + "着（" + Names(outfits.Select(o => o.Id).Except(sent)) + "）";
-        End(how == "done" ? "ok " + tally : how == "stop" ? halted + "。" + tally : stopped ? "failed: 設定が外された。" + tally : "later あとにする。" + tally);
+        End(how == "done" ? "ok " + tally : how == "stop" ? halted + "。" + tally : stopped ? "failed: 設定が外された。" + tally : "later あとにする（" + Quit() + "）。" + tally);
     }
 
     // 道具の窓を出し、本人が着に印を入れて「送り始める」を押すのを待つ。1回目は期限が無い。取りやめの後は30分
@@ -438,7 +439,7 @@ public static class HitohakoUpload
         Say("本人の操作待ち: 右の「ひとはこを VRChat へ送る」の窓で、送る着に印を入れて「送り始める」を押してください（押すまで、VRChat には何も作りません）");
         while (Still())
         {
-            var go = gate.Take(); if (go != null) { start = (await Mine()).Select(Line).ToArray(); Say("本人が「送り始める」を押しました: " + Names(go)); return go; }
+            var go = gate.Take(); if (go != null) { Say("本人が「送り始める」を押しました: " + Names(go)); start = (await Mine()).Select(Line).ToArray(); return go; }
             if (EditorApplication.timeSinceStartup > until) { Say("30分押されなかったので、残りは送らずに終わります"); return null; }
             if (EditorApplication.timeSinceStartup > picture) { picture = double.MaxValue; gate.Copy(Out("gate.png")); }
             await Task.Delay(200);
