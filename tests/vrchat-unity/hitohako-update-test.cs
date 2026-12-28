@@ -56,7 +56,7 @@ static class W // 世界: VRChat・Unity の起動・道具の印
     static UpdateRemote Copy(UpdateRemote r) { return new UpdateRemote { exists = r.exists, pending = r.pending, id = r.id, name = r.name, author = r.author, release = r.release, updated = r.updated, file = r.file, version = r.version }; }
     public static UpdateRemote Now() { return Server.TryGetValue(Goal, out var r) ? Copy(r) : new UpdateRemote(); }
     public static Dictionary<string, string> List() { return Server.ToDictionary(p => p.Key, p => p.Key + "\t" + p.Value.version + "\t" + p.Value.updated + "\t" + p.Value.release + "\t" + p.Value.name); }
-    public static UpdatePlan Plan(int n) { return new UpdatePlan { planId = "s-" + n + "-1", series = "s", set = "a", revision = n, id = Goal, folder = "Assets/H" + n, scene = "Assets/Scenes/H" + n + ".unity", checker = "H.C", state = "/s", names = new[] { "ひとはこ", "ひとはこ 新" } }; }
+    public static UpdatePlan Plan(int n) { return new UpdatePlan { planId = "s-" + n + "-1", series = "s", set = "a", revision = n, id = Goal, folder = "Assets/H" + n, scene = "Assets/Scenes/H" + n + ".unity", checker = "H.C", state = "/s", name = "ひとはこ", names = new[] { "ひとはこ", "ひとはこ 新" } }; }
     public static void New()
     {
         Server = new Dictionary<string, UpdateRemote>(); foreach (var i in new[] { Goal, Other }) Server[i] = new UpdateRemote { exists = true, id = i, name = "ひとはこ", author = Me, release = "private", version = 2, updated = "u", file = "f" };
@@ -67,7 +67,8 @@ static class W // 世界: VRChat・Unity の起動・道具の印
     static void Attach()
     {
         var pm = Go.Pm; G = new UpdateGuard(P, M, () => pm.blueprintId, v => pm.blueprintId = v, null, s => { }); B = new AvatarBuilder(Go); var g = G;
-        B.OnSdkBuildStart += (s, o) => g.BuildStart(Same); B.OnSdkUploadStart += (s, e) => g.UploadStart(); B.OnSdkError += (s, e) => g.Failed(); B.OnSdkUploadSuccess += (s, i) => g.Success(i); B.OnFinish += (s, e) => g.Finish();
+        Func<bool> on = () => ReferenceEquals(G, g); // 見張りを外したら、SDK の知らせも届かない
+        B.OnSdkBuildStart += (s, o) => { if (on()) g.BuildStart(Same); }; B.OnSdkUploadStart += (s, e) => { if (on()) g.UploadStart(); }; B.OnSdkError += (s, e) => { if (on()) g.Failed(); }; B.OnSdkUploadSuccess += (s, i) => { if (on()) g.Success(i); }; B.OnFinish += (s, e) => { if (on()) g.Finish(); };
     }
     public static string Prepare() { var why = UpdateRules.Before(M, G, Open); if (why != null) return why; G = null; B = null; why = UpdateRules.WrongTarget(P, Now(), Me, Go.Pm.blueprintId); if (why != null) return why; Go.Pm.blueprintId = Goal; Was = Now(); Old = List(); Attach(); return null; }
     public static string Press(Up how = Up.Fine)
@@ -75,7 +76,7 @@ static class W // 世界: VRChat・Unity の起動・道具の印
         if (G == null) return "用意していない"; B.How = how; Later = null; var t = B.BuildAndUpload(Go, new VRCAvatar { ID = Go.Pm.blueprintId }); for (var n = 0; Later != null && n < 5; n++) { var l = Later; Later = null; G?.Tick(); l(); } // 窓が出ている間は、見回りが何度も流れる
         if (!t.IsCompleted) return "終わらない"; G?.Tick(); return t.Exception?.InnerException.Message;
     }
-    public static string Verify() { if (Was == null || M.Has("result")) return "済み"; var r = UpdateRules.Judge(P, Was, Now(), Old, List(), Me, M.Has("sending"), M.Has("success")); if (r.Verdict != "check") { M.Put("result", r.Verdict); G = null; } return r.Verdict; }
+    public static string Verify() { var no = UpdateRules.Reading(G, Open); if (no != null) return no; if (Was == null || M.Has("result")) return "済み"; var r = UpdateRules.Judge(P, Was, Now(), Old, List(), Me, M.Has("sending"), M.Has("success")); if (r.Verdict != "check") { M.Put("result", r.Verdict); G = null; } return r.Verdict; }
     public static void Set(string id) { Go.Pm.blueprintId = id; G?.Tick(); }
 }
 static class T
@@ -106,6 +107,8 @@ static class T
         W.New(); W.Prepare(); string no = null; var g = W.G; W.Building = () => no = W.Prepare(); e = W.Press(); Ok("決まり10: 書き出しの間に用意を選んでも、断って見張りを続ける", no != null && ReferenceEquals(W.G, g) && e == null && W.Puts.Count == 1 && W.Verify() == "ok", no);
         W.New(); W.Prepare(); no = null; g = W.G; W.During = () => no = W.Prepare(); e = W.Press(); Ok("決まり10: 窓の間に用意を選んでも、断って見張りを続ける", no != null && ReferenceEquals(W.G, g) && e == null && W.Puts.Count == 1, no);
         W.New(); W.Prepare(); g = W.G; Ok("決まり10: 送る前なら見張りをやめられる", !g.Keep); W.Press(Up.LostReply); no = W.Prepare(); e = W.Press(); Ok("決まり10: 返事が無いまま用意を選んでも、見張りは外れず、送り直さない", no != null && g.Keep && ReferenceEquals(W.G, g) && e != null && W.Puts.Count == 1, no); W.Verify(); Ok("決まり10: 結果が決まれば、やめられる", !g.Keep);
+        W.New(); W.Prepare(); no = null; g = W.G; W.During = () => no = W.Verify(); e = W.Press(); Ok("決まり10: 窓の間に結果を確かめても、決めずに見張りを続ける", no != "unchanged" && !W.M.Has("result") && ReferenceEquals(W.G, g) && e == null && W.M.Has("sending") && W.Puts.Count == 1 && W.Verify() == "ok", no);
+        W.New(); W.Prepare(); no = null; g = W.G; W.Building = () => no = W.Verify(); e = W.Press(); Ok("決まり10: 書き出しの間に結果を確かめても、決めずに見張りを続ける", no != "unchanged" && ReferenceEquals(W.G, g) && e == null && W.Puts.Count == 1 && W.Verify() == "ok", no);
         Ok("画面の用意が済んだかを読める", !UpdateGuard.Live(new AvatarBuilder(W.Go)) && UpdateGuard.Live(new AvatarBuilder(W.Go) { Ui = true }));
         // 見張りが無い時に、同じ事で本当に消えるか（この試験が危険を再現できている事の確かめ）
         W.New(); W.Go.Pm.blueprintId = ""; W.B = new AvatarBuilder(W.Go) { How = Up.BuildFails }; W.During = () => W.Go.Pm.blueprintId = W.Goal; var t = W.B.BuildAndUpload(W.Go, new VRCAvatar()); W.Later(); Ok("（対照）見張りが無いと、更新先が消える", t.IsFaulted && W.Deleted.Contains(W.Goal));
@@ -121,11 +124,11 @@ static class T
     {
         W.New(); var p = W.P; Func<Action<UpdateRemote>, string, string> target = (f, scene) => { var r = W.Now(); f(r); return UpdateRules.WrongTarget(p, r, W.Me, scene); };
         Ok("更新先: 合っていれば進む（場面の ID は空でも、同じでも）", target(r => { }, "") == null && target(r => { }, W.Goal) == null);
-        foreach (var c in new (string, Action<UpdateRemote>)[] { ("無い", r => r.exists = false), ("別の ID", r => r.id = W.Other), ("作者が違う", r => r.author = "usr_x"), ("公開", r => r.release = "public"), ("予約中", r => r.pending = true), ("名前が違う", r => r.name = "体操服"), ("ファイルが読めない", r => r.file = "") }) Ok("更新先: " + c.Item1 + "なら止まる", target(c.Item2, "") != null);
+        foreach (var c in new (string, Action<UpdateRemote>)[] { ("無い", r => r.exists = false), ("別の ID", r => r.id = W.Other), ("作者が違う", r => r.author = "usr_x"), ("公開", r => r.release = "public"), ("予約中", r => r.pending = true), ("名前が違う", r => r.name = "体操服"), ("用意の前から、許した新しい名前", r => r.name = "ひとはこ 新"), ("ファイルが読めない", r => r.file = "") }) Ok("更新先: " + c.Item1 + "なら止まる", target(c.Item2, "") != null);
         Ok("更新先: 場面に別の ID があれば止まる", target(r => { }, W.Other) != null); Ok("更新先: ログインしている人が分からなければ止まる", UpdateRules.WrongTarget(p, W.Now(), "", "") != null);
         Ok("一式: 札が合えば進む", UpdateRules.WrongKit(p, new UpdateLabel { series = "s", set = "a", revision = 27 }) == null);
         foreach (var l in new[] { null, new UpdateLabel { series = "x", set = "a", revision = 27 }, new UpdateLabel { series = "s", set = "b", revision = 27 }, new UpdateLabel { series = "s", set = "a", revision = 26 } }) Ok("一式: 札が違えば止まる", UpdateRules.WrongKit(p, l) != null);
-        Ok("計画: 読める", UpdateRules.BadPlan(p) == null); foreach (var f in new Action<UpdatePlan>[] { q => q.id = "avtr_1", q => q.planId = "../x", q => q.folder = "Assets", q => q.scene = "Assets/../x.unity", q => q.names = new string[0], q => q.state = "", q => q.revision = 0, q => q.set = "" }) { var q = W.Plan(27); f(q); Ok("計画: 欠けや変な値なら止まる", UpdateRules.BadPlan(q) != null); }
+        Ok("計画: 読める", UpdateRules.BadPlan(p) == null); foreach (var f in new Action<UpdatePlan>[] { q => q.id = "avtr_1", q => q.planId = "../x", q => q.folder = "Assets", q => q.scene = "Assets/../x.unity", q => q.names = new string[0], q => q.state = "", q => q.state = "s", q => q.name = "", q => q.name = "体操服", q => q.revision = 0, q => q.set = "" }) { var q = W.Plan(27); f(q); Ok("計画: 欠けや変な値なら止まる", UpdateRules.BadPlan(q) != null); }
         Func<Action<UpdateRemote>, Action<Dictionary<string, string>>, bool, bool, string> judge = (f, g, sending, success) => { var was = W.Now(); var now = W.Now(); f(now); var l = W.List(); g(l); return UpdateRules.Judge(p, was, now, W.List(), l, W.Me, sending, success).Verdict; }; Action<UpdateRemote> put = r => { r.file = "f2"; r.version = 3; r.updated = "u2"; }; Action<Dictionary<string, string>> same = l => { };
         Ok("判定: 中身が新しく、ほかが同じなら ok", judge(put, same, true, true) == "ok" && judge(put, same, true, false) == "ok"); Ok("判定: 新しい名前にしても ok", judge(r => { put(r); r.name = "ひとはこ 新"; }, same, true, true) == "ok"); Ok("判定: 全部同じなら前のまま", judge(r => { }, same, true, false) == "unchanged" && judge(r => { }, same, false, false) == "unchanged");
         Ok("判定: 成功と言ったのに同じなら要確認", judge(r => { }, same, true, true) == "check"); Ok("判定: 送っていないのに変わっていたら要確認", judge(put, same, false, false) == "check"); Ok("判定: 情報だけ変わったら要確認", judge(r => r.updated = "u2", same, true, false) == "check");
@@ -135,12 +138,12 @@ static class T
     // 出来事の並びを全部流し、どの順でも守る事を確かめる
     static void Every(int depth, int part, int parts) // 最初の出来事で parts 個に分けた、part 番目の分
     {
-        var acts = new (string, Action)[] { ("用意", () => W.Prepare()), ("押す", () => W.Press()), ("押して窓でやめる", () => { W.Yes = false; W.Press(); W.Yes = true; }), ("押して書き出し失敗", () => W.Press(Up.BuildFails)), ("押して断られる", () => W.Press(Up.Refused)), ("押して名前だけ届く", () => W.Press(Up.InfoOnly)), ("押して返事が無い", () => W.Press(Up.LostReply)), ("ID が消える", () => W.Set("")), ("更新先の ID に戻る", () => W.Set(W.Goal)), ("窓の間に戻って失敗", () => { W.During = () => W.Go.Pm.blueprintId = W.Goal; W.Press(Up.BuildFails); W.During = null; }), ("窓の間に戻ってやめる", () => { W.During = () => W.Go.Pm.blueprintId = W.Goal; W.Yes = false; W.Press(); W.Yes = true; W.During = null; }), ("Unity が落ちて開き直す", W.Restart), ("結果を確かめる", () => W.Verify()) };
+        var acts = new (string, Action)[] { ("用意", () => W.Prepare()), ("押す", () => W.Press()), ("押して窓でやめる", () => { W.Yes = false; W.Press(); W.Yes = true; }), ("押して書き出し失敗", () => W.Press(Up.BuildFails)), ("押して断られる", () => W.Press(Up.Refused)), ("押して名前だけ届く", () => W.Press(Up.InfoOnly)), ("押して返事が無い", () => W.Press(Up.LostReply)), ("ID が消える", () => W.Set("")), ("更新先の ID に戻る", () => W.Set(W.Goal)), ("窓の間に戻って失敗", () => { W.During = () => W.Go.Pm.blueprintId = W.Goal; W.Press(Up.BuildFails); W.During = null; }), ("窓の間に戻ってやめる", () => { W.During = () => W.Go.Pm.blueprintId = W.Goal; W.Yes = false; W.Press(); W.Yes = true; W.During = null; }), ("窓の間に結果を確かめる", () => { W.During = () => W.Verify(); W.Press(); W.During = null; }), ("Unity が落ちて開き直す", W.Restart), ("結果を確かめる", () => W.Verify()) };
         var n = 0; var sent = 0; var ix = new int[depth]; ix[0] = part; string bad = null;
         while (bad == null)
         {
             W.New(); W.Was = null; W.Prepare(); var unsure = false;
-            foreach (var i in ix) { var before = W.Puts.Count; var windows = W.Windows; var asked = SessionState.D.Values.Any(v => v.Split(';').Contains(W.Goal)); unsure = W.M.Has("sending") && !W.M.Has("result"); acts[i].Item2(); if (!Safe() || W.Puts.Count > 1 || (unsure && W.Puts.Count > before) || (asked && W.Puts.Count > before && W.Windows > windows)) { bad = string.Join(" → ", ix.Select(j => acts[j].Item1)); break; } }
+            foreach (var i in ix) { var before = W.Puts.Count; var windows = W.Windows; var asked = SessionState.D.Values.Any(v => v.Split(';').Contains(W.Goal)); unsure = W.M.Has("sending") && !W.M.Has("result"); acts[i].Item2(); if (!Safe() || W.Puts.Count > 1 || (W.Puts.Count > 0 && W.M.D.TryGetValue("result", out var said) && said == "unchanged") || (unsure && W.Puts.Count > before) || (asked && W.Puts.Count > before && W.Windows > windows)) { bad = string.Join(" → ", ix.Select(j => acts[j].Item1)); break; } }
             n++; if (W.Puts.Count == 1) sent++; var k = depth - 1; while (k >= 0 && (ix[k] += k == 0 ? parts : 1) >= acts.Length) ix[k--] = 0; if (k < 0) break;
         }
         Ok("どの順でも: 更新先とほかのアバターは消えない・増えない・1つの計画で1回まで・分からない間は送らない（長さ " + depth + "、" + n + "通り、うち送れた物 " + sent + "）", bad == null && sent > 0, bad);

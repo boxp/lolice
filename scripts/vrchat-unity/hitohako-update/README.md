@@ -39,7 +39,7 @@ bb $S close --ledger $L --series hitohako-henshin --result result.txt
 | 試験 | 中身 |
 |---|---|
 | `tests/vrchat-unity/hitohako-series-test.sh` | 台帳。どこでも流せる |
-| `tests/vrchat-unity/hitohako-update-test.sh` | 見張りと判定。公式 SDK 3.10.1 の予約・同意・削除のコードを抜き出し、通信と画面は代役。13種類の出来事を、長さ5の並び全部（371,293通り）で流す |
+| `tests/vrchat-unity/hitohako-update-test.sh` | 見張りと判定。公式 SDK 3.10.1 の予約・同意・削除のコードを抜き出し、通信と画面は代役。14種類の出来事を、長さ5の並び全部（537,824通り）で流す |
 | `tests/vrchat-unity/hitohako-update-compile.sh` | 本物の SDK と Unity の DLL に対する型の検査 |
 
 後の2つは編集用 Unity と同じイメージの中で流す（SDK を置けないので CI では流れない）。

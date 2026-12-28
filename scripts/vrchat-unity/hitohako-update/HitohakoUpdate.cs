@@ -63,13 +63,14 @@ public static class HitohakoUpdate
 
     static async Task Verify()
     {
-        var marks = new FileMarks(Dir); if (guard != null && guard.Busy) throw new Exception("まだ送信の途中です。終わってから、もう一度選んでください");
+        var marks = new FileMarks(Dir); var stop = UpdateRules.Reading(guard, Asking()); if (stop != null) throw new Exception(stop);
         if (marks.Has("result")) { marks.Restore(); Tell("もう確かめてあります: " + marks.Read("result").Replace("\t", " ")); return; }
         if (!File.Exists(Path.Combine(Dir, "before.json"))) throw new Exception("用意の記録が無い");
         if (!APIUser.IsLoggedIn || APIUser.CurrentUser == null) throw new Exception("VRChat のログインが切れています");
         var was = JsonUtility.FromJson<UpdateRemote>(File.ReadAllText(Path.Combine(Dir, "before.json"))); var old = File.ReadAllLines(Path.Combine(Dir, "before.list")).ToDictionary(l => l.Split('\t')[0]);
-        var now = await Remote(); var r = UpdateRules.Judge(plan, was, now, old, await Mine(), APIUser.CurrentUser.id, marks.Has("sending"), marks.Has("success"));
-        if (r.Verdict == "unchanged" && marks.Has("sending")) { Say("変わっていないように見えます。遅れて届く事があるので、90秒後にもう一度読みます"); await Task.Delay(90000); now = await Remote(); r = UpdateRules.Judge(plan, was, now, old, await Mine(), APIUser.CurrentUser.id, true, marks.Has("success")); }
+        var sent = marks.Has("sending"); var now = await Remote(); var r = UpdateRules.Judge(plan, was, now, old, await Mine(), APIUser.CurrentUser.id, sent, marks.Has("success"));
+        if (r.Verdict == "unchanged" && sent) { Say("変わっていないように見えます。遅れて届く事があるので、90秒後にもう一度読みます"); await Task.Delay(90000); now = await Remote(); r = UpdateRules.Judge(plan, was, now, old, await Mine(), APIUser.CurrentUser.id, true, marks.Has("success")); }
+        stop = UpdateRules.Reading(guard, Asking()) ?? (marks.Has("sending") != sent ? "読んでいる間に送信が始まりました。もう一度選んでください" : null); if (stop != null) throw new Exception(stop); // 読んでいる間に本人が押した分を、古い値で決めない
         var line = UpdateRules.Line(plan, now.name, r);
         if (r.Verdict == "ok" || r.Verdict == "unchanged") { marks.Put("result", line); marks.Restore(); Disarm(); waiting = null; } else marks.Write("result.txt", line); // 「要確認」は印を残す。次に選んでも読むだけで、送り直しは始められない
         Tell((r.Verdict == "ok" ? "更新できました。" : r.Verdict == "unchanged" ? "更新されていません（前のままです）。" : "要確認。もう一度送らないでください。") + r.Text);
@@ -147,7 +148,7 @@ public static class HitohakoUpdate
 }
 
 // ==== ここから下は Unity に触らない（tests/vrchat-unity/hitohako-update-test.sh が、この部分だけを抜き出して試す）
-[Serializable] public class UpdatePlan { public string planId, series, set, id, folder, scene, checker, state; public int revision; public string[] names; } // names: 送った後の名前として許す物
+[Serializable] public class UpdatePlan { public string planId, series, set, id, name, folder, scene, checker, state; public int revision; public string[] names; } // name: 送る前の今の名前。names: 送った後の名前として許す物
 [Serializable] public class UpdateLabel { public string series, set; public int revision; }
 [Serializable] public class UpdateRemote { public bool exists, pending; public string id, name, author, release, updated, file; public int version; }
 public class UpdateResult { public string Verdict, Text; public UpdateResult(string v, string t) { Verdict = v; Text = t; } }
@@ -169,16 +170,21 @@ public static class UpdateRules
     {
         if (p == null || !Regex.IsMatch(p.planId ?? "", "^[a-z0-9][a-z0-9-]{0,63}$")) return "計画の番号が読めない";
         if (!Good(p.id)) return "計画の更新先 ID の形が違う";
-        if (string.IsNullOrEmpty(p.series) || string.IsNullOrEmpty(p.set) || p.revision <= 0 || p.names == null || p.names.Length == 0 || string.IsNullOrEmpty(p.checker)) return "計画に足りない項目がある";
+        if (string.IsNullOrEmpty(p.series) || string.IsNullOrEmpty(p.set) || p.revision <= 0 || string.IsNullOrEmpty(p.name) || p.names == null || !p.names.Contains(p.name) || string.IsNullOrEmpty(p.checker)) return "計画に足りない項目がある";
         if (!Regex.IsMatch(p.folder ?? "", "^Assets/[A-Za-z0-9_-]+$") || !Regex.IsMatch(p.scene ?? "", @"^Assets/[A-Za-z0-9_/-]+\.unity$") || !(p.state ?? "").StartsWith("/", StringComparison.Ordinal)) return "計画の置き場所が違う";
         return null;
     }
     // 担当へ渡す1行: 判定・計画・ID・VRChat で読んだ名前・文
     public static string Line(UpdatePlan p, string name, UpdateResult r) { return string.Join("\t", new[] { r.Verdict, p.planId, p.id, name ?? "", r.Text }.Select(s => Regex.Replace(s, @"[\t\r\n]", " "))); }
-    public static string Before(IUpdateMarks m, UpdateGuard now = null, bool asking = false) // now と asking（SDK の窓が出ている）は、用意をやり直す時だけ渡す
+    // 用意も結果の確かめも、送信の途中と、SDK の窓が出ている間（asking）はしない
+    public static string Reading(UpdateGuard now, bool asking)
     {
         if (now != null && now.Busy) return "まだ送信の途中です。終わってから、もう一度選んでください";
-        if (asking) return "VRChat SDK の画面に窓が出ています。先に、その窓を読んで選んでください"; // 権利の確認は書き出しより前に出るので、Busy では分からない
+        return asking ? "VRChat SDK の画面に窓が出ています。先に、その窓を読んで選んでください" : null; // 権利の確認は書き出しより前に出るので、Busy では分からない
+    }
+    public static string Before(IUpdateMarks m, UpdateGuard now = null, bool asking = false) // now と asking は、用意をやり直す時だけ渡す
+    {
+        var wait = Reading(now, asking); if (wait != null) return wait;
         if (m.Has("sent") || m.Has("success") || m.Has("result")) return "この計画の分は、もう済んでいる";
         return m.Has("sending") ? "前の送信の結果が分からないまま。先に「2. 結果を確かめる」を選んでください（送り直しません）" : null;
     }
@@ -192,7 +198,7 @@ public static class UpdateRules
         if (!r.exists || r.id != p.id) return "更新先のアバターが VRChat に無い（新しくは作りません）";
         if (string.IsNullOrEmpty(me) || r.author != me) return "更新先の作者が、ログインしている人と違う";
         if (r.release != "private") return "更新先が非公開でない"; if (r.pending) return "更新先が予約だけの状態";
-        if (!p.names.Contains(r.name)) return "更新先の名前が、台帳と違う";
+        if (r.name != p.name) return "更新先の名前が、台帳の今の名前と違う";
         if (string.IsNullOrEmpty(r.file)) return "更新先のいまのファイルが読めない";
         return string.IsNullOrWhiteSpace(sceneId) || sceneId == p.id ? null : "場面に別の ID が入っている";
     }

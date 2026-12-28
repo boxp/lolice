@@ -22,6 +22,10 @@
   (let [tmp (str out ".tmp")]
     (try (spit tmp (str (json/generate-string p {:pretty true}) "\n")) (catch java.io.IOException _ (stop "計画を書き出せない: " out)))
     (save) (fs/move tmp out {:atomic-move true})))
+(defn check-plan [{:keys [planId folder scene state] :as p}] ; HitohakoUpdate.cs の BadPlan と同じ形だけを通す（受け取られない計画で台帳をふさがない）
+  (when-not (re-matches #"[a-z0-9][a-z0-9-]{0,63}" planId) (stop "計画の番号の形が違う: " planId))
+  (when-not (and (re-matches #"Assets/[A-Za-z0-9_-]+" folder) (re-matches #"Assets/[A-Za-z0-9_/-]+\.unity" scene) (str/starts-with? state "/")) (stop "計画の置き場所が違う（folder は Assets/名前、scene は Assets/….unity、state は / から始める）"))
+  p)
 (defn entry [ledger s] (or (get-in ledger [:series (keyword s)]) (stop "台帳に無いシリーズ: " s)))
 (defn check-kit [{:keys [file sha256]} what]
   (when-not (fs/regular-file? file) (stop what "の一式が無い: " file))
@@ -38,8 +42,8 @@
     (when-not (and id (str/starts-with? line (str "ok " id " ")) (str/includes? line " 作者=本人 ") (str/includes? line " 公開設定=private ") (str/includes? line " 名前=同じ ")) (stop "送信の結果が ok・本人・非公開・同じ名前 でない"))
     (when-let [who (get (all-ids ledger) id)] (stop "この ID はもう台帳にある: " who))
     (when-not (fs/regular-file? kit) (stop "一式が無い: " kit))
-    (assoc-in ledger [:series (keyword series) :current]
-              {:id id :name name :revision (number revision "版") :owner_ok owner-ok :kit {:file (str (fs/absolutize kit)) :sha256 (sha256 kit)}})))
+    (update-in ledger [:series (keyword series)] #(assoc (dissoc % :waiting) :current
+              {:id id :name name :revision (number revision "版") :owner_ok owner-ok :kit {:file (str (fs/absolutize kit)) :sha256 (sha256 kit)}}))))
 
 (defn plan
   "次の更新の計画を1つだけ作る。[台帳 計画]"
@@ -55,7 +59,7 @@
         (when-not (= (:sha256 new-kit) (get-in old [:kit :sha256])) (stop "戻す先の版が、台帳の控えと同じでない"))
         (when-not (> n (apply max (:revision c) (map :revision (:history e)))) (stop "版が今までより新しくない（戻す時は --restore true）")))
       (let [pid (format "%s-%d-%d" series n (inc (or (:plans e) 0)))
-            p {:planId pid :series series :set set :revision n :id (:id c) :names (vec (distinct (remove str/blank? [(:name c) new-name]))) :folder folder :scene scene :checker checker :state state}]
+            p (check-plan {:planId pid :series series :set set :revision n :id (:id c) :name (:name c) :names (vec (distinct (remove str/blank? [(:name c) new-name]))) :folder folder :scene scene :checker checker :state state})]
         [(update-in ledger [:series (keyword series)] assoc :plans (inc (or (:plans e) 0)) :pending {:planId pid :revision n :kit new-kit :plan p}) p]))))
 
 (defn close
