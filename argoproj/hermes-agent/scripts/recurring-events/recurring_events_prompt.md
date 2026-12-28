@@ -16,7 +16,6 @@
 
 してはいけないこと: Event・state.md・state.edn・cron の編集、既存票の再投入やレーン変更、過去や未来の日付での起票、無効なイベントの有効化。
 
-`anomalies` は `notify` が true の回だけ扱う。種類・対象・確かめてほしいことを短く本人へ伝える（自分で直さない）。伝える文を決めたら、最後に次を 1 回だけ実行する。
-`bb /opt/boxp/hermes-agent/recurring-events/recurring_events.bb gate-ack --cache /opt/data/cache/recurring-events --fingerprint <fingerprint の値>`
+`anomalies` は `notify` が true の回だけ扱う。種類・対象・確かめてほしいことを短く本人へ伝える（自分で直さない）。報告済みかどうかは次の回の前処理が配送の結果を見て決めるので、印を付けるコマンドは実行しない。
 
 最終応答: `notify` が true なら異常の要点だけ。assign が失敗した候補があり、`notify` の値にかかわらず本人の対応が要るなら、その要点だけ。それ以外は `[SILENT]` だけを返す（起票の知らせは Task Board の通知が行う）。

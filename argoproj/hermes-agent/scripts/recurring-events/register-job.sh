@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BOXP-1181: 定期イベントの cron 2 本を Hermes に登録する（同名があれば更新。有効・停止の状態は変えない）。
+# BOXP-1181: 定期イベントの cron 2 本を Hermes に登録する（同名・同じ script があれば更新。有効・停止の状態は変えない。同名で script が違えば何もせず拒否。仕様 決まり 15）。
 #   argoproj/hermes-agent/scripts/recurring-events/register-job.sh [--dry-run|--pause|--resume]
 # 旧 Codex Cron job recurring-events-apply を disable してから実行する（起動元は常に 1 つ。仕様 決まり 13）。
 #   旧 job が有効なまま、または確かめられないときは --dry-run と --pause 以外を拒否する。
@@ -40,6 +40,9 @@ others = [j["id"] for j in jobs if j.get("script") == SCRIPT and j.get("name") n
 same = {name: [j for j in jobs if j.get("name") == name] for name in JOBS}
 if others or any(len(v) > 1 for v in same.values()):
     sys.exit("refuse: duplicate jobs for %s: other=%s" % (SCRIPT, others))
+foreign = [(j["id"], j.get("script")) for v in same.values() for j in v if j.get("script") != SCRIPT]
+if foreign:
+    sys.exit("refuse: same name but not our script: %s" % foreign)
 missing = [p for p in (BIN, STATE, "/opt/data/scripts/" + SCRIPT) if not os.path.exists(p)]
 if missing and mode not in ("--dry-run", "--pause"):
     sys.exit("refuse: not deployed or not migrated yet: %s" % missing)
