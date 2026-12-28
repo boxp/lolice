@@ -294,7 +294,7 @@ jobs:
           # v0.33.0 writes kubeadm v1beta4 for Kubernetes >= 1.36.
           # v0.31.0 used v1beta3, removed by Kubernetes 1.37.
           version: v0.33.0
-          kubectl_version: v1.37.4
+          kubectl_version: v1.38.0
           install_only: true
 
       - name: Create kind cluster
@@ -780,7 +780,7 @@ jobs:
         uses: helm/kind-action@v1
         with:
           version: v0.33.0
-          kubectl_version: v1.37.4
+          kubectl_version: v1.38.0
           install_only: true
 
       - name: Install Helm
@@ -796,8 +796,8 @@ jobs:
       - name: Create isolated kind cluster
         run: |
           set -euo pipefail
-          # 本番と同じ Kubernetes 1.36 系で、CNI なし (base 版の Calico を suite が入れる)。
-          kind create cluster --name "${CHAINSAW_KIND_CONTEXT#kind-}" --image kindest/node:v1.36.4 \
+          # 本番と同じ Kubernetes 1.37 系で、CNI なし (base 版の Calico を suite が入れる)。
+          kind create cluster --name "${CHAINSAW_KIND_CONTEXT#kind-}" --image kindest/node:v1.37.0 \
             --config tests/chainsaw/calico-upgrade/kind-config.yaml --wait 0s
           CHAINSAW_KIND_KUBECONFIG="$RUNNER_TEMP/calico-upgrade-kubeconfig"
           kind export kubeconfig --name "${CHAINSAW_KIND_CONTEXT#kind-}" --kubeconfig "$CHAINSAW_KIND_KUBECONFIG"
