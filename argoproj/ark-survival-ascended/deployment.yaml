@@ -6,7 +6,9 @@ metadata:
   labels:
     app: ark-server
 spec:
-  replicas: 1
+  # BOXP-1508: stopped until the Owner asks to play again (nobody has connected since at least 2026-12-15,
+  # and ComfyUI on golyat-4 needs the memory). The PVC, saves and settings stay. To resume, set this to 1.
+  replicas: 0
   strategy:
     type: Recreate
   selector:
