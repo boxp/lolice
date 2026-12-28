@@ -1026,12 +1026,22 @@ def _pin_body(session, parent, body):
     return unpinned
 
 
-def _pin_pattern(session):
-    with _lock:
-        values = set().union(*(_pins.get(node, set()) for node in _lineage(str(session or ""))))
+def _pin_regex(values):
     return re.compile("|".join(
         _WORD_BEFORE + "(?:" + _value_pattern(v) + ")" + _WORD_AFTER if isinstance(v, _Word) else _value_pattern(v)
         for v in sorted(values, key=len, reverse=True))) if values else None
+
+
+def _pin_patterns(session):
+    """(every pinned value, those that also apply to a known model name: all but the 1-3 character _Word values), from
+    one snapshot of the lineage's pins."""
+    with _lock:
+        values = set().union(*(_pins.get(node, set()) for node in _lineage(str(session or ""))))
+    return _pin_regex(values), _pin_regex({v for v in values if not isinstance(v, _Word)})
+
+
+def _pin_pattern(session):
+    return _pin_patterns(session)[0]
 
 
 def _mask_value(value, pattern):
@@ -1057,6 +1067,20 @@ _NUMERIC_ATTRIBUTES = re.compile(
     r"langfuse\.observation\.metadata\.(?:api_call|retry|before_tokens|after_tokens|messages_removed|status_code)")
 
 
+# A 1-3 character pinned value (password: 2) also blanked the version in the model name (gpt-6.[REDACTED:pinned]-sol), and
+# the record then had no quota estimate (BOXP-1502). Only an attribute that is exactly one of these public names skips
+# those short values; environment values, longer values and known formats still apply, and an unlisted name is masked as
+# before. The tests require every model of scripts/ai-ops-dashboard/quota-coefficients.edn here.
+_KNOWN_MODELS = frozenset((
+    "claude-fable-5-1", "claude-fable-5-2", "claude-haiku-5-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5",
+    "claude-sonnet-5-6", "gpt-5.6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"))
+
+
+def _known_model(attribute):
+    return (attribute.get("key") == "langfuse.observation.model.name"
+            and (attribute.get("value") or {}).get("stringValue") in _KNOWN_MODELS)
+
+
 def _masked_attribute(attribute):
     key = str(attribute.get("key"))
     if _OWN_ATTRIBUTES.fullmatch(key):
@@ -1065,18 +1089,28 @@ def _masked_attribute(attribute):
     return not (_NUMERIC_ATTRIBUTES.fullmatch(key) and isinstance(value, str) and re.fullmatch(r"-?\d{1,12}", value))
 
 
-def _mask_pins(spans, pattern):
+def _mask_pins(spans, pattern, long_pattern=None):
     """Mask the span name and model-derived attribute values only: ids, times, keys and the observer's own metadata
-    are the exporter's."""
+    are the exporter's. A known model name is masked by the long values only (long_pattern); once one of them hit, it
+    is no longer a known name and every pinned value applies."""
+    def mask(attribute):
+        if not _masked_attribute(attribute) or (
+                _known_model(attribute) and not (long_pattern and _attribute_hit(attribute, long_pattern))):
+            return attribute
+        return {**attribute, "value": _mask_value(attribute.get("value"), pattern)}
     return [{**span, "name": _mask_value(span.get("name"), pattern),
-             "attributes": [{**a, "value": _mask_value(a.get("value"), pattern)} if _masked_attribute(a) else a
-                            for a in span.get("attributes", [])]}
+             "attributes": [mask(a) for a in span.get("attributes", [])]}
             for span in spans]
+
+
+def _attribute_hit(attribute, pattern):
+    return bool(pattern.search(attribute["value"]["stringValue"]))
 
 
 def _pinned_text(span):
     return _PLACEHOLDER.sub("", json.dumps([span.get("name"), [a.get("value") for a in span.get("attributes", [])
-                                                               if _masked_attribute(a)]], ensure_ascii=False))
+                                                               if _masked_attribute(a) and not _known_model(a)]],
+                                           ensure_ascii=False))
 
 
 # Documentation placeholders (Authorization: Bearer <token>, Bearer YOUR_API_TOKEN, postgres://user:password@db) are masked
@@ -2227,11 +2261,11 @@ def _on_session_end(session_id=None, turn_id=None, completed=None, failed=None, 
         _count("turns_out_of_scope")
         return
     # Masked here, in the hook: the queue never holds a body that has not been through redact() and the final guard.
-    pattern = _pin_pattern(turn["session"])
+    pattern, long_pattern = _pin_patterns(turn["session"])
     spans = build_spans(turn)
     if pattern:
-        spans = _mask_pins(spans, pattern)
-    bodies = list(guarded_payloads(spans, pattern))
+        spans = _mask_pins(spans, pattern, long_pattern)
+    bodies = list(guarded_payloads(spans, pattern, long_pattern))
     try:
         _queue.put_nowait(bodies)
     except queue.Full:
@@ -2373,10 +2407,11 @@ def batches(spans):
         yield current
 
 
-def guarded_payloads(spans, pinned_pattern=None):
+def guarded_payloads(spans, pinned_pattern=None, long_pattern=None):
     """Yield only payloads that pass the final guard; a failing span is dropped alone."""
     def pinned(span):
-        return bool(pinned_pattern and pinned_pattern.search(_pinned_text(span)))
+        return bool(pinned_pattern and pinned_pattern.search(_pinned_text(span))) or bool(long_pattern and any(
+            _known_model(a) and _attribute_hit(a, long_pattern) for a in span.get("attributes", [])))
     for batch in batches(spans):
         body = _payload(batch)
         if not _unsafe(body) and not any(pinned(s) for s in batch):

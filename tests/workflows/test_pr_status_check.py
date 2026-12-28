@@ -76,6 +76,15 @@ class StatusCheckWiringTest(unittest.TestCase):
         self.assertIn('-c "renovate-config-validator --strict renovate.json"', block)
         self.assertIn("grep -qx 'renovate.json' /tmp/changed_files.txt", job_block(self.text, 'detect'))
 
+    def test_renovate_stop_approval_runs_on_every_pull_request(self):
+        # BOXP-1475: 条件や continue-on-error が付くと、skip や失敗が合格扱いになり、承認なしで merge できてしまう。
+        for job, run in (('renovate-automerge-guard', 'scripts/renovate-automerge-guard/run.sh'),
+                         ('renovate-stop-approval', 'scripts/renovate-automerge-guard/pr-check.sh')):
+            block = job_block(self.text, job)
+            self.assertIn(f'run: {run}', block)
+            self.assertIsNone(re.search(r'^\s+(- )?if:', block, flags=re.MULTILINE), job)
+            self.assertNotIn('continue-on-error', block)
+
 
 class StaticManifestCheckScriptTest(unittest.TestCase):
     def test_script_is_executable_and_strict(self):

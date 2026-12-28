@@ -2468,3 +2468,75 @@ class ImagePinScanTest(unittest.TestCase):
     def test_an_unscanned_photo_in_tool_output_still_withholds(self):
         plugin._note_request(self.SESSION, None, [{"role": "tool", "tool_call_id": "c1", "content": self.data_uri}])
         self.assertEqual(plugin._tainted(self.SESSION), "unscanned_output")
+
+
+class KnownModelNameTest(unittest.TestCase):
+    """BOXP-1502 (the form of BOXP-1500 in this plugin): a 1-3 character pinned value blanked the version in the model
+    name (gpt-6.[REDACTED:pinned]-sol), so the record had no quota estimate. Expected values: vault
+    Projects/model-usage-attribution/quota-estimate-spec.md 5-7. Synthetic values only."""
+
+    MODEL = "langfuse.observation.model.name"
+
+    def setUp(self):
+        ObserverTest.setUp(self)
+
+    def _generation(self, model, *pins, reply="ok", **response):
+        session = "kohako-g2-model"
+        for pin in pins:
+            plugin._pin_body(session, None, "password: " + pin)
+        plugin._on_turn_start(session_id=session, turn_id="t", user_message="hello")
+        plugin._on_api_response(session_id=session, turn_id="t", api_request_id="a", response_model=model,
+                                response={"assistant_message": {"content": reply}},
+                                usage={"input_tokens": 2, "output_tokens": 5}, **response)
+        plugin._on_session_end(session_id=session, turn_id="t", completed=True)
+        return next((attrs for name, attrs in observations([b for item in drain() for b in item]) if name == "llm-call"), None)
+
+    def test_known_model_survives_short_values_and_the_body_stays_masked(self):
+        for model, pin in (("gpt-6.2-sol", "2"), ("gpt-6.3-astra", "6"), ("gpt-6.1-terra", "1"), ("claude-opus-5-6", "5"),
+                           ("claude-fable-5-2", "5-2"), ("gpt-6.2-sol", "sol")):
+            with self.subTest(model=model, pin=pin):
+                self.setUp()
+                attrs = self._generation(model, pin, reply="it is %s, in %s" % (pin, model), provider=model)
+                self.assertIsNotNone(attrs, "dropped by the final guard")
+                masked = model.replace(pin, "[REDACTED:pinned]")
+                self.assertEqual(attrs[self.MODEL], model)
+                self.assertIn("it is [REDACTED:pinned], in " + masked, attrs["langfuse.observation.output"])
+                self.assertEqual(attrs["langfuse.observation.metadata.provider"], masked)
+                self.assertEqual(json.loads(attrs["langfuse.observation.usage_details"]), {"input": 2, "output": 5})
+        self.assertNotIn("spans_dropped_secret_guard", plugin._stats)
+
+    def test_only_an_exact_known_name_is_exempt(self):
+        for model, expected in (("gpt-6.2-nova", "gpt-6.[REDACTED:pinned]-nova"), ("xgpt-6.2-sol", "xgpt-6.[REDACTED:pinned]-sol"),
+                                ("gpt-6.2-sol 2", "gpt-6.[REDACTED:pinned]-sol [REDACTED:pinned]"),
+                                ("gpt-6.2-sol\n", "gpt-6.[REDACTED:pinned]-sol\n"), ("GPT-6.2-SOL", "GPT-6.[REDACTED:pinned]-SOL")):
+            with self.subTest(model):
+                self.setUp()
+                self.assertEqual(self._generation(model, "2")[self.MODEL], expected)
+
+    def test_long_and_environment_values_are_still_masked_in_a_known_name(self):
+        self.assertEqual(self._generation("gpt-6.2-sol", "gpt-6", "2")[self.MODEL], "[REDACTED:pinned].[REDACTED:pinned]-sol")
+        self.setUp()
+        self.assertEqual(self._generation("claude-fable-5-2", "fable")[self.MODEL], "claude-[REDACTED:pinned]-5-2")
+        self.setUp()
+        with patch.object(plugin, "_env_pattern", return_value=re.compile("6[.]2-sol")):
+            attrs = self._generation("gpt-6.2-sol", "7")
+        self.assertNotIn("6.2-sol", attrs[self.MODEL])
+
+    def test_final_guard_drops_a_known_name_only_for_a_long_value(self):
+        def span(key, value):
+            return [{"name": "llm-call", "attributes": [{"key": key, "value": {"stringValue": value}}]}]
+        session = "kohako-g2-guard"
+        plugin._pin_body(session, None, "password: 2")
+        patterns = plugin._pin_patterns(session)
+        self.assertEqual(len(list(plugin.guarded_payloads(span(self.MODEL, "gpt-6.2-sol"), *patterns))), 1)
+        self.assertEqual(list(plugin.guarded_payloads(span(self.MODEL, "gpt-6.2-nova"), *patterns)), [])
+        self.assertEqual(list(plugin.guarded_payloads(span("langfuse.observation.output", "gpt-6.2-sol"), *patterns)), [])
+        plugin._pin_body(session, None, "password: gpt-6")
+        self.assertEqual(list(plugin.guarded_payloads(span(self.MODEL, "gpt-6.2-sol"), *plugin._pin_patterns(session))), [])
+
+    def test_known_models_cover_the_quota_coefficients(self):
+        edn = (Path(__file__).resolve().parents[4] / "scripts/ai-ops-dashboard/quota-coefficients.edn").read_text()
+        edn = re.sub(r"(?m)^\s*;.*$", "", edn)
+        models = set(re.findall(r'"((?:gpt|claude)-[a-z0-9.-]*\d[a-z0-9.-]*)"', edn))
+        self.assertGreaterEqual(len(models), 10)
+        self.assertEqual(models - plugin._KNOWN_MODELS, set())
