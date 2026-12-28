@@ -1,5 +1,0 @@
-# BOXP-1438（Obsidian Projects/codex-drive-backup/spec.md §6-4i）: 合格を記録したので中身を空にした（片付け 段 1）。
-# Argo CD の prune で Job・NetworkPolicy・ConfigMap が消えたら、段 2 でこのディレクトリと Application を外す。
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources: []
