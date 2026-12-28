@@ -14,6 +14,7 @@ plugin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(plugin)
 
 HOME = "kohako-web-mj0abc12"
+EVEN = "kohako-web-evenai-mj0abc12"
 KEY = "test-api-key-not-real"
 RID = "req-0123456789ab"
 QUERY = "夜に駆ける"
@@ -137,7 +138,8 @@ class P2Search(Base):
 class P3Session(Base):
     def test_other_sessions_refused_without_bff(self):
         fake = self.use((201, {"id": RID, "state": "pending"}))
-        for sid in ("kohako-verify-mj0abc12", "kohako-web-evenai-mj0abc12", "kohako-g2-mj0abc12", "", None, 1):
+        for sid in ("kohako-verify-mj0abc12", "kohako-web-evenai-", "kohako-web-evenai-MJ0ABC12", EVEN + "-x",
+                    "kohako-verify-evenai-mj0abc12", "kohako-g2-mj0abc12", "", None, 1):
             with self.subTest(sid=sid):
                 self.assertIn("この会話ではスマホに頼めません", self.call({"verb": "status"}, session=sid))
         self.assertEqual(fake.bodies, [])
@@ -204,6 +206,46 @@ class P6Slow(Base):
         self.assertIn("スマホに送りました。まだ結果が来ていません。", text)
         self.assertIn(f"id={RID}", text)
         self.assertLessEqual(len(fake.bodies), 17)
+
+
+class EvenAi(Base):
+    """BOXP-1505 (P7-P9): the Owner's Even AI conversation may use media and check its result, nothing else."""
+    ONLY = "Even AI の会話から頼めるのは再生の操作だけです"
+
+    def test_p7_play(self):
+        fake = self.use((201, {"id": RID, "state": "pending"}),
+                        (200, req("done", verb="media", origin="evenai", result={"sent": True, "musicActive": True})))
+        self.assertIn("スマホに送りました（音楽は再生中）", self.call({"verb": "media", "action": "play"}, session=EVEN))
+        self.assertEqual(fake.bodies, [
+            {"sessionId": EVEN, "op": "create", "verb": "media", "args": {"action": "play"}},
+            {"sessionId": EVEN, "op": "get", "id": RID}])
+
+    def test_p7_check_by_id(self):
+        self.use((200, req("expired", verb="media", origin="evenai")))
+        self.assertIn("スマホに届きませんでした", self.call({"id": RID}, session=EVEN))
+
+    def test_p8_other_verbs_not_sent(self):
+        fake = self.use((201, {"id": RID, "state": "pending"}))
+        for args in ({"verb": "status"}, {"verb": "search", "query": QUERY}):
+            with self.subTest(args=args):
+                self.assertIn(self.ONLY, self.call(args, session=EVEN))
+                blocked = plugin._gate(tool_name="kohako_phone_relay", args=args, session_id=EVEN)
+                self.assertEqual(blocked["action"], "block")
+                self.assertIn(self.ONLY, blocked["message"])
+        self.assertEqual(fake.bodies, [])
+
+    def test_p8_gate_lets_media_and_id_through(self):
+        for args in ({"verb": "media", "action": "play"}, {"id": RID}):
+            self.assertIsNone(plugin._gate(tool_name="kohako_phone_relay", args=args, session_id=EVEN))
+
+    def test_p9_unknown_is_not_retried(self):
+        fake = self.use((201, {"id": RID, "state": "pending"}), (200, req("unknown", verb="media", origin="evenai")))
+        self.assertIn("結果不明", self.call({"verb": "media", "action": "play"}, session=EVEN))
+        self.assertEqual([b["op"] for b in fake.bodies], ["create", "get"])
+
+    def test_refusals_reach_even(self):
+        self.use((409, {"error": "feature_off"}))
+        self.assertIn("この機能は OFF です", self.call({"verb": "media", "action": "play"}, session=EVEN))
 
 
 class Logs(Base):

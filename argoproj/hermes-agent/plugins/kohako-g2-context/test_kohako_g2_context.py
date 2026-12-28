@@ -587,6 +587,9 @@ class WebGateTests(unittest.TestCase):
         self.assertIsNone(self.gate(self.SID, 'home', 'kohako_location'))
         self.hook('kohako-web-evenai-mj0abc12', 'even', '近くのカフェは？')
         self.assertIsNone(self.gate('kohako-web-evenai-mj0abc12', 'even', 'kohako_location'))
+        # BOXP-1505: this gate leaves the phone relay to its own plugin (media only in the Even conversation).
+        self.assertIsNone(self.gate('kohako-web-evenai-mj0abc12', 'even', 'kohako_phone_relay',
+                                    {'verb': 'media', 'action': 'play'}))
         self.hook(self.SID, 'g2', plugin._G2_ENTRY + '\nここはどこ？')
         self.assertEqual(self.gate(self.SID, 'g2', 'kohako_location')['message'], plugin._NO_APPROVAL)
         self.hook(self.SID, 'touch', self.TOUCH)

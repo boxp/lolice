@@ -8,8 +8,9 @@ Spec: vault Projects/kohako-android-relay/relay-spec.md ("コハコ（Hermes）�
   the session again, keeps the queue, the per-feature switches the Owner set on the home screen, the stop and the
   device credentials. A ``search`` placed here waits for the Owner's approval on the home screen; ``status`` and
   ``media`` go straight to the phone once the Owner switched the feature on (Owner decision 6).
-- Only the home owner conversation ``kohako-web-<id>`` may call it (not the verifier ``kohako-verify-*`` nor the
-  Even AI ``kohako-web-evenai-*``); ``pre_tool_call`` refuses it elsewhere and the handler checks again. The
+- The home owner conversation ``kohako-web-<id>`` may call it; the Owner's Even AI conversation
+  ``kohako-web-evenai-<id>`` may use ``media`` and check its own request by ``id`` only (BOXP-1505). Not the
+  verifier ``kohako-verify-*``. ``pre_tool_call`` refuses it elsewhere and the handler checks again. The
   kohako-g2-context gate keeps G2 / touch / telop turns of the home session away from it.
 - Logs carry the verb, the result kind and the HTTP status only: never a query, a result value, an id or the key.
 """
@@ -32,12 +33,14 @@ TIMEOUT = 10
 MAX_RESPONSE = 64 * 1024
 WAIT_SECONDS = 15
 _HOME = re.compile(r"kohako-web-[0-9a-z]{6,12}")
+_EVEN = re.compile(r"kohako-web-evenai-[0-9a-z]{6,12}")
 _ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 _CONTROL = re.compile("[\u0000-\u001f\u007f-\u009f  ]")
 _ACTIONS = ("play", "pause", "next", "previous")
 
 _REFUSED = MARK + "この会話ではスマホに頼めません。"
 _TOOL_BLOCK = "スマホ中継の道具（kohako_phone_relay）はこの会話では使えません。"
+_EVEN_ONLY = "Even AI の会話から頼めるのは再生の操作だけです（verb=media の play・pause・next・previous）。"
 _INVALID = MARK + ("引数が正しくありません（verb は status・media・search。media は action に play・pause・next・"
                    "previous、search は query に 1〜100 文字の曲名（改行なし）。結果を確かめる時は id だけ）。")
 _UNAVAILABLE = MARK + "いまはスマホに頼めません。"
@@ -63,6 +66,7 @@ SCHEMA = {
         "verb=media で最後に音を出したアプリの再生・一時停止・次の曲・前の曲、verb=search で YouTube Music の"
         "検索を開く通知を出す（ご主人さまが家の画面で許可してから届く）。前の依頼の結果は id だけで確かめる。"
         "機能は家の画面でご主人さまが ON にしたものだけ使える。"
+        "Even AI の会話では verb=media と id だけ。"
     ),
     "parameters": {
         "type": "object",
@@ -92,6 +96,16 @@ def _monotonic():
 
 def _home(session_id):
     return isinstance(session_id, str) and _HOME.fullmatch(session_id) is not None
+
+
+def _even(session_id):
+    return isinstance(session_id, str) and _EVEN.fullmatch(session_id) is not None
+
+
+def _even_refuses(args):
+    """The Even AI conversation gets media and the check by id; out-of-contract arguments go on to parse_args."""
+    verb = args.get("verb") if isinstance(args, dict) else None
+    return verb is not None and verb != "media"
 
 
 def parse_args(args):
@@ -239,9 +253,13 @@ def _still(ident):
 def relay_tool(args, session_id="", **_kw):
     verb = "?"
     try:
-        if not _home(session_id):
+        even = _even(session_id)
+        if not even and not _home(session_id):
             _log.info("kohako-phone-relay: tool refused (session)")
             return _REFUSED
+        if even and _even_refuses(args):
+            _log.info("kohako-phone-relay: tool refused (even verb)")
+            return MARK + _EVEN_ONLY
         parsed = parse_args(args)
         if parsed is None:
             _log.info("kohako-phone-relay: tool result=invalid_args")
@@ -290,6 +308,8 @@ def _gate(*, tool_name=None, args=None, session_id=None, **_kw):
     try:
         if _home(session_id):
             return None
+        if _even(session_id):
+            return {"action": "block", "message": _EVEN_ONLY} if _even_refuses(args) else None
     except Exception as exc:
         _log.warning("kohako-phone-relay: gate error (%s)", type(exc).__name__)
     return {"action": "block", "message": _TOOL_BLOCK}
