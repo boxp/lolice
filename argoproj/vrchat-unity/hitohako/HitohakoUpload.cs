@@ -506,7 +506,8 @@ public static class HitohakoUpload
             case ServerRead.State.Unsure:
                 return Halt("要確認 " + name + (id == null ? " 新しい ID が分からない。" : !exists ? " 新しい ID は無いが、アバターが増えている。" : pending ? " 予約だけが残っている " + id + "。" : " " + line) + others);
         }
-        Mark("sent", line + others); sent.Add(cur.Id); fresh.Add(id); var pipe = Only(); SetId(pipe, id); EditorUtility.SetDirty(pipe); EditorSceneManager.MarkSceneDirty(pipe.gameObject.scene); var kept = EditorSceneManager.SaveScene(pipe.gameObject.scene) && File.ReadAllText(Scene).Contains(id);
+        sent.Add(cur.Id); fresh.Add(id); var pipe = Only(); SetId(pipe, id); EditorUtility.SetDirty(pipe); EditorSceneManager.MarkSceneDirty(pipe.gameObject.scene); var kept = EditorSceneManager.SaveScene(pipe.gameObject.scene) && File.ReadAllText(Scene).Contains(id);
+        Mark("sent", line + others); // 場面に ID を保存した後に付ける。間で止まっても「送信中」のままなので、次に読み直した時に保存し直せる
         if (!kept || a.ReleaseStatus != "private" || a.Name != cur.Name || !others.Same || !others.Found) return Halt("要確認 " + name + "は送ったが、決まりと違う所がある。" + line + others + (kept ? "" : "。新しい場面に ID を保存できない"));
         Note("送信済み", line + others); Say(name + "を送りました。" + line + others); return SendLine.Result.Ok;
     }
