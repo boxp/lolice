@@ -1,6 +1,6 @@
 name: boxp-prompt-cache
-version: 0.1.0
-description: Task Board notification turns (platform webhook, openai-codex) share one Codex prompt-cache bucket per identical system prompt and tool set (BOXP-1317). Only prompt_cache_key and the session_id / x-client-request-id headers change; the request body, transcript and session ids stay as they are. Off unless BOXP_WEBHOOK_SHARED_PROMPT_CACHE is exactly "true".
+version: 0.2.0
+description: Task Board notification turns (platform webhook, openai-codex) share one Codex prompt-cache bucket per identical system prompt and tool set (BOXP-1317). Rewrites prompt_cache_key and the session_id / x-client-request-id headers (BOXP_WEBHOOK_SHARED_PROMPT_CACHE exactly "true") and sends the unchanged skill text as its own developer message before the event (BOXP_WEBHOOK_SKILL_AS_DEVELOPER exactly "true"). Transcript and session ids stay as they are.
 author: boxp
 provides_middleware:
   - llm_request

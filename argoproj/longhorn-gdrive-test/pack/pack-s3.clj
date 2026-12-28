@@ -50,6 +50,7 @@
    :del-flush-ms (env-long "PACK_DEL_FLUSH_MS" 5000)
    :retry-ms [5000 10000 20000]
    :stats-ms (env-long "PACK_STATS_MS" 30000)
+   :boot-readers (env-long "PACK_BOOT_READERS" 4)
    :rclone-log (env "PACK_RCLONE_LOG" "/work/rclone.log")})
 
 ;; ---------------------------------------------------------------------------
@@ -98,6 +99,12 @@
   "§7.2-5: index from the idx segments, in seq order."
   [segs]
   (reduce apply-seg {} (sort-by #(get % "seq") segs)))
+
+(defn block-index
+  "§7.2-9: the durable index in key order, so that LIST reads only the range of its prefix.
+  assoc/merge/dissoc keep the order; build :durable only with this."
+  [index]
+  (into (sorted-map) index))
 
 (defn live-bytes-by-pack [index]
   (reduce (fn [m {:keys [pack len]}] (update m pack (fnil + 0) len)) {} (vals index)))
@@ -561,11 +568,43 @@
       (when-let [loc (or (get-in s [:pending key]) (get-in s [:durable key]))]
         {:size (:len loc) :t (:t loc) :etag (subs (:sha loc) 0 32)}))))
 
-(defn all-objects []
-  (let [s @state
-        blocks (merge (:durable s) (:pending s))]
-    (merge (into {} (for [[k loc] blocks] [k {:size (:len loc) :t (:t loc) :etag (subs (:sha loc) 0 32)}]))
-           (into {} (for [[k m] (:meta s)] [k {:size (alength ^bytes (:bytes m)) :t (:t m) :etag (:etag m)}])))))
+(defn block-object [loc] {:size (:len loc) :t (:t loc) :etag (subs (:sha loc) 0 32)})
+
+(defn under? [prefix [k _]] (str/starts-with? k prefix))
+
+(defn after-prefix
+  "The smallest string above every string that starts with p (nil when there is none this simple)."
+  [p]
+  (let [i (dec (count p)) c (int (.charAt ^String p i))]
+    (when (< c 0xffff) (str (subs p 0 i) (char (inc c))))))
+
+(defn range-under
+  "The entries of the sorted index under prefix. Of the keys that share one common prefix
+  only the first is returned: LIST answers with the common prefix alone."
+  [index prefix delimiter]
+  (loop [from prefix acc []]
+    (let [[head more]
+          (loop [kvs (subseq index >= from) acc acc]
+            (let [kv (first kvs)]
+              (if-not (and kv (under? prefix kv))
+                [acc nil]
+                (let [k (key kv)
+                      i (when-not (str/blank? delimiter) (str/index-of k delimiter (count prefix)))
+                      nxt (when i (after-prefix (subs k 0 (+ i (count delimiter)))))]
+                  (if nxt [(conj acc kv) nxt] (recur (rest kvs) (conj acc kv)))))))]
+      (if more (recur more head) head))))
+
+(defn objects-under
+  "§7.2-9: the objects of state s that LIST with prefix and delimiter needs, {key {:size :t :etag}}.
+  Only a range of the (sorted) durable index is read; pending blocks and meta are few."
+  [s prefix delimiter]
+  (let [in? (fn [kv] (under? prefix kv))
+        blocks (fn [kvs] (map (fn [[k loc]] [k (block-object loc)]) kvs))]
+    (-> {}
+        (into (blocks (range-under (:durable s) prefix delimiter)))
+        (into (blocks (filter in? (:pending s))))
+        (into (map (fn [[k m]] [k {:size (alength ^bytes (:bytes m)) :t (:t m) :etag (:etag m)}])
+                   (filter in? (:meta s)))))))
 
 (defn object-headers [{:keys [size t etag]}]
   {"Content-Length" (str size) "Last-Modified" (http-time t) "ETag" (str "\"" etag "\"")
@@ -608,7 +647,7 @@
       (and (nil? key) (= method "GET") (= "2" (get q "list-type")))
       (let [prefix (get q "prefix" "") delim (get q "delimiter" "")]
         (stat! :lists 1)
-        (resp 200 (list-xml bucket prefix delim (list-objects (all-objects) prefix delim))))
+        (resp 200 (list-xml bucket prefix delim (list-objects (objects-under @state prefix delim) prefix delim))))
       (and (nil? key) (= method "HEAD")) (resp 200 "")
       (nil? key) (s3-error 501 "NotImplemented" "bucket operation not supported")
       (seq (dissoc q "x-id")) (s3-error 501 "NotImplemented" "sub-resource not supported")
@@ -640,15 +679,80 @@
 ;; ---------------------------------------------------------------------------
 ;; boot (§7.2-5)
 
+(declare scan-rclone-log!)
+
+(defn drive-errors [] (merge {:http403 0 :http429 0 :http5xx 0} (select-keys @stats [:http403 :http429 :http5xx])))
+
+(defn boot-stop! [why m] (throw (ex-info "boot stopped" (assoc m :why why))))
+
+(defn check-idx-names!
+  "§7.2-5 (1)(2): every file in idx/ is <10 digits>.json, once."
+  [files]
+  (when-let [bad (seq (remove #(re-matches #"idx/\d{10}\.json" (get % "Path")) files))]
+    (boot-stop! "name" {:files (count bad)}))
+  (when-not (or (empty? files) (apply distinct? (map #(get % "Path") files)))
+    (boot-stop! "duplicate" {:files (- (count files) (count (set (map #(get % "Path") files))))})))
+
+(defn read-idx!
+  "§7.2-5 (3)-(6): one idx segment, only when it is what the listing says."
+  [f]
+  (let [n (seg-seq (get f "Name"))
+        tmp (work-file "boot" (get f "Name"))]
+    (try
+      (try (get-file! (get f "Path") tmp)
+           (catch Exception _ (boot-stop! "download" {:idx n})))
+      (when-not (= (get f "Size") (.length tmp))
+        (boot-stop! "size" {:idx n :listed (get f "Size") :read (.length tmp)}))
+      (let [seg (try (json/parse-string (slurp tmp)) (catch Exception _ nil))]
+        (when-not (map? seg) (boot-stop! "json" {:idx n}))
+        (when-not (= n (get seg "seq")) (boot-stop! "seq" {:idx n}))
+        seg)
+      (finally (.delete tmp)))))
+
+(defn read-all-idx!
+  "§7.2-5: every idx segment, read by :boot-readers threads. Throws unless all of them were
+  read and checked; after the first failure no further download starts. Reads only."
+  [files]
+  (let [readers (:boot-readers config)
+        _ (when-not (and (integer? readers) (pos? readers)) (boot-stop! "readers" {}))
+        _ (check-idx-names! files)
+        t0 (now-ms) total (count files)
+        todo (atom (seq files))
+        segs (atom []) failed (atom nil)
+        work (fn []
+               (try
+                 (loop []
+                   (when-let [f (when-not @failed (ffirst (swap-vals! todo next)))]
+                     (let [seg (read-idx! f)] (swap! segs conj seg))
+                     (recur)))
+                 (catch Throwable e (compare-and-set! failed nil e))))
+        pool (Executors/newFixedThreadPool (int readers))]
+    (dotimes [_ readers] (.submit pool ^Runnable work))
+    (.shutdown pool)
+    (while (not (.awaitTermination pool (long (:stats-ms config)) TimeUnit/MILLISECONDS))
+      (scan-rclone-log!)
+      (event! "boot-progress" (merge (drive-errors) {:done (count @segs) :total total :secs (/ (- (now-ms) t0) 1000.0)})))
+    (when-let [e @failed] (throw e))
+    (when-not (= total (count @segs)) (boot-stop! "count" {:listed total :read (count @segs)}))
+    @segs))
+
+(defn boot-idx! [files]
+  (try (read-all-idx! files)
+       (catch Throwable e
+         (scan-rclone-log!)
+         (event! "boot-failed" (merge (drive-errors) {:why "error"} (ex-data e)))
+         (throw e))))
+
 (defn boot! []
   (let [t0 (now-ms)
         files (list-files "")
+        t-list (now-ms)
         by-dir (group-by #(first (str/split (get % "Path") #"/" 2)) files)
-        seg-files (filter #(seg-seq (get % "Name")) (get by-dir "idx"))
-        segs (doall (for [f seg-files]
-                      (let [tmp (work-file "boot" (get f "Name"))]
-                        (get-file! (get f "Path") tmp)
-                        (let [seg (json/parse-string (slurp tmp))] (.delete tmp) seg))))
+        seg-files (get by-dir "idx")
+        ;; Everything below may delete: it runs only when every listed idx was read and checked.
+        segs (boot-idx! seg-files)
+        t-idx (now-ms)
+        max-seq (reduce max 0 (map #(get % "seq") segs))
         index (rebuild segs)
         pack-files (into {} (for [f (get by-dir "packs")
                                   :let [[_ id] (re-matches #"^packs/(.+)\.pack$" (get f "Path"))] :when id]
@@ -663,7 +767,7 @@
                             (.delete tmp)
                             [k {:bytes bs :etag (subs (sha256-hex bs) 0 32)
                                 :t (.toEpochMilli (Instant/parse (get f "ModTime")))}]))))
-        t-ms (fn [ix] (into {} (for [[k loc] ix] [k (assoc loc :t t0)])))]
+        t-ms (fn [ix] (block-index (for [[k loc] ix] [k (assoc loc :t t0)])))]
     (doseq [p doomed] (delete-file! (str "packs/" p ".pack")))
     ;; §7.2-5: an empty store (no live block, no pack, no meta) keeps no idx either, so a
     ;; fully deleted test leaves nothing on Drive. The idx carry no information then.
@@ -671,18 +775,26 @@
       (doseq [f seg-files] (delete-file! (get f "Path"))))
     (reset! state {:durable (t-ms index) :pending {} :open nil :uploading {}
                    :packs (apply dissoc pack-files doomed) :meta meta :pdel []
-                   :seq (reduce max 0 (map #(get % "seq") segs)) :last-req (now-ms) :last-del 0})
-    (event! "boot" {:packs (count (:packs @state)) :blocks (count index)
-                    :block_bytes (reduce + 0 (map :len (vals index)))
-                    :pack_bytes (reduce + 0 (vals (:packs @state)))
-                    :meta (count meta) :segments (count segs) :removed_packs (count doomed)
-                    :secs (/ (- (now-ms) t0) 1000.0)})))
+                   :seq max-seq :last-req (now-ms) :last-del 0})
+    (scan-rclone-log!)
+    (event! "boot" (merge (drive-errors)
+                          {:packs (count (:packs @state)) :blocks (count index)
+                           :block_bytes (reduce + 0 (map :len (vals index)))
+                           :pack_bytes (reduce + 0 (vals (:packs @state)))
+                           :meta (count meta) :segments (count segs) :removed_packs (count doomed)
+                           :removed_pack_bytes (reduce + 0 (map pack-files doomed))
+                           :seq_gaps (- max-seq (count segs)) :readers (:boot-readers config)
+                           :list_secs (/ (- t-list t0) 1000.0) :idx_secs (/ (- t-idx t-list) 1000.0)
+                           :secs (/ (- (now-ms) t0) 1000.0)}))))
 
 ;; ---------------------------------------------------------------------------
 ;; compaction (§7.2-6)
 
 (defn compact! []
   (let [{:keys [dead repack]} (compaction-plan (:packs @state) (:durable @state) (:compact-ratio config))
+        ;; Process one old pack per exclusive section, including dead packs.
+        repack (when (empty? dead) (take 1 repack))
+        dead (take 1 dead)
         before {:packs (count (:packs @state)) :pack_bytes (reduce + 0 (vals (:packs @state)))}]
     (when (or (seq dead) (seq repack))
       (persist-deletes!)
@@ -717,13 +829,24 @@
                          :bytes_before (:pack_bytes before) :bytes_after (reduce + 0 (vals (:packs @state)))
                          :repacked (count repack) :removed (count dead)}))))
 
+;; Longhorn engine v1.12.2 backupstore/lock.go: renew every 60s, expire
+;; after 150s by FileTime. Only ignore the exact Go json.Marshal(FileLock)
+;; wire format after 10 minutes. Unknown formats and timestamps block.
+(def lock-grace-ms (* 10 60 1000))
+(defn stale-valid-lock? [key {:keys [bytes t]} now]
+  (and (integer? t) (pos? t) (< t (- now lock-grace-ms))
+       (bytes? bytes)
+       (when-let [[_ name] (re-matches #"\{\"Name\":\"(lock-[0-9a-f]{16})\",\"Type\":[12],\"Acquired\":(?:true|false)\}"
+                                      (String. ^bytes bytes "UTF-8"))]
+         (str/ends-with? key (str "/locks/" name ".lck")))))
+
 (defn compaction-due? []
-  (let [s @state
-        {:keys [dead repack]} (compaction-plan (:packs s) (:durable s) (:compact-ratio config))]
-    (and (or (seq dead) (seq repack))
-         (> (- (now-ms) (:last-req s 0)) (:compact-idle-ms config))
+  (let [s @state now (now-ms)]
+    (and (> (- now (:last-req s 0)) (:compact-idle-ms config))
          (nil? (:open s)) (empty? (:uploading s))
-         (not-any? lock-key? (keys (:meta s))))))
+         (every? (fn [[k v]] (or (not (lock-key? k)) (stale-valid-lock? k v now))) (:meta s))
+         (let [{:keys [dead repack]} (compaction-plan (:packs s) (:durable s) (:compact-ratio config))]
+           (boolean (or (seq dead) (seq repack)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; background loop

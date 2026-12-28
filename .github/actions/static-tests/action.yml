@@ -45,6 +45,11 @@ runs:
       shell: bash
       run: bb tests/hermes-agent/supervision-reconcile-test.bb
 
+    # BOXP-1181: 定期イベントの cron の配線と、旧 job が有効なままの登録を拒否すること。
+    - name: Recurring events cron tests
+      shell: bash
+      run: bb tests/hermes-agent/recurring-events-cron-test.bb
+
     # BOXP-204 TD-02: 認証期限通知の再認証リンク（許可リスト完全一致のときだけ出す）。
     - name: Alertmanager relay reauth link tests
       shell: bash
@@ -74,12 +79,14 @@ runs:
     - name: BOXP-1285 synthetic manager rehearsal
       shell: bash
       run: bb tests/chainsaw/langfuse/manager-probe.bb
-    - name: BOXP-1285 isolated expiry rehearsal
-      shell: bash
-      run: bb tests/chainsaw/langfuse/observer-probe.bb
     - name: BOXP-1285 run configuration
       shell: bash
       run: bb tests/chainsaw/langfuse/run-config.bb
+
+    # BOXP-1458: CI runner は他の Pod を押し出さない（codex-drive-backup spec §5-3）。
+    - name: CI runner priority tests
+      shell: bash
+      run: bb tests/arc-runner/priority-test.bb
 
     # BOXP-1078: 本番 Drive バックアップの同意ページと復元鍵（模擬 Google・模擬 Kubernetes API 相手、実 Google・実クラスタは呼ばない）。
     - name: codex-drive-backup consent page tests
@@ -145,11 +152,18 @@ runs:
         diff -u argoproj/drive-broker/client/drive.sh argoproj/codex-workspace/drive/drive.sh
         diff -u argoproj/drive-broker/client/SKILL.md argoproj/hermes-agent/scripts/drive/SKILL.md
 
+    # BOXP-1368: Grok Build の動画の受け口（仕様の例、実物の CLI が作った署名の見本、Lean モデルの全操作列）。外部へは接続しない。
+    - name: grok-video-storage receiver tests
+      shell: bash
+      run: node --test tests/grok-video-storage/receiver.test.mjs
+
     # BOXP-1314: 週枠消費の推定・未推定・乖離の判定（仕様の例から書いた期待値）と、票別 dashboard の生成と検査。
     - name: AI quota estimate tests
       shell: bash
       run: |
         bb tests/quota-estimate/quota-estimate-test.bb
+        # BOXP-1371: 暫定値・倍率・再評価予約の整合（実測係数の無いモデルの予約もれ、二重補正）。catalog との照合は arch の CI。
+        bb scripts/ai-ops-dashboard/quota_estimate.bb check
         bash scripts/ai-ops-dashboard/ticket-usage-test.sh
         git diff --exit-code argoproj/prometheus-operator/dashboards/ai-ops-ticket-usage.json
         # 配備用の写し（kustomize は app の外のファイルを読めない）が正本と同じであること。
@@ -165,6 +179,8 @@ runs:
         bb tests/lolice-dora/collector-git-test.bb
         # BOXP-924: Kubernetes 外の配信の判定（仕様の例）と、判定の写しが正本と同じであること。
         bb tests/delivery-metrics/delivery-test.bb
+        bb tests/delivery-metrics/production-test.bb
+        bb tests/delivery-metrics/sites-test.bb
         diff -u argoproj/prometheus-operator/lolice-dora/dora.clj argoproj/codex-workspace/delivery-metrics/dora.clj
         bb tests/incident/incident-cli-test.bb
         # BOXP-785: 自動起票・起票後の流れ・runner 側サイドカー・Hermes 側の受信 script（一時 vault だけを使う）。

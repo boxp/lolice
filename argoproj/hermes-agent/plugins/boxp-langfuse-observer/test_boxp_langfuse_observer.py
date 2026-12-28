@@ -1779,6 +1779,16 @@ class ObserverTest(unittest.TestCase):
         self.assertEqual(json.loads(usage["value"]["stringValue"]),
                          {"input": 6, "output": 3, "input_cached_tokens": 4, "output_reasoning_tokens": 2})
 
+    def test_usage_from_hermes_v1_hook_is_not_reduced_twice(self):
+        # BOXP-1317: Hermes v1.0.0 input_tokens already excludes the cache buckets; prompt_tokens is the inclusive
+        # total (vault Projects/hermes-webhook-prompt-cache/spec.md, example prompt 100 / input 60 / read 40).
+        self.assertEqual(plugin._usage({"input_tokens": 60, "cache_read_tokens": 40, "cache_write_tokens": 0,
+                                        "prompt_tokens": 100, "output_tokens": 5, "reasoning_tokens": 2, "total_tokens": 105}),
+                         {"input": 60, "output": 3, "input_cached_tokens": 40, "output_reasoning_tokens": 2})
+        self.assertEqual(plugin._usage({"input_tokens": 10, "cache_read_tokens": 80, "cache_write_tokens": 10,
+                                        "prompt_tokens": 100, "output_tokens": 5}),
+                         {"input": 10, "output": 5, "input_cached_tokens": 80, "input_cache_creation": 10})
+
     def test_ids_are_deterministic(self):
         with capture_turns() as turns:
             run_turn()

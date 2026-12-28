@@ -2,11 +2,12 @@
 ;; BOXP-785: runner 側の自動起票の入口（仕様: Obsidian Projects/lolice-incident-recovery/spec.md 7.1・7.3・7.4）。
 ;; codex-workspace Pod のサイドカーとして動き、Task Board runner の新規着手ガード（disk-guard の hard 段階）と
 ;; 同じ条件を測る。条件が続いたら incident.bb auto-open を呼ぶだけで、復旧操作・確認・記録を閉じることはしない。
-;; 警告（soft 段階など）では起票しない。LLM は起動しない。
+;; 空きがガード以上でも、runner が空き容量のために通常の開始を待たせている（start-guard.json の waiting が空でない）なら
+;; 同じ機能停止と見なす（BOXP-1439、仕様 13.2）。待つ票の無い警告（soft 段階だけ）では起票しない。LLM は起動しない。
 ;;
 ;;   bb incident_watch.bb loop                 # INTERVAL 秒ごとに once
 ;;   bb incident_watch.bb once [--free-bytes N|unknown] [--free-inode-percent P|unknown] [--synthetic]
-;; 共通: --vault DIR --state-dir DIR
+;; 共通: --vault DIR --state-dir DIR --start-guard FILE（既定 INCIDENT_WATCH_ROOT/start-guard.json。訓練では渡したときだけ読む）
 ;; env: INCIDENT_WATCH_ROOT（測る場所）、INCIDENT_WATCH_MIN_FREE_BYTES（既定 8589934592 = runner の
 ;;      CODEX_TASK_BOARD_MIN_FREE_BYTES）、INCIDENT_WATCH_MIN_FREE_INODE_PERCENT（3）、INCIDENT_WATCH_SUSTAIN（5 回）、
 ;;      INCIDENT_WATCH_REFILE_SECONDS（600）、INCIDENT_WATCH_INTERVAL_SECONDS（60）、INCIDENT_CLI、
@@ -32,6 +33,7 @@
 (def handoff-timeout-ms (env-long "INCIDENT_HANDOFF_TIMEOUT_MS" 180000))
 (def handoff-yield-ms (env-long "INCIDENT_HANDOFF_YIELD_MS" 20000))
 (def review-timeout-ms (env-long "ALERT_REVIEW_TIMEOUT_MS" 300000))
+(def start-guard-max-age 300) ; 秒。runner は開始判定のたび（約 60 秒ごと）に書く
 (def dedupe-key "codex-task-board-runner/new-work-blocked")
 
 (defn now [] (or (some-> (System/getenv "INCIDENT_NOW") java.time.Instant/parse)
@@ -64,18 +66,33 @@
   (boolean (or (and (some? free-bytes) (< free-bytes min-free-bytes))
                (and (some? free-inode-percent) (< free-inode-percent min-free-inode)))))
 
+(defn read-start-guard
+  "runner が書いた開始抑止の状態（仕様 13.1）。{:state :blocked（待つ票あり）／:clear（なし）／:unknown :waiting :stage}。
+  無い・読めない・5 分より古い・runner が判定できなかった回は :unknown（停止とも正常とも見なさない）。"
+  [file at]
+  (let [g (try (json/parse-string (slurp (str file)) true) (catch Exception _ nil))
+        age (try (- (.getEpochSecond at) (.getEpochSecond (java.time.Instant/parse (:heartbeat g)))) (catch Exception _ nil))
+        waiting (:waiting g)]
+    (if (and (true? (:decided g)) age (<= -60 age start-guard-max-age) (sequential? waiting))
+      {:state (if (seq waiting) :blocked :clear) :waiting (filter #(re-matches #"[A-Z]+-\d+" (str %)) waiting) :stage (:stage g)}
+      {:state :unknown})))
+
 (defn gib [n] (format "%.1f" (/ (double n) 1073741824.0)))
 
 (defn file!
   "auto-open を呼ぶ。{:ok? :result :error}"
-  [vault {:keys [free-bytes free-inode-percent]} consecutive synthetic?]
+  [vault {:keys [free-bytes free-inode-percent start-guard] :as m} consecutive synthetic?]
   (let [cli (or (System/getenv "INCIDENT_CLI") (str (fs/path (fs/parent *file*) "incident.bb")))
-        evidence (str "空き " (if free-bytes (str (gib free-bytes) "GiB") "不明") "（新規着手ガード " (gib min-free-bytes) "GiB）、"
+        evidence (str (if (low? m) "ガード未満" "開始待ち") ": 空き " (if free-bytes (str (gib free-bytes) "GiB") "不明") "（新規着手ガード " (gib min-free-bytes) "GiB）、"
                       "空き inode " (if free-inode-percent (str free-inode-percent "%") "不明") "（ガード " min-free-inode "%）が "
-                      consecutive " 回連続。runner は通常の新規依頼を開始しない")
+                      consecutive " 回連続。"
+                      (if (= :blocked (:state start-guard))
+                        (str "runner が空き容量のため " (count (:waiting start-guard)) " 件の開始を待たせている（段階 " (:stage start-guard) "、"
+                             (str/join "・" (take 10 (:waiting start-guard))) "）")
+                        "runner は通常の新規依頼を開始しない"))
         args (concat ["bb" cli "auto-open" "--source" "runner" "--writer" "workspace" "--detector" "incident-watch"
                       "--key" dedupe-key "--service" "codex-task-board-runner" "--severity" "sev2"
-                      "--title" "Task Board runner が新規依頼を開始しない（codex-workspace の空き容量がガード未満）"
+                      "--title" "Task Board runner が新規依頼を開始しない（codex-workspace の空き容量不足）"
                       "--evidence" evidence "--vault" vault]
                      (when synthetic? ["--synthetic"]))
         r (try (let [proc (p/process args {:out :string :err :string})
@@ -94,13 +111,17 @@
   (let [;; 判定できる = ガード未満が 1 つでも測れた（止まっている）か、両方測れた（止まっていない）。
         ;; 片方しか測れずその値がガード以上のときは、測れない方が不足しているかもしれないので判定しない。
         known? (or (low? m) (and (some? (:free-bytes m)) (some? (:free-inode-percent m))))
-        consecutive (cond (not known?) (:consecutive state 0) (low? m) (inc (:consecutive state 0)) :else 0)
+        guard (get-in m [:start-guard :state])
+        ;; BOXP-1439（仕様 13.2）: 停止 = ガード未満か、開始を待つ票がある。0 に戻すのは、両方測れてガード以上で、待つ票も無いとき。
+        stopped? (or (low? m) (= :blocked guard))
+        clear? (and known? (not stopped?) (= :clear guard))
+        consecutive (cond stopped? (inc (:consecutive state 0)) clear? 0 :else (:consecutive state 0))
         blocked? (>= consecutive sustain)
         since-file (when-let [t (:last_file_at state)] (- (.getEpochSecond at) (.getEpochSecond (java.time.Instant/parse t))))
-        file? (and blocked? known?
+        file? (and blocked? stopped?
                    (or (not (:blocked state)) (false? (:last_file_ok state)) (nil? since-file) (>= since-file refile-seconds)))
         unfiled? (and (not blocked?) (false? (:last_file_ok state)))]
-    [(cond-> (assoc state :consecutive consecutive :blocked blocked? :measurement_ok known?
+    [(cond-> (assoc state :consecutive consecutive :blocked blocked? :measurement_ok known? :start_guard_ok (not= :unknown guard)
                     :free_bytes (:free-bytes m) :free_inode_percent (:free-inode-percent m) :heartbeat (str at))
        unfiled? (assoc :last_file_ok nil :last_unfiled_at (str at)))
      file?]))
@@ -188,6 +209,8 @@
             {:free-bytes (override (:free-bytes opts)) :free-inode-percent (override (:free-inode-percent opts))}
             (measure root))
         at (now)
+        guard-file (or (:start-guard opts) (when-not (:synthetic opts) (str (fs/path root "start-guard.json"))))
+        m (assoc m :start-guard (if guard-file (read-start-guard guard-file at) {:state :clear}))
         [state file?] (step state m at)
         ;; 起票は巡回より先。巡回は起票と同じ vault のロックを握るので、少し待っても終わらなければ止めてから起票する
         ;; （巡回は 票 → 記録 の順に書くので、途中で止めても次の巡回がやり直せる。仕様 11.2 の 5・8）。
@@ -214,7 +237,7 @@
              (println (json/generate-string s)))
     "loop" (loop []
              (try (let [s (once! opts)]
-                    (when (or (:blocked s) (pos? (:consecutive s 0)) (false? (:measurement_ok s)))
+                    (when (or (:blocked s) (pos? (:consecutive s 0)) (false? (:measurement_ok s)) (false? (:start_guard_ok s)))
                       (println (json/generate-string s))))
                   (catch Throwable e (binding [*out* *err*] (println "incident-watch:" (.getMessage e)))))
              (Thread/sleep (* 1000 interval-seconds))

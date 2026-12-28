@@ -44,15 +44,23 @@ BOXP-1156 (INC-14 AI-2): also serves codex_review_* from the runner's review usa
 number of distinct PRs stopped by a provider safety refusal. Labels are model, result and window
 only; PR URLs are read only to count distinct PRs and never exported (spec: Obsidian
 Projects/codex-review-refusal-monitoring/spec.md).
+
+BOXP-1459: also serves ai_aux_* (auxiliary model evaluation calls and verdicts on synthetic cases) from
+the JSONL ledger that aux_eval.bb appends to; see aux_metrics.py.
 """
 import os
 import json
 import math
 import re
+import sys
 from datetime import datetime, timezone
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import aux_metrics  # BOXP-1459: same file in both ai-ops-metrics
+
+AUX_LEDGER_DIR = os.environ.get("AI_AUX_LEDGER_DIR", "")
 PATH = os.environ.get("AI_OPS_METRICS_FILE", "/data/ai-ops/metrics.prom")
 SUBSCRIPTION_PATH = os.environ.get("AI_SUBSCRIPTION_METRICS_FILE", "")
 AGENT_AUTH_PATH = os.environ.get("AI_AGENT_AUTH_METRICS_FILE", "")
@@ -283,6 +291,8 @@ SAFE_LABEL = re.compile(r"[^A-Za-z0-9_.:/-]")
 INCOMPLETE_REASONS = ("unreadable", "unterminated", "no_frontmatter", "bad_name", "over_limit")
 # BOXP-785 (spec 7.3, 8.2): follow-up stage per record, open dedupe keys, runner-side watcher state, drill switch.
 INCIDENT_WATCH_STATUS_FILE = os.environ.get("INCIDENT_WATCH_STATUS_FILE", "")
+# BOXP-1439 (spec 13.1): starts the runner's disk guard holds back. Counts and times only, no ticket ids.
+START_GUARD_FILE = os.environ.get("START_GUARD_FILE", "")
 INCIDENT_DRILL_FILE = os.environ.get("INCIDENT_DRILL_FILE", "")
 # BOXP-800 (spec 11.4): state of the hand-off pass that links open records to Task Board tickets (counts only).
 INCIDENT_HANDOFF_STATUS_FILE = os.environ.get("INCIDENT_HANDOFF_STATUS_FILE", "")
@@ -506,12 +516,33 @@ def watch_metrics(now):
         metric("lolice_incident_watch_blocked", "1 while the new-work guard condition has held long enough to file.",
                flag(st_.get("blocked")))
         metric("lolice_incident_watch_measurement_ok", "1 when the last check could decide blocked or not (both values measured, or one below its guard).", flag(st_.get("measurement_ok")))
+        metric("lolice_incident_watch_start_guard_ok", "1 when the runner's start guard state was fresh and decided at the last check.",
+               flag(st_.get("start_guard_ok")))
         metric("lolice_incident_watch_last_file_ok", "1 when the last automatic filing succeeded, 0 when it failed.",
                flag(st_.get("last_file_ok")))
         metric("lolice_incident_watch_last_file_timestamp_seconds", "Last automatic filing attempt.", ts(st_.get("last_file_at")))
         metric("lolice_incident_watch_last_unfiled_timestamp_seconds",
                "Last time the new-work guard condition ended while the automatic filing had not succeeded.",
                ts(st_.get("last_unfiled_at")))
+    if START_GUARD_FILE:
+        try:
+            with open(START_GUARD_FILE, "rb") as fh:
+                sg = json.loads(fh.read(256 * 1024).decode("utf-8", "replace"))
+        except (OSError, ValueError):
+            sg = None
+        sg = sg if isinstance(sg, dict) else {}
+        # An undecided or unreadable state is unknown: no count rather than zero.
+        waiting = sg.get("waiting") if sg.get("decided") is True and isinstance(sg.get("waiting"), list) else None
+        episode = sg.get("episode") if waiting and isinstance(sg.get("episode"), dict) else {}
+        prunes = episode.get("prunes")
+        metric("codex_task_board_start_guard_heartbeat_timestamp_seconds", "Last start decision written by the runner.",
+               ts(sg.get("heartbeat")))
+        metric("codex_task_board_start_guard_waiting", "Tickets the runner did not start because of free space or inodes.",
+               len(waiting) if waiting is not None else None)
+        metric("codex_task_board_start_guard_since_timestamp_seconds", "Start of the current stop (absent when nothing waits).",
+               ts(episode.get("started_at")))
+        metric("codex_task_board_start_guard_prunes", "Early prunes started during the current stop.",
+               prunes if isinstance(prunes, int) and not isinstance(prunes, bool) and 0 <= prunes < 10**6 else None)
     if INCIDENT_HANDOFF_STATUS_FILE:
         # BOXP-800（spec 11.4）: 引継ぎの巡回の状態。数だけを出し、記録・票の ID や失敗の本文は出さない。
         try:
@@ -945,6 +976,7 @@ class Handler(BaseHTTPRequestHandler):
             out += cached_incidents()
         if TICKET_RUNS_DIR:
             out += cached_review_refusal()
+        out += aux_metrics.cached(AUX_LEDGER_DIR)
         out += watch_metrics(int(time.time()))
         self._send(200, out, "text/plain; version=0.0.4")
 

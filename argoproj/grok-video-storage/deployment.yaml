@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: receiver
+  annotations:
+    secret.reloader.stakater.com/reload: "receiver"
+spec:
+  # 使用済みの印と容量はこの 1 プロセスと PVC だけが持つ。
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: receiver
+  template:
+    metadata:
+      labels:
+        app: receiver
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: receiver
+          image: docker.io/library/node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
+          command: ["node", "/app/receiver.mjs"]
+          env:
+            - name: DATA_DIR
+              value: /data
+            - name: SECRET_DIR
+              value: /var/run/secrets/receiver
+            - name: PUBLIC_HOST
+              value: grok-video.b0xp.io
+            - name: BUCKET
+              value: grok-video
+            - name: REGION
+              value: auto
+            # 秘密ではない鍵の名前。codex-workspace の external-secret-grok-video.yaml と同じ値にする。
+            - name: ACCESS_KEY_ID
+              value: grok-video-put
+          ports:
+            - name: external
+              containerPort: 8080
+            - name: internal
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: internal
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: internal
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: app
+              mountPath: /app
+              readOnly: true
+            - name: secret
+              mountPath: /var/run/secrets/receiver
+              readOnly: true
+            - name: videos
+              mountPath: /data
+      volumes:
+        - name: app
+          configMap:
+            name: receiver
+        - name: secret
+          secret:
+            secretName: receiver
+            defaultMode: 0440
+        - name: videos
+          persistentVolumeClaim:
+            claimName: videos

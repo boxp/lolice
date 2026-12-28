@@ -1,0 +1,82 @@
+# 公開しない一式を、codex-workspace から project の PVC の専用フォルダーへ1回だけ置く一時 Job（BOXP-1409 CD-06）。
+# 使い方は README「一式の直接配置」。使うたびに、Job の名前・subPath・DROP_* を書き換える。
+# - 本番の unity-editor（Deployment・Pod・通信規則）は変えない。見せるのは subPath のフォルダー1つだけ。
+# - project は RWO なので、unity-editor と同じノードに置く。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kit-drop-20261224-1
+  namespace: vrchat-unity
+  annotations:
+    # 待っているあいだ、本番の Application の状態を Progressing にしない。
+    argocd.argoproj.io/ignore-healthcheck: "true"
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        app: kit-drop
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 10
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: unity-editor
+              topologyKey: kubernetes.io/hostname
+      # fsGroup は付けない（PVC の所有者を書き換えないため）。
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+        sysctls:
+          # root なしで 80 番を待ち受ける（codex-workspace の外向き規則を変えずに済む番号）。
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "80"
+      containers:
+        - name: drop
+          image: ghcr.io/boxp/arch/vrchat-unity
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-I", "/app/receive.py"]
+          env:
+            - name: DROP_NAME
+              value: kohako-1409-okaeri.tgz
+            - name: DROP_BYTES
+              value: "26924771"
+            - name: DROP_SHA256
+              value: 0c5a6817b76c396ad87e6aa878c5e818bffaf7405128f28961e273c74092746e
+          ports:
+            - name: http
+              containerPort: 80
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - name: project
+              mountPath: /drop
+              # 既にあるフォルダーだけを指す（無いと kubelet が別の所有者で作る）。
+              subPath: .ops/okaeri-upload/okaeri-20261224-1
+            - name: app
+              mountPath: /app
+              readOnly: true
+      volumes:
+        - name: project
+          persistentVolumeClaim:
+            claimName: vrchat-unity-project
+        - name: app
+          configMap:
+            name: kit-drop

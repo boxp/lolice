@@ -34,6 +34,8 @@ loliceは、ArgoCDを使用して個人用オンプレミスKubernetesクラス�
 
 ## よく使うコマンド
 
+- push の前に commit して `scripts/prepush-check` を実行し、最後に出る要約を PR の本文に貼ってください（BOXP-1379 の試行）。0 だけが合格です（1 は不合格、2 は前提の誤り、3 は判定できない検査あり）。検査を弱めて通さず、合格しても CI を待ってください。
+
 これはYAMLマニフェストを使用したGitOpsリポジトリのため、従来のビルド/テストコマンドはありません。以下は便利なコマンドです：
 
 ### Kubernetesマニフェストの検証
@@ -94,7 +96,7 @@ kustomize build argoproj/<app-name>/overlays/<env>/
 ### External Secretsパターン
 シークレットはExternal Secrets Operatorを介して管理され、AWS SSMから同期されます：
 ```yaml
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: <secret-name>
@@ -124,7 +126,7 @@ Pod間通信を制限するNetworkPolicyリソースを通じてセキュリテ�
 - ArgoCDへの安全なAPIアクセスにCloudflare Accessを使用
 - diff出力を自動的にPRにコメント
 - 手元で静的ゲートを再現: `scripts/static-manifest-check.sh`（kustomize / yq / conftest が必要）
-- Renovate: minor/patchは自動merge（`renovate.json`）。GitHubのauto-mergeがrequired status check通過後にmergeする。major、external-secretsは手動
+- Renovate: minor/patchは自動merge（`renovate.json`）。GitHubのauto-mergeがrequired status check通過後にmergeする。major、external-secrets、Haas（`even-g2-lab/deployment-kohako-stt-haas.yaml`、更新のたびに音声認識が数分止まる）は手動
 - Argo CD 本体（`argoproj/argocd`）の upstream manifests/base は `argoproj/argocd/vendor/argo-cd/` に取り込み済み（BOXP-1008、生成時に GitHub を取得しない）。版は `argoproj/argocd/upstream.env` が正。Renovate の版更新 PR は自動 merge せず、PR ブランチで `scripts/argocd-upstream/vendor.sh` を実行して commit する。vendor/ は手で編集せず、lolice 側の変更は `overlays/` に書く
 
 ## 重要なガイドライン

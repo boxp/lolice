@@ -3,3 +3,4 @@ kind: Kustomization
 
 resources:
   - parameter-store.yaml
+  - storage-version-migration.yaml

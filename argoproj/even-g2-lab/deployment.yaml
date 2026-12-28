@@ -72,6 +72,9 @@ spec:
             # BOXP-332 (M5): in-cluster whisper.cpp (deployment-kohako-stt.yaml). Unset = voice disabled.
             - name: KOHAKO_STT_URL
               value: http://kohako-stt.even-g2-lab.svc.cluster.local:8080
+            # BOXP-1336: Haas also enables partials; remove this to return to Whisper without partials.
+            - name: KOHAKO_HAAS_URL
+              value: http://kohako-stt-haas.even-g2-lab.svc.cluster.local:8080
             - name: KOHAKO_HERMES_KEY
               valueFrom:
                 secretKeyRef:

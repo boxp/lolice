@@ -8,9 +8,12 @@ import io
 import json
 import os
 import pathlib
+import sys
 import tempfile
+import types
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "argoproj/hermes-agent/scripts/kohako-x-daily/kohako_x_daily.py"
@@ -178,6 +181,49 @@ class SummaryTest(unittest.TestCase):
         s = self.mod.summary_for(f"{url(i)} | 連絡は a.b@example.com まで " + "あ" * 200, i)
         self.assertIn("[メール省略]", s)
         self.assertLessEqual(len(s), 80)
+
+
+class DefaultHermesModuleTest(unittest.TestCase):
+    """公式モジュールのみ存在する環境でデフォルト経路を検証する。"""
+
+    def test_default_imports_and_oauth_precheck(self):
+        mod = load()
+        post_id = sid(datetime(2026, 11, 27, 8, 4, tzinfo=UTC))
+        result = {"success": True, "degraded": False, "credential_source": "xai-oauth",
+                  "citations": [url(post_id)], "inline_citations": [],
+                  "answer": f"{url(post_id)} | テスト"}
+        resolver = mock.Mock(return_value=(None, None, "xai-oauth"))
+        search = mock.Mock(return_value=json.dumps(result))
+        official = types.ModuleType("plugins.web.xai.x_search")
+        official._resolve_xai_bearer = resolver
+        official.x_search_tool = search
+        packages = {name: types.ModuleType(name) for name in
+                    ("plugins", "plugins.web", "plugins.web.xai")}
+        for package in packages.values():
+            package.__path__ = []
+        packages["plugins.web.xai.x_search"] = official
+        # 旧 tools.x_search_tool は実環境に存在しても import できない。
+        packages["tools"] = types.ModuleType("tools")
+        packages["tools.x_search_tool"] = None
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, packages), \
+                mock.patch.object(sys, "path", list(sys.path)):
+            base = pathlib.Path(tmp) / "data"
+            args = {"now": NOW, "base": str(base), "env": {}, "env_file": str(pathlib.Path(tmp) / ".env")}
+            self.assertEqual(mod.run(**args), 0)
+            resolver.assert_called_once_with()
+            search.assert_called_once_with(query=mod.QUERY, allowed_x_handles=["b0xp2"],
+                                           from_date="2026-11-27", to_date="2026-11-29")
+            state = json.loads((base / "state.json").read_text())
+            self.assertEqual(state["seen_ids"], [str(post_id)])
+            self.assertEqual(state["last_success_at"], NOW.isoformat())
+
+            resolver.return_value = (None, None, "xai")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(mod.run(**args), 1)
+            self.assertEqual(resolver.call_count, 2)
+            search.assert_called_once()
+            self.assertEqual(json.loads((base / "state.json").read_text()), state)
+            self.assertEqual(json.loads((base / "last_run.json").read_text())["status"], "error")
 
 
 class RunTest(unittest.TestCase):

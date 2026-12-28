@@ -12,3 +12,8 @@ export const readMs = 60000;
 export const abortMs = 55000;
 // The four management Pods wait this long for a passing hourly audit.
 export const managementMs = 6 * 3600000;
+// BOXP-1347: one Drive request's limit, and the publication wait that covers the
+// store's 14 serial Drive requests before it publishes (inspect 3, rehearsal 10,
+// one cleanup DELETE) with one request to spare.
+export const driveRequestMs = 60000;
+export const publicWaitMs = 15 * driveRequestMs;

@@ -10,6 +10,8 @@ spec:
         - alias: "bot"
           imageName: "839695154978.dkr.ecr.ap-northeast-1.amazonaws.com/ark-discord-bot:latest"
           commonUpdateSettings:
+            # BOXP-1390: replicas=0 の間もタグを追従させる（status.summary.images から消えるため）。
+            forceUpdate: true
             updateStrategy: "newest-build"
             pullSecret: "pullsecret:argocd/regcred"
           manifestTargets:

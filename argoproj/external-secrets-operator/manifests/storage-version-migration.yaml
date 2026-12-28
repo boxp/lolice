@@ -1,0 +1,40 @@
+# BOXP-1423: ESO 3.0.0 で v1beta1 が CRD から消える前に、etcd に残り得る v1beta1 の保存データを
+# v1 で書き直す。Kubernetes 1.37 で GA の組込みコントローラ (kube-controller-manager) が全件に
+# 空の patch を当て、全件成功した時だけ CRD の status.storedVersions を ["v1"] にする。
+# ESO 側の権限は増えない。1 回だけ動き、完了後は何もしない (Argo CD は prune しないので残す)。
+# 再実行が要る時は、名前を変えた新しいものを足す (spec は変更できない)。
+apiVersion: storagemigration.k8s.io/v1
+kind: StorageVersionMigration
+metadata:
+  name: externalsecrets-v1beta1-to-v1
+spec:
+  resource:
+    group: external-secrets.io
+    resource: externalsecrets
+---
+apiVersion: storagemigration.k8s.io/v1
+kind: StorageVersionMigration
+metadata:
+  name: clusterexternalsecrets-v1beta1-to-v1
+spec:
+  resource:
+    group: external-secrets.io
+    resource: clusterexternalsecrets
+---
+apiVersion: storagemigration.k8s.io/v1
+kind: StorageVersionMigration
+metadata:
+  name: secretstores-v1beta1-to-v1
+spec:
+  resource:
+    group: external-secrets.io
+    resource: secretstores
+---
+apiVersion: storagemigration.k8s.io/v1
+kind: StorageVersionMigration
+metadata:
+  name: clustersecretstores-v1beta1-to-v1
+spec:
+  resource:
+    group: external-secrets.io
+    resource: clustersecretstores

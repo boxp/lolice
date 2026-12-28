@@ -11,9 +11,14 @@ This ``llm_request`` middleware rewrites only those three values, for platform `
 ``openai-codex``, to a hash of the system prompt and the name-sorted tool definitions. The system prompt is
 ``instructions`` when set; on the ChatGPT Codex route Hermes sends it as the first ``input`` item (role
 ``developer``) instead, and that item is hashed.
-Nothing else in the request changes: input, instructions, tools, model, reasoning and the other headers are
+Stage 1 changes nothing else in the request: input, instructions, tools, model, reasoning and the other headers are
 sent as built, and Hermes' own session id, transcript and delivery stay untouched. Any failure leaves the
 request unchanged. Off unless ``BOXP_WEBHOOK_SHARED_PROMPT_CACHE`` is exactly ``"true"``.
+
+Stage 2 (``BOXP_WEBHOOK_SKILL_AS_DEVELOPER`` exactly ``"true"``, on top of stage 1): GPT-5.6+ matches its cache only at
+message ends, and the route's skill (~29k tokens, identical every time) shares one user message with the event text,
+so only system prompt + tools hit. The skill text is sent as a second leading developer message and the event stays
+in the user message; the two texts joined are the original, character for character.
 """
 from __future__ import annotations
 
@@ -27,8 +32,12 @@ from typing import Any, Optional
 _log = logging.getLogger(__name__)
 
 SWITCH = "BOXP_WEBHOOK_SHARED_PROMPT_CACHE"
+SKILL_SWITCH = "BOXP_WEBHOOK_SKILL_AS_DEVELOPER"
 VERSION_TAG = "boxp-webhook-v1"
 _HEADERS = ("session_id", "x-client-request-id")
+# Hermes agent/skill_commands.py: the opening of a skill turn and the line before the caller's instruction.
+_SKILL_OPENING = "[IMPORTANT: The user has invoked the \""
+_INSTRUCTION_MARKER = "The user has provided the following instruction alongside the skill invocation: "
 
 
 def _canonical(value: Any) -> str:
@@ -58,6 +67,32 @@ def shared_key(prompt: str, tools: Any) -> str:
     return "pck_" + hashlib.sha256(content.encode("utf-8")).hexdigest()[:24]
 
 
+def split_skill_turn(items: Any) -> Optional[list]:
+    """Rules 6-7: input with the skill text of the first user message as its own developer message, or None when the
+    shape differs. The cut is before the FIRST marker, so event text can never end up in the developer message."""
+    if not isinstance(items, list) or len(items) < 2 or not all(isinstance(i, dict) for i in items[:2]):
+        return None
+    first, turn = items[0], items[1]
+    if first.get("role") != "developer" or turn.get("role") != "user":
+        return None
+    content = turn.get("content")
+    part = None
+    if isinstance(content, list):
+        if len(content) != 1 or not isinstance(content[0], dict) or content[0].get("type") != "input_text":
+            return None
+        part = content[0]
+        content = part.get("text")
+    if not isinstance(content, str) or not content.startswith(_SKILL_OPENING):
+        return None
+    cut = content.find(_INSTRUCTION_MARKER)
+    if cut < 0 or not content[cut + len(_INSTRUCTION_MARKER):].strip():
+        return None
+    skill = {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": content[:cut]}]}
+    tail = content[cut:]
+    event = {**turn, "content": tail if part is None else [{**part, "text": tail}]}
+    return [first, skill, event, *items[2:]]
+
+
 def _rewrite(request: Any, platform: Any, provider: Any) -> Optional[dict]:
     if os.environ.get(SWITCH) != "true":
         return None
@@ -76,6 +111,8 @@ def _rewrite(request: Any, platform: Any, provider: Any) -> Optional[dict]:
         for name in _HEADERS:
             if name in headers:
                 headers[name] = key
+    if os.environ.get(SKILL_SWITCH) == "true":
+        new["input"] = split_skill_turn(new.get("input")) or new.get("input")
     return new
 
 

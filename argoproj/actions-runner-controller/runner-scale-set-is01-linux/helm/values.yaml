@@ -9,6 +9,8 @@ minRunners: 0
 maxRunners: 4
 template:
   spec:
+    # BOXP-1458: wait for free capacity; never evict codex-pack or langfuse (priority -100).
+    priorityClassName: ci-runner
     containers:
     - name: runner
       image: ghcr.io/boxp/arch/arc-runner:sha-3382c6a

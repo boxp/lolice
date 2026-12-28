@@ -1,0 +1,134 @@
+# BOXP-1475: 更新でサービスが止まり得るファイルの分類。必須の status-check が全 PR で renovate.json の実効設定と照合する。
+#   approval: 止める時を本人が決める。自動 merge 禁止。Renovate の PR には、その head への停止の承認が要る
+#   manual:   移行や手順があり、人が確かめて merge する。自動 merge 禁止
+#   auto:     止まり得るが、今までどおり自動で更新する。自動 merge が止まったら検査が失敗する
+#             1 つの依存だけ手動にするなら、その項目に manual_deps: [依存の名前] を足す
+# Recreate・StatefulSet・DaemonSet・PVC を使う Deployment・Helm chart 等を足したら、どれかに書く (未分類は失敗)。
+# approval から外すのは、本人が停止を気にしないと決めた時だけ。公開ファイルなので、秘密や非公開の事情は書かない。
+approval:
+  - service: Haas（家と G2 の音声認識）
+    paths:
+      - argoproj/even-g2-lab/deployment-kohako-stt-haas.yaml
+    reason: Recreate で 1 台だけ。digest だけの更新でも、家と G2 の通常の音声入力が数分止まる
+    basis: BOXP-1457 で本人が停止の時間帯を指定。lolice#2208 が枠の前に自動 merge された
+  - service: Longhorn（ストレージ本体）
+    paths:
+      - argoproj/longhorn/application.yaml
+    reason: 全ボリュームの管理が入れ替わり、戻せない更新もある
+    basis: BOXP-1288 で本人が実施日と条件を指定
+  - service: 自前の CI runner（ARC）
+    paths:
+      - argoproj/actions-runner-controller/controller/application.yaml
+      - argoproj/actions-runner-controller/runner-scale-set-arch/application.yaml
+      - argoproj/actions-runner-controller/runner-scale-set-hitohako-gbc/application.yaml
+      - argoproj/actions-runner-controller/runner-scale-set-is01-linux/application.yaml
+    reason: controller と runner を同時に上げる必要があり、その間は自前 runner の CI が止まる
+    basis: BOXP-459 で本人の判断待ち（lolice#1945・#1946）
+  - service: Calico（クラスタの通信）
+    paths:
+      - argoproj/calico/application.yaml
+      - argoproj/calico/values.yaml
+    reason: tigera/operator の版が Calico の版を決め、全ノードの通信部品が入れ替わる。chart・operator・ctl は同じ版にそろえる
+    basis: BOXP-619 で版をそろえて段階的に手動更新した
+
+manual:
+  - service: 手順か確認が要る基盤の chart と版
+    paths:
+      - argoproj/argocd/upstream.env
+      - argoproj/descheduler/application.yaml
+      - argoproj/external-secrets-operator/application.yaml
+      - argoproj/grafana-alloy/application.yaml
+      - argoproj/grafana-alloy/helm/values.yaml
+      - argoproj/kubernetes-dashboard/application.yaml
+      - argoproj/loki/application.yaml
+      - argoproj/node-feature-discovery/application.yaml
+      - argoproj/reloader/application.yaml
+    reason: CRD・権限の増加・vendor の作り直し等を人が確かめる
+    basis: 以前から renovate.json で automerge false（BOXP-223・BOXP-852・BOXP-1008）
+  - service: checksum や写しと組で更新するもの
+    paths:
+      - argoproj/hermes-agent/plugins/kohako-hikae/SOURCE.json
+      - argoproj/lean-reading/seed/seed.sh
+    reason: 版だけを上げると検証に落ちる
+    basis: 以前から renovate.json で automerge false（BOXP-852）
+
+auto:
+  - service: 音声の予備経路と読み上げ
+    paths:
+      - argoproj/even-g2-lab/deployment-kohako-stt.yaml
+      - argoproj/kohako-studio/deployment-tts.yaml
+    reason: Recreate で短く止まる。家と G2 の通常の音声入力（Haas）は止まらない
+    basis: 以前から自動 merge（Whisper の digest はほぼ毎日）
+  - service: 画像生成と LLM の gateway・実行環境
+    paths:
+      - argoproj/local-llm/deployment.yaml
+      - argoproj/local-llm/runtime-worker.yaml
+      - argoproj/stable-diffusion/comfyui-deployment.yaml
+      - argoproj/stable-diffusion/comfyui-gateway-deployment.yaml
+      - argoproj/stable-diffusion/deployment.yaml
+      - argoproj/stable-diffusion/qwen-image-eval-deployment.yaml
+      - argoproj/stable-diffusion/sd-gateway-deployment.yaml
+      - argoproj/strata-eval/manifests/deployment.yaml
+    reason: 短い入れ替わりで戻る。Haas と同じ python を使うが、止めない
+    basis: 以前から自動 merge
+  - service: 作業環境と常駐エージェント
+    paths:
+      - argoproj/codex-workspace/deployment.yaml
+      - argoproj/codex-workspace/image-prepull-daemonset.yaml
+      - argoproj/hermes-agent/deployment.yaml
+      - argoproj/kohako-studio/deployment-bff.yaml
+      - argoproj/vrchat-unity/deployment.yaml
+      - argoproj/vrchat-unity/kustomization.yaml
+      - argoproj/lean-reading/deployment.yaml
+      - argoproj/grok-video-storage/deployment.yaml
+    reason: 短い入れ替わりで戻る
+    basis: 以前から自動 merge
+  - service: Langfuse の保存先
+    paths:
+      - argoproj/langfuse/clickhouse.yaml
+      - argoproj/langfuse/minio.yaml
+      - argoproj/langfuse/postgres.yaml
+    reason: 観測用で、短く止まってもサービスの利用に影響しない。PostgreSQL の major は allowedVersions で止めている
+    basis: 以前から自動 merge（BOXP-428）
+  - service: バックアップの中継と検証
+    paths:
+      - argoproj/codex-drive-backup/codex-pack.yaml
+      - argoproj/codex-drive-backup/deployment.yaml
+      - argoproj/codex-drive-backup/relay.yaml
+      - argoproj/drive-broker/deployment.yaml
+      - argoproj/etcd-snapshot-store/deployment.yaml
+      - argoproj/longhorn-gdrive-test/deployment.yaml
+      - argoproj/longhorn-gdrive-test/pack/deployment-crypt.yaml
+      - argoproj/longhorn-gdrive-test/pack/deployment.yaml
+      - argoproj/longhorn-gdrive-test/relay.yaml
+    reason: 定時に使う部品で、常時の利用者はいない。codex-pack は automergeSchedule で日次と重ならない時間だけ merge する
+    basis: 以前から自動 merge（BOXP-459）
+  - service: ノードごとの部品
+    paths:
+      - argoproj/intel-gpu-device-plugin/daemonset-golyat-3-trial.yaml
+      - argoproj/intel-gpu-device-plugin/daemonset.yaml
+      - argoproj/intel-gpu-device-plugin/exporter-daemonset.yaml
+      - argoproj/kube-vip/daemonset.yaml
+      - argoproj/local-volume-provisioner/local-volume-provisioner.yaml
+    reason: 1 ノードずつ入れ替わる
+    basis: 以前から自動 merge
+  - service: 監視と CI/CD の部品
+    paths:
+      - argoproj/actions-runner-controller/runner-scale-set-arch/helm/values.yaml
+      - argoproj/actions-runner-controller/runner-scale-set-hitohako-gbc/helm/values.yaml
+      - argoproj/actions-runner-controller/runner-scale-set-is01-linux/helm/values.yaml
+      - argoproj/argocd-image-updater/kustomization.yaml
+      - argoproj/prometheus-operator-crd/application.yaml
+      - argoproj/prometheus-operator/kustomization.yaml
+      - argoproj/prometheus-operator/lolice-dora/resources.yaml
+    reason: 短い入れ替わりで戻る。runner の image は次の job から使われる
+    basis: 以前から自動 merge（BOXP-795）
+  - service: ゲームサーバー
+    paths:
+      - argoproj/ark-survival-ascended/deployment.yaml
+      - argoproj/minecraft/base/deployment.yaml
+      - argoproj/palserver-2/deployment.yaml
+      - argoproj/palserver/deployment.yaml
+      - argoproj/starrupture/deployment.yaml
+    reason: image は Image Updater か手動で決め、Renovate の更新はほとんど出ない
+    basis: 以前から自動 merge の設定のまま

@@ -166,3 +166,18 @@ test('the service capture only adds to the hourly audit', () => {
   // No separate launch exists: the audit itself is the only capture.
   assert.ok(!flat(manifests('capture', 'service', { drive, pins })).some(o => ['Job', 'CronJob'].includes(o.kind)));
 });
+
+// BOXP-1285: the code maps are immutable. A capture-side change must ship under a
+// new name (only the hourly launch reads it), while the management side keeps its
+// name so the waiting Pods are never replaced.
+test('the capture-side code map is named by its content; the management side is not', async () => {
+  const { createHash } = await import('node:crypto');
+  const plan = manifests('prepare', 'service', { drive });
+  const [capture] = plan.langfuse.filter(o => o.kind === 'ConfigMap' && o.metadata.name.startsWith('boxp-1285-code'));
+  const hash = createHash('sha256').update(JSON.stringify(Object.entries(capture.data).sort())).digest('hex').slice(0, 10);
+  assert.equal(capture.metadata.name, 'boxp-1285-code-' + hash);
+  assert.equal(capture.immutable, true);
+  assert.ok(plan[admin].some(o => o.kind === 'ConfigMap' && o.metadata.name === 'boxp-1285-code'));
+  const volume = retentionPatch(pins).spec.jobTemplate.spec.template.spec.volumes.find(v => v.name === 'code');
+  assert.equal(volume.configMap.name, capture.metadata.name);
+});

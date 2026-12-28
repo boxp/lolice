@@ -3,6 +3,7 @@
   "extends": [
     "config:recommended"
   ],
+  "prConcurrentLimit": 20,
   "kubernetes": {
     "managerFilePatterns": [
       "/\\.yaml$/"
@@ -14,6 +15,18 @@
     ]
   },
   "customManagers": [
+    {
+      "customType": "regex",
+      "description": "BOXP-1379: push 前ローカル検証の道具 (aqua.yaml)。aqua-checksums.json の更新が必要なので自動 merge しない",
+      "managerFilePatterns": [
+        "/^aqua\\.yaml$/"
+      ],
+      "matchStrings": [
+        "- name: (?<depName>[^@\\s]+)@(?<currentValue>v\\S+)",
+        "ref: (?<currentValue>v\\S+) # renovate: depName=(?<depName>\\S+)"
+      ],
+      "datasourceTemplate": "github-releases"
+    },
     {
       "customType": "regex",
       "description": "BOXP-1008: Argo CD 本体の upstream 版（argoproj/argocd/vendor/argo-cd/ はこの版の manifests/base の取り込み）。版だけ上がった PR は vendor 検査で落ちるので、PR ブランチで scripts/argocd-upstream/vendor.sh を実行して commit してから merge する",
@@ -162,9 +175,10 @@
     },
     {
       "customType": "regex",
-      "description": "BOXP-852: kohako-studio の speech.cpp (zip の sha256 を同じ PR で更新する)",
+      "description": "BOXP-852/1335: speech.cpp (zip のファイル名の版と sha256 を同じ PR で更新する)",
       "managerFilePatterns": [
-        "/^argoproj/kohako-studio/configmap-drama3-launcher\\.yaml$/"
+        "/^argoproj/kohako-studio/configmap-drama3-launcher\\.yaml$/",
+        "/^argoproj/even-g2-lab/deployment-kohako-stt-haas\\.yaml$/"
       ],
       "matchStrings": [
         "speech\\.cpp/releases/download/v(?<currentValue>[0-9.]+)/"
@@ -226,11 +240,37 @@
   ],
   "packageRules": [
     {
+      "description": "BOXP-1379: aqua.yaml は aqua update-checksum を PR ブランチで実行してから手動で merge する。conftest は CI の CONFTEST_VERSION と同じ PR で上げる",
+      "matchFileNames": [
+        "aqua.yaml"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "BOXP-1379: conftest は CI と aqua.yaml を同じ版にする",
+      "matchPackageNames": [
+        "open-policy-agent/conftest"
+      ],
+      "groupName": "conftest"
+    },
+    {
+      "description": "BOXP-1379: gitleaks は gitleaks-action の既定の版に合わせるので、単独では上げない",
+      "matchFileNames": [
+        "aqua.yaml"
+      ],
+      "matchPackageNames": [
+        "gitleaks/gitleaks"
+      ],
+      "enabled": false
+    },
+    {
       "description": "BOXP-1078: 完了済みの1回限りの Job はテンプレートを変えられず、版を上げると Argo CD の差分計算が失敗する（lolice#1808 で codex-drive-backup が ComparisonError）。実際に動いた版のまま固定する",
       "matchFileNames": [
         "argoproj/codex-drive-backup/job-repo-setup-1.yaml",
         "argoproj/codex-workspace/drive-backup/job-run-1.yaml",
-        "argoproj/codex-workspace/drive-backup/job-verify-1.yaml"
+        "argoproj/codex-workspace/drive-backup/job-verify-1.yaml",
+        "argoproj/codex-drive-backup/etcd-verify-1438-check.yaml",
+        "argoproj/codex-drive-backup/etcd-list-1438/job.yaml"
       ],
       "enabled": false
     },
@@ -262,6 +302,14 @@
         "https://github.com/prometheus-operator/kube-prometheus"
       ],
       "groupName": "kube-prometheus"
+    },
+    {
+      "description": "Langfuse の web と worker は同じ版で動かす。別々の PR だと時間あたりの PR 数の上限で片方だけ先に入り、版がずれる (BOXP-459)",
+      "matchPackageNames": [
+        "docker.io/langfuse/langfuse",
+        "docker.io/langfuse/langfuse-worker"
+      ],
+      "groupName": "langfuse"
     },
     {
       "description": "ADR 検査のツールは SHA-256 の更新が必要なので手動で merge する",
@@ -325,6 +373,31 @@
       ]
     },
     {
+      "description": "BOXP-1469: Haas（家・G2 の音声認識）は strategy が Recreate で、digest だけの更新でも音声認識が数分止まる。停止する時間帯は本人が決めるので自動 merge しない。sd-gateway など同じ python を使う他のファイルと PR が混ざらないように分ける（speech.cpp は上の規則で手動 merge）",
+      "matchFileNames": [
+        "argoproj/even-g2-lab/deployment-kohako-stt-haas.yaml"
+      ],
+      "matchDatasources": [
+        "docker",
+        "kubernetes-api"
+      ],
+      "groupName": "kohako-stt-haas image",
+      "automerge": false,
+      "addLabels": [
+        "manual-review-required"
+      ]
+    },
+    {
+      "description": "BOXP-1475: tigera/operator の版が Calico の版を決め、全ノードの通信部品が入れ替わる。chart（下の規則で手動 merge）と同じ扱いにする",
+      "matchFileNames": [
+        "argoproj/calico/values.yaml"
+      ],
+      "automerge": false,
+      "addLabels": [
+        "manual-review-required"
+      ]
+    },
+    {
       "description": "BOXP-852: argocd manager の対象を全 application.yaml に広げた。以前から追っていた 3 app 以外の chart / source は手動 upgrade (BOXP-190 系) だったので自動 merge しない",
       "matchManagers": [
         "argocd"
@@ -381,6 +454,17 @@
         "registry.k8s.io/**"
       ],
       "minimumReleaseAge": null
+    },
+    {
+      "description": "BOXP-459: codex-pack は作り直すと索引の読み直しに約 4〜6 時間かかり（索引が増えるほど延びる）、その間 Drive バックアップが失敗する。日次（02:00 UTC 開始）に重ならないよう、13 時間以上前の 07:00〜12:59 UTC にだけ自動 merge する。platformAutomerge が有効だと automergeSchedule が守られないので切る",
+      "matchFileNames": [
+        "argoproj/codex-drive-backup/codex-pack.yaml"
+      ],
+      "groupName": "codex-pack",
+      "automergeSchedule": [
+        "* 7-12 * * *"
+      ],
+      "platformAutomerge": false
     }
   ],
   "major": {

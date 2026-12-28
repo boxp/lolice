@@ -203,7 +203,9 @@ mark "A1 Alertmanager (stage 1) unchanged: firing, the same payload again, resol
 alert() { printf '{"version":"4","groupKey":"{}:{alertname=\\"Lab\\"}","status":"%s","receiver":"hermes","externalURL":"https://alertmanager.b0xp.io","alerts":[{"status":"%s","labels":{"alertname":"LabStage2Alert","severity":"critical","namespace":"lab","notify_hermes":"true"},"annotations":{"summary":"stage2 lab","description":"x"},"startsAt":"2026-11-14T03:00:00Z","endsAt":"%s","fingerprint":"bbbb000100000000"}]}' "$1" "$1" "$2"; }
 "$here/lab.sh" post "$name" alertmanager a1 "$(alert firing 0001-01-01T00:00:00Z)"
 journal_wait delivered "direct-alertmanager"
-"$here/lab.sh" post "$name" alertmanager a2 "$(alert firing 0001-01-01T00:00:00Z)"
+# Hermes v1.0.8 deduplicates GitLab-token deliveries by raw body even with a new
+# X-Request-ID. Vary JSON whitespace so boxp-notify sees the same alert twice.
+"$here/lab.sh" post "$name" alertmanager a2 " $(alert firing 0001-01-01T00:00:00Z)"
 journal_wait duplicate_dropped "direct-alertmanager"
 "$here/lab.sh" post "$name" alertmanager a3 "$(alert resolved 2026-11-14T03:05:00Z)"
 journal_wait delivered "direct-alertmanager" 2
@@ -217,6 +219,13 @@ if x 'test -d /opt/data/plugins/kohako-vault-image'; then
   v image "-H 'Authorization: Bearer lab-api-key-0123456789abcdef0123456789abcdef'" attachments/lab.png
   v traversal "-H 'Authorization: Bearer lab-api-key-0123456789abcdef0123456789abcdef'" ../etc/passwd.png
   v fake-image "-H 'Authorization: Bearer lab-api-key-0123456789abcdef0123456789abcdef'" attachments/note.png
+  # BOXP-1485: raw=1 streams the bytes up to 30 MiB (413 above); without it the limit stays 5 MiB.
+  x 'cd /lab/vault/attachments && for n in 5242881 31457280 31457281; do cp lab.png "s$n.png"; truncate -s "$n" "s$n.png"; done'
+  v json-over "-H 'Authorization: Bearer lab-api-key-0123456789abcdef0123456789abcdef'" attachments/s5242881.png
+  v raw-no-key "" "attachments/lab.png&raw=1"
+  v raw-max "-H 'Authorization: Bearer lab-api-key-0123456789abcdef0123456789abcdef'" "attachments/s31457280.png&raw=1"
+  x 'cmp /tmp/v.out /lab/vault/attachments/s31457280.png && echo raw-bytes-equal'
+  v raw-over "-H 'Authorization: Bearer lab-api-key-0123456789abcdef0123456789abcdef'" "attachments/s31457281.png&raw=1"
   x 'grep -h "kohako-vault-image" /opt/data/logs/*.log | tail -2' || true
   mark "K1 (BOXP-556) the agent creates cron jobs from the CLI: the home Telegram becomes the channel, no target (origin) and local stay"
   for sc in cron-create cron-create-telegram cron-create-local; do

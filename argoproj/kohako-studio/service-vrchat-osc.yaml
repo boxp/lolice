@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: kohako-vrchat-osc
+  namespace: kohako-studio
+spec:
+  # BOXP-1403: 本人の PC の VRChat が接触の信号（OSC・UDP）を直接送る宛先。VRChat の起動オプションは --osc=9000:10.104.181.161:9001。
+  # LoadBalancer・NodePort にはしない（LAN にも公開網にも口を開けない）。届く道は
+  # 本人の WARP → Cloudflare Gateway（本人の身元・UDP 9001 だけ許可）→ 専用 tunnel の CIDR route → この固定 ClusterIP だけ。
+  # boxp/arch terraform/cloudflare/b0xp.io/even-g2-lab/kohako_vrchat_osc.tf と k8s/split_tunnel.tf に同じ IP がある。変えるなら両方。
+  type: ClusterIP
+  clusterIP: 10.104.181.161
+  selector: {app: kohako-studio, component: bff}
+  ports:
+    - {name: vrchat-osc, protocol: UDP, port: 9001, targetPort: vrchat-osc}

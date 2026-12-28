@@ -23,11 +23,11 @@ ANNOTATION_LIMIT = 262144
 FIRST_OVERSIZED_CHART = (0, 20, 4)
 
 
-def yq(expression):
+def yq(expression, path=APPLICATION):
     binary = shutil.which('yq')
     if binary is None:
         raise RuntimeError('Mike Farah yq v4 is required on PATH; this guard must not be skipped')
-    result = subprocess.run([binary, '-r', expression, str(APPLICATION)],
+    result = subprocess.run([binary, '-r', expression, str(path)],
                             capture_output=True, text=True, check=True)
     return result.stdout.strip()
 
@@ -46,3 +46,18 @@ class EsoApplicationSyncOptionsTest(unittest.TestCase):
         self.assertIn('ServerSideApply=true', options,
                       f'ESO chart {version} ships CRDs over {ANNOTATION_LIMIT} bytes; '
                       'Argo CD must apply them with ServerSideApply=true')
+
+    def test_k8s_external_secret_avoids_server_side_apply(self):
+        # 本番の実体は managedFields に v1beta1 が残り、3.0.0 の CRD では SSA できない (BOXP-1423)。
+        options = yq('.metadata.annotations["argocd.argoproj.io/sync-options"]',
+                     ROOT / 'argoproj/k8s/external-secret.yaml')
+        self.assertIn('ServerSideApply=false', options.split(','))
+
+    def test_apps_with_stale_managed_fields_disable_server_side_diff(self):
+        # 比較方式はアプリ単位でしか選べず、SSA のアプリは既定で server-side diff になる。
+        # v1beta1 が残る ExternalSecret の dry-run が失敗し、アプリ全体が Unknown になる (BOXP-1423)。
+        for app in ('k8s', 'longhorn'):
+            with self.subTest(app=app):
+                options = yq('.metadata.annotations["argocd.argoproj.io/compare-options"]',
+                             ROOT / f'argoproj/{app}/application.yaml')
+                self.assertIn('ServerSideDiff=false', options.split(','))

@@ -1,0 +1,19 @@
+# BOXP-1368: Grok Build の動画の非公開保存先。
+# 仕様: Obsidian Projects/grok-video-storage/spec.md（現行仕様）。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: grok-video-storage
+
+resources:
+  - namespace.yaml
+  - external-secrets.yaml
+  - pvc.yaml
+  - deployment.yaml
+  - deployment-cloudflared.yaml
+  - service.yaml
+  - networkpolicy.yaml
+
+configMapGenerator:
+  - name: receiver
+    files:
+      - files/receiver.mjs

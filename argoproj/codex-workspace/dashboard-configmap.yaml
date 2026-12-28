@@ -24,6 +24,8 @@ data:
     MAX_LOG_BYTES = int(os.environ.get("DASHBOARD_MAX_LOG_BYTES", str(256 * 1024)))
     RECENT_LIMIT = int(os.environ.get("DASHBOARD_RECENT_LIMIT", "80"))
     KOHAKO_VAULT_ROOT = os.environ.get("KOHAKO_VAULT_ROOT", "/home/boxp/Documents/obsidian-headless/BOXP")
+    # BOXP-1441: the only directory outside the vault that the note preview may read (same layout as the vault).
+    KOHAKO_NOTE_MEDIA_ROOT = os.environ.get("KOHAKO_NOTE_MEDIA_ROOT", "/home/boxp/kohako-note-media")
 
     import kohako_board
 
@@ -393,6 +395,8 @@ data:
             self.send_json({"ok": True})
           elif path == "/files":
             self.send_pdf(url.query)
+          elif path == "/media":
+            self.send_media(url.query)
           elif path == "/folders":
             self.send_files(url.query)
           elif path == "/notes":
@@ -432,6 +436,20 @@ data:
           self.send_json({"error": "not found"}, 404)
           return
         self.send_bytes(data, "application/pdf")
+
+      def send_media(self, query):
+        """BOXP-1441: GET /media?path=; figures, video and audio kept outside the vault. Same path checks as PDF."""
+        values = parse_qs(query, keep_blank_values=True).get("path", [])
+        rel = values[0] if len(values) == 1 else None
+        try:
+          data = kohako_board.note_media_bytes(KOHAKO_NOTE_MEDIA_ROOT, rel)
+        except kohako_board.NoteTooLarge:
+          self.send_json({"error": "too large"}, 413)
+          return
+        if data is None:
+          self.send_json({"error": "not found"}, 404)
+          return
+        self.send_bytes(data, "application/octet-stream")
 
       def send_bytes(self, data, content_type):
         self.send_response(200)
@@ -619,6 +637,19 @@ data:
       if len(data) > limit:
         raise NoteTooLarge()
       return data
+
+
+    # BOXP-1441: note media kept outside the vault. Extension -> byte limit; anything else is not served.
+    MEDIA_LIMITS = {
+      **dict.fromkeys((".png", ".jpg", ".jpeg", ".gif", ".webp"), 5 * 1024 * 1024),
+      **dict.fromkeys((".webm", ".mp4", ".wav", ".mp3", ".ogg", ".m4a"), 30 * 1024 * 1024),
+    }
+
+
+    def note_media_bytes(media_root, rel):
+      extension = Path(rel).suffix.lower() if isinstance(rel, str) else ""
+      limit = MEDIA_LIMITS.get(extension)
+      return vault_file_bytes(media_root, rel, extension, limit) if limit else None
 
 
     def vault_files(vault_root, rel):

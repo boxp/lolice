@@ -1,5 +1,5 @@
 # BOXP-692: Prometheus の TSDB 用 PVC（StatefulSet prometheus-k8s の volumeClaimTemplates から作られたもの）を
-# 60Gi → 120Gi にオンライン拡張する。prometheus-operator は storage の変更で StatefulSet を作り直すが、
+# オンライン拡張する（BOXP-692: 60Gi → 120Gi、BOXP-1450: 120Gi → 200Gi）。prometheus-operator は storage の変更で StatefulSet を作り直すが、
 # 既存 PVC の容量は変えないため、PVC 本体を Argo CD で管理して拡張する（Loki の storage-loki-0 と同じ方式）。
 # StatefulSet は persistentVolumeClaimRetentionPolicy whenDeleted=Retain のため、作り直しでも PVC は残る。
 # 誤ってこのファイルを外しても PVC とデータを消さないよう、Prune=false / Delete=false を付ける。
@@ -25,4 +25,4 @@ spec:
   volumeMode: Filesystem
   resources:
     requests:
-      storage: 120Gi
+      storage: 200Gi

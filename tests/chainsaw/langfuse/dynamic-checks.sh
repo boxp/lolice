@@ -381,8 +381,11 @@ clickhouse_count() {
 
 seed_s3_objects() {
   # 実 CronJob と同じ env/NetPol で、一覧 20 ページ (2 万件) を超える object を置く。
+  # seed は retention コンテナだけで動かす。BOXP-1285 の api サイドカーは retention の
+  # 完了印を待つため、差し替えた seed と同居させると Job が終わらない。
   kubectl get cronjob langfuse-retention -n "$NS" -o json | jq --rawfile script "$SUITE/seed-s3-objects.js" --arg count "$S3_SEED_COUNT" '{apiVersion: "batch/v1", kind: "Job",
       metadata: {name: "retention-seed", namespace: .metadata.namespace}, spec: .spec.jobTemplate.spec}
+    | .spec.template.spec.containers |= [.[0]]
     | .spec.template.spec.containers[0].command = ["node", "-e", $script]
     | .spec.template.spec.containers[0].resources.limits = {cpu: "2", memory: "512Mi"}
     | .spec.template.spec.containers[0].env += [{name: "SEED_COUNT", value: $count}]' | kubectl apply -f - >/dev/null
@@ -413,7 +416,8 @@ retention() {
   kubectl wait -n "$NS" --for=condition=Complete job/retention-chainsaw --timeout=240s \
     || { kubectl logs -n "$NS" job/retention-chainsaw || true; diagnose; exit 1; }
   local report
-  report="$(kubectl logs -n "$NS" job/retention-chainsaw | tail -n 1)"
+  # BOXP-1285 の取得フックは report の後に固定の 1 行を出すため、最後の JSON 行を report とする。
+  report="$(kubectl logs -n "$NS" job/retention-chainsaw | grep -E '^[{]' | tail -n 1)"
   jq -e '.expired_traces_deleted >= 1 and .public_traces_deleted >= 1 and .optimized == true and .lifecycle == ["events/:1d"]
     and .audit.traces > 0 and .audit.control_rows_ch >= 1 and .audit.marker_rows_ch >= 1 and .audit.marker_objects_s3.matches >= 1 and .audit.marker_objects_s3.scanned >= 1
     and ([keys[] | select(endswith("_error"))] | length == 0)' <<<"$report" >/dev/null \
@@ -440,7 +444,7 @@ retention() {
     | .spec.template.spec.containers[0].env += [{name: "FORCE_OPTIMIZE", value: "true"}]' | kubectl apply -f - >/dev/null
   kubectl wait -n "$NS" --for=condition=Complete job/retention-chainsaw-after --timeout=240s \
     || { echo '削除後の retention Job が失敗しました' >&2; exit 1; }
-  report="$(kubectl logs -n "$NS" job/retention-chainsaw-after | tail -n 1)"
+  report="$(kubectl logs -n "$NS" job/retention-chainsaw-after | grep -E '^[{]' | tail -n 1)"
   jq -e '.audit.marker_rows_ch == 0 and .audit.control_rows_ch >= 1 and .optimized == true and ([keys[] | select(endswith("_error"))] | length == 0)' <<<"$report" >/dev/null
   for trace in "$TRACE_OLD" "$TRACE_MID" "$TRACE_SHARED" "$TRACE_FRESH" "$TRACE_INGEST" BOXP428SYNTH BOXP428CTRL chainsaw-shared chainsaw-body-marker; do
     [[ "$report" != *"$trace"* ]] || { echo '削除後の report に本文または trace ID が含まれています' >&2; exit 1; }

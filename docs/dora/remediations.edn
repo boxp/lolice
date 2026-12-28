@@ -1,0 +1,14 @@
+;; 手当ての宣言（BOXP-1443）。仕様: Obsidian Projects/lolice-dora-metrics/spec.md 3.2 の 3b。
+;; image の自動更新の commit には Hotfix-For を書けないので、失敗した配備と直した配備の組をここに 1 件ずつ PR で書く。
+;; lolice の main から収集器が読む。書くのは、配備が原因と確認でき、7 日以内に直した・戻した配備があるものだけ
+;; （障害記録があることだけでは書かない）。:failed / :fixed は image を運んだ lolice の commit。
+[{:app "codex-workspace"
+  :failed "9ce1a9dae578b1fb0fb50860dcb36990a7b484e7"
+  :fixed "fdd38615314ff0c7cef66f072ea29ac3b1534067"
+  :incident "INC-8"
+  :reason "sha-5251eb6 (arch#16034) のレビュー判定が正当な出力を判定不能にし、sha-032575b (arch#16073) で直した。保存済みの出力で再現と解消を確認"}
+ {:app "codex-workspace"
+  :failed "aaccbe8e87b9b135af3b0368b58e5fd925f8e085"
+  :fixed "19380a38b636fcb484d2a024c71c2568431b09ed"
+  :incident "INC-14"
+  :reason "sha-17a7725 (arch#15999) で必須レビューのモデルを変えた後に中断 8/690 件、変更前のモデルは 0/1718 件。sha-015c9af (arch#16479) で元のモデルへ戻した"}]

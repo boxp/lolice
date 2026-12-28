@@ -15,7 +15,7 @@ spec:
       annotations:
         # Bump when dashboard-configmap.yaml changes: the dashboard sidecar only
         # loads /app at process start. See README "Dashboard ConfigMap".
-        codex-workspace.boxp.tk/dashboard-config-revision: "BOXP-1263-original-note"
+        codex-workspace.boxp.tk/dashboard-config-revision: "BOXP-1441-note-media"
       labels:
         app: codex-workspace
     spec:
@@ -231,6 +231,13 @@ spec:
             - name: drive-broker-token
               mountPath: /var/run/secrets/drive-broker
               readOnly: true
+            # BOXP-1368: Grok Build の動画の保存先（設定と、内部から取り出すトークン）。
+            - name: grok-video-config
+              mountPath: /etc/grok
+              readOnly: true
+            - name: grok-video-read-token
+              mountPath: /var/run/secrets/grok-video-storage
+              readOnly: true
             - name: drive-cli
               mountPath: /opt/drive-broker/drive.sh
               subPath: drive.sh
@@ -399,7 +406,7 @@ spec:
               mountPath: /app
               readOnly: true
         - name: docker
-          image: docker.io/docker:29.10.1-dind
+          image: docker.io/docker:29.10.2-dind
           imagePullPolicy: IfNotPresent
           args:
             - dockerd
@@ -531,8 +538,8 @@ spec:
             - name: kohako-bff-telop
               mountPath: /var/run/secrets/kohako-bff-telop
               readOnly: true
-        # BOXP-1326: kohako-home proactive talk trial (7 days). It asks the home BFF for material (POST talk/material)
-        # and, only when the BFF hands some out (at most once a day), calls Claude Haiku once on the existing
+        # BOXP-1474: kohako-home proactive talk trial (72 hours; the first one was BOXP-1326). It asks the home BFF for material (POST talk/material)
+        # and, only when the BFF hands some out (once a day, plus once in the evening when a topic is on hold), calls Claude Haiku once on the existing
         # subscription login and returns the answer (POST talk/decision). The BFF decides everything else.
         # Only this container gets the audience-bound kohako-bff-talk token. The trial period is set on the BFF
         # (KOHAKO_TALK_START_AT); outside it this container only gets 401 or "off". Remove it after the trial.
@@ -697,6 +704,11 @@ spec:
             # runner が公式バイナリを直接起動し、資格情報は読まず、API 鍵等の env は除去、AI Credits は無効。
             - name: CODEX_TASK_BOARD_ANTIGRAVITY_USAGE
               value: "true"
+            # BOXP-1415: SuperGrok の共有の週間枠を、動画用ログイン (~/.grok-video) の公式 CLI から 10 分ごとに読む
+            # (`grok agent stdio` に枠の問い合わせだけを送る。セッション・プロンプト・生成なし)。
+            # 資格情報は読まず、API 鍵等の env は渡さない。
+            - name: CODEX_TASK_BOARD_GROK_USAGE
+              value: "true"
             # BOXP-360: Hermes の metadata-only ledger (本文なし・opaque ID) を既存の SA 権限
             # (hermes-agent namespace の Role codex-workspace-debug: pods/exec) で read-only に取り込み、
             # runner の SLI 集計入力へ join する。上限付き (30s / 8MiB) で失敗時は前回 snapshot + stale 表示。
@@ -806,6 +818,13 @@ spec:
             # Google のトークンは渡さない（broker だけが持つ）。値は表示/転記しない。
             - name: drive-broker-token
               mountPath: /var/run/secrets/drive-broker
+              readOnly: true
+            # BOXP-1368: Grok Build の動画の保存先（設定と、内部から取り出すトークン）。
+            - name: grok-video-config
+              mountPath: /etc/grok
+              readOnly: true
+            - name: grok-video-read-token
+              mountPath: /var/run/secrets/grok-video-storage
               readOnly: true
             - name: drive-cli
               mountPath: /opt/drive-broker/drive.sh
@@ -920,49 +939,11 @@ spec:
               mountPath: /etc/envoy/envoy.yaml
               subPath: envoy.yaml
               readOnly: true
-        # BOXP-1315 (CD-05): the only holder of the Workers AI key for the review-loop
-        # trial's Clef 2 predictions. The task-board runner posts identifier-free features
-        # to http://127.0.0.1:13010/clef-2; this proxy forwards only that POST to
-        # Workers AI clef-2, caps the body at 4KB and the requests at 30 a day.
-        # Loopback only, no admin interface, no access log.
-        - name: clef2-auth-proxy
-          image: docker.io/envoyproxy/envoy@sha256:4d496918618a7ebd6c71ae8285e31ebff092f3a0a5ad642d50decf4a54eb2456
-          imagePullPolicy: IfNotPresent
-          command: ["/usr/local/bin/envoy"]
-          args: ["-c", "/etc/envoy/envoy.yaml", "--concurrency", "1", "--log-level", "warn", "--disable-hot-restart"]
-          env:
-            - name: CLEF2_CLOUDFLARE_API_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: codex-workspace-clef2-trial
-                  key: cloudflare-api-token
-                  # A missing key must not stop the workspace Pod: the relay then only gets 401s.
-                  optional: true
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 101
-            runAsGroup: 101
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-            readOnlyRootFilesystem: true
-          resources:
-            requests:
-              cpu: 10m
-              memory: 32Mi
-            limits:
-              cpu: 200m
-              memory: 128Mi
-          volumeMounts:
-            - name: clef2-auth-proxy-config
-              mountPath: /etc/envoy/envoy.yaml
-              subPath: envoy.yaml
-              readOnly: true
         # BOXP-803: Grafana MCP for the agents in this Pod, same version and flags as the
         # Hermes sidecar (read-only). It holds no key: it reaches Grafana through
         # grafana-auth-proxy. Clients connect to http://127.0.0.1:13001/mcp.
         - name: grafana-mcp
-          image: docker.io/grafana/mcp-grafana:2.8.0@sha256:5af02929876fa1d448de12fe222c43205acb5e3bb026fc08942a6225214a283a
+          image: docker.io/grafana/mcp-grafana:2.10.0@sha256:9386f8f1779b6bdbe25e50b54754348bbea39f1e37894f4e1601c18e2cef983d
           imagePullPolicy: IfNotPresent
           command: ["/app/mcp-grafana"]
           args: ["-t", "streamable-http", "--address", "127.0.0.1:13001", "--usage-stats=disabled", "--disable-write", "--enabled-tools", "search,datasource,prometheus,loki,dashboard,folder,alerting,annotations"]
@@ -1225,6 +1206,9 @@ spec:
             # BOXP-1314: 週枠消費の推定・実測の照合・未推定のモデル（数値と列挙・モデル名だけ）
             - name: QUOTA_ESTIMATE_METRICS_FILE
               value: /home/boxp/.codex-task-board/ai-ops/quota-estimate.prom
+            # BOXP-1459: 補助判定モデルの合成例での評価（用途・モデル・結果・時間・トークンだけ）
+            - name: AI_AUX_LEDGER_DIR
+              value: /home/boxp/.codex-task-board/ai-ops/aux-ledger
             # BOXP-570: ticket titles for the Grafana ticket usage dashboard (all ticket files + run dirs)
             - name: TICKET_RUNS_DIR
               value: /home/boxp/.codex-task-board/runs
@@ -1237,6 +1221,9 @@ spec:
             # BOXP-785: runner 側の自動起票サイドカーの状態（数値だけ）と、訓練の期限つきスイッチ
             - name: INCIDENT_WATCH_STATUS_FILE
               value: /home/boxp/.codex-task-board/incident-watch/status.json
+            # BOXP-1439: runner が空き容量のために開始を待たせている票の数と時刻
+            - name: START_GUARD_FILE
+              value: /home/boxp/.codex-task-board/start-guard.json
             - name: INCIDENT_DRILL_FILE
               value: /home/boxp/.codex-task-board/incident-watch/drill.json
             # BOXP-800: 対応票への引継ぎの巡回の状態（数だけ）
@@ -1276,7 +1263,8 @@ spec:
         # runner の新規着手ガード（disk-guard の hard 段階: 空き 8GiB 未満 / 空き inode 3% 未満）と同じ条件を
         # 60 秒ごとに測り、5 回続いたら incident.bb auto-open で Incident Board に起票する。
         # するのは起票・合流の記録だけ: 削除・拡張・再起動などの復旧操作も、解消の確認もしない。LLM も起動しない。
-        # 警告の段階（空き 16GiB 未満など）では起票しない。ガードの値を変えるときは runner の
+        # 空きが 16GiB 未満でも、runner が実際に開始を待たせている票（start-guard.json）があれば同じ停止として起票する
+        # （BOXP-1439、仕様 13 章）。待つ票の無い警告の段階では起票しない。ガードの値を変えるときは runner の
         # CODEX_TASK_BOARD_MIN_FREE_BYTES・アラート CodexTaskBoardNewWorkBlocked と合わせる。
         # 止めるにはこのコンテナを消す（Hermes 側の入口と催促のアラートは別に動く）。
         - name: incident-watch
@@ -1408,9 +1396,6 @@ spec:
         - name: grafana-auth-proxy-config
           configMap:
             name: codex-workspace-grafana-auth-proxy
-        - name: clef2-auth-proxy-config
-          configMap:
-            name: codex-workspace-clef2-auth-proxy
         - name: kohako-bff-verifier
           projected:
             sources:
@@ -1425,6 +1410,21 @@ spec:
                   audience: drive-broker
                   expirationSeconds: 3600
                   path: token
+        # BOXP-1368: optional なので、Secret がまだなくても Pod は起動する。
+        - name: grok-video-config
+          secret:
+            secretName: codex-workspace-grok-video
+            optional: true
+            defaultMode: 0444
+            items:
+              - {key: managed_config.toml, path: managed_config.toml}
+        - name: grok-video-read-token
+          secret:
+            secretName: codex-workspace-grok-video
+            optional: true
+            defaultMode: 0444
+            items:
+              - {key: read-token, path: read-token}
         - name: drive-cli
           configMap:
             name: codex-workspace-drive
@@ -1444,7 +1444,7 @@ spec:
                   audience: kohako-bff-telop
                   expirationSeconds: 3600
                   path: token
-        # BOXP-1326: token for the proactive talk trial entry only (audience-bound, kohako-talk-relay only).
+        # BOXP-1474: token for the proactive talk trial entry only (audience-bound, kohako-talk-relay only).
         - name: kohako-bff-talk
           projected:
             sources:

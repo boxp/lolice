@@ -26,6 +26,10 @@ kubectl port-forward svc/grafana -n monitoring 3000:3000
 
 `ai-provider-quota-rules.yaml` は Claude の利用枠の不足を `AiProviderQuotaExhausted`（`scope=shared` または `scope=model`）で、観測の不足を `AiProviderQuotaObservationStale`（`reason=window_stale`、`window_expired`、`source_unavailable`）で示します。成果 SLO の burn rate とは別の入力です。severity は `info` で、Alertmanager からメールを送りません。エージェントは run の開始時に読みます。定義は `quota/v1-draft` で、観測の古さの閾値 24 時間は暫定です。
 
+## 読めない票と runner の連続再起動（BOXP-1434）
+
+`codex-task-board-unreadable-rules.yaml` は、壊れた票（0 バイトなど）を票 ID 付きの `CodexTaskBoardTicketUnreadable`、読めない票が多く新しい run を止めている状態を `CodexTaskBoardIntegrityHold`、task-board-runner の再起動が 30 分に 4 回以上を `CodexTaskBoardRunnerRestartLoop` で示します。どれも warning・`notify_hermes` で、通知だけです。票の系列は runner が `ai-ops/wait.prom` に書き、票 ID と決まった理由だけを含みます。`CodexTaskBoardRunnerDown` は起動の合間に ready になる連続再起動では鳴らないため、別に見ます。仕様は vault `Projects/task-board-unreadable-ticket/spec.md`。
+
 ## agent CLI の再ログイン期限前通知（BOXP-204）
 
 `agent-auth-expiry-rules.yaml`（定義 `agent-auth/v1`）は、agent CLI の手動再ログインが必要になる前に Owner へ知らせます。入力は codex-workspace の task-board runner が毎分書く `ai-ops/agent-auth.prom`（arch `docker/codex-workspace/task-board/agent_auth_expiry.bb`）で、期限の時刻・最終更新時刻・enum だけです。token や account 情報は含みません。
@@ -85,6 +89,12 @@ S3 の使用タイプ別（BOXP-598）: `aws_cost_s3_usage_type_day_usd{usage_ty
 - 画面は `/d/workers-ai-usage/`。値は分析値で、課金値ではありません。一度も取れていないとき、または UTC の日付が変わってからまだ取れていないときは値を出しません（0 にはしません）。
 - トークンは arch `terraform/cloudflare/b0xp.io/workers-ai-usage` が作る専用のもの（Account Analytics Read のみ）で、SSM `/lolice/workers-ai-usage/cloudflare-api-token` から ExternalSecret でこの Pod にだけ渡します。Runner と Hermes には渡さず、両者は既存の Grafana 読取経路で上の指標を読みます。
 - 決まりは vault の `Projects/workers-ai-usage/spec.md`、テストは `tests/workflows/test_workers_ai_usage_metrics.py` です。
+
+## Hermes 補助判定のモデル比較 (BOXP-1459)
+
+- hermes-agent と codex-workspace の ai-ops-metrics が、本文のない台帳から `ai_aux_*`（呼出・応答時間・トークン・判定・正解付きの内訳）を出します。画面は `/d/hermes-aux-models/`。
+- 合成例の評価は `scripts/aux-eval/aux_eval.bb`（登録済みの例だけを送り、コマンドは実行しない）。
+- 決まりは vault の `Projects/hermes-aux-model-metrics/spec.md`、テストは `tests/workflows/test_aux_metrics.py`・`test_aux_eval.py` です。
 
 ## 監視の入口（BOXP-623）
 

@@ -55,6 +55,8 @@ jq -e '
   ($s[0].fieldConfig.overrides | map(.matcher.options) == ["評価", "export"]) and
   ($s[0].fieldConfig.overrides | map(.properties[1].value.steps | map(.color)) == [["orange", "green"], ["red", "green"]])
 ' "$dashboard" > /dev/null
+# Grok の「今の値」の stat は instant で読む。期間で読むとリセット後・欠測後も古い値が今の値として残る (BOXP-1415)
+jq -e '[.panels[] | select(.type == "stat" and (.title // "" | startswith("Grok "))) | .targets[]] | length == 5 and all(.instant == true and .range == false)' "$dashboard" > /dev/null
 # ClickHouse は日本語の裸の識別子を構文エラーにする。文字列リテラルと引用済み識別子以外に ASCII 外の文字を残さない
 jq -e '[.. | objects | .rawSql? // empty | gsub("'"'"'[^'"'"']*'"'"'|`[^`]*`"; "") | test("[^\\x00-\\x7F]") | not] | (length > 0 and all)' "$dashboard" > /dev/null
 # 列名と同名の別名は同じ SELECT 内の sum(列+...) に解決され ILLEGAL_AGGREGATION になる

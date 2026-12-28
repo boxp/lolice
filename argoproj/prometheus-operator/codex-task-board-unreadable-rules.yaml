@@ -1,0 +1,66 @@
+# BOXP-1434: 読めない票（0 バイトなど）と Task Board runner の連続再起動を知らせる。
+# 仕様: Obsidian vault Projects/task-board-unreadable-ticket/spec.md（N1〜N4、R1〜R4）。
+# 票の系列は runner が ai-ops/wait.prom に書く。票 ID と決まった理由だけで、題・本文・パスは含まない。
+# どのアラートも通知だけで、復元・削除・再起動は起動しない。障害記録の自動起票（auto_incident）は付けない。
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: codex-task-board-unreadable-rules
+  namespace: monitoring
+  labels:
+    prometheus: k8s
+    role: alert-rules
+    release: prometheus
+spec:
+  groups:
+    - name: codex-task-board-unreadable.rules
+      rules:
+        - alert: CodexTaskBoardTicketUnreadable
+          # 5 分待つのは、同期の途中の一瞬を知らせないため。pod ラベルは落とし、Pod の入れ替えで for を戻さない。
+          expr: |
+            max by (ticket, reason) (codex_task_board_ticket_unreadable{job="codex-workspace-ai-ops-metrics"}) == 1
+          for: 5m
+          keep_firing_for: 5m
+          labels:
+            severity: warning
+            component: task-board
+            notify_hermes: "true"
+          annotations:
+            summary: "Task Board の票 {{ $labels.ticket }} が読めない（{{ $labels.reason }}）"
+            description: |
+              {{ $labels.ticket }} のファイルが壊れている（{{ $labels.reason }}）。runner はこの票だけを飛ばし、ほかの票は続けている。
+              票・カード・待機記録は変えていない。中身を戻せば次の巡回から自動で再開する。
+              壊れている間に終わった run の結果は保留になり、戻した後に「結果返却済みの保留」として票に残る。
+            runbook_next_actions: 許可 = 票の状態の確認、履歴やミラーにある直前の版の調査、Owner への報告。禁止 = 承認のない票の削除・移動・上書き、Runner の再起動。
+        - alert: CodexTaskBoardIntegrityHold
+          expr: |
+            max(codex_task_board_start_hold{job="codex-workspace-ai-ops-metrics"}) == 1
+          for: 5m
+          keep_firing_for: 5m
+          labels:
+            severity: warning
+            component: task-board
+            notify_hermes: "true"
+          annotations:
+            summary: Task Board runner が新しい run を止めている（読めない票が多い）
+            description: |
+              未完了の票のうち読めないものが上限（既定 5 件）を超えたか、票の置き場所を読めない。
+              runner は新しい run を始めない（動いている run は続く）。上限以下に戻れば自動で再開する。
+            runbook_next_actions: 許可 = 読めない票の一覧（runner のログ）と同期の状態の調査、Owner への報告。禁止 = 承認のない票の削除・上書き、上限の変更、Runner の再起動。
+        - alert: CodexTaskBoardRunnerRestartLoop
+          # Pod ごとの再起動だけを数える（配備による Pod の入れ替えは新しい系列が 0 から始まり、数えない）。
+          # changes は整数なので「3 回超 = 4 回以上」。increase は外挿で 3 回が 3.1 になり誤報する。
+          # 2026-11-26〜12-26 の再生: 12-25 の連続終了（06:11 開始）で 06:25 に成立、それ以外の最大は 3 回。
+          expr: |
+            max(changes(kube_pod_container_status_restarts_total{namespace="codex-workspace",container="task-board-runner"}[30m])) > 3
+          keep_firing_for: 30m
+          labels:
+            severity: warning
+            component: task-board
+            notify_hermes: "true"
+          annotations:
+            summary: Task Board runner が再起動を繰り返している
+            description: |
+              task-board-runner コンテナが 30 分に {{ $value }} 回再起動した。起動の合間は動いて見えるので CodexTaskBoardRunnerDown は鳴らない。
+              再起動のたびに実行中の run が中断され、やり直しで容量を使う。
+            runbook_next_actions: 許可 = 終了直前の runner のログ（Loki、container="task-board-runner"）と直近の配備の調査、Owner への報告。禁止 = 承認のない Pod 再起動・切戻し・票の変更、アラートの抑制。

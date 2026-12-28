@@ -3,6 +3,10 @@ kind: Application
 metadata:
   name: k8s
   namespace: argocd
+  annotations:
+    # BOXP-1423: ExternalSecret/external-secret の managedFields に v1beta1 が残り、ESO 3.0.0 の CRD では
+    # server-side diff の dry-run が失敗してアプリ全体が Sync Unknown になる。client-side diff で比較する。
+    argocd.argoproj.io/compare-options: ServerSideDiff=false
 spec:
   destination:
     namespace: k8s

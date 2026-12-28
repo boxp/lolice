@@ -287,6 +287,18 @@
           [{:key "ci-cancelled" :value canc
             :text (str "取り消した CI に使った時間 " (mins canc) "（CI の job 時間の " (format "%.0f" (/ (* 100.0 canc) used)) "%）")}]))))))
 
+(defn measures
+  "key ごとの今の値と観測数（しきい値を越えていなくても出す。改善の効果の測り直しに使う。仕様 8.7）。読めない回は空。"
+  [{:keys [ci ci-pending incomplete? age-s] :as in} {:keys [now]}]
+  (if (or incomplete? (nil? age-s) (> age-s stale-s) (seq (in-window now (* 7 dora/day) ci-pending)))
+    {}
+    (let [waits (deploy-waits in)]
+      (into (if (seq waits) {"deploy-wait" {:value (dora/nearest-rank 0.5 waits) :n (count waits)}} {})
+            (for [[[e rn] xs] (ci-groups ci now)
+                  :let [ts (keep run-totals xs)] :when (seq ts)
+                  [k q f] [["ci-run" 0.5 :total] ["ci-queue" 0.9 :queue] ["ci-gap" 0.9 :gap]]]
+              [(str k ":" e ":" rn) {:value (dora/nearest-rank q (map f ts)) :n (count ts)}])))))
+
 (defn tracking
   "対応表（tracking.md）の `- <key> → BOXP-N` から、未完の票だけの {key 票} を返す。"
   [text open-ids]

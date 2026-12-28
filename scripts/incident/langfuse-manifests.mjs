@@ -4,6 +4,7 @@
 //   capture: adds the reviewed pins and the one capture launch
 //   restore: after the service capture, only the closed restore Pod
 //   withdrawn: nothing
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,11 +44,16 @@ const bundles = {
   [source]: closure([incident('capture'), incident('capture-api'), incident('synthetic-source'),
     'argoproj/langfuse/files/retention.mjs']),
 };
-const codeName = 'boxp-1285-code';
-const code = namespace => configMap(namespace, codeName,
-  Object.fromEntries([...bundles[namespace]].map(([path, text]) => [posix.basename(path), text])), true);
+const codeData = namespace => Object.fromEntries([...bundles[namespace]].map(([path, text]) => [posix.basename(path), text]));
+// Both maps are immutable. Only the hourly launch reads the capture side, so a change
+// there ships under a new name. The management side keeps its name: renaming it would
+// replace the waiting Pods.
+const codeName = namespace => namespace === source ? 'boxp-1285-code-' +
+  createHash('sha256').update(JSON.stringify(Object.entries(codeData(source)).sort())).digest('hex').slice(0, 10) :
+  'boxp-1285-code';
+const code = namespace => configMap(namespace, codeName(namespace), codeData(namespace), true);
 const peers = () => configMap(admin, 'boxp-1285-public-peers', { ticket: 'BOXP-1285' });
-const codeVolume = namespace => ({ name: 'code', configMap: { name: codeName,
+const codeVolume = namespace => ({ name: 'code', configMap: { name: codeName(namespace),
   items: [...bundles[namespace].keys()].map(path => ({ key: posix.basename(path), path })) } });
 
 const podSecurity = { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532,

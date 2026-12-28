@@ -1,13 +1,13 @@
 // BOXP-1285. Entry point of one management Pod. Prints fixed text only.
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { managementMs } from '../../argoproj/langfuse/files/langfuse-limits.mjs';
 import { createPatch } from './langfuse-api.mjs';
 import { placeFile } from './langfuse-capture.mjs';
 import { roleLink } from './langfuse-channel.mjs';
-import { inspectDrive } from './langfuse-direct.mjs';
+import { inspectDrive, rehearsalBytes, rehearseDrive } from './langfuse-direct.mjs';
 import { listenManager } from './langfuse-manager-server.mjs';
 import { authorize } from './langfuse-oauth.mjs';
 import { assertNoTCP } from './langfuse-quiescent.mjs';
@@ -36,11 +36,25 @@ function memoryStore() {
   };
 }
 
+const storeStages = ['token', 'root', 'quota', 'start', 'session', 'chunk', 'complete', 'meta', 'readback', 'delete', 'gone', 'input'];
+const storeStage = value => storeStages.includes(value) ? value : 'input';
+// BOXP-1347: a session failure also names the fixed part of the Location that did not match.
+const storePart = error => storeStage(error?.stage) === 'session' && ['form', 'origin', 'path', 'type', 'id', 'extra'].includes(error?.part) ? ' part=' + error.part : '';
+
 function driveStore() {
   const pins = JSON.parse(process.env.DRIVE_PINS);
   const read = () => Object.fromEntries(['client_id', 'client_secret', 'token'].map(name =>
     [name, readFileSync(root + '/run/drive-auth/' + name, 'utf8').trim()]));
   return { inspect: async () => inspectDrive(await authorize(read(), undefined, pins)),
+    // BOXP-1347: one synthetic write, check and delete of that file, before listening.
+    async rehearse() {
+      let request;
+      try { request = await authorize(read(), undefined, pins); } catch (error) {
+        throw Object.assign(Error('rehearsal rejected'), { stage: 'token',
+          status: Number.isInteger(error?.status) ? error.status : 'none', created: false, deleted: false });
+      }
+      return rehearseDrive(rehearsalBytes(), request);
+    },
     save: dedicatedStore(read, undefined, pins) };
 }
 
@@ -61,10 +75,23 @@ async function listen(options, drive) {
   return listenReceiver({ ...options.peer('transfer'), link: roleLink('transfer', 'store', options.ips), timeoutMs },
     { pin, patch }, async bytes => {
       say('permit spent');
-      const fetch = await save(bytes);
+      let fetch;
+      try { fetch = await save(bytes); } catch (error) {
+        // Fixed stage names and an HTTP status number only (BOXP-1347).
+        console.log('boxp-1285 store failed at=' + storeStage(error?.stage) + ' status=' +
+          (Number.isInteger(error?.status) ? error.status : 'none') + storePart(error));
+        throw error;
+      }
       console.log('boxp-1285 store sealed bytes=' + bytes.length + ' sha256=' +
         createHash('sha256').update(bytes).digest('hex'));
-      return async () => { say('read back'); return fetch(); };
+      return async () => {
+        say('read back');
+        try { return await fetch(); } catch (error) {
+          console.log('boxp-1285 store failed at=' + storeStage(error?.stage) + ' status=' +
+            (Number.isInteger(error?.status) ? error.status : 'none') + storePart(error));
+          throw error;
+        }
+      };
     });
 }
 
@@ -89,6 +116,17 @@ try {
       readdirSync(work).length) throw Error();
   const drive = role === 'store' && service ? driveStore() : undefined;
   if (drive) { await drive.inspect(); say('drive inspected'); }
+  // Only before the store's pin is projected, so a Pod made for the capture never rehearses.
+  if (drive && !existsSync(root + '/run/store-pin/pin')) {
+    try { await drive.rehearse(); } catch (error) {
+      const status = Number.isInteger(error?.status) ? error.status : 'none';
+      const deleted = [true, false, 'unknown'].includes(error?.deleted) ? error.deleted : 'unknown';
+      console.log('boxp-1285 store rehearsal failed at=' + storeStage(error?.stage) + ' status=' + status +
+        ' created=' + ([true, 'unknown'].includes(error?.created) ? error.created : false) + ' deleted=' + deleted + storePart(error));
+      throw error;
+    }
+    console.log('boxp-1285 store drive rehearsed bytes=4096');
+  }
   await runRole({ role, env: process.env, deadline, directory: root + '/run/boxp-1285',
     publish(line) {
       console.log(line);

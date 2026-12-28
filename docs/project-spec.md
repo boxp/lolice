@@ -129,7 +129,7 @@ patchesStrategicMerge:
 AWS Systems Manager Parameter Store から Kubernetes Secrets へシークレットを同期するための ExternalSecrets が定義されています：
 
 ```yaml
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: argocd-api-tunnel-es

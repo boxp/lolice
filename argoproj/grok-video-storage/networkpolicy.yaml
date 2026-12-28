@@ -1,0 +1,80 @@
+# 仕様 3 章: 8080 は同じ namespace の cloudflared だけ、8081 は codex-workspace だけ。
+# 受け口からの外向き通信はない。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: receiver
+  namespace: grok-video-storage
+spec:
+  selector: app == 'receiver'
+  types:
+    - Ingress
+    - Egress
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'grok-video-storage'
+        selector: app == 'cloudflared'
+      destination:
+        ports:
+          - 8080
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'codex-workspace'
+        selector: app == 'codex-workspace'
+      destination:
+        ports:
+          - 8081
+  egress: []
+---
+# cloudflared は受け口の 8080 と DNS、Cloudflare の接続先だけ。クラスタ内のほかの Service や家の LAN には出ない。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: cloudflared
+  namespace: grok-video-storage
+spec:
+  selector: app == 'cloudflared'
+  types:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        namespaceSelector: kubernetes.io/metadata.name == 'grok-video-storage'
+        selector: app == 'receiver'
+        ports:
+          - 8080
+    - action: Allow
+      protocol: UDP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        selector: k8s-app == 'kube-dns'
+        namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
+        ports:
+          - 53
+    - action: Allow
+      protocol: TCP
+      source: {}
+      destination:
+        notNets:
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+          - 192.168.0.0/16
+          - 192.178.0.0/16
+        ports:
+          - 443
+          - 7844

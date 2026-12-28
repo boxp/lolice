@@ -392,6 +392,19 @@
       (is (= "BOXP-1" (fmv v id "response_ticket")))
       (is (fs/exists? (fs/path dir "handoff.json"))))))
 
+;; ---- 13.3 容量の停止の対応票は、常設承認の範囲の回収を実行してよい ----
+
+(deftest capacity-incident-ticket-is-told-to-relieve
+  (let [v (vault)
+        summary (fn [k] (let [id (open-inc! v "検知" :key k :title (str "停止 " k))]
+                          (run-cli v {} "handoff")
+                          (slurp (tpath v (fmv v id "response_ticket")))))
+        capacity (summary "codex-task-board-runner/new-work-blocked") other (summary "codex-task-board-runner/down")]
+    (is (str/includes? capacity "[[Incidents/Runbooks/codex-workspace-capacity-relief]]"))
+    (is (str/includes? capacity "3 回まで"))
+    (is (str/includes? capacity "この範囲を超える") "範囲の外は従来どおり blocked")
+    (is (str/includes? other "新しい承認が要る操作は実行しない"))
+    (is (not (str/includes? other "capacity-relief")))))
 
 ;; ---- 巡回は測定を止めない（仕様 11.2 の 8。レビュー指摘: 巡回を測定と同じ流れで待つと、巡回が詰まるたびに測定が遅れた） ----
 

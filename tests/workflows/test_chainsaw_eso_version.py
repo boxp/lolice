@@ -13,8 +13,8 @@ import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-PIN = '2.15.0'
-DIGEST = 'ed94d41cc67e392ea45e370345eb491b0fdc21387f1aaaefcf8e2e6c85089e1d'
+PIN = '3.0.0'
+DIGEST = '94fd12937d82a2c26b809b1bf4b1d1425f89ee10d9e9ff420d45891f3cbed56a'
 
 
 def workflow_script(workflow, name):

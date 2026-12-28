@@ -1,0 +1,315 @@
+#!/usr/bin/env bb
+;; push 前ローカル検証 (BOXP-1379)。main との差分に対して、CI と同じ軽い検査を全部走らせる。
+;; 使い方: scripts/prepush-check [--base REF] [--allow-dirty]
+;; 終了コード: 0 合格 / 1 不合格 / 2 使い方・前提の誤り / 3 判定できない検査がある（合格ではない）
+;; 検査の表は scripts/prepush-check.edn。boxp/arch と boxp/lolice で同じ内容（正本は arch）。
+;; 仕様: Obsidian Projects/local-first-dev-cycle/spec.md  テスト: arch の tests/prepush-check/
+;; 保証は CI。ここで合格しても CI の結果を待つ。
+(ns prepush-check
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [cheshire.core :as json]
+            [clj-yaml.core :as yaml]
+            [clojure.edn :as edn]
+            [clojure.set :as set]
+            [clojure.string :as str]))
+
+(def default-timeout 120)
+(def workers "作業環境は CPU 2。これより増やすと他の run を遅らせる。" 2)
+
+(defn quit [code & lines]
+  (binding [*out* *err*] (doseq [l lines] (println l)))
+  (System/exit code))
+
+(defn git [& args]
+  (apply p/shell {:out :string :err :string :continue true} "git" args))
+
+(defn git-lines [& args]
+  (let [r (apply git args)]
+    (when-not (zero? (:exit r)) (quit 2 (str "git " (first args) " に失敗しました: " (str/trim (:err r)))))
+    (remove str/blank? (str/split (:out r) #"\u0000"))))
+
+(defn parse-args [args]
+  (loop [args args opts {:base "origin/main"}]
+    (let [[a b & more] args]
+      (cond
+        (nil? a) opts
+        (= a "--allow-dirty") (recur (rest args) (assoc opts :allow-dirty true))
+        (and (= a "--base") b) (recur more (assoc opts :base b))
+        :else (quit 2 "使い方: scripts/prepush-check [--base REF] [--allow-dirty]")))))
+
+;; --- CI の定義を読む -------------------------------------------------------
+
+(defn mismatch [msg] (throw (ex-info msg {:status :mismatch})))
+(defn no-tool [msg] (throw (ex-info msg {:status :no-tool})))
+
+(def workflow
+  (memoize (fn [file]
+             (when-not (fs/exists? file) (mismatch (str file " が無い")))
+             (try (yaml/parse-string (slurp file) :keywords false)
+                  (catch Exception _ (mismatch (str file " を読めない")))))))
+
+(defn glob->re
+  "GitHub Actions の paths と git の :(glob) に共通の形（** はディレクトリをまたぐ）。"
+  [glob]
+  (re-pattern
+   (str/replace glob #"\*\*/|\*\*|\*|\?|[^*?]+"
+                #(case % "**/" "(?:.*/)?" "**" ".*" "*" "[^/]*" "?" "[^/]" (java.util.regex.Pattern/quote %)))))
+
+(defn path-match?
+  "後に書いた形が優先。! は除外。"
+  [globs file]
+  (reduce (fn [hit g]
+            (let [neg (str/starts-with? g "!")]
+              (if (re-matches (glob->re (cond-> g neg (subs 1))) file) (not neg) hit)))
+          false globs))
+
+(defn pull-request-trigger
+  "pull_request で起動しない workflow は nil。YAML 1.1 では on が true になる。"
+  [file]
+  (let [w (workflow file) on (some #(get w %) ["on" true "true"])]
+    (cond
+      (= on "pull_request") {}
+      (sequential? on) (when (some #{"pull_request"} on) {})
+      (map? on) (when (contains? on "pull_request") (or (get on "pull_request") {})))))
+
+(defn workflow-starts? [file changed]
+  (let [t (pull-request-trigger file)]
+    (cond
+      (nil? t) (mismatch (str file " に pull_request が無い"))
+      (get t "paths") (boolean (some #(path-match? (get t "paths") %) changed))
+      (get t "paths-ignore") (boolean (some #(not (path-match? (get t "paths-ignore") %)) changed))
+      :else true)))
+
+(defn filter-globs
+  "arch の .github/scripts/ci-changed-files.sh にある [\"名前\"]=\"glob ...\" を読む。"
+  [[file name]]
+  (let [[_ globs] (when (fs/exists? file)
+                    (re-find (re-pattern (str "\\[\"" (java.util.regex.Pattern/quote name) "\"\\]=\"([^\"]*)\"")) (slurp file)))]
+    (when-not globs (mismatch (str file " に " name " が無い")))
+    (str/split globs #"\s+")))
+
+(defn starts? [{:keys [workflow-paths filter paths]} changed]
+  (cond
+    workflow-paths (workflow-starts? workflow-paths changed)
+    filter (boolean (some #(path-match? (filter-globs filter) %) changed))
+    paths (boolean (some #(path-match? paths %) changed))
+    :else true))
+
+(defn ci-steps [{:keys [file job]}]
+  (let [w (workflow file)]
+    (or (if job (get-in w ["jobs" job "steps"]) (get-in w ["runs" "steps"]))
+        (mismatch (str file " に " (or job "steps") " が無い")))))
+
+(defn step-name [s] (or (get s "name") (some-> (get s "run") str/split-lines first)))
+
+(defn ci-step [{:keys [file step uses] :as ci}]
+  (or (first (filter (fn [s] (if uses
+                               (str/starts-with? (str (get s "uses")) (str uses "@"))
+                               (and (get s "run") (= step (step-name s)))))
+                     (ci-steps ci)))
+      (mismatch (str file " に " (or step uses) " が無い"))))
+
+(defn literal-env
+  "${{ }} を含む値は手元では決まらないので渡さない。"
+  [& maps]
+  (into {} (for [m maps, [k v] m :when (not (str/includes? (str v) "${{"))] [k (str v)])))
+
+(defn expand
+  ":each は composite action の step を 1 つずつ検査にする。step が増えれば自動で対象になる。"
+  [{:keys [each ci overrides skip] :as check}]
+  (if-not each
+    [check]
+    (try
+      (for [s (ci-steps ci) :let [n (step-name s)] :when (and (get s "run") (not (contains? skip n)))]
+        (merge (dissoc check :each :overrides :skip) {:id n :group (:id check) :ci (assoc ci :step n)} (get overrides n)))
+      (catch clojure.lang.ExceptionInfo e
+        [(assoc (dissoc check :each) :error e)]))))
+
+;; --- 道具 ------------------------------------------------------------------
+
+(defn out-of [& cmd]
+  (try (let [r (apply p/shell {:out :string :err :string :in "" :continue true} cmd)]
+         (when (zero? (:exit r)) (str (:out r) (:err r))))
+       (catch java.io.IOException _ nil)))
+
+(def aqua-path
+  (memoize
+   (fn [tool]
+     (when-not (fs/which "aqua") (no-tool (str tool "（aqua が無い）")))
+     ;; aqua which は導入しないので、先に aqua exec で導入する。
+     (or (when (out-of "aqua" "exec" "--" tool "--version")
+           (some-> (out-of "aqua" "which" tool) str/trim))
+         (no-tool (str tool "（aqua で導入できない）"))))))
+
+(defn same-version? [out v]
+  (boolean (re-find (re-pattern (str "(?<![0-9.])" (java.util.regex.Pattern/quote v) "(?![0-9]|\\.[0-9])")) (or out ""))))
+
+(defn ci-version-of [tool [file re]]
+  (or (when (fs/exists? file) (second (re-find (re-pattern re) (slurp file))))
+      (mismatch (str file " に " tool " の版が無い"))))
+
+(defn gh-extension
+  "CI と同じ版の gh 拡張を、利用者の拡張とは別の場所に入れて、その場所を返す。"
+  [tool repo v]
+  (let [dir (str (fs/path (or (System/getenv "XDG_CACHE_HOME") (fs/path (fs/home) ".cache")) "prepush-check" (str tool "-" v)))]
+    (when-not (fs/exists? (fs/path dir "gh/extensions" tool))
+      (when-not (fs/which "gh") (no-tool "gh"))
+      (when-not (zero? (:exit (p/shell {:out :string :err :string :in "" :continue true :extra-env {"XDG_DATA_HOME" dir}}
+                                       "gh" "extension" "install" repo "--pin" v)))
+        (no-tool (str tool " " v "（導入できない）"))))
+    dir))
+
+(defn ensure-tool
+  "道具を使える状態にし、検査に足す {:bin 実体の path, :env 環境変数} を返す。CI の定義に版があれば一致を確かめる。"
+  [tool {:keys [via version-cmd ci-version repo]}]
+  (let [v (when ci-version (ci-version-of tool ci-version))]
+    (if (= via :gh-extension)
+      {:env {"XDG_DATA_HOME" (gh-extension tool repo v)}}
+      (let [path (if (= via :aqua) (aqua-path tool) (some-> (fs/which tool) str))
+            _ (when-not path (no-tool tool))
+            out (when (or version-cmd v) (if version-cmd (out-of "bash" "-c" version-cmd) (out-of path "--version")))]
+        (when (and version-cmd (not out)) (no-tool (str tool "（" version-cmd " が失敗）")))
+        (when (and v (not (same-version? out v))) (no-tool (str tool "（CI の版 " v " と違う）")))
+        (when (= via :aqua) {:bin path})))))
+
+;; --- 実行 ------------------------------------------------------------------
+
+(defn command
+  "CI の step の run をそのまま使う。:cmd があるときも、もとの step か action が CI にあることは確かめる。"
+  [{:keys [ci cmd]}]
+  (let [w (workflow (:file ci)) step (ci-step ci)
+        run (or cmd (get step "run"))]
+    (when (and (not cmd) (str/includes? run "${{")) (mismatch (str (:step ci) " は手元で決まらない値を使う")))
+    {:run run
+     :dir (or (get step "working-directory") (get-in w ["jobs" (:job ci) "defaults" "run" "working-directory"]) ".")
+     :flags (if (or cmd (= "bash" (get step "shell"))) ["-eo" "pipefail"] ["-e"])
+     :env (literal-env (get w "env") (get-in w ["jobs" (:job ci) "env"]) (get step "env"))}))
+
+(def ci-like-env
+  "CI に無い Runner の変数はテストの結果を変えうるので渡さない。"
+  (into {} (remove #(str/starts-with? (key %) "CODEX_TASK_BOARD_")) (System/getenv)))
+
+(defn run-check [{:keys [id tools changed-args full-when timeout] :as check} changed merge-base tmp]
+  (try
+    (when-let [e (:error check)] (throw e))
+    (if-not (starts? (:when check) changed)
+      {:status :skip}
+      (let [{:keys [run dir flags env]} (command check)
+            bin (str (fs/create-dirs (fs/path tmp "bin" (str (hash id)))))
+            tool-env (into {} (for [[t spec] tools :let [{:keys [bin-path env]} (set/rename-keys (or (ensure-tool t spec) {}) {:bin :bin-path})]]
+                                (do (when bin-path (fs/create-sym-link (fs/path bin t) bin-path)) env)))
+            args (when (and changed-args (not-any? #(path-match? (or full-when []) %) changed))
+                   (map #(str ":(literal)" %) changed))
+            out (fs/file tmp (str (hash id) ".log"))
+            runner-temp (str (fs/create-dirs (fs/path tmp "runner" (str (hash id)))))
+            proc (apply p/process {:dir dir :in "" :out out :err :out :shutdown p/destroy-tree
+                                   :env (merge ci-like-env env tool-env {"PATH" (str bin ":" (System/getenv "PATH"))
+                                                          "PREPUSH_BASE" merge-base
+                                                          "RUNNER_TEMP" runner-temp
+                                                          "GITHUB_STEP_SUMMARY" (str runner-temp "/summary")
+                                                          "GITHUB_OUTPUT" (str runner-temp "/output")})}
+                        (concat ["bash" "--noprofile" "--norc"] flags ["-c" run "bash"] args))
+            r (deref proc (* 1000 (or timeout default-timeout)) nil)]
+        (cond
+          (nil? r) (do (p/destroy-tree proc) {:status :timeout :out out})
+          (zero? (:exit r)) {:status :pass}
+          (= 127 (:exit r)) {:status :no-tool :why "コマンドが無い" :out out}
+          :else {:status :fail :out out})))
+    (catch clojure.lang.ExceptionInfo e
+      (if-let [s (:status (ex-data e))] {:status s :why (ex-message e)} (throw e)))))
+
+(def label {:pass "合格" :fail "不合格" :skip "対象外" :no-tool "道具なし" :mismatch "CI と不一致" :timeout "時間切れ"})
+
+(defn ci-only
+  "表に無い workflow のうち、この差分で起動するもの。名前だけ案内する。"
+  [covered changed]
+  (when (fs/exists? ".github/workflows")
+    (for [f (sort (map str (fs/glob ".github/workflows" "*.{yml,yaml}")))
+          :when (and (not (covered f))
+                     (try (and (pull-request-trigger f) (workflow-starts? f changed))
+                          (catch clojure.lang.ExceptionInfo _ false)))]
+      (or (get (workflow f) "name") (fs/file-name f)))))
+
+(defn write-log [entry]
+  (try
+    (let [f (or (System/getenv "PREPUSH_LOG") (str (fs/path (fs/home) ".local/state/prepush-check/runs.jsonl")))]
+      (fs/create-dirs (fs/parent f))
+      (spit f (str (json/generate-string entry) "\n") :append true))
+    (catch Exception _ (binding [*out* *err*] (println "手元の記録を書けませんでした（合否には影響しません）")))))
+
+(defn -main [args]
+  (let [{:keys [base allow-dirty]} (parse-args args)
+        top (git "rev-parse" "--show-toplevel")
+        _ (when-not (zero? (:exit top)) (quit 2 "git リポジトリの中で実行してください"))
+        root (str/trim (:out top))]
+    ;; bb は作業ディレクトリを変えられないので、リポジトリの根で実行し直す。
+    (when-not (= (str (fs/canonicalize root)) (str (fs/canonicalize ".")))
+      (System/exit (:exit (apply p/shell {:dir root :continue true} "bb" (str (fs/canonicalize *file*)) args))))
+    (let [mb (git "merge-base" base "HEAD")
+          _ (when-not (zero? (:exit mb)) (quit 2 (str base " との merge-base が決まりません。git fetch origin を実行してください")))
+          merge-base (str/trim (:out mb))
+          dirty (seq (git-lines "status" "--porcelain" "-z" "--untracked-files=all"))
+          _ (when (and dirty (not allow-dirty))
+              (quit 2 "未コミットの変更か未追跡ファイルがあります。commit してから実行してください（途中で試すなら --allow-dirty）。検査していません"))
+          changed (vec (distinct (if dirty
+                                   (concat (git-lines "diff" "--no-renames" "--name-only" "-z" merge-base)
+                                           (git-lines "ls-files" "-z" "--others" "--exclude-standard"))
+                                   (git-lines "diff" "--no-renames" "--name-only" "-z" merge-base "HEAD"))))
+          _ (when (empty? changed) (quit 2 (str base " との差分がありません。検査していません")))
+          _ (when-not (fs/exists? "scripts/prepush-check.edn") (quit 2 "scripts/prepush-check.edn がありません"))
+          {:keys [checks heavy]} (edn/read-string (slurp "scripts/prepush-check.edn"))
+          head (str/trim (:out (git "rev-parse" "HEAD")))
+          tmp (str (fs/create-temp-dir {:prefix "prepush-check-"}))
+          started (System/nanoTime)
+          secs (fn [t] (/ (Math/round (/ (- (System/nanoTime) t) 1e8)) 10.0))
+          results (try
+                    (let [one (fn [c]
+                                (let [t (System/nanoTime) r (run-check c changed merge-base tmp) s (secs t)]
+                                  (locking *out*
+                                    ;; 合格した検査の出力は出さない。出力が混ざらないよう終わってからまとめて出す。
+                                    (when-let [o (:out r)] (println (str "== " (:id c))) (println (str/trimr (slurp o))))
+                                    (when-not (= :skip (:status r))
+                                      (println (str "-- " (:id c) ": " (label (:status r)) (some->> (:why r) (str " ")) " " s "s")))
+                                    (flush))
+                                  (assoc (dissoc r :out) :id (:id c) :group (:group c) :seconds s)))
+                          todo (atom (vec (map-indexed vector (mapcat expand checks))))
+                          take-one (fn [] (ffirst (swap-vals! todo #(vec (rest %)))))
+                          lane (fn [] (loop [done []] (if-let [[i c] (take-one)] (recur (conj done [i (one c)])) done)))]
+                      (->> (repeatedly workers #(future (lane))) doall (mapcat deref) (sort-by first) (mapv second)))
+                    (finally (fs/delete-tree tmp)))
+          total (secs started)
+          by (group-by :status results)
+          unknown (mapcat by [:no-tool :mismatch :timeout])
+          code (cond (:fail by) 1 (seq unknown) 3 :else 0)
+          heavy-hit (filter #(starts? (:when %) changed) heavy)
+          rest-ci (ci-only (set (keep #(get-in % [:ci :workflow] (get-in % [:ci :file])) checks)) changed)
+          names (fn [rs] (str/join ", " (map #(str (:id %) " " (:seconds %) "s") rs)))
+          ;; まとめて展開した検査は、合格なら件数だけにして要約を短くする。
+          pass-names (fn [rs] (str/join ", " (for [g (partition-by #(or (:group %) (:id %)) rs)]
+                                               (if-let [n (:group (first g))]
+                                                 (format "%s %d 件 %.1fs" n (count g) (double (reduce + (map :seconds g))))
+                                                 (names g)))))]
+      (when (seq heavy-hit)
+        (println "\n重い検査（走らせていません。必要なら次で実行）:")
+        (doseq [h heavy-hit] (println (str "- " (:id h) ": " (:how h)))))
+      (println "\n### push 前ローカル検証")
+      (println)
+      (println (str "- 結果: " (case (int code) 0 "合格" 1 "不合格" 3 "判定できない検査あり（合格ではない）") "（exit " code "、" total "s、" (subs head 0 12) "）"
+                    (when dirty "、未コミットの変更を含む")))
+      (when (:fail by) (println (str "- 不合格: " (names (:fail by)))))
+      (when (seq unknown)
+        (println (str "- 判定不能: " (str/join ", " (map #(str (:id %) "（" (label (:status %)) "）") unknown)))))
+      (when (:pass by) (println (str "- 合格: " (pass-names (:pass by)))))
+      (when (:skip by) (println (str "- 対象外: " (str/join ", " (map :id (:skip by))))))
+      (when (or (seq heavy-hit) (seq rest-ci))
+        (println (str "- CI だけで走るもの: " (str/join ", " (distinct (concat (map :id heavy-hit) rest-ci))))))
+      (write-log {:at (str (java.time.Instant/now)) :repo (fs/file-name (str/replace root #"=.*$" ""))
+                  :branch (str/trim (:out (git "rev-parse" "--abbrev-ref" "HEAD"))) :head head :base merge-base
+                  :ticket (System/getenv "CODEX_TASK_BOARD_TICKET") :run (System/getenv "CODEX_TASK_BOARD_RUN_ID")
+                  :dirty (boolean dirty) :exit code :seconds total
+                  :checks (map #(update (select-keys % [:id :status :seconds]) :status name) results)})
+      (flush)
+      (System/exit code))))
+
+(-main *command-line-args*)
