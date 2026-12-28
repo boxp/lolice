@@ -6,7 +6,9 @@ metadata:
   labels:
     app: ark-server
 spec:
-  replicas: 1
+  # BOXP-1508: stopped until the Owner asks to play again (nobody has connected since at least 2026-12-15,
+  # and ComfyUI on golyat-4 needs the memory). The PVC, saves and settings stay. To resume, set this to 1.
+  replicas: 0
   strategy:
     type: Recreate
   selector:
@@ -27,11 +29,6 @@ spec:
         runAsGroup: 10000
         fsGroup: 10000
       dnsPolicy: ClusterFirst
-      # BOXP-1508: keep ARK off the GPU node (golyat-4). ComfyUI can use up to 72Gi there and
-      # exhausts the node before its own limit; the kernel then kills ARK first (about 12GiB used
-      # against an 8Gi request). golyat-1 is the only other node with room for it.
-      nodeSelector:
-        kubernetes.io/hostname: golyat-1
       imagePullSecrets:
       - name: regcred
       containers:
@@ -79,9 +76,8 @@ spec:
           mountPath: /home/steam/ark/ShooterGame/Saved
         resources:
           requests:
-            # Steady use is 12-13GiB and about 0.5 core (BOXP-1508, 2026-12).
-            memory: "13Gi"
-            cpu: "500m"
+            memory: "8Gi"
+            cpu: "1000m"
           limits:
             memory: "16Gi"
             cpu: "3000m"
