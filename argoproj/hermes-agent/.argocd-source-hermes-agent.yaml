@@ -1,3 +1,3 @@
 kustomize:
   images:
-  - ghcr.io/boxp/arch/hermes-agent=ghcr.io/boxp/arch/hermes-agent:sha-b108b43
+  - ghcr.io/boxp/arch/hermes-agent=ghcr.io/boxp/arch/hermes-agent:202612280230
