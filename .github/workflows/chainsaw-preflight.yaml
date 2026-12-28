@@ -80,7 +80,7 @@ jobs:
           # 下限は 1.37: external-secrets-operator が storagemigration.k8s.io/v1 (1.37 で GA) を使う (BOXP-1423)。
           (( 10#$current_minor == 37 && \
              10#$candidate_minor == 37 )) || {
-            echo 'current_kubernetes_version and candidate_kubernetes_version must be within v1.37.x: older servers lack storagemigration.k8s.io/v1, newer ones exceed the fixed kubectl v1.37 client.' >&2
+            echo 'current_kubernetes_version and candidate_kubernetes_version must be within v1.37.x: older servers lack storagemigration.k8s.io/v1, newer minors are not used in production yet.' >&2
             exit 1
           }
           (( 10#$candidate_minor > 10#$current_minor || \
@@ -197,7 +197,7 @@ jobs:
           sudo install -m 555 kustomize /usr/local/bin/kustomize
           rm kustomize kustomize.tar.gz
           KUBECTL_VERSION=v1.38.0
-          KUBECTL_SHA256=dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
+          KUBECTL_SHA256=1926169e7cc6b4db41157ea544fb523ef2bf610602d2685839e5628fea9c6cdd
           curl --fail-with-body --location --silent --show-error -o kubectl \
             "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
           printf '%s  %s\n' "$KUBECTL_SHA256" kubectl | tee "$RUNNER_TEMP/evidence/kubectl-expected.sha256" | sha256sum --check --status
