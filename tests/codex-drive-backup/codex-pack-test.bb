@@ -332,7 +332,7 @@ esac
   (check (str "s6-4h: file removed " p) (not (fs/exists? p))))
 (check "s6-4h: renovate rule no longer lists the removed file" (not (str/includes? (slurp "renovate.json") "ark-verify-1361-fsck.yaml")))
 
-(println "--- codex-drive: §6-4i etcd の検証用資源の片付け（BOXP-1438 段 1） ---")
+(println "--- codex-drive: §6-4i etcd の検証用資源の片付け（BOXP-1438 段 1・2） ---")
 (check "s6-4i: removed Volume/etcd-drive-verify-1438" (nil? (doc-of tdocs "Volume" "etcd-drive-verify-1438")))
 (check "s6-4i: the production etcd patch is unchanged"
        (= {:backupTargetName "codex-drive"} (:spec (doc-of tdocs "Volume" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"))))
@@ -342,9 +342,11 @@ esac
 (doseq [p ["argoproj/codex-drive-backup/target/etcd-verify-1438-volume.yaml" "argoproj/codex-drive-backup/etcd-verify-1438-check.yaml"
            "argoproj/codex-drive-backup/etcd-list-1438/job.yaml" "argoproj/codex-drive-backup/etcd-list-1438/etcd-files.sh"]]
   (check (str "s6-4i: file removed " p) (not (fs/exists? p))))
-;; 段 1 の間だけ: Application は中身を空にして残す（argocd-prune-guard の決まり）。段 2 で外す。
-(check "s6-4i: the list app manages nothing"
-       (= [] (:resources (yaml/parse-string (slurp "argoproj/codex-drive-backup/etcd-list-1438/kustomization.yaml")))))
+;; 段 2: 空になった Application とディレクトリも外した。
+(check "s6-4i: the list app is removed"
+       (and (not (fs/exists? "argoproj/codex-drive-backup/etcd-list-1438"))
+            (not (fs/exists? "argoproj/codex-drive-backup/etcd-list-1438-application.yaml"))
+            (not (str/includes? (slurp "argoproj/kustomization.yaml") "etcd-list-1438"))))
 (check "s6-4i: renovate rule no longer lists the removed files"
        (not (re-find #"etcd-verify-1438|etcd-list-1438" (slurp "renovate.json"))))
 
