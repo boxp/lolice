@@ -15,6 +15,13 @@
 (defn load-ledger [f] (when-not (fs/regular-file? f) (stop "台帳が無い: " f)) (json/parse-string (slurp f) true))
 (defn save! [f ledger] ; 途中で落ちても、前の台帳か新しい台帳のどちらかが残る
   (let [tmp (str f ".tmp")] (spit tmp (str (json/generate-string ledger {:pretty true}) "\n")) (fs/move tmp f {:replace-existing true :atomic-move true})))
+(defn write-plan!
+  "計画を書き出す。save は、書ける事が分かった後・名前を付ける前に流す。その間に落ちたら reissue で出し直せる"
+  [out p save]
+  (when (fs/exists? out) (stop "計画のファイルがもうある: " out))
+  (let [tmp (str out ".tmp")]
+    (try (spit tmp (str (json/generate-string p {:pretty true}) "\n")) (catch java.io.IOException _ (stop "計画を書き出せない: " out)))
+    (save) (fs/move tmp out {:atomic-move true})))
 (defn entry [ledger s] (or (get-in ledger [:series (keyword s)]) (stop "台帳に無いシリーズ: " s)))
 (defn check-kit [{:keys [file sha256]} what]
   (when-not (fs/regular-file? file) (stop what "の一式が無い: " file))
@@ -49,18 +56,19 @@
         (when-not (> n (apply max (:revision c) (map :revision (:history e)))) (stop "版が今までより新しくない（戻す時は --restore true）")))
       (let [pid (format "%s-%d-%d" series n (inc (or (:plans e) 0)))
             p {:planId pid :series series :set set :revision n :id (:id c) :names (vec (distinct (remove str/blank? [(:name c) new-name]))) :folder folder :scene scene :checker checker :state state}]
-        [(update-in ledger [:series (keyword series)] assoc :plans (inc (or (:plans e) 0)) :pending {:planId pid :revision n :kit new-kit :name (or new-name (:name c))}) p]))))
+        [(update-in ledger [:series (keyword series)] assoc :plans (inc (or (:plans e) 0)) :pending {:planId pid :revision n :kit new-kit :plan p}) p]))))
 
 (defn close
   "「2. 結果を確かめる」の result.txt を台帳へ写す。要確認（check）の間は、次の計画を作れないまま。"
   [ledger {:keys [series result] :as o}]
   (need o :series :result)
-  (let [e (entry ledger series) p (or (:pending e) (stop "待っている計画が無い")) [verdict pid id] (str/split (str/trim (slurp result)) #"\t") k [:series (keyword series)]]
+  (let [e (entry ledger series) p (or (:pending e) (stop "待っている計画が無い")) [verdict pid id seen] (str/split (str/trim (slurp result)) #"\t") k [:series (keyword series)]]
     (when-not (and (= pid (:planId p)) (= id (get-in e [:current :id]))) (stop "別の計画か、別の ID の結果"))
+    (when (and (= verdict "ok") (not-any? #{seen} (get-in p [:plan :names]))) (stop "送った後の名前が、計画で許した物でない: " seen))
     (case verdict
       "ok" (-> ledger
                (update-in (conj k :history) (fnil conj []) (select-keys (:current e) [:revision :kit :name]))
-               (update-in (conj k :current) merge (select-keys p [:revision :kit :name])) (update-in k dissoc :pending))
+               (update-in (conj k :current) merge (select-keys p [:revision :kit]) {:name seen}) (update-in k dissoc :pending))
       "unchanged" (update-in ledger k dissoc :pending)
       "check" (stop "要確認のまま。台帳は変えない（送り直さない）")
       (stop "読めない結果: " verdict))))
@@ -72,9 +80,9 @@
       (case cmd
         "show" (doseq [[s e] (:series ledger)] (println (name s) "|" (:set e) "|" (or (get-in e [:current :id]) "更新先なし") "|" (if (:current e) (str "第" (get-in e [:current :revision]) "版") (:waiting e)) "|" (if-let [p (:pending e)] (str "結果待ち " (:planId p)) "-")))
         "register" (do (save! f (register ledger o)) (println "登録した"))
-        "plan" (do (need o :out) (when (fs/exists? (:out o)) (stop "計画のファイルがもうある: " (:out o)))
-                   (let [[l p] (plan ledger o)] (save! f l) (spit (:out o) (str (json/generate-string p {:pretty true}) "\n")) (println "計画" (:planId p))))
+        "plan" (do (need o :out) (let [[l p] (plan ledger o)] (write-plan! (:out o) p #(save! f l)) (println "計画" (:planId p))))
+        "reissue" (do (need o :series :out) (let [p (or (get-in (entry ledger (:series o)) [:pending :plan]) (stop "待っている計画が無い"))] (write-plan! (:out o) p (fn [])) (println "同じ計画を出し直した" (:planId p))))
         "close" (do (save! f (close ledger o)) (println "台帳を更新した"))
-        (stop "使い方: series.bb show|register|plan|close --ledger FILE …")))
+        (stop "使い方: series.bb show|register|plan|reissue|close --ledger FILE …")))
     (catch clojure.lang.ExceptionInfo e (if (:stop (ex-data e)) (do (binding [*out* *err*] (println "止めました:" (ex-message e))) (System/exit 1)) (throw e)))))
 (when (= *file* (System/getProperty "babashka.file")) (apply -main *command-line-args*))

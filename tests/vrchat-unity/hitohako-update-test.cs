@@ -22,7 +22,7 @@ public struct VRCAgreement { public string AgreementCode, AgreementFulltext, Con
 public static class SessionState { public static Dictionary<string, string> D = new Dictionary<string, string>(); public static string GetString(string k, string d) { return D.TryGetValue(k, out var v) ? v : d; } public static void SetString(string k, string v) { D[k] = v; } }
 public static class VRCSdkControlPanel { public static El window = new El { rootVisualElement = new El() }; }
 public static class EditorUtility { public static bool DisplayDialog(string a, string b, string c, string d) { throw new Exception("画面の外の窓"); } }
-public class Modal { public event EventHandler OnCancel; public static Modal CreateAndShow(string t, string x, Action ok, string b, El e) { var m = new Modal(); W.Windows++; W.Later = () => { W.During?.Invoke(); if (W.Yes) ok(); else m.OnCancel?.Invoke(m, EventArgs.Empty); }; return m; } }
+public class Modal { public event EventHandler OnCancel; public static Modal CreateAndShow(string t, string x, Action ok, string b, El e) { var m = new Modal(); W.Windows++; W.Open = true; W.Later = () => { W.During?.Invoke(); W.Open = false; if (W.Yes) ok(); else m.OnCancel?.Invoke(m, EventArgs.Empty); }; return m; } }
 public static class VRCApi
 {
     public static Task<VRCAvatar> CreateAvatarRecord(VRCAvatar a, Action<string, float> p, CancellationToken c) { a.ID = "avtr_" + Guid.NewGuid(); W.Created++; W.Server[a.ID] = new UpdateRemote { exists = true, pending = true, id = a.ID, name = "", author = W.Me, release = "private", updated = "u", file = "" }; return Task.FromResult(a); }
@@ -52,7 +52,7 @@ class Marks : IUpdateMarks { public Dictionary<string, string> D = new Dictionar
 static class W // 世界: VRChat・Unity の起動・道具の印
 {
     public const string Me = "usr_me"; public static readonly string Goal = "avtr_" + Guid.NewGuid(), Other = "avtr_" + Guid.NewGuid();
-    public static Dictionary<string, UpdateRemote> Server; public static HashSet<string> Consent; public static List<string> Deleted, Puts; public static int Windows, Created; public static bool Yes; public static Action Later, During, Building; public static Marks M; public static UpdatePlan P; public static UpdateGuard G; public static GameObject Go; public static AvatarBuilder B; public static UpdateRemote Was; public static Dictionary<string, string> Old; public static bool Same;
+    public static Dictionary<string, UpdateRemote> Server; public static HashSet<string> Consent; public static List<string> Deleted, Puts; public static int Windows, Created; public static bool Yes, Open; public static Action Later, During, Building; public static Marks M; public static UpdatePlan P; public static UpdateGuard G; public static GameObject Go; public static AvatarBuilder B; public static UpdateRemote Was; public static Dictionary<string, string> Old; public static bool Same;
     static UpdateRemote Copy(UpdateRemote r) { return new UpdateRemote { exists = r.exists, pending = r.pending, id = r.id, name = r.name, author = r.author, release = r.release, updated = r.updated, file = r.file, version = r.version }; }
     public static UpdateRemote Now() { return Server.TryGetValue(Goal, out var r) ? Copy(r) : new UpdateRemote(); }
     public static Dictionary<string, string> List() { return Server.ToDictionary(p => p.Key, p => p.Key + "\t" + p.Value.version + "\t" + p.Value.updated + "\t" + p.Value.release + "\t" + p.Value.name); }
@@ -60,16 +60,16 @@ static class W // 世界: VRChat・Unity の起動・道具の印
     public static void New()
     {
         Server = new Dictionary<string, UpdateRemote>(); foreach (var i in new[] { Goal, Other }) Server[i] = new UpdateRemote { exists = true, id = i, name = "ひとはこ", author = Me, release = "private", version = 2, updated = "u", file = "f" };
-        Consent = new HashSet<string> { Goal }; Deleted = new List<string>(); Puts = new List<string>(); Windows = Created = 0; Yes = true; Later = During = Building = null; Same = true; Restart(); Next(27);
+        Consent = new HashSet<string> { Goal }; Deleted = new List<string>(); Puts = new List<string>(); Windows = Created = 0; Yes = true; Open = false; Later = During = Building = null; Same = true; Restart(); Next(27);
     }
-    public static void Restart() { SessionState.D.Clear(); G = null; Go = new GameObject { Pm = new PipelineManager { blueprintId = Go?.Pm.blueprintId ?? "" } }; B = null; if (M != null && M.Has("sending") && !M.Has("result")) Attach(); } // 送信中のまま落ちた後は、道具が自分で見張りを付ける
+    public static void Restart() { Open = false; SessionState.D.Clear(); G = null; Go = new GameObject { Pm = new PipelineManager { blueprintId = Go?.Pm.blueprintId ?? "" } }; B = null; if (M != null && M.Has("sending") && !M.Has("result")) Attach(); } // 送信中のまま落ちた後は、道具が自分で見張りを付ける
     public static void Next(int n) { M = new Marks(); P = Plan(n); G = null; B = null; Go = new GameObject { Pm = new PipelineManager() }; }
     static void Attach()
     {
         var pm = Go.Pm; G = new UpdateGuard(P, M, () => pm.blueprintId, v => pm.blueprintId = v, null, s => { }); B = new AvatarBuilder(Go); var g = G;
         B.OnSdkBuildStart += (s, o) => g.BuildStart(Same); B.OnSdkUploadStart += (s, e) => g.UploadStart(); B.OnSdkError += (s, e) => g.Failed(); B.OnSdkUploadSuccess += (s, i) => g.Success(i); B.OnFinish += (s, e) => g.Finish();
     }
-    public static string Prepare() { G = null; B = null; var why = UpdateRules.Before(M) ?? UpdateRules.WrongTarget(P, Now(), Me, Go.Pm.blueprintId); if (why != null) { if (M.Has("sending") && !M.Has("result")) Attach(); return why; } Go.Pm.blueprintId = Goal; Was = Now(); Old = List(); Attach(); return null; }
+    public static string Prepare() { var why = UpdateRules.Before(M, G, Open); if (why != null) return why; G = null; B = null; why = UpdateRules.WrongTarget(P, Now(), Me, Go.Pm.blueprintId); if (why != null) return why; Go.Pm.blueprintId = Goal; Was = Now(); Old = List(); Attach(); return null; }
     public static string Press(Up how = Up.Fine)
     {
         if (G == null) return "用意していない"; B.How = how; Later = null; var t = B.BuildAndUpload(Go, new VRCAvatar { ID = Go.Pm.blueprintId }); for (var n = 0; Later != null && n < 5; n++) { var l = Later; Later = null; G?.Tick(); l(); } // 窓が出ている間は、見回りが何度も流れる
@@ -103,9 +103,19 @@ static class T
         W.New(); W.Prepare(); W.B.Clear(); W.G.Tick(); W.During = () => W.Go.Pm.blueprintId = W.Goal; e = W.Press(Up.BuildFails); Ok("4節: 窓の間に戻り、見張りの次の見回りより前に進んでも、更新先は消えない", e != null && W.Puts.Count == 0 && !W.Deleted.Contains(W.Goal), e);
         W.New(); W.Prepare(); W.B.Clear(); W.G.Tick(); W.Yes = false; W.During = () => W.Go.Pm.blueprintId = W.Goal; e = W.Press(); Ok("4節: 窓の間に戻り、見回りより前に本人がやめても、更新先は消えない", e != null && W.Puts.Count == 0 && Safe(), e);
         W.New(); W.Prepare(); W.Building = () => W.Set(W.Other); e = W.Press(); Ok("書き出しの間に別の ID へ変わったら、送る前に止まる", e == "場面の ID が更新先と違う" && W.Puts.Count == 0 && Safe(), e);
+        W.New(); W.Prepare(); string no = null; var g = W.G; W.Building = () => no = W.Prepare(); e = W.Press(); Ok("決まり10: 書き出しの間に用意を選んでも、断って見張りを続ける", no != null && ReferenceEquals(W.G, g) && e == null && W.Puts.Count == 1 && W.Verify() == "ok", no);
+        W.New(); W.Prepare(); no = null; g = W.G; W.During = () => no = W.Prepare(); e = W.Press(); Ok("決まり10: 窓の間に用意を選んでも、断って見張りを続ける", no != null && ReferenceEquals(W.G, g) && e == null && W.Puts.Count == 1, no);
+        W.New(); W.Prepare(); g = W.G; Ok("決まり10: 送る前なら見張りをやめられる", !g.Keep); W.Press(Up.LostReply); no = W.Prepare(); e = W.Press(); Ok("決まり10: 返事が無いまま用意を選んでも、見張りは外れず、送り直さない", no != null && g.Keep && ReferenceEquals(W.G, g) && e != null && W.Puts.Count == 1, no); W.Verify(); Ok("決まり10: 結果が決まれば、やめられる", !g.Keep);
         Ok("画面の用意が済んだかを読める", !UpdateGuard.Live(new AvatarBuilder(W.Go)) && UpdateGuard.Live(new AvatarBuilder(W.Go) { Ui = true }));
         // 見張りが無い時に、同じ事で本当に消えるか（この試験が危険を再現できている事の確かめ）
         W.New(); W.Go.Pm.blueprintId = ""; W.B = new AvatarBuilder(W.Go) { How = Up.BuildFails }; W.During = () => W.Go.Pm.blueprintId = W.Goal; var t = W.B.BuildAndUpload(W.Go, new VRCAvatar()); W.Later(); Ok("（対照）見張りが無いと、更新先が消える", t.IsFaulted && W.Deleted.Contains(W.Goal));
+    }
+    static void Files() // 本物のファイルで
+    {
+        W.New(); var d = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hu-" + Guid.NewGuid()); var m = new FileMarks(d); var line = UpdateRules.Line(W.P, "ひとはこ", new UpdateResult("ok", "文")); Ok("結果の1行: 判定・計画・ID・読んだ名前・文", line == "ok\ts-27-1\t" + W.Goal + "\tひとはこ\t文", line);
+        m.Put("result", line); m.Restore(); var f = System.IO.Path.Combine(d, "result.txt"); var a = System.IO.File.ReadAllText(f); System.IO.File.Delete(f); new FileMarks(d).Restore(); Ok("決まり12: 結果のファイルが無くなっても、同じ物を作り直す", a == line + "\n" && System.IO.File.ReadAllText(f) == a, a);
+        var twice = false; try { m.Put("result", "x"); } catch (Exception) { twice = true; } Ok("印は上書きできない", twice && m.Read("result") == line);
+        System.IO.File.WriteAllText(System.IO.Path.Combine(d, "sending.tmp"), "途中"); Ok("書きかけは印と数えない", !m.Has("sending")); m.Put("sending", "y"); Ok("書きかけが残っていても印を書ける", m.Read("sending") == "y"); System.IO.Directory.Delete(d, true);
     }
     static void Tables()
     {
@@ -135,5 +145,5 @@ static class T
         }
         Ok("どの順でも: 更新先とほかのアバターは消えない・増えない・1つの計画で1回まで・分からない間は送らない（長さ " + depth + "、" + n + "通り、うち送れた物 " + sent + "）", bad == null && sent > 0, bad);
     }
-    static int Main(string[] a) { var part = int.Parse(a[0]); if (part == 0) { Examples(); Tables(); } Every(int.Parse(Environment.GetEnvironmentVariable("DEPTH") ?? "5"), part, int.Parse(a[1])); Console.WriteLine(failed ? "FAILED" : "all ok " + count + "件"); return failed ? 1 : 0; }
+    static int Main(string[] a) { var part = int.Parse(a[0]); if (part == 0) { Examples(); Tables(); Files(); } Every(int.Parse(Environment.GetEnvironmentVariable("DEPTH") ?? "5"), part, int.Parse(a[1])); Console.WriteLine(failed ? "FAILED" : "all ok " + count + "件"); return failed ? 1 : 0; }
 }

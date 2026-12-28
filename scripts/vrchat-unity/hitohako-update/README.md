@@ -16,7 +16,9 @@ bb $S show --ledger $L
 bb $S register --ledger $L --series hitohako-henshin --result end --revision 26 --kit <26版の一式> --name 'ひとはこ 第26版' --owner-ok '<いつ、本人が OK を押したか>'
 # 2. 更新のたびに。--new-name は名前を替える時だけ（SDK の画面で本人が書き換える）
 bb $S plan --ledger $L --series hitohako-henshin --set henshin --revision 27 --kit <27版の一式> --folder Assets/Hitohako27 --scene Assets/Scenes/Hitohako27.unity --checker Hitohako27.HitohakoChecker --state <編集用プロジェクトの外の作業場所> --out update.json
-# 3. 本人の操作が済んだ後に。result.txt は <state>/<planId>/ にできる
+#    update.json を無くした・書き出す途中で落ちた時は、同じ計画を出し直す（新しい計画は作られない）
+bb $S reissue --ledger $L --series hitohako-henshin --out update.json
+# 3. 本人の操作が済んだ後に。result.txt は <state>/<planId>/ にできる。無ければ「2. 結果を確かめる」をもう一度選ぶ
 bb $S close --ledger $L --series hitohako-henshin --result result.txt
 ```
 

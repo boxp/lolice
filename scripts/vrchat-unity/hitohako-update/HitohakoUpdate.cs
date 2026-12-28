@@ -25,21 +25,21 @@ public static class HitohakoUpdate
     [MenuItem(Menu + "2. 結果を確かめる（読むだけ）", false, 2)] static void VerifyMenu() { Run(Verify); }
     [MenuItem(Menu + "3. 見張りをやめる", false, 3)] static void StopMenu()
     {
-        if (guard != null && guard.Busy) { EditorUtility.DisplayDialog("ひとはこの更新", "送信の途中なので、終わるまで見張りを続けます。", "閉じる"); return; }
+        if (guard != null && (guard.Keep || Asking())) { EditorUtility.DisplayDialog("ひとはこの更新", "送信の途中か、前の送信の結果が分からないので、見張りを続けます。", "閉じる"); return; }
         Disarm();
     }
     static async void Run(Func<Task> f)
     {
         if (busy) return; busy = true;
-        try { plan = Load(); if (SessionState.GetString(Armed, plan.planId) != plan.planId) { if (guard != null && guard.Busy) throw new Exception("前の計画の送信がまだ途中です"); Disarm(); } await f(); } catch (Exception e) { var why = "止まりました: " + Clean(e.Message); if (plan != null) Tell(why); else EditorUtility.DisplayDialog("ひとはこの更新", why, "閉じる"); }
+        try { plan = Load(); if (SessionState.GetString(Armed, plan.planId) != plan.planId) { if (guard != null && guard.Keep) throw new Exception("前の計画の送信が途中か、結果が分からないままです"); Disarm(); } await f(); } catch (Exception e) { var why = "止まりました: " + Clean(e.Message); if (plan != null) Tell(why); else EditorUtility.DisplayDialog("ひとはこの更新", why, "閉じる"); }
         finally { busy = false; }
     }
     static string Clean(string s) { return Regex.Replace(s ?? "", @"[\w.+-]+@[\w.-]+|authcookie\S*|https?://\S+|usr_\S+|[A-Za-z0-9+/=_]{40,}", "<…>").Replace("\n", " "); }
 
     static async Task Prepare()
     {
-        Disarm(); var marks = new FileMarks(Dir);
-        var stop = UpdateRules.Before(marks); if (stop != null) throw new Exception(stop);
+        var stop = UpdateRules.Before(new FileMarks(Dir), guard, Asking()); if (stop != null) throw new Exception(stop); // 断る時は、今の見張りを外さない
+        Disarm();
         for (var i = 0; i < EditorSceneManager.sceneCount; i++) if (EditorSceneManager.GetSceneAt(i).isDirty) throw new Exception("保存していない場面があります。保存するか閉じてから、もう一度選んでください"); // 本人の編集を捨てない
         var label = JsonUtility.FromJson<UpdateLabel>(File.ReadAllText(plan.folder + "/series.json")); stop = UpdateRules.WrongKit(plan, label); if (stop != null) throw new Exception(stop);
         EditorSceneManager.OpenScene(plan.scene); var pipe = Only(); var go = pipe.gameObject;
@@ -64,14 +64,15 @@ public static class HitohakoUpdate
     static async Task Verify()
     {
         var marks = new FileMarks(Dir); if (guard != null && guard.Busy) throw new Exception("まだ送信の途中です。終わってから、もう一度選んでください");
-        if (marks.Has("result")) { Tell("もう確かめてあります: " + marks.Read("result")); return; }
+        if (marks.Has("result")) { marks.Restore(); Tell("もう確かめてあります: " + marks.Read("result").Replace("\t", " ")); return; }
         if (!File.Exists(Path.Combine(Dir, "before.json"))) throw new Exception("用意の記録が無い");
         if (!APIUser.IsLoggedIn || APIUser.CurrentUser == null) throw new Exception("VRChat のログインが切れています");
         var was = JsonUtility.FromJson<UpdateRemote>(File.ReadAllText(Path.Combine(Dir, "before.json"))); var old = File.ReadAllLines(Path.Combine(Dir, "before.list")).ToDictionary(l => l.Split('\t')[0]);
-        var r = UpdateRules.Judge(plan, was, await Remote(), old, await Mine(), APIUser.CurrentUser.id, marks.Has("sending"), marks.Has("success"));
-        if (r.Verdict == "unchanged" && marks.Has("sending")) { Say("変わっていないように見えます。遅れて届く事があるので、90秒後にもう一度読みます"); await Task.Delay(90000); r = UpdateRules.Judge(plan, was, await Remote(), old, await Mine(), APIUser.CurrentUser.id, true, marks.Has("success")); }
-        if (r.Verdict == "ok" || r.Verdict == "unchanged") { Disarm(); waiting = null; marks.Put("result", r.Verdict + " " + r.Text); } // 「要確認」は印を残す。次に選んでも読むだけで、送り直しは始められない
-        File.WriteAllText(Path.Combine(Dir, "result.txt"), r.Verdict + "\t" + plan.planId + "\t" + plan.id + "\t" + r.Text + "\n"); Tell((r.Verdict == "ok" ? "更新できました。" : r.Verdict == "unchanged" ? "更新されていません（前のままです）。" : "要確認。もう一度送らないでください。") + r.Text);
+        var now = await Remote(); var r = UpdateRules.Judge(plan, was, now, old, await Mine(), APIUser.CurrentUser.id, marks.Has("sending"), marks.Has("success"));
+        if (r.Verdict == "unchanged" && marks.Has("sending")) { Say("変わっていないように見えます。遅れて届く事があるので、90秒後にもう一度読みます"); await Task.Delay(90000); now = await Remote(); r = UpdateRules.Judge(plan, was, now, old, await Mine(), APIUser.CurrentUser.id, true, marks.Has("success")); }
+        var line = UpdateRules.Line(plan, now.name, r);
+        if (r.Verdict == "ok" || r.Verdict == "unchanged") { marks.Put("result", line); marks.Restore(); Disarm(); waiting = null; } else marks.Write("result.txt", line); // 「要確認」は印を残す。次に選んでも読むだけで、送り直しは始められない
+        Tell((r.Verdict == "ok" ? "更新できました。" : r.Verdict == "unchanged" ? "更新されていません（前のままです）。" : "要確認。もう一度送らないでください。") + r.Text);
     }
 
     // ---- 見張り
@@ -122,6 +123,7 @@ public static class HitohakoUpdate
 
     // ---- 読むだけ
     static EditorWindow Panel() { var w = EditorWindow.GetWindow(typeof(VRCSdkControlPanel), false, "VRChat SDK"); w.Show(); w.Focus(); return w; }
+    static bool Asking() { var w = VRCSdkControlPanel.window; return w != null && w.rootVisualElement.Query<VRC.SDKBase.Editor.Elements.Modal>().ToList().Any(m => m.IsOpen); } // SDK の画面に窓が出ているか（読むだけ。押さない・閉じない）
     static IVRCSdkAvatarBuilderApi Builder() { return VRCSdkControlPanel.TryGetBuilder<IVRCSdkAvatarBuilderApi>(out var b) ? b : null; }
     static async Task<UpdateRemote> Remote()
     {
@@ -155,7 +157,9 @@ public class FileMarks : IUpdateMarks
     readonly string dir; public FileMarks(string dir) { this.dir = dir; Directory.CreateDirectory(dir); }
     public bool Has(string n) { return File.Exists(Path.Combine(dir, n)); }
     public string Read(string n) { return File.ReadAllText(Path.Combine(dir, n)).Trim(); }
-    public void Put(string n, string text) { using (var f = new FileStream(Path.Combine(dir, n), FileMode.CreateNew)) { var b = Encoding.UTF8.GetBytes(text + "\n"); f.Write(b, 0, b.Length); f.Flush(true); } } // 途中で落ちても残るよう、書き切る。前からあれば例外
+    public void Put(string n, string text) { if (Has(n)) throw new IOException("印がもうある: " + n); Write(n + ".tmp", text); File.Move(Path.Combine(dir, n + ".tmp"), Path.Combine(dir, n)); } // 書き切ってから名前を付ける（途中で落ちた物を印と数えない）
+    public void Write(string n, string text) { using (var f = new FileStream(Path.Combine(dir, n), FileMode.Create)) { var b = Encoding.UTF8.GetBytes(text + "\n"); f.Write(b, 0, b.Length); f.Flush(true); } }
+    public void Restore() { Write("result.txt", Read("result")); } // 担当へ渡す結果のファイルは、いつでも印から作り直せる
 }
 
 public static class UpdateRules
@@ -169,8 +173,12 @@ public static class UpdateRules
         if (!Regex.IsMatch(p.folder ?? "", "^Assets/[A-Za-z0-9_-]+$") || !Regex.IsMatch(p.scene ?? "", @"^Assets/[A-Za-z0-9_/-]+\.unity$") || !(p.state ?? "").StartsWith("/", StringComparison.Ordinal)) return "計画の置き場所が違う";
         return null;
     }
-    public static string Before(IUpdateMarks m)
+    // 担当へ渡す1行: 判定・計画・ID・VRChat で読んだ名前・文
+    public static string Line(UpdatePlan p, string name, UpdateResult r) { return string.Join("\t", new[] { r.Verdict, p.planId, p.id, name ?? "", r.Text }.Select(s => Regex.Replace(s, @"[\t\r\n]", " "))); }
+    public static string Before(IUpdateMarks m, UpdateGuard now = null, bool asking = false) // now と asking（SDK の窓が出ている）は、用意をやり直す時だけ渡す
     {
+        if (now != null && now.Busy) return "まだ送信の途中です。終わってから、もう一度選んでください";
+        if (asking) return "VRChat SDK の画面に窓が出ています。先に、その窓を読んで選んでください"; // 権利の確認は書き出しより前に出るので、Busy では分からない
         if (m.Has("sent") || m.Has("success") || m.Has("result")) return "この計画の分は、もう済んでいる";
         return m.Has("sending") ? "前の送信の結果が分からないまま。先に「2. 結果を確かめる」を選んでください（送り直しません）" : null;
     }
@@ -206,6 +214,7 @@ public static class UpdateRules
 public class UpdateGuard
 {
     readonly UpdatePlan p; readonly IUpdateMarks m; readonly Func<string> read; readonly Action<string> write; readonly Action<string> say; bool broken; string reserved = ""; public bool Busy { get; private set; }
+    public bool Keep { get { return Busy || (m.Has("sending") && !m.Has("result")); } } // 送信中か、成否が分からない間は、見張りを外さない
     public UpdateGuard(UpdatePlan p, IUpdateMarks m, Func<string> read, Action<string> write, UpdateGuard before, Action<string> say) { this.p = p; this.m = m; this.read = read; this.write = write; this.say = say; if (before != null) { broken = before.broken; reserved = before.reserved; Busy = before.Busy; } }
     public static bool Live(object builder) // SDK の画面が、アバターを読み終えているか（読むだけ）
     {
