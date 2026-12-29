@@ -85,6 +85,11 @@ cat > "$T/bin/cp" <<'S'
 [ -e "$FAKE/failcp" ] && [[ "$*" == "-p "*/backup/* ]] && exit 1
 /bin/cp "$@"; r=$?; [ -e "$FAKE/opencp" ] && [[ "${*: -1}" == */backup/ ]] && { f=$(cat "$FAKE/opencp"); rm "$FAKE/opencp"; (exec -a /opt/unity/Editor/Unity sleep 300 > /dev/null 2>&1) & echo $! > "$FAKE/owner"; [ -z "$f" ] || echo owner > "$f"; sleep 0.5; }; exit $r
 S
+cat > "$T/bin/pkill" <<'S'
+#!/bin/bash
+# こちらの Unity が閉じた直後に、本人が開いて直しを保存する（after。中に場所がある）
+[ -e "$FAKE/after" ] && [[ "$*" == *-logFile* ]] && { sleep 0.05; echo owner > "$(cat "$FAKE/after")"; }; exec /usr/bin/pkill "$@"
+S
 chmod +x "$T/bin/"*
 sum() { sha256sum < "$1" | cut -c1-64; }
 q="$T/k/hitohako"; while IFS=$'\t' read -r i d _; do mkdir -p "$q/$d/Textures" "$q/$d/Kohako"; echo "navi $i" > "$q/$d/Kohako/KohakoNavi.fbx"; echo "fbx $i" > "$q/$d/Hitohako.fbx"; echo m > "$q/$d/Hitohako.fbx.meta"; echo png > "$q/$d/Textures/face.png"; echo "guid $i" > "$q/$d.meta"; done < "$H/sets.tsv"; echo follow > "$q/follow.tsv"
@@ -295,6 +300,9 @@ local QUIET=4; new briefbuild ok; r=$(rest); echo brief > "$C/build.seifuku"; sh
 ok "本人が先に開いて直しを保存し、こちらが閉じている間に閉じても、直しを控えで消さない。2着目から続ける" 'done_n 1 && [ "$(calls)" = "build:henshin build:seifuku build:seifuku build:shifuku" ] && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ "$(rest)" = "$r" ] && no_tool'; off
 new briefup ok brief; r=$(rest); ship; go; done_n 1; plan '2 update'; ok "更新の段でも同じ。直しを消さずに、更新の段を最初から始める" 'done_n 2 && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku update:henshin,seifuku,shifuku" ] && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ "$(rest)" = "$r" ] && no_tool'; off
 }
+s_after() { # 同じプロジェクトは2つの Unity で開けないので、こちらの Unity が動いている間は、本人は保存できない。閉じた後なら保存できる
+new after dirty; r=$(rest); echo "$O/Assets/a b.png" > "$C/after"; ship; go; ok "こちらの Unity が閉じた直後に本人が保存した物は、控えで戻さない（ほかの物は戻す）" 'done_n 1 && [ "$(calls)" = "$B3" ] && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ "$(rest)" = "$r" ] && [ "$(res 1-seifuku build/owner.txt)" = "Assets/a b.png" ] && ! res 1-seifuku build/restored.txt | grep -q "a b.png" && res 1-seifuku build/restored.txt | grep -qx Assets/csc.rsp && no_tool'; off
+}
 s_worker() {
 new worker ok; echo worker > "$C/build.henshin"; echo ghost > "$C/build.seifuku"; ship; go; ok "こちらの Unity が起こした手伝いのプロセスは、印が無くても、一瞬だけ離れて残っても、本人の Unity と取り違えない" 'done_n 1 && [ "$(calls)" = "$B3" ] && ! grep -q 先に開いた "$C/log"'; off
 }
@@ -307,7 +315,7 @@ new cutowner ok; echo wait > "$C/build.seifuku"; ship; go; until_ '[ -e "$C/wait
 ok "途中で切れた後に本人が先に開いていたら、本人の変更を消さない。控えは残す" 'until_ "state yield" && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ ! -e "$O/Assets/HitohakoUpdate" ] && [ "$(cat "$S/backup.kept/"*"/Assets/a b.png")" = png ] && [ "$(calls)" = "build:henshin build:seifuku" ]'; kill $owner; off; ok "外されても、その控えは残す" '[ "$(ls "$S")" = backup.kept ]'
 }
 
-par=(s_build6 s_onebad s_pickbuild s_there s_full s_cut s_running s_swap s_swapup s_none s_start s_late s_early s_update s_rest s_changed s_retry s_retrynew s_lost s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_gate s_sets s_hang s_verifyoff s_queue s_plans); seq=(s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
+par=(s_build6 s_onebad s_pickbuild s_there s_full s_cut s_running s_swap s_swapup s_none s_start s_late s_early s_update s_rest s_changed s_retry s_retrynew s_lost s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_gate s_sets s_hang s_verifyoff s_queue s_plans s_after); seq=(s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
 [ ${#want[@]} = 0 ] || { par=(); seq=("${want[@]}"); } # 名前を渡すと、その場面だけを流す
 for f in "${par[@]}"; do while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-6}" ]; do sleep 0.2; done; $f > "$T/$f.out" 2>&1 & done; wait # 一度に6つまで
 for f in "${par[@]}"; do cat "$T/$f.out"; done; for f in "${seq[@]}"; do $f; done

@@ -225,7 +225,7 @@ Deployment の受け口は、外すと Pod が作り直されるので空のま�
 - 1つの計画で送るのは1回だけ。計画と台帳は `scripts/vrchat-unity/hitohako-update/series.bb` で作る。`HitohakoUpdate.cs` と `HitohakoLine.cs` は、同じ場所の物の写し（kustomize が外のファイルを読めないため。同じかは試験で見る）。
 - どの段も前後で控えと比べ、前からあったファイルが変わっていたら戻す。第18・21・23・26版も、この6体のいまの版も、前に組み立てた着もその中に入る。増えてよいのは6着の `Assets/Hitohako<着><版>` と場面だけ。
 - 本人の Unity が開いている間は何もせず、閉じて2分たつまで待つ（組み立ての段は、着と着の間でも待つ）。始める前の控えを取る間や、こちらの Unity が立ち上がる前に本人が先に開いた時も、譲って待つ。
-- 本人が Unity を使い始めた後は、控えから戻さない（本人の直しを消さないため）。戻さなかった控えは `.ops/hitohako-update/backup.kept/` に残り、外した後も消えない。
+- 本人が Unity を使い始めた後は、控えから戻さない（本人の直しを消さないため）。こちらの Unity が閉じた後に書かれたファイルも、本人の物として戻さない。戻さなかった控えは `.ops/hitohako-update/backup.kept/` に残り、外した後も消えない。
 - 一式は公開しない素材、計画はアバターの ID が入るので git に置かず、sha256（`kit.txt`・`plans.txt`）だけを決める。一時 Job `hitohako-relay` が codex-workspace から受け取る:
   `curl --noproxy '*' -T kit.tgz http://<Pod の IP>/kit`、計画は `/plans`、依頼は `/plan` へ、様子は `/state`、結果は `/out/<名前>`。
   この Job に Unity は入っておらず、受け渡しのフォルダーしか見えず、外へは何も出ない（BOXP-1397 CD-07 が止めている一時 Unity Job とは別の物）。

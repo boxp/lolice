@@ -152,6 +152,7 @@ put_back() { # $1=記録の場所 $2=段 $3…=この段の着。前からあっ
   listing "$SRC" > "$L/after.txt"; : > "$L/restored.txt"; : > "$L/added.txt"
   while IFS= read -r f; do # 中身が同じで時刻だけ違う物も戻す
     may_differ "$f" "$v" "$@" && continue
+    [ -e "$L/closed" ] && [ "$SRC/$f" -nt "$L/closed" ] && { echo "$f" >> "$L/owner.txt"; say "ご本人が直した物なので、控えからは戻しません: $f"; continue; } # こちらの Unity が閉じた後に書かれた物
     mkdir -p "$SRC/${f%/*}" && cp -p "$B/$f" "$SRC/$f" && cmp -s "$B/$f" "$SRC/$f" && n=$((n + 1)) || bad=1; echo "$f" >> "$L/restored.txt"
   done < <(LC_ALL=C comm -23 "$S/backup.txt" "$L/after.txt" | cut -f1)
   while IFS= read -r f; do
@@ -216,7 +217,7 @@ stage() { # $1=build | update | verify $2…=着 → 0 結果が ok / 1 それ�
   while :; do
     n=$(wc -l 2>/dev/null < "$L/ui.txt" || echo 0); [ "$n" -gt "$shown" ] && { sed -n "$((shown + 1)),${n}p" "$L/ui.txt" | while IFS= read -r l; do say "$l"; done; shown=$n; }
     [ -f "$L/end" ] && break
-    # 同じプロジェクトは、先に開いた方しか使えない。道具がまだ動いていない（ui.txt に1行も無い）間に本人の Unity が開いたら、譲る。こちらの Unity が残した手伝いと取り違えないよう、3回続けて見えた時だけ
+    # 同じプロジェクトは、先に開いた方しか使えない（Unity が断る）。だから、道具が動き始めた後は、本人は開けず、保存もできない。道具がまだ動いていない（ui.txt に1行も無い）間に本人の Unity が開いたら、譲る。こちらの Unity が残した手伝いと取り違えないよう、3回続けて見えた時だけ
     if [ "$n" = 0 ] && editor_open owner; then first=$((first + 1)); [ $first -ge 3 ] && break; else first=0; fi
     for f in gate.png gate.png.sdk.png; do [ -s "$L/$f" ] && [ ! -e "$S/out/$f" ] && cp "$L/$f" "$S/out/.gate" && mv -f "$S/out/.gate" "$S/out/$f"; done # 案内の窓と、SDK の窓の写し。待っている間に、担当が受け口で見る
     if kill -0 "$pid" 2>/dev/null || editor_open ours; then gone=0; else gone=$((gone + 1)); fi; [ $gone -ge 3 ] && break
@@ -230,7 +231,7 @@ stage() { # $1=build | update | verify $2…=着 → 0 結果が ok / 1 それ�
     sleep "$TICK"
   done
   for ((n = 0; n < 60; n++)); do kill -0 "$pid" 2>/dev/null || editor_open ours || break; [ -f "$L/end" ] || break; sleep 1; done
-  stop_ours; pkill -f -- "-logFile $L/editor.raw" 2>/dev/null; wait "$pid" 2>/dev/null; untool
+  stop_ours; : > "$L/closed"; pkill -f -- "-logFile $L/editor.raw" 2>/dev/null; wait "$pid" 2>/dev/null; untool
   # 3回続けて見えて譲った時は、いま閉じていても（こちらが閉じている間に、保存して閉じた）戻さない
   if [ $first -ge 3 ] || { [ $first -gt 0 ] && editor_open owner; }; then say "$v: ご本人の Unity が先に開いたので、こちらは閉じて待ちます"; set_aside; return 2; fi
   tidy_log "$L/editor.raw" "$L/editor.log"; tidy_log "$L/cli.raw" "$L/cli.txt"
