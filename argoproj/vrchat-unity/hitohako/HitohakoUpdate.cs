@@ -104,7 +104,8 @@ public static class HitohakoUpdate
     {
         var b = Builder(); if (b == null || !UpdateGuard.Live(b) || Sheet().ID != plan.id) return "SDK の画面が、アバターを読んでいる途中"; var root = VRCSdkControlPanel.window.rootVisualElement; foreach (var f in new[] { "info-foldout", "build-foldout" }) { var e = root.Q<Foldout>(f); if (e != null) e.value = true; }
         var save = root.Q("save-changes-block"); if (save != null) save.style.display = DisplayStyle.None; // 「Save Changes」を押すと、名前と表紙だけが先に変わる
-        if (Sheet().Name != plan.names.Last()) ((VRCTextField)Inside("_nameField")).value = plan.names.Last(); if (cover == null || (string)Inside("_newThumbnailImagePath") == cover) return null;
+        if (Sheet().Name != plan.names.Last()) ((VRCTextField)Inside("_nameField")).value = plan.names.Last(); if (Sheet().Description == plan.name) ((VRCTextField)Inside("_descriptionField")).value = plan.names.Last(); // 説明には、初めて送った時の名前を入れてある。前の版の名前のまま残さない（本人が書いた文は変えない）
+        if (cover == null || (string)Inside("_newThumbnailImagePath") == cover) return null;
         for (var t = b.GetType(); t != null; t = t.BaseType) { var m = t.GetMethod("HandleThumbnailChanged", Inner); if (m != null) { m.Invoke(b, new object[] { null, cover }); return null; } } throw new Exception("SDK の画面に表紙を入れる所が見つからない");
     }
     internal static string Wrong() // 送る内容が、決めた物と違う所。無ければ null
