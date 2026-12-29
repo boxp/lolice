@@ -41,7 +41,7 @@ stringData:
       # BOXP-623: UI で先に作られた同名データソース (url 空) がある。provisioning は名前で既存行を見つけ
       # uid で更新するため、uid を既存の値に合わせないと "data source not found" で Grafana が起動しない
       # (#1303 の CrashLoop)。uid は既存のまま引き継ぎ、url などをこの定義で上書きする。
-      # 回帰テスト: tests/chainsaw/prometheus-operator
+      # 回帰テスト: tests/prometheus-operator
       - name: alertmanager
         uid: ee8z216blo1s0b
         type: alertmanager

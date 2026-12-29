@@ -69,12 +69,13 @@ class IsolationGuardTest(unittest.TestCase):
                 with self.subTest(suite=suite, script=relative):
                     self.assertTrue(os.access(ROOT / relative, os.X_OK))
 
-    def test_static_studio_check_does_not_use_kubectl(self):
-        paths = [path for path in (ROOT / 'tests/kohako-studio').iterdir() if path.is_file()]
-        self.assertTrue(paths)
-        for path in paths:
-            with self.subTest(path=str(path)):
-                self.assertNotIn('kubectl', path.read_text())
+    def test_checks_without_kind_do_not_use_kubectl(self):
+        for directory in ['tests/kohako-studio', 'tests/prometheus-operator']:
+            paths = [path for path in (ROOT / directory).rglob('*') if path.is_file()]
+            self.assertTrue(paths)
+            for path in paths:
+                with self.subTest(path=str(path)):
+                    self.assertNotIn('kubectl', path.read_text())
 
     def test_guard_fails_closed_before_any_cluster_call(self):
         # Chainsaw may rewrite current-context; bind to the server in the
