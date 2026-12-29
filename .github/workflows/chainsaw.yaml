@@ -16,6 +16,7 @@ jobs:
       renovate_config_changed: ${{ steps.detect.outputs.renovate_config_changed }}
       calico_upgrade: ${{ steps.detect.outputs.calico_upgrade }}
       studio_render: ${{ steps.detect.outputs.studio_render }}
+      grafana: ${{ steps.detect.outputs.grafana }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -47,9 +48,6 @@ jobs:
               'kube-vip',
               'codex-workspace',
           }
-          # 一覧の変更は従来 chainsaw.yaml の編集が必要だった。旧条件相当と実際の差を残す。
-          static_list = '.github/actions/static-tests/action.yml'
-          old_all = static_list in changed or any(f.startswith('tests/workflows/') for f in changed)
           components = set()
           for filepath in changed:
             parts = filepath.split('/')
@@ -78,9 +76,6 @@ jobs:
                   # semantics.  It therefore runs the full normal-CI set;
                   # this is separate from the immutable-image preflight.
                   components.update(required_components)
-          if old_all:
-              import sys
-              print('BOXP-1274 old-only components:', sorted(required_components - components), file=sys.stderr)
           print(json.dumps(sorted(components)))
           PYEOF
           )
@@ -99,9 +94,6 @@ jobs:
             echo "calico_upgrade=true" >> $GITHUB_OUTPUT
           else
             echo "calico_upgrade=false" >> $GITHUB_OUTPUT
-            if grep -Fxq '.github/actions/static-tests/action.yml' /tmp/changed_files.txt; then
-              echo "BOXP-1274 old-only calico-upgrade (static list formerly in chainsaw.yaml)"
-            fi
           fi
 
           # Studio の描画検査はクラスタに触れないので static-policy だけで走らせる (BOXP-1274)。
@@ -109,6 +101,13 @@ jobs:
             echo "studio_render=true" >> $GITHUB_OUTPUT
           else
             echo "studio_render=false" >> $GITHUB_OUTPUT
+          fi
+
+          # Grafana の起動と通知停止の検査は Docker だけで走らせる (BOXP-1274)。
+          if grep -qE '^(argoproj|tests)/prometheus-operator/' /tmp/changed_files.txt; then
+            echo "grafana=true" >> $GITHUB_OUTPUT
+          else
+            echo "grafana=false" >> $GITHUB_OUTPUT
           fi
 
           if grep -qx 'renovate.json' /tmp/changed_files.txt; then
@@ -243,7 +242,7 @@ jobs:
 
   grafana-docker:
     needs: detect
-    if: contains(fromJSON(needs.detect.outputs.components), 'prometheus-operator')
+    if: needs.detect.outputs.grafana == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -268,8 +267,8 @@ jobs:
           tar -xzf kustomize.tar.gz kustomize
           sudo install -m 555 kustomize /usr/local/bin/kustomize
           rm kustomize kustomize.tar.gz
-      - name: Grafana Docker trial
-        run: bash tests/chainsaw/prometheus-operator/run-docker.sh ${{ matrix.check }}
+      - name: Grafana upgrade check
+        run: bash tests/prometheus-operator/run-docker.sh ${{ matrix.check }}
 
   chainsaw:
     needs: detect
@@ -939,7 +938,7 @@ jobs:
         run: scripts/renovate-automerge-guard/pr-check.sh "$REPO" "$PR_NUMBER" "$HEAD_SHA"
 
   # main の ruleset 509073 で required status check にしている集約 job (BOXP-266)。
-  # 対象外で skip された job (chainsaw / renovate-config-validator) は成功扱い、
+  # 対象外で skip された job (chainsaw / grafana-docker / renovate-config-validator) は成功扱い、
   # failure / cancelled が 1 つでもあれば失敗にする。新しい job を足したら needs にも足すこと。
   status-check:
     needs:

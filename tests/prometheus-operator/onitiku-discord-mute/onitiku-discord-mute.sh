@@ -11,10 +11,10 @@
 #   5. contact point "onitiku server" と default policy は変更・削除されない
 #   6. 対照: provisioning 前 (UI 作成のまま) は同じ fixture で "onitiku server" に FIRING / RESOLVED が届く
 #
-#   static   : provisioning ファイルの対象・mute の付与を照合する (kind 不要)
+#   static   : provisioning ファイルの対象・mute の付与を照合する (コンテナ不要)
 #   prepare  : 本番イメージの Grafana と偽 Prometheus / webhook 受信口を起動し、UI 作成相当の状態を作る
 #   control  : provisioning 前に FIRING / RESOLVED が "onitiku server" に届くことを確かめる (6)
-#   upgrade  : 本番 render の grafana-alerting-provisioning を mount して同じ PVC で再起動し 1,2,5 を確かめる
+#   upgrade  : 本番 render の grafana-alerting-provisioning を mount して同じ volume で再起動し 1,2,5 を確かめる
 #   muted    : 発火→解消させても通知がどこにも届かないことを確かめる (2,3,4)
 #   restart  : provisioning 済みからもう一度再起動しても起動し、状態が保たれることを確かめる
 #   diagnose : 失敗時の状態とログを出す
@@ -25,8 +25,7 @@
 set -euo pipefail
 
 REPO_ROOT="${REPO_ROOT:-$(git rev-parse --show-toplevel)}"
-HERE="$REPO_ROOT/tests/chainsaw/prometheus-operator/onitiku-discord-mute"
-NS="${ONITIKU_MUTE_TEST_NAMESPACE:-chainsaw-grafana-onitiku}"
+HERE="$REPO_ROOT/tests/prometheus-operator/onitiku-discord-mute"
 WORK="${ONITIKU_MUTE_TEST_WORKDIR:-${TMPDIR:-/tmp}/grafana-onitiku-mute-test}"
 SRC="$REPO_ROOT/argoproj/prometheus-operator/grafana-alerting/onitiku-discord-stop.yaml"
 ADMIN_PASSWORD="chainsaw-admin"
@@ -79,8 +78,6 @@ static_check() {
   return "$fail"
 }
 
-grafana_exec() { kubectl -n "$NS" exec deploy/grafana-fixture -c grafana -- "$@"; }
-
 api() {
   # api METHOD PATH [JSON]  (UI と同じく provenance を付けない)
   local method="$1" path="$2" body="${3:-}"
@@ -93,150 +90,8 @@ api() {
 }
 
 fixture() {
-  # fixture METHOD PATH : 偽 Prometheus / 受信口を Grafana Pod から呼ぶ
+  # fixture METHOD PATH : 偽 Prometheus / 受信口を Grafana コンテナから呼ぶ
   grafana_exec curl -fsS -X "$1" "http://fixture-server:8080$2"
-}
-
-wait_rollout() {
-  local deadline=$((SECONDS + ${1:-240})) restarts
-  until kubectl -n "$NS" rollout status deploy/grafana-fixture --timeout=10s > /dev/null 2>&1; do
-    restarts="$(kubectl -n "$NS" get pod -l app=grafana-fixture -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' 2>/dev/null | sort -n | tail -1)"
-    if [ "${restarts:-0}" -ge 2 ] || [ "$SECONDS" -ge "$deadline" ]; then
-      echo "Grafana が Ready になりません (restartCount=${restarts:-0})" >&2
-      diagnose >&2
-      return 1
-    fi
-  done
-  local i
-  for i in $(seq 1 30); do
-    if api GET /api/health 2>/dev/null | jq -e '.database == "ok"' > /dev/null; then return 0; fi
-    sleep 2
-  done
-  echo "Grafana の /api/health が ok になりません" >&2
-  return 1
-}
-
-apply_fixture() {
-  # $1: with-provisioning なら本番 render の grafana-alerting-provisioning を mount する
-  local image; image="$(cat "$WORK/image")"
-  kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
-  kubectl -n "$NS" create configmap fixture-server --from-file=server.clj="$HERE/fixture-server.clj" \
-    --dry-run=client -o yaml | kubectl apply -f - > /dev/null
-  yq ".metadata.namespace = \"$NS\"" "$WORK/alerting-cm.yaml" | kubectl apply -f - > /dev/null
-  local mounts="" volumes=""
-  if [ "${1:-}" = with-provisioning ]; then
-    mounts='
-        - name: grafana-alerting-provisioning
-          mountPath: /etc/grafana/provisioning/alerting
-          readOnly: true'
-    volumes='
-      - name: grafana-alerting-provisioning
-        configMap:
-          name: grafana-alerting-provisioning'
-  fi
-  kubectl apply -f - > /dev/null <<YAML
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: fixture-server
-  namespace: $NS
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: fixture-server
-  template:
-    metadata:
-      labels:
-        app: fixture-server
-    spec:
-      containers:
-      - name: server
-        image: $FIXTURE_IMAGE
-        command: [bb, /fixture/server.clj]
-        ports:
-        - containerPort: 8080
-        readinessProbe:
-          httpGet:
-            path: /healthz
-            port: 8080
-          periodSeconds: 3
-        volumeMounts:
-        - name: fixture
-          mountPath: /fixture
-      volumes:
-      - name: fixture
-        configMap:
-          name: fixture-server
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: fixture-server
-  namespace: $NS
-spec:
-  selector:
-    app: fixture-server
-  ports:
-  - port: 8080
-    targetPort: 8080
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: grafana-fixture
-  namespace: $NS
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 1Gi
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: grafana-fixture
-  namespace: $NS
-spec:
-  replicas: 1
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app: grafana-fixture
-  template:
-    metadata:
-      labels:
-        app: grafana-fixture
-    spec:
-      securityContext:
-        fsGroup: 472
-      containers:
-      - name: grafana
-        image: $image
-        env:
-        - name: GF_SECURITY_ADMIN_PASSWORD
-          value: $ADMIN_PASSWORD
-        - name: GF_ANALYTICS_REPORTING_ENABLED
-          value: "false"
-        - name: GF_ANALYTICS_CHECK_FOR_UPDATES
-          value: "false"
-        - name: GF_PLUGINS_PREINSTALL_DISABLED
-          value: "true"
-        readinessProbe:
-          httpGet:
-            path: /api/health
-            port: 3000
-          periodSeconds: 5
-        volumeMounts:
-        - name: storage
-          mountPath: /var/lib/grafana$mounts
-      volumes:
-      - name: storage
-        persistentVolumeClaim:
-          claimName: grafana-fixture$volumes
-YAML
-  kubectl -n "$NS" rollout status deploy/fixture-server --timeout=180s > /dev/null
 }
 
 rule_group_json() {
@@ -360,40 +215,16 @@ muted() {
   echo "ok: 解消後も通知なし (onitiku / boxlab とも 0 件)"
 }
 
-restart() {
-  render
-  kubectl -n "$NS" rollout restart deploy/grafana-fixture > /dev/null
-  sleep 5
-  wait_rollout 240
-  verify_provisioned
-}
-
-diagnose() {
-  set +e
-  kubectl -n "$NS" get deploy,rs,pod,pvc -o wide
-  kubectl -n "$NS" describe pod -l app=grafana-fixture | tail -30
-  local pod
-  for pod in $(kubectl -n "$NS" get pod -l app=grafana-fixture -o name); do
-    echo "--- $pod (current)"; kubectl -n "$NS" logs "$pod" --tail=300 | grep -E 'provision|level=crit|level=error' | tail -10
-    echo "--- $pod (previous)"; kubectl -n "$NS" logs "$pod" --previous --tail=300 2>/dev/null | grep -E 'provision|level=crit|level=error' | tail -10
-  done
-  fixture GET /log 2>/dev/null
-  set -e
-}
-
-guard() { "$REPO_ROOT/tests/workflows/require-isolated-kind.sh"; }
-
-if [ "${GRAFANA_TEST_RUNTIME:-}" = docker ]; then
-  source "$REPO_ROOT/tests/chainsaw/prometheus-operator/docker-adapter.sh"
-fi
+# コンテナの起動・再起動・ログ (grafana_exec / apply_fixture / wait_rollout / restart / diagnose)
+source "$REPO_ROOT/tests/prometheus-operator/docker-runtime.sh"
 
 case "${1:-}" in
   static) static_check ;;
-  prepare) guard; prepare ;;
-  control) guard; control ;;
-  upgrade) guard; upgrade ;;
-  muted) guard; muted ;;
-  restart) guard; restart ;;
+  prepare) prepare ;;
+  control) control ;;
+  upgrade) upgrade ;;
+  muted) muted ;;
+  restart) restart ;;
   diagnose) diagnose ;;
   *) echo "usage: $0 static|prepare|control|upgrade|muted|restart|diagnose" >&2; exit 2 ;;
 esac

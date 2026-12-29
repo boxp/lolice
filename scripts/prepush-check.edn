@@ -38,6 +38,8 @@
  :heavy
  [{:id "Chainsaw" :how "CI で確認（kind が要る）。対象は tests/chainsaw/<component> のある component"
    :when {:paths ["argoproj/**" "tests/chainsaw/**"]}}
+  {:id "Grafana の Docker 検査" :how "docker が使える環境で bash tests/prometheus-operator/run-docker.sh（約 8 分）"
+   :when {:paths ["argoproj/prometheus-operator/**" "tests/prometheus-operator/**"]}}
   {:id "Hermes の Python テスト" :how "PyYAML と aiohttp を入れた環境で python3 -B -m unittest discover -s tests/hermes-agent -p 'test_*.py'"
    :when {:paths ["argoproj/hermes-agent/**" "tests/hermes-agent/**"]}}
   {:id "Nature Remo wakeup" :how "bb tests/hermes-agent/nature-remo-wakeup-test.bb"
@@ -57,7 +59,7 @@
   {:id "Argo CD の取り込み" :how "bash tests/argocd-upstream/test.sh && scripts/argocd-upstream/vendor.sh --check"
    :when {:paths ["argoproj/argocd/**" "scripts/argocd-upstream/**" "tests/argocd-upstream/**"]}}
   {:id "workflow の単体テスト" :how "python3 -B -m unittest discover -s tests/workflows"
-   :when {:paths [".github/**" "tests/workflows/**" "tests/chainsaw/**"]}}
+   :when {:paths [".github/**" "tests/workflows/**" "tests/chainsaw/**" "tests/prometheus-operator/**" "tests/kohako-studio/**"]}}
   {:id "Grafana キーの境界" :how "CI で確認（PyYAML と docker が要る）"
    :when {:paths ["argoproj/codex-workspace/**" "tests/codex-workspace/**"]}}
   {:id "Lean" :how "lean で chainsaw.yaml の「Lean models」の各行"
