@@ -134,6 +134,11 @@ exclude-paths:
     alternative: 試験は PR ごとに image を取得するので、消えた・壊れた版は chainsaw の失敗で表に出る。本番の image・chart は argoproj/ を Renovate が追う。
     review: fixture の版を本番と揃えて追う必要が出たとき。
 
+  - path: tests/prometheus-operator/**
+    reason: Grafana の Docker 検査の fixture (偽 Prometheus と受信口に使う babashka image)。本番に入る版ではない。Grafana 本体の image は render から取り出すので固定していない。
+    alternative: 検査は PR ごとに image を取得するので、消えた・壊れた版は grafana-docker の失敗で表に出る。
+    review: fixture の版を本番と揃えて追う必要が出たとき。
+
   - path: tests/renovate-coverage/**
     reason: 監視漏れ検査そのもののテストで、検出させるための架空の版・commit・URL を書いている。
     alternative: 不要 (検査の動作はこのテストと CI の実抽出で確かめる)。

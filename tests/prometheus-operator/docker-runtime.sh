@@ -1,5 +1,5 @@
-# Loaded by the existing checks to replace only their Kubernetes transport.
-guard() { :; }
+# grafana-datasource-upgrade.sh と onitiku-discord-mute.sh が読む、コンテナの起動・再起動・ログの共通部分。
+# 変数 (GRAFANA_NETWORK など) は run-docker.sh が設定する。
 grafana_exec() { docker exec "$GRAFANA_CONTAINER" "$@"; }
 diagnose() {
   docker logs "$GRAFANA_CONTAINER" 2>&1 || true
