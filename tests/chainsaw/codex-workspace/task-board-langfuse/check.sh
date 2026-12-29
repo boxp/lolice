@@ -24,6 +24,7 @@ dir_owner() { kubectl -n "$ns" exec exporter -c helper -- stat -c %u "$@"; }
 state_exists() { kubectl -n "$ns" exec exporter -c helper -- test -f /home/.codex-task-board/langfuse-exporter/state.edn; }
 seed_run() { kubectl -n "$ns" exec -i exporter -c helper -- python - "$1" < "$suite/seed-run.py"; }
 received() { kubectl -n "$ns" exec -i deploy/sink -- python - "$auth" "$1" < "$suite/received.py" 2>/dev/null; }
+live_state() { kubectl -n "$ns" exec -i deploy/sink -- python - "$1" < "$suite/live-state.py" 2>/dev/null; }
 spooled() { kubectl -n "$ns" exec exporter -c helper -- sh -c 'find /home/.codex-task-board/langfuse-exporter/spool -name "*.json" | grep -q .'; }
 pk=pk-lf-synthetic-428
 sk=sk-lf-synthetic-428
@@ -46,6 +47,10 @@ done
  received_first) wait_for '後発の鍵による Basic 認証付き trace が届かない' received cleanbodymarker-first ;;
  identity_key) assert_identity '鍵追加で sidecar が再起動した' ;;
  secrets) kubectl -n "$ns" exec -i deploy/sink -- python - < "$suite/no-secret-values.py" || { echo 'FAIL: 合成秘密値が sink に届いた' >&2; exit 1; } ;;
+ seed_live) kubectl -n "$ns" exec -i exporter -c helper -- python - start < "$suite/live-run.py" ;;
+ live_running) wait_for '実行中の run の tool 開始が終了前に届かない' live_state running ;;
+ finish_live) kubectl -n "$ns" exec -i exporter -c helper -- python - finish < "$suite/live-run.py" ;;
+ live_completed) wait_for '終了後の最終版が同じ観測を置き換えない' live_state completed ;;
  home) kubectl -n "$ns" exec exporter -c task-board-langfuse-exporter -- bash -c 'test ! -e /home/boxp/.ssh/marker && ! touch /home/boxp/.claude/projects/test && ! touch /home/boxp/.codex/sessions/test' || { echo 'FAIL: home の隔離または readOnly mount が機能しない' >&2; exit 1; } ;;
  seed_second) seed_run second ;;
  spool) wait_for 'sink 停止中の run が spool に保留されない' spooled ;;

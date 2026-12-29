@@ -5,7 +5,7 @@ metadata:
 spec:
   description: |
     Task Board の Langfuse exporter sidecar を合成鍵だけで動かし、鍵なしの非送信、後発の鍵での送信開始と
-    同一 Pod の継続、秘密値の非送信、sink 停止中の spool と復帰後の配信を時系列どおりに確認する。
+    同一 Pod の継続、実行中の run の途中経過と終了後の置き換え、秘密値の非送信、sink 停止中の spool と復帰後の配信を時系列どおりに確認する。
   steps:
   - name: require-isolated-kind
     try:
@@ -102,6 +102,25 @@ spec:
     - script:
         timeout: 210s
         content: '"${REPO_ROOT}/tests/chainsaw/codex-workspace/task-board-langfuse/check.sh" received_first'
+    - script:
+        timeout: 30s
+        content: '"${REPO_ROOT}/tests/chainsaw/codex-workspace/task-board-langfuse/check.sh" identity_key'
+
+  - name: running-run-is-visible-before-it-ends
+    description: 実行中の run の tool が終了前に running で届き、終了後の最終版が同じ ID と開始時刻で置き換える。
+    try:
+    - script:
+        timeout: 60s
+        content: '"${REPO_ROOT}/tests/chainsaw/codex-workspace/task-board-langfuse/check.sh" seed_live'
+    - script:
+        timeout: 210s
+        content: '"${REPO_ROOT}/tests/chainsaw/codex-workspace/task-board-langfuse/check.sh" live_running'
+    - script:
+        timeout: 60s
+        content: '"${REPO_ROOT}/tests/chainsaw/codex-workspace/task-board-langfuse/check.sh" finish_live'
+    - script:
+        timeout: 210s
+        content: '"${REPO_ROOT}/tests/chainsaw/codex-workspace/task-board-langfuse/check.sh" live_completed'
     - script:
         timeout: 30s
         content: '"${REPO_ROOT}/tests/chainsaw/codex-workspace/task-board-langfuse/check.sh" identity_key'

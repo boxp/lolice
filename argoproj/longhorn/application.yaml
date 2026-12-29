@@ -14,7 +14,7 @@ spec:
   sources:
     - chart: longhorn
       repoURL: https://charts.longhorn.io/
-      targetRevision: v1.12.2 # BOXP-619: 1 minor ずつ更新する（1.9.1 → 1.10.2 → 1.11.3 → 1.12.2）
+      targetRevision: 1.13.1 # BOXP-619: 1 minor ずつ更新する（1.9.1 → 1.10.2 → 1.11.3 → 1.12.2）
       # 反映経路: 下の spec.syncPolicy.automated（prune/selfHeal は false）により、main へのマージで Argo CD が自動 sync する。
       helm:
         values: |
@@ -22,6 +22,10 @@ spec:
             jobEnabled: false
           csi:
             kubeletRootDir: /var/lib/kubelet
+            # BOXP-1288: chart 1.13 から CSI sidecar 用の ClusterRole longhorn-csi-secret-role
+            # （クラスタ全体の Secret の get）が既定で作られる。本番の StorageClass と PV は Secret 参照を
+            # 使っていないので付与しない。chart 1.12.2 はこの値を読まない（描画結果は同じ）。
+            allowControllerSecretAccess: false
           defaultSettings:
             defaultReplicaCount: 2
             backupTarget: "s3://boxp-longhorn-backup@ap-northeast-1/"
