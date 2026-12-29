@@ -157,6 +157,9 @@ public static class HitohakoStage
         finally { foreach (var l in lights) if (l != null) l.enabled = true; RenderSettings.ambientMode = mode; RenderSettings.ambientLight = ambient; src.SetActive(true); foreach (var o in new[] { go, light.gameObject, cam.gameObject }) UnityEngine.Object.DestroyImmediate(o); }
     }
     const string Cover = "00_hyoushi"; // 表紙（VRChat の一覧に出る絵）。run.sh がこの名前で取り出す
+    // 下の写しだけ: 左右の耳の下の骨（braid1）を前へ起こす角度（度）。編集中は揺れが動かず、三つ編みの途中が服の下に入って房の先だけが写るので、VRChat で揺れが落ち着いた時の向きにする。下で撮る絵は全部この向き（組み立てた形のままの重なりは、配布物の検査が撮る立ち姿・頭・座りの絵で見る）。場面と送る物は変えない（8節の表。変身後は 0）
+    static readonly Dictionary<string, float> Braids = new Dictionary<string, float> { { "seifuku", 14 }, { "shifuku", 7.5f }, { "kani", 9.7f }, { "taiso", 9.7f }, { "mizugi", 6.4f } };
+
     // 表紙・肩のちびコハコ（4方向）・明るい所と夕方と暗い所（光る材質がある着は、光を消した物と並べる）。向きと大きさは手元の絵（26版の確認ページ）と同じ。どれも写しに対して行い、材質のファイルは変えない。表紙が撮れなければ不合格。ほかは、撮れない時も知らせるだけで止めない
     static void Looks(GameObject src)
     {
@@ -172,11 +175,12 @@ public static class HitohakoStage
         try
         {
             // 腕を下ろした立ち姿。編集中は補助の骨が動かないので、配布物の確認画像と同じ計算をここで行う
-            var bone = go.GetComponentsInChildren<Transform>(true).GroupBy(t => t.name).ToDictionary(g => g.Key, g => g.First()); var rest = bone.ToDictionary(p => p.Key, p => p.Value.rotation); var down = new Dictionary<string, Quaternion> { { "upperArmL", Quaternion.Euler(0, 0, 74) }, { "upperArmR", Quaternion.Euler(0, 0, -74) } };
+            var navi = go.transform.Find(Navi); var bone = go.GetComponentsInChildren<Transform>(true).Where(t => !t.IsChildOf(navi)).GroupBy(t => t.name).ToDictionary(g => g.Key, g => g.First()); var rest = bone.ToDictionary(p => p.Key, p => p.Value.rotation); var down = new Dictionary<string, Quaternion> { { "upperArmL", Quaternion.Euler(0, 0, 74) }, { "upperArmR", Quaternion.Euler(0, 0, -74) } };
             void Turn(string b, Quaternion q) { bone[b].localRotation = Quaternion.Inverse(rest[bone[b].parent.name]) * q * rest[b]; }
             foreach (var p in down) Turn(p.Key, p.Value); foreach (var c in data.constraints) if (down.TryGetValue(c.source, out var q)) Turn(c.bone, Quaternion.Slerp(Quaternion.identity, q, c.weight));
+            if (Braids.TryGetValue(cur.Id, out var lift)) foreach (var b in new[] { "braid1L", "braid1R" }) Turn(b, Quaternion.Euler(-lift, 0, 0)); // ちびコハコにも同じ名前の骨があるので、上で除いてある
             foreach (var r in go.GetComponentsInChildren<SkinnedMeshRenderer>()) { r.updateWhenOffscreen = true; r.forceMatrixRecalculationPerRender = true; }
-            var idle = AssetDatabase.LoadAssetAtPath<AnimationClip>(Root + "/Kohako/Generated/Animations/Navi_Motion_Float.anim"); if (idle != null) idle.SampleAnimation(go.transform.Find(Navi).gameObject, 1); // 浮いている時の姿
+            var idle = AssetDatabase.LoadAssetAtPath<AnimationClip>(Root + "/Kohako/Generated/Animations/Navi_Motion_Float.anim"); if (idle != null) idle.SampleAnimation(navi.gameObject, 1); // 浮いている時の姿
             Snap(Cover, 24, .10f, 1.36f, .86f, 1200, 900, 1, .6f, new Color(.90f, .88f, .95f)); // 腰から上・左の斜め前・肩のちびコハコ入り
             var paper = new Color(.97f, .97f, .98f); foreach (var (yaw, x) in new[] { (0, .12f), (38, .04f), (90, -.04f), (180, -.12f) }) Snap("08_kohako_" + yaw.ToString("000"), yaw, x, 1.38f, .86f, 720, 720, 1, .6f, paper);
             var cloth = go.GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(r => r.sharedMaterials.Any(Shining)).ToArray();
