@@ -195,11 +195,11 @@ public static class HitohakoUpdate
         guard = new UpdateGuard(plan, new FileMarks(Dir), () => pipe == null ? "" : pipe.blueprintId, v => { if (pipe != null) pipe.blueprintId = v; }, guard, s => Say(s)); watched = b; target = keep; built = "";
         b.OnSdkBuildStart += BuildStart; b.OnSdkBuildError += Failed; b.OnSdkBuildSuccess += Built; b.OnSdkUploadStart += UploadStart; b.OnSdkUploadError += Failed; b.OnSdkUploadSuccess += Success; b.OnSdkUploadFinish += Finish; b.OnSdkBuildFinish += BuildFinish;
     }
-    static GameObject target; static string built; internal static Action<string> Moved; // Moved: 「書き出し」「送信」に入った時の知らせ（案内の窓のため）
+    static GameObject target; static string built; internal static Action<string> Moved; // Moved: 「書き出し」「送信」に入った時（案内の窓のため）と、「書き出しの後」（できた時も失敗した時も。送信の失敗でも来る）の知らせ
     static void BuildStart(object s, object go) { if (VRC_SdkBuilder.ActiveBuildType != VRC_SdkBuilder.BuildType.Publish) return; guard.BuildStart(target != null && ReferenceEquals(go, target) && target.scene.path == plan.scene, held && !turn ? "本人の番でない" : Wrong()); if (Moved != null) Moved("書き出し"); }
-    static void Built(object s, string path) { built = path; guard.Built(); }
+    static void Built(object s, string path) { built = path; guard.Built(); if (Moved != null) Moved("書き出しの後"); }
     static void UploadStart(object s, EventArgs e) { guard.UploadStart(Stamp(built)); if (Moved != null) Moved("送信"); }
-    static void Failed(object s, string why) { guard.Failed(Clean(why)); }
+    static void Failed(object s, string why) { guard.Failed(Clean(why)); if (Moved != null) Moved("書き出しの後"); }
     static void Success(object s, string id) { guard.Success(id); }
     static void Finish(object s, string m) { guard.Finish(); }
     static void BuildFinish(object s, string m) { guard.BuildFinish(); }

@@ -10,7 +10,7 @@ using UnityEditor; using UnityEngine; using VRC.SDKBase.Editor;
 public static class HitohakoLine
 {
     public class Row { public UpdatePlan Plan; public string Memo, Cover; public string Name { get { return Plan.names.Last(); } } } // Memo: この版で変えた所。Cover: この版の検査で撮った表紙の絵
-    static Row now; static HitohakoGuide guide; static bool exported; static string folder, scene; // folder・scene: いまの体の、検査した時の控え
+    static Row now; static HitohakoGuide guide; static bool exporting; static string folder, scene; // folder・scene: いまの体の、検査した時の控え
 
     // warm: シェーダーの組み立て役を起こす。dry: その体の書き出しだけを試す（通信なし）。off: 設定が外されたか。picture: 案内と SDK の窓の写しの置き場
     // 返す文の頭: ok（全部できた）・later（残りを送らずに終えた）・要確認（成否が分からない）・failed:
@@ -28,11 +28,11 @@ public static class HitohakoLine
         {
             now = r; HitohakoUpdate.Use(r.Plan, r.Cover, ids, null); try { await HitohakoUpdate.Try(null); } catch (Exception e) { return "failed: " + r.Name + " を送れない（" + HitohakoUpdate.Clean(e.Message) + "）。何も送っていない"; } if (!Prints(r).SequenceEqual(before[r])) return "failed: 検査をやり直すと、" + r.Name + " の場面か形・材質が変わる。何も送っていない";
         }
-        guide = HitohakoGuide.Open(rows, r => Marks(r).Has("result")); HitohakoUpdate.Moved = s => { exported = true; Show(g => g.Now(s == "送信" ? HitohakoGuide.Phase.Sending : HitohakoGuide.Phase.Building)); }; var tries = 0;
+        guide = HitohakoGuide.Open(rows, r => Marks(r).Has("result")); HitohakoUpdate.Moved = Moved; var tries = 0;
         Func<int, Task> ready = async i =>
         {
-            if (now != left[i] || tries == 0) { now = left[i]; exported = false; folder = before[now][0]; scene = before[now][1]; } tries++; Show(g => g.Take(now, HitohakoGuide.Phase.Prepare)); say("用意しています: " + now.Name);
-            await warm(); HitohakoUpdate.Use(now.Plan, now.Cover, ids, same); if (exported) { scene = Prints(now)[1]; exported = false; } await HitohakoUpdate.Ready(); // SDK は、書き出す時に場面を保存する。書き出しに失敗した後は、場面の控えだけを取り直す（検査は、用意のたびにやり直している）
+            if (now != left[i] || tries == 0) { now = left[i]; folder = before[now][0]; scene = before[now][1]; } tries++; Show(g => g.Take(now, HitohakoGuide.Phase.Prepare)); say("用意しています: " + now.Name);
+            await warm(); HitohakoUpdate.Use(now.Plan, now.Cover, ids, same); await HitohakoUpdate.Ready();
         };
         var how = await UpdateLine.Run(left.Select(r => r.Name).ToArray(), ready, i => Wait(off, say, i == 0 ? picture : null), async i => { Show(g => g.Now(HitohakoGuide.Phase.Reading)); var r = await HitohakoUpdate.Read(); say(now.Name + ": " + r.Verdict + " " + r.Text); if (r.Verdict == "ok") Show(g => g.Done(now)); return r; }, HitohakoUpdate.Clean);
         Show(g => g.End(how)); await Task.Delay(how.StartsWith("ok", StringComparison.Ordinal) ? 20000 : 40000); return how; // 本人が終わりを読めるように、少し待つ
@@ -45,12 +45,18 @@ public static class HitohakoLine
         return (all ? "ok 読んで確かめた。" : "要確認 ") + string.Join(" / ", text);
     }
 
+    static void Moved(string to)
+    {
+        if (to != "書き出しの後") { if (to == "書き出し") exporting = true; Show(g => g.Now(to == "送信" ? HitohakoGuide.Phase.Sending : HitohakoGuide.Phase.Building)); return; }
+        if (!exporting) return; exporting = false; // SDK は、書き出す時に場面を保存する。その直後に1回だけ、場面の控えを取り直す。失敗して用意し直す時に、その後で本人が直して保存した場面を、検査した物と取り違えないため
+        try { scene = Print(now.Plan.scene, now.Plan.scene + ".meta"); } catch (Exception e) { scene = null; Debug.LogException(e); }
+    }
     static FileMarks Marks(Row r) { return new FileMarks(Path.Combine(r.Plan.state, r.Plan.planId)); }
     static void Show(Action<HitohakoGuide> f) { try { if (guide != null) f(guide); } catch (Exception e) { Debug.LogException(e); } } // 案内が出せなくても、送信の見張りは続ける
-    static string[] Prints(Row r) { return new[] { Print(r.Plan.folder, r.Plan.folder + ".meta"), Print(r.Plan.scene, r.Plan.scene + ".meta") }; }
-    static string Print(params string[] places) // ファイル全部の控え（保存していない直しも書いてから）。検査のたびに書き直される結果の文だけは除く
+    static string[] Prints(Row r) { AssetDatabase.SaveAssets(); return new[] { Print(r.Plan.folder, r.Plan.folder + ".meta"), Print(r.Plan.scene, r.Plan.scene + ".meta") }; }
+    static string Print(params string[] places) // ファイル全部の控え（保存していない直しは、Prints が先に書く）。検査のたびに書き直される結果の文だけは除く
     {
-        AssetDatabase.SaveAssets(); using (var h = SHA256.Create()) return string.Join("\n", places.SelectMany(p => Directory.Exists(p) ? Directory.GetFiles(p, "*", SearchOption.AllDirectories) : new[] { p }).Where(f => !Path.GetFileName(f).StartsWith("検査結果.txt", StringComparison.Ordinal)).OrderBy(f => f, StringComparer.Ordinal).Select(f => f + " " + BitConverter.ToString(h.ComputeHash(File.ReadAllBytes(f)))));
+        using (var h = SHA256.Create()) return string.Join("\n", places.SelectMany(p => Directory.Exists(p) ? Directory.GetFiles(p, "*", SearchOption.AllDirectories) : new[] { p }).Where(f => !Path.GetFileName(f).StartsWith("検査結果.txt", StringComparison.Ordinal)).OrderBy(f => f, StringComparer.Ordinal).Select(f => f + " " + BitConverter.ToString(h.ComputeHash(File.ReadAllBytes(f)))));
     }
 
     static async Task<UpdateLine.Step> Wait(Func<bool> off, Action<string> say, string picture) // 本人の番。1回目だけ、画面の写しを取る（担当が、押す所が見えているかを確かめてから知らせる）
