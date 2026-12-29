@@ -230,9 +230,9 @@ Deployment の受け口は、外すと Pod が作り直されるので空のま�
   `curl --noproxy '*' -T kit.tgz http://<Pod の IP>/kit`、計画は `/plans`、依頼は `/plan` へ、様子は `/state`、結果は `/out/<名前>`。
   この Job に Unity は入っておらず、受け渡しのフォルダーしか見えず、外へは何も出ない（BOXP-1397 CD-07 が止めている一時 Unity Job とは別の物）。
 - 様子は Loki の `hitohako[<id>]:` の行と、デスクトップ右下の窓に出る。始めてから3日で、もう何も流さなくなる（本人の番を待っている間は閉じない）。
-- 試験: `tests/vrchat-unity/hitohako-run-test.sh`・`hitohako-relay-test.sh`。道具の試験は `scripts/vrchat-unity/hitohako-update/README.md`。
+- 試験: `tests/vrchat-unity/hitohako-run-test.sh`・`hitohako-relay-test.sh`・`hitohako-stage-test.sh`（台本の更新の段を、道具の試験の例と並びの全部に通す）。道具の試験は `scripts/vrchat-unity/hitohako-update/README.md`。
 
-片付け: `kustomization.yaml` の `- hitohako` と `hitohako/`・上の2つの試験を外す（Pod は作り直さない）。`run.sh` は外されたのを見て、控えを消して終わる。送っている途中の体があれば、その体が終わるのを待つ。
+片付け: `kustomization.yaml` の `- hitohako` と `hitohako/`・上の3つの試験を外す（Pod は作り直さない）。`run.sh` は外されたのを見て、控えを消して終わる。送っている途中の体があれば、その体が終わるのを待つ。
 6着の場面と `Assets/Hitohako<着><版>` は残る。前の版の場面（`Hitohako<着>.unity`）にも同じ ID が入ったままなので、そちらで Build & Publish を押すと、前の版に戻る。
 
 ## 一式の直接配置（`drop/`、BOXP-1409）

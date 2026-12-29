@@ -2,7 +2,7 @@
 # 何体かを続けて更新する道具の、通しの試験（BOXP-1493）。本番と同じイメージの中で流す: リポジトリを /r、公式の com.vrchat.avatars・com.vrchat.base 3.10.1 を /t/Packages に置いて bash /r/tests/vrchat-unity/hitohako-line-test.sh
 # HitohakoUpdate.cs（全部）と HitohakoLine.cs（案内の窓の絵を除く全部）を、SDK の本物のコード（画面の読み込み・Build & Publish・権利の確認・書き出しと送信の順番・失敗の後始末・場面を閉じた時の取り消し）につないで動かす。
 # 代役は、Unity の部品・画面の部品・VRChat・書き出しと送信の中身・時計だけ。時計は仮の物なので、1時間の待ちもすぐ終わる。本人の役は、画面に出ている物だけを押す。
-# 引数: 並びの試験を何個に分けて同時に流すか（無ければ CPU の数）。LINE_SRC・UPDATE_SRC で、別の道具を試せる
+# 引数: 並びの試験を何個に分けて同時に流すか（無ければ CPU の数）。LINE_SRC・UPDATE_SRC で、別の道具を試せる。STAGE_SRC に一回限りの台本を渡すと、その更新と読むだけの段の、本物の入口から流す（計画と着の一覧を読む所・待つ所・終わりの書き方）
 set -eu; export LC_ALL=C.UTF-8
 R="$(cd "$(dirname "$0")/../.." && pwd)"; M=/opt/unity/Editor/Data/MonoBleedingEdge; P="${SDK_PACKAGES:-/t/Packages}"; T=$(mktemp -d "$( [ -w /dev/shm ] && echo /dev/shm || echo /tmp )/hl.XXXXXX"); trap 'rm -rf "${T:?}"' EXIT
 A="$P/com.vrchat.avatars/Editor/VRCSDK/SDK3A/VRCSdkControlPanelAvatarBuilder.cs"; C="$P/com.vrchat.base/Editor/VRCSDK/Dependencies/VRChat/VRCCopyrightAgreement.cs"; D="$R/scripts/vrchat-unity/hitohako-update"; US="${UPDATE_SRC:-$D/HitohakoUpdate.cs}"; LS="${LINE_SRC:-$D/HitohakoLine.cs}"
@@ -24,7 +24,12 @@ for s in 'await VRCApi.DeleteAvatar(pM.blueprintId)' 'OnSdkBuildStart?.Invoke(th
 for s in 'private void SelectTab(PanelTab tab)' '        Builder,'; do grep -qF "$s" "$P/com.vrchat.base/Editor/VRCSDK/Dependencies/VRChat/ControlPanel/VRCSdkControlPanel.cs" || { echo "FAIL SDK の窓に無い: $s"; exit 1; }; done # 道具が名前で探す物
 sed 's/Task\.Delay(/global::Clock.Delay(/g' "$US" > "$T/update.cs"
 awk '/^\/\/ 案内の窓。/ {skip=1} /^\/\/ ==== ここから下は Unity に触らない/ {skip=0} !skip {print}' "$LS" | sed 's/Task\.Delay(/global::Clock.Delay(/g' > "$T/line.cs"; if grep -q 'class HitohakoGuide' "$T/line.cs"; then echo "FAIL 案内の窓を除けない"; exit 1; fi
-"$M/bin-linux64/mono" "$M/lib/mono/4.5/csc.exe" -nologo -langversion:preview -nowarn:0649,0414,0169,0067,1998,0108,0660,0661,4014,0436 -r:System.Runtime.Serialization.dll -r:System.Net.Http.dll -out:"$T/t.exe" "$T/update.cs" "$T/line.cs" "$T/sdk.cs" "$T/agree.cs" "$P/com.vrchat.base/Editor/VRCSDK/Dependencies/VRChat/API/"{IVRCContent,VRCUnityPackage,VRCAgreement,VRCAvatar,VRCFile}.cs "$R/tests/vrchat-unity/hitohako-line-test.cs"
+stage=(); if [ -n "${STAGE_SRC:-}" ]; then
+  { echo "$U using System.Reflection; using System.Security.Cryptography; using System.Text; using System.Text.RegularExpressions; using VRC.SDK3A.Editor;"
+    tr -d '\r' < "$STAGE_SRC" | awk '/^public static class HitohakoStage$/ {on=1} /^    static PipelineManager Fresh[(][)]/ {on=0} /^    \/\/ ---- 更新と、読むだけ（画面あり）$/ {on=1} on {print} on && /^}$/ {exit}' | sed 's/^public static class HitohakoStage$/public static partial class HitohakoStage/; s/Task\.Delay(/global::Clock.Delay(/g'; } > "$T/stage.cs"
+  for s in 'static void Load()' 'static void Tick()' 'static void TickPanel(bool verify)' 'static void Take(UpdatePlan p)' 'static async Task UpdateAll()' 'static async Task ReadAll()'; do grep -qF "$s" "$T/stage.cs" || { echo "FAIL 台本からの抜き出しに無い: $s"; exit 1; }; done; stage=(-define:STAGE "$T/stage.cs")
+fi
+"$M/bin-linux64/mono" "$M/lib/mono/4.5/csc.exe" -nologo "${stage[@]}" -langversion:preview -nowarn:0649,0414,0169,0067,1998,0108,0660,0661,4014,0436 -r:System.Runtime.Serialization.dll -r:System.Net.Http.dll -out:"$T/t.exe" "$T/update.cs" "$T/line.cs" "$T/sdk.cs" "$T/agree.cs" "$P/com.vrchat.base/Editor/VRCSDK/Dependencies/VRChat/API/"{IVRCContent,VRCUnityPackage,VRCAgreement,VRCAvatar,VRCFile}.cs "$R/tests/vrchat-unity/hitohako-line-test.cs"
 N=${1:-$(nproc)}; mkdir -p "$T/w"; for ((i = 0; i < N; i++)); do (mkdir "$T/w/$i"; cd "$T/w/$i"; "$M/bin-linux64/mono" "$T/t.exe" "$i" "$N" > "$T/o$i" 2>&1 || echo "FAIL $i 番目の組" >> "$T/o$i") & done; wait
 for ((i = 0; i < N; i++)); do if [ "$i" = 0 ]; then cat "$T/o$i"; else grep -E '^FAIL|^ +|例外|^並び' "$T/o$i" || true; fi; done | tee "$T/all"
 if grep -q '^FAIL' "$T/all" || [ "$(grep -c '^並び' "$T/all")" != "$N" ] || ! grep -q '^例 ' "$T/all"; then echo FAILED; exit 1; fi; echo "all ok $(grep -c '^ok ' "$T/all")件、$(grep '^並び' "$T/all" | awk '{n += $2; s += $4} END {print "並び " n "通り（うち送信 " s "回）"}')"

@@ -353,14 +353,18 @@ public static class HitohakoStage
         else Finished();
     }
     [Serializable] class PlanFile { public UpdatePlan[] plans = null; }
-    static HitohakoLine.Row[] Plans() // この回の計画（run.sh が、着の一覧の順に並べた物）。置き場所・場面・名前が着の一覧と違えば、始めない
+    // 計画は、続きの回でも全部（着の一覧の順）を渡す。済んだ体も、案内に「済み」で出すため。頼まれた着（outfits）は、まだ済んでいない物だけ。
+    // 置き場所・場面・名前が着の一覧と違う時と、頼まれた着が、印から見た残りと違う時は、始めない
+    static HitohakoLine.Row[] Plans(bool verify)
     {
-        return JsonUtility.FromJson<PlanFile>(File.ReadAllText(Env("PLANS"))).plans.Select(p => { Take(p); return new HitohakoLine.Row { Plan = p, Memo = cur.Memo, Cover = State("thumb.png") }; }).ToArray();
+        var all = JsonUtility.FromJson<PlanFile>(File.ReadAllText(Env("PLANS"))).plans; Func<UpdatePlan, string, bool> has = (p, mark) => File.Exists(Path.Combine(p.state, p.planId, mark));
+        if (!all.Where(p => !has(p, "result") && (!verify || has(p, "sending"))).Select(p => p.folder).SequenceEqual(outfits.Select(o => "Assets/" + o.Folder))) throw new Exception("頼まれた着が、送信の印から見た残りと合わない");
+        return all.Select(p => { Take(p); return new HitohakoLine.Row { Plan = p, Memo = cur.Memo, Cover = State("thumb.png") }; }).ToArray();
     }
-    static void Take(UpdatePlan p) { cur = outfits.Single(o => "Assets/" + o.Folder == p.folder); if (p.scene != Scene || p.names.Last() != cur.Name || p.checker != cur.Folder + ".HitohakoChecker") throw new Exception("計画が、着の一覧と合わない: " + cur.Id); }
+    static void Take(UpdatePlan p) { cur = table.Single(o => "Assets/" + o.Folder == p.folder); if (p.scene != Scene || p.names.Last() != cur.Name || p.checker != cur.Folder + ".HitohakoChecker") throw new Exception("計画が、着の一覧と合わない: " + cur.Id); }
     static async Task Heat() { Warm(); for (var n = 0; !Warmed(n); n++) await Task.Delay(1000); }
-    static async Task UpdateAll() { End(await HitohakoLine.Run(Plans(), Heat, p => { Take(p); return DryRun(Builder()); }, () => File.Exists(Out("stop")), Say, Out("gate.png"))); }
-    static async Task ReadAll() { End(await HitohakoLine.Read(Plans(), Say)); }
+    static async Task UpdateAll() { End(await HitohakoLine.Run(Plans(false), Heat, p => { Take(p); return DryRun(Builder()); }, () => File.Exists(Out("stop")), Say, Out("gate.png"))); }
+    static async Task ReadAll() { End(await HitohakoLine.Read(Plans(true), Say)); }
 }
 
 // 配布物の検査の「SDK の性能ランク（PC。ちびコハコ付き。…）: <段階>（…）」の行が、着の決まりに合うか

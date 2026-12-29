@@ -44,7 +44,7 @@ bb $S close --ledger $L --series hitohako-henshin --result result.txt
 |---|---|
 | `tests/vrchat-unity/hitohako-series-test.sh` | 台帳。どこでも流せる |
 | `tests/vrchat-unity/hitohako-update-test.sh` | 見張り・判定・続ける順番。公式 SDK 3.10.1 の予約・同意・削除のコードを抜き出し、通信と画面は代役。15種類の出来事を、長さ5の並び全部（759,375通り）で流す |
-| `tests/vrchat-unity/hitohako-line-test.sh` | 道具の全部（案内の窓の絵を除く）を、SDK の画面の本物のコードにつないで、仮の時計で最後まで動かす。本人の押し方と VRChat の返事25種類の並びを、2手の全部と長い並びで流す（`DEPTH=3` で3手の全部） |
+| `tests/vrchat-unity/hitohako-line-test.sh` | 道具の全部（案内の窓の絵を除く）を、SDK の画面の本物のコードにつないで、仮の時計で最後まで動かす。本人の押し方と VRChat の返事25種類の並びを、2手の全部と長い並びで流す（`DEPTH=3` で3手の全部）。`STAGE_SRC` に一回限りの台本を渡すと、その更新の段の本物の入口から流す |
 | `tests/vrchat-unity/hitohako-update-compile.sh` | 本物の SDK と Unity の DLL に対する型の検査 |
 
 後の3つは編集用 Unity と同じイメージの中で流す（SDK を置けないので CI では流れない）。
