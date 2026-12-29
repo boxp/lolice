@@ -337,10 +337,23 @@ public static class HitohakoStage
 
     // ---- 送る前の書き出しの試し（通信なし。だめなら、VRChat に何も作らずに止まる）
     // SDK は書き出しの途中で、開いている場面をファイルへ保存する。だから、道具と一緒に消える写しの場面を開いて、その中の一時的な複製で試す
+    // 複製に付ける ID はサーバーに無い。画面のある段では、SDK の窓がそれを引きに行き、「無い」と返ると、窓の中で例外が1つ出る（SDK 3.10.1）。前は毎回、書き出しの中の台本の組み立てに重なっていて、2026-12-29 に1回、そのせいで書き出しごと失敗した。
+    // だから、窓が引き終えて例外が出るまで待ってから書き出す。それでも止まった時は、3回まで試す（何も送っていないので、やり直してよい）
     static async Task<string> DryRun(IVRCSdkAvatarBuilderApi builder)
     {
+        for (var n = 1; ; n++)
+            try { return await DryOnce(builder); }
+            catch (Exception e) when (n < 3) { Say("書き出しの試しが止まったので、もう一度試します（" + n + "回目。" + Why(e) + "）"); await Task.Delay(3000); }
+    }
+    static async Task Quiet(PipelineManager pipe) // SDK の窓は、引いた ID がサーバーに無いと、複製からその ID を消す。消えたら引き終わり。20秒待っても消えなければ、そのまま進む
+    {
+        for (var n = 0; n < 40 && !string.IsNullOrEmpty(pipe.blueprintId); n++) await Task.Delay(500);
+        await Task.Delay(1000); if (string.IsNullOrEmpty(pipe.blueprintId)) pipe.AssignId(PipelineManager.ContentType.avatar);
+    }
+    static async Task<string> DryOnce(IVRCSdkAvatarBuilderApi builder)
+    {
         File.Copy(Scene, Dry, true); AssetDatabase.ImportAsset(Dry); EditorSceneManager.OpenScene(Dry); var target = Only().gameObject; var dry = UnityEngine.Object.Instantiate(target); dry.name = target.name + "_書き出し"; target.SetActive(false);
-        try { dry.GetComponent<PipelineManager>().AssignId(PipelineManager.ContentType.avatar); VRC_SdkBuilder.ActiveBuildType = VRC_SdkBuilder.BuildType.Publish; var path = await builder.Build(dry); Say("書き出しの試しは合格 " + (new FileInfo(path).Length / 1048576f).ToString("0.0", CultureInfo.InvariantCulture) + "MB"); return path; }
+        try { var pipe = dry.GetComponent<PipelineManager>(); pipe.AssignId(PipelineManager.ContentType.avatar); if (!Application.isBatchMode) await Quiet(pipe); VRC_SdkBuilder.ActiveBuildType = VRC_SdkBuilder.BuildType.Publish; var path = await builder.Build(dry); Say("書き出しの試しは合格 " + (new FileInfo(path).Length / 1048576f).ToString("0.0", CultureInfo.InvariantCulture) + "MB"); return path; }
         finally { if (dry != null) UnityEngine.Object.DestroyImmediate(dry); EditorSceneManager.OpenScene(Scene); }
     }
 

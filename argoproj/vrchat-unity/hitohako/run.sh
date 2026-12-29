@@ -149,6 +149,31 @@ may_differ() { # $1=場所 $2=段 $3…=この段の着。控えと違ってい�
   done
   return 1
 }
+GEN=Packages/nadena.dev.ndmf/__Generated
+temp() { [[ "$1" = "$GEN.meta" || "$1" = "$GEN"/* || "$1" =~ ^Assets/prefab-id-v1_avtr_[0-9a-f-]+_[0-9]+\.prefab(\.meta)?$ ]]; } # 書き出しの間だけ、NDMF と SDK が作る物。ふだんは自分で消す。書き出しが失敗した時だけ残る
+hollow() { # 外した物（標準入力）が入っていた __Generated の中の入れ物のうち、空になって札も無い物を、下から外す。$1=始める前の控え（その中にある入れ物は、前からあった物なので残す。前の回の分には控えが無いが、__Generated は NDMF が次の書き出しで丸ごと消す場所なので、空の入れ物は残さなくてよい）
+  local f d; while IFS= read -r f; do d=${f%/*}; while [[ "$d" = "$GEN" || "$d" = "$GEN"/* ]]; do echo "$d"; d=${d%/*}; done; done | LC_ALL=C sort -ru | while IFS= read -r d; do [ -e "$SRC/$d.meta" ] || { [ -n "${1:-}" ] && [ -d "$1/$d" ]; } || rmdir "$SRC/$d" 2>/dev/null; done; return 0
+}
+unsweep() { # 掃除で横へ移した物を、元へ戻す（途中で止まった前の掃除の分も）。同じ場所に新しい物ができていたら、そちらを残し、移した物は控えに置く
+  local f t d="$S/.sweep"
+  while IFS= read -r -d '' f; do mkdir -p "$SRC/${f%/*}" && mv -n "$d/out/$f" "$SRC/$f"; done < <(find "$d/out" -type f -printf '%P\0' 2>/dev/null)
+  if [ -n "$(find "$d/out" -type f -print -quit 2>/dev/null)" ]; then t="$S/backup.kept/$(date +%s%N)-temp"; mkdir -p "${t%/*}" && mv "$d/out" "$t" || return 1; say "同じ場所に新しい物ができていて戻せない物は、控えに残します: ${t#"$W/"}"; fi
+  rm -rf "${d:?}"
+}
+sweep() { # 前の回の失敗で残した一時の物を外す。その回の結果に「増えた物」と書いてあり、こちらの Unity が終わるより前の物で、いまもその時のまま（大きさと時刻が同じ）の物だけ。先に横へ移し、その間に本人が開いていたら、元へ戻す
+  local t f n=0 d="$S/.sweep"; [ ! -e "$d/out" ] || say "前の掃除が途中で止まっていたので、横へ移した物を元へ戻します"
+  unsweep || return 0; editor_open owner && return 0
+  for t in "$S"/out/*.tar; do
+    [ -f "$t" ] && rm -rf "${d:?}/in" && mkdir -p "$d/in" || continue
+    tar -xf "$t" -C "$d/in" --strip-components=2 --wildcards '*/added.txt' '*/after.txt' '*/end' 2>/dev/null; [ -s "$d/in/added.txt" ] && [ -s "$d/in/after.txt" ] && [ -e "$d/in/end" ] || continue
+    while IFS= read -r f; do
+      temp "$f" && [ -f "$SRC/$f" ] && [ ! "$SRC/$f" -nt "$d/in/end" ] && grep -qxF -- "$f$(find "$SRC/$f" -printf '\t%s\t%T@')" "$d/in/after.txt" && mkdir -p "$d/out/${f%/*}" && mv "$SRC/$f" "$d/out/$f" && n=$((n + 1))
+    done < "$d/in/added.txt"
+  done
+  if [ $n != 0 ] && editor_open owner; then say "ご本人の Unity が開いたので、前の回が残した一時の物は、元のまま残します"; unsweep; return 0; fi
+  [ $n = 0 ] || { find "$d/out" -type f -printf '%P\n' | hollow; say "前の回の書き出しの試しが残した一時の物を外しました（$n 個）"; }
+  rm -rf "${d:?}"
+}
 in_ours() { local i; for i in "${ALL[@]}"; do [ -f "$M/$i/placed" ] && [[ "$1" == "Assets/${DIR[$i]}"/* ]] && return 0; done; return 1; } # この処理が置いた一式の中か
 put_back() { # $1=記録の場所 $2=段 $3…=この段の着。前からあったファイルが変わった・消えていたら控えから戻す。ほかに増えた物は消さずに書く。控えと同じになれば 0
   local L=$1 v=$2 f n=0 bad=0 k; k="$S/backup.kept/$(date +%s%N)-owner"; shift 2; [ -f "$S/backup.ok" ] || return 0
@@ -159,8 +184,8 @@ put_back() { # $1=記録の場所 $2=段 $3…=この段の着。前からあっ
     mkdir -p "$SRC/${f%/*}" && cp -p "$B/$f" "$SRC/$f" && cmp -s "$B/$f" "$SRC/$f" && n=$((n + 1)) || bad=1; echo "$f" >> "$L/restored.txt"
   done < <(LC_ALL=C comm -23 "$S/backup.txt" "$L/after.txt" | cut -f1)
   while IFS= read -r f; do
-    if may_differ "$f" "$v" "$@"; then continue; elif in_ours "$f" && ! late "$f"; then rm -f "${SRC:?}/$f"; else echo "$f" >> "$L/added.txt"; fi # 検査が済んだ一式の中に、こちらの Unity が増やした物は外す
-  done < <(LC_ALL=C comm -13 <(cut -f1 "$S/backup.txt" | LC_ALL=C sort) <(cut -f1 "$L/after.txt" | LC_ALL=C sort))
+    if may_differ "$f" "$v" "$@"; then continue; elif { in_ours "$f" || temp "$f"; } && ! late "$f" && rm -f "${SRC:?}/$f"; then echo "$f" >> "$S/.gone"; else echo "$f" >> "$L/added.txt"; fi # 検査が済んだ一式の中に、こちらの Unity が増やした物と、書き出しの一時の物は外す（外せなければ「増えた物」に書く。次の回が、それを見て外す）
+  done < <(LC_ALL=C comm -13 <(cut -f1 "$S/backup.txt" | LC_ALL=C sort) <(cut -f1 "$L/after.txt" | LC_ALL=C sort)); [ ! -f "$S/.gone" ] || hollow "$B" < "$S/.gone"; rm -f "${S:?}/.gone"
   for f in "$@"; do if late "Assets/Scenes/${DIR[$f]}.unity"; then echo owner; else sha "$SRC/Assets/Scenes/${DIR[$f]}.unity"; fi > "$M/$f/left"; done
   [ $bad = 0 ] || { REAL=broken; say "控えから戻せないファイルがあります（控えは残します）"; return 1; }
   REAL="戻した$n 増えた$(wc -l < "$L/added.txt")"; say "前からあったファイルは、始める前と同じです（控えから戻した物 $n、ほかに増えた物 $(wc -l < "$L/added.txt")）"; rm -rf "${B:?}" "${S:?}/backup.ok" "${S:?}/backup.txt" "${S:?}/stage"
@@ -290,7 +315,7 @@ run_request() { # 残っている依頼を流し、結果をまとめて置く�
   if [ "$v" = build ]; then echo "$n build $ids" > "$ST/$TAG.now"; left="${ids#* }"; [ "$left" != "$ids" ] || left=; ids="${ids%% *}"; tag="$tag-$ids"; fi
   O="$S/res/$tag"; mkdir -p "$O"
   if recover; then
-    if [ "$v" = update ]; then state update "いまの6体を更新する用意をしています。ご本人の操作が要る時は、ここに書きます"; do_update; r=$?; cp -R "$N" "$O/send"
+    sweep; if [ "$v" = update ]; then state update "いまの6体を更新する用意をしています。ご本人の操作が要る時は、ここに書きます"; do_update; r=$?; cp -R "$N" "$O/send"
     else state build "「${TITLE[$ids]}」を組み立てて検査しています（ほかの場面は変えません）。終わるまで Unity を開かないでください"; pick "$ids"; do_build; r=$?; fi
   fi
   if [ $r = 2 ]; then rm -rf "${O:?}"; O=; return 2; fi # 本人が先に開いた。依頼は残っているので、閉じた後に流す
@@ -305,7 +330,7 @@ give_way() { # 本人の Unity が閉じて、決めた時間がたつまで待�
 leave() { # 外された、または設定が変わった
   local keep=(); shut
   if [ -s "$ONE/run.sh" ] && [ -s "$ONE/id" ] && [ -s "$ONE/kit.txt" ] && [ -s "$ONE/plans.txt" ] && [ -s "$ONE/sets.tsv" ]; then say "設定が変わったので、新しい中身で始め直します"; exec /bin/bash "$ONE/run.sh"; fi
-  recover; pkill -f "tail -n 4 -F $S/progress.txt" 2>/dev/null
+  recover; unsweep; pkill -f "tail -n 4 -F $S/progress.txt" 2>/dev/null
   if [ -e "$S/backup.ok" ]; then keep+=(! -name mark ! -name send ! -name plans.json ! -name backup ! -name backup.ok ! -name backup.txt ! -name stage ! -name closed); elif [ -n "$(unsure)" ]; then keep+=(! -name mark ! -name send ! -name plans.json); fi # 送信の成否が片付くまで、印は消さない。戻せていない控えも消さない
   [ -e "$S/backup.kept" ] && { keep+=(! -name backup.kept); echo "hitohako[$ID]: 戻していない控えを残します: $S/backup.kept"; }
   find "${S:?}" -mindepth 1 -maxdepth 1 "${keep[@]}" -exec rm -rf {} +; rmdir "$S" 2>/dev/null
@@ -314,7 +339,7 @@ leave() { # 外された、または設定が変わった
 
 main() {
   local calm=$SECONDS
-  shut; load_plans; recover # 前の起動の残り
+  shut; load_plans; recover && sweep # 前の起動の残り
   [ -n "${DISPLAY:-}" ] && ! pgrep -f "tail -n 4 -F $S/progress.txt" >/dev/null && {
     touch "$S/progress.txt"; (for _ in 1 2 3 4 5 6; do xterm -fa 'Noto Sans Mono CJK JP' -fs 11 -geometry 96x4-10-10 -title "ひとはこの検査と更新" -e tail -n 4 -F "$S/progress.txt" && break; sleep 5; done) >/dev/null 2>&1 &
   }
