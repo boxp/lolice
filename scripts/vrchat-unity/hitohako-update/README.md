@@ -1,9 +1,10 @@
 # 同じ VRChat アバターを、同じ ID のまま更新する道具（BOXP-1489）
 
-決まりの正本は Obsidian vault の `Projects/hitohako-3d/vrchat-update-spec.md`。ここは使い方だけ。**本物の Unity と VRChat では、まだ使っていない。**
+決まりの正本は Obsidian vault の `Projects/hitohako-3d/vrchat-update-spec.md`。ここは使い方だけ。本物の Unity と VRChat で初めて使うのは BOXP-1493（6体を続けて更新）。
 
 - `series.bb`: シリーズごとの更新先（1つの ID）の台帳。通信しない。
 - `HitohakoUpdate.cs`: 編集用 Unity に置く道具。用意・見張り・読み直しだけをする。送信は始めない。本人が公式 SDK の画面で Build & Publish を押し、権利の確認の窓が出たら本人が OK を押す。
+- `HitohakoLine.cs`: 何体かを続けて更新する時の進行役と、案内の窓（決まりの8節）。用意・見張り・読み直しは `HitohakoUpdate.cs` の物を使う。組み立てからの全部を1回で流す時の置き方は、`argoproj/vrchat-unity/README.md` の「ひとはこ6着の検査と、同じ ID での更新」。
 
 このフォルダーは Argo CD の対象の外。本番の Unity へ置く時は、その更新の票の PR で受け渡しを足す。アバターの ID はこのリポジトリに書かない。
 
@@ -14,7 +15,7 @@ S=scripts/vrchat-unity/hitohako-update/series.bb; L=<vault>/Projects/hitohako-3d
 bb $S show --ledger $L
 # 1. 新規の送信が ok で終わった後に、1回だけ。end は送る道具の結果の1行目
 bb $S register --ledger $L --series hitohako-henshin --result end --revision 26 --kit <26版の一式> --name 'ひとはこ 第26版' --owner-ok '<いつ、本人が OK を押したか>'
-# 2. 更新のたびに。--new-name は名前を替える時だけ（SDK の画面で本人が書き換える）
+# 2. 更新のたびに。--new-name は名前を替える時だけ（道具が、SDK の画面に先に入れておく）
 bb $S plan --ledger $L --series hitohako-henshin --set henshin --revision 27 --kit <27版の一式> --folder Assets/Hitohako27 --scene Assets/Scenes/Hitohako27.unity --checker Hitohako27.HitohakoChecker --state <編集用プロジェクトの外の作業場所> --out update.json
 #    update.json を無くした・書き出す途中で落ちた時は、同じ計画を出し直す（新しい計画は作られない）
 bb $S reissue --ledger $L --series hitohako-henshin --out update.json
@@ -25,12 +26,15 @@ bb $S close --ledger $L --series hitohako-henshin --result result.txt
 - 一式のフォルダー（例 `Assets/Hitohako27`）に `series.json` を入れる: `{"series":"hitohako-henshin","set":"henshin","revision":27}`
 - `HitohakoUpdate.cs` は `Assets/HitohakoUpdate/Editor/`、`update.json` は `Assets/HitohakoUpdate/` に置く。
 - 前の版へ戻す時は、その版の一式で `plan … --restore true`。
+- 続けて更新する時は、シリーズごとに `plan` を流し、できた計画を `{"plans":[…]}` の1つのファイルにまとめる。同じ `--state` を使う。
 
 ## 本人の操作
 
 1. メニュー「ひとはこの更新 → 1. 用意して確かめる」
 2. VRChat SDK の画面で、機種が Windows だけなのを見て Build & Publish（窓が出たら読んで OK）
 3. 「2. 結果を確かめる」
+
+続けて更新する時は、案内の窓が「この体の番です」と出すたびに、Build & Publish と OK を1回ずつ押すだけ。番でない間は、Build & Publish は押せない。
 
 「要確認」と出たら、もう押さずに担当へ。
 
@@ -39,9 +43,10 @@ bb $S close --ledger $L --series hitohako-henshin --result result.txt
 | 試験 | 中身 |
 |---|---|
 | `tests/vrchat-unity/hitohako-series-test.sh` | 台帳。どこでも流せる |
-| `tests/vrchat-unity/hitohako-update-test.sh` | 見張りと判定。公式 SDK 3.10.1 の予約・同意・削除のコードを抜き出し、通信と画面は代役。14種類の出来事を、長さ5の並び全部（537,824通り）で流す |
+| `tests/vrchat-unity/hitohako-update-test.sh` | 見張り・判定・続ける順番。公式 SDK 3.10.1 の予約・同意・削除のコードを抜き出し、通信と画面は代役。15種類の出来事を、長さ5の並び全部（759,375通り）で流す |
+| `tests/vrchat-unity/hitohako-line-test.sh` | 道具の全部（案内の窓の絵を除く）を、SDK の画面の本物のコードにつないで、仮の時計で最後まで動かす。本人の押し方と VRChat の返事26種類の並びを、2手の全部と長い並びで流す（`DEPTH=3` で3手の全部）。`STAGE_SRC` に一回限りの台本を渡すと、その更新の段の本物の入口から流す |
 | `tests/vrchat-unity/hitohako-update-compile.sh` | 本物の SDK と Unity の DLL に対する型の検査 |
 
-後の2つは編集用 Unity と同じイメージの中で流す（SDK を置けないので CI では流れない）。
+後の3つは編集用 Unity と同じイメージの中で流す（SDK を置けないので CI では流れない）。
 
-見ていない事: 本物の VRChat の応答、Unity の画面と場面の動き、本当に同時に起きる事。「用意」を選ばずに本人が押した分は、見張れない（前の送信の結果が分からない間だけは、同じ場面を開くと自動で見張りが付く）。
+見ていない事: 本物の VRChat の応答、Unity の画面と場面の動き、案内の窓の絵、本当に同時に起きる事。「用意」を選ばずに本人が押した分は、見張れない（前の送信の結果が分からない間だけは、同じ場面を開くと自動で見張りが付く）。

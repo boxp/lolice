@@ -210,6 +210,31 @@ ConfigMap `vrchat-unity-oneshot` がある間だけ、ops の最後に中の `ru
 BOXP-1409 では、本人が承認した「おかえりの一室」1件の新規・非公開の送信にだけ使い、2026-12-25 に送信を確かめて外した（中身は lolice #2167）。
 Deployment の受け口は、外すと Pod が作り直されるので空のまま残す。次に使うときも、中身ごとに本人の承認が要る。
 
+## ひとはこ6着の検査と、同じ ID での更新（`hitohako/`、BOXP-1493、一時）
+
+本人が承認した1回限りの作業（BOXP-1493 CD-12〜14）。完成候補の6着（`hitohako/sets.tsv`）で、いまの非公開の6体の中身を、**同じアバター ID のまま**入れ替える。新しいアバターは作らない。
+仕様は vault `Projects/hitohako-3d/vrchat-update-spec.md` の8節（順番と片付けは `vrchat-upload-spec.md` 3〜6節と11節）。上の受け口で `hitohako/run.sh` が動き、次の段を流す。
+
+1. `build`: 1着ずつ Unity を開き直して、編集用のプロジェクトに `Assets/Hitohako<着><版>` を置き、新しい場面 `Assets/Scenes/Hitohako<着><版>.unity` に組み立てて、顔の追従と左の肩のちびコハコを付ける。
+   検査・試しの書き出し・見た目の撮影（表紙を含む）まで行い、送らない。不合格の着だけを外して、次の着へ進む。いまの版の場面とファイルは変えない。
+2. `update`: 担当が 1 の結果を見て頼んだ時だけ、Unity を1回開く。6体とも確かめと試しの書き出しが済んだ後に、案内の窓（`HitohakoLine.cs`）が出る。
+   **体ごとに、本人が公式 SDK の画面で Build & Publish と、権利の確認の OK を押す。** どちらも、道具は押さない。前の体が「更新できた」と読めてから、次の体を用意する。それ以外なら、そこで全部止める。
+3. `verify`: 送信の成否が分からない体（「送信中」の印があって、結果が無い体）がある時は、2 の代わりに、その体を VRChat で読むだけ。どの体も送らない。
+
+- 依頼の言葉は `build`（後ろに着を並べると、その着だけ。例 `3 build seifuku taiso`）と `update`（まだ結果が無い体の全部。1着でもそろっていなければ、どの体も送らない）。
+- 1つの計画で送るのは1回だけ。計画と台帳は `scripts/vrchat-unity/hitohako-update/series.bb` で作る。`HitohakoUpdate.cs` と `HitohakoLine.cs` は、同じ場所の物の写し（kustomize が外のファイルを読めないため。同じかは試験で見る）。
+- どの段も前後で控えと比べ、前からあったファイルが変わっていたら戻す。第18・21・23・26版も、この6体のいまの版も、前に組み立てた着もその中に入る。増えてよいのは6着の `Assets/Hitohako<着><版>` と場面だけ。
+- 本人の Unity が開いている間は何もせず、閉じて2分たつまで待つ（組み立ての段は、着と着の間でも待つ）。始める前の控えを取る間や、こちらの Unity が立ち上がる前に本人が先に開いた時も、譲って待つ。
+- 本人が Unity を使い始めた後は、控えから戻さない（本人の直しを消さないため）。こちらの Unity が閉じた後に書かれたファイルも、本人の物として戻さない。置いた着を外す時も、本人に譲った時と本人の手が入っていた時は、消さずに移す。戻さなかった控えと移した物は `.ops/hitohako-update/backup.kept/` に残り、外した後も消えない。
+- 一式は公開しない素材、計画はアバターの ID が入るので git に置かず、sha256（`kit.txt`・`plans.txt`）だけを決める。一時 Job `hitohako-relay` が codex-workspace から受け取る:
+  `curl --noproxy '*' -T kit.tgz http://<Pod の IP>/kit`、計画は `/plans`、依頼は `/plan` へ、様子は `/state`、結果は `/out/<名前>`。
+  この Job に Unity は入っておらず、受け渡しのフォルダーしか見えず、外へは何も出ない（BOXP-1397 CD-07 が止めている一時 Unity Job とは別の物）。
+- 様子は Loki の `hitohako[<id>]:` の行と、デスクトップ右下の窓に出る。始めてから3日で、もう何も流さなくなる（本人の番を待っている間は閉じない）。
+- 試験: `tests/vrchat-unity/hitohako-run-test.sh`・`hitohako-relay-test.sh`・`hitohako-stage-test.sh`（台本の更新の段を、道具の試験の例と並びの全部に通す）。道具の試験は `scripts/vrchat-unity/hitohako-update/README.md`。
+
+片付け: `kustomization.yaml` の `- hitohako` と `hitohako/`・上の3つの試験を外す（Pod は作り直さない）。`run.sh` は外されたのを見て、控えを消して終わる。送っている途中の体があれば、その体が終わるのを待つ。
+6着の場面と `Assets/Hitohako<着><版>` は残る。前の版の場面（`Hitohako<着>.unity`）にも同じ ID が入ったままなので、そちらで Build & Publish を押すと、前の版に戻る。
+
 ## 一式の直接配置（`drop/`、BOXP-1409）
 
 公開しない一式1つを、codex-workspace から project の PVC の専用フォルダーへ、クラスタの中だけで1回置く。`unity-editor` の Pod は作り直さない。
