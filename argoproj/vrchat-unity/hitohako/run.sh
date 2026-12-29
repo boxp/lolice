@@ -103,6 +103,9 @@ stop_ours() { # こちらの印がある物だけを止める
     sleep 0.5
   done
 }
+shut() { stop_ours; [ -e "$S/closed" ] || : > "$S/closed"; } # こちらの Unity を全部止めて、その時刻を残す（印は、段を始める時に消す）。この後に書かれた物は、本人の物とみなす
+late() { [ -e "$S/closed" ] && [ "$SRC/$1" -nt "$S/closed" ]; } # こちらの Unity が閉じた後に書かれたファイルか
+touched() { [ -n "$(cd "$SRC" && find "$AVATAR" "$AVATAR.meta" "$NEW_SCENE" "$NEW_SCENE.meta" -type f -newer "$S/closed" -print -quit 2>/dev/null)" ]; } # いま見ている着に、その後で手が入ったか
 
 good_plans() { # $1=計画のファイル。着の一覧と1つずつ対応し、置き場所・名前・印の場所が同じで、計画どうしが重ならない
   jq -e --rawfile sets "$SETS" --arg state "$N" '($sets | split("\n") | map(select(. != "") | split("\t"))) as $s | .plans as $p | ($p | length) == ($s | length) and
@@ -148,17 +151,17 @@ may_differ() { # $1=場所 $2=段 $3…=この段の着。控えと違ってい�
 }
 in_ours() { local i; for i in "${ALL[@]}"; do [ -f "$M/$i/placed" ] && [[ "$1" == "Assets/${DIR[$i]}"/* ]] && return 0; done; return 1; } # この処理が置いた一式の中か
 put_back() { # $1=記録の場所 $2=段 $3…=この段の着。前からあったファイルが変わった・消えていたら控えから戻す。ほかに増えた物は消さずに書く。控えと同じになれば 0
-  local L=$1 v=$2 f n=0 bad=0; shift 2; [ -f "$S/backup.ok" ] || return 0
+  local L=$1 v=$2 f n=0 bad=0 k; k="$S/backup.kept/$(date +%s%N)-owner"; shift 2; [ -f "$S/backup.ok" ] || return 0
   listing "$SRC" > "$L/after.txt"; : > "$L/restored.txt"; : > "$L/added.txt"
   while IFS= read -r f; do # 中身が同じで時刻だけ違う物も戻す
     may_differ "$f" "$v" "$@" && continue
-    [ -e "$L/closed" ] && [ "$SRC/$f" -nt "$L/closed" ] && { echo "$f" >> "$L/owner.txt"; say "ご本人が直した物なので、控えからは戻しません: $f"; continue; } # こちらの Unity が閉じた後に書かれた物
+    if late "$f"; then mkdir -p "$k/${f%/*}" && cp -p "$B/$f" "$k/$f"; echo "$f" >> "$L/owner.txt"; say "ご本人が直した物なので、控えからは戻しません（始める前の中身は控えに残します）: $f"; continue; fi
     mkdir -p "$SRC/${f%/*}" && cp -p "$B/$f" "$SRC/$f" && cmp -s "$B/$f" "$SRC/$f" && n=$((n + 1)) || bad=1; echo "$f" >> "$L/restored.txt"
   done < <(LC_ALL=C comm -23 "$S/backup.txt" "$L/after.txt" | cut -f1)
   while IFS= read -r f; do
-    if may_differ "$f" "$v" "$@"; then continue; elif in_ours "$f"; then rm -f "${SRC:?}/$f"; else echo "$f" >> "$L/added.txt"; fi # 検査が済んだ一式の中に増えた物は外す
+    if may_differ "$f" "$v" "$@"; then continue; elif in_ours "$f" && ! late "$f"; then rm -f "${SRC:?}/$f"; else echo "$f" >> "$L/added.txt"; fi # 検査が済んだ一式の中に、こちらの Unity が増やした物は外す
   done < <(LC_ALL=C comm -13 <(cut -f1 "$S/backup.txt" | LC_ALL=C sort) <(cut -f1 "$L/after.txt" | LC_ALL=C sort))
-  for f in "$@"; do sha "$SRC/Assets/Scenes/${DIR[$f]}.unity" > "$M/$f/left"; done
+  for f in "$@"; do if late "Assets/Scenes/${DIR[$f]}.unity"; then echo owner; else sha "$SRC/Assets/Scenes/${DIR[$f]}.unity"; fi > "$M/$f/left"; done
   [ $bad = 0 ] || { REAL=broken; say "控えから戻せないファイルがあります（控えは残します）"; return 1; }
   REAL="戻した$n 増えた$(wc -l < "$L/added.txt")"; say "前からあったファイルは、始める前と同じです（控えから戻した物 $n、ほかに増えた物 $(wc -l < "$L/added.txt")）"; rm -rf "${B:?}" "${S:?}/backup.ok" "${S:?}/backup.txt" "${S:?}/stage"
 }
@@ -167,17 +170,21 @@ set_aside() { # 本人が Unity を使い始めた後は、控えから戻さな
   mkdir -p "$S/backup.kept" && mv "$B" "$S/backup.kept/$(date +%s%N)"; rm -f "${S:?}/backup.ok" "${S:?}/backup.txt" "${S:?}/stage"
   say "ご本人の Unity が開いているので、控えからは戻しません（控えは残します）"
 }
-untool() { # 道具と、組み立ての段が描く絵の置き場を外す（始める前に、前から無いことを確かめてある）
-  local v='' i=''; rm -rf "${TOOL:?}" "${TOOL:?}.meta"; [ -f "$S/stage" ] && read -r v i < "$S/stage"
+untool() { # 道具と、組み立ての段が描く絵の置き場を外す（始める前に、前から無いことを確かめてある）。段の印（stage）が無ければ、この処理が置いた物ではないので触らない
+  local v='' i=''; [ -f "$S/stage" ] || return 0; rm -rf "${TOOL:?}" "${TOOL:?}.meta"; read -r v i < "$S/stage"
   if [ "$v" = build ] && [ -n "${DIR[$i]:-}" ]; then rm -rf "${SRC:?}/${DIR[$i]:?}Shots"; fi
 }
-drop_new() { # いま見ている着の、この処理が置いた物だけを外す。送った印がある時は外さない
-  [ -f "$K/placed" ] && ! has "$CUR" sending && ! has "$CUR" result || return 1
+drop_new() { # $1=keep なら、消さずに控えの隣へ移す。いま見ている着の、この処理が置いた物だけを外す。送った印がある時は外さない。本人の手が入っていた時も、消さずに移す
+  local d f; [ -f "$K/placed" ] && ! has "$CUR" sending && ! has "$CUR" result || return 1
+  if [ "${1:-}" = keep ] || touched; then
+    d="$S/backup.kept/$(date +%s%N)-$CUR"; mkdir -p "$d" || return 1
+    for f in "$AVATAR" "$AVATAR.meta" "$NEW_SCENE" "$NEW_SCENE.meta"; do [ ! -e "$SRC/$f" ] || mv "$SRC/$f" "$d/" || return 1; done; say "$CUR: 外す物は、消さずに移します: ${d#"$W/"}"
+  fi
   rm -rf "${SRC:?}/${AVATAR:?}" "${SRC:?}/${AVATAR:?}.meta" "${SRC:?}/${NEW_SCENE:?}" "${SRC:?}/${NEW_SCENE:?}.meta" "${K:?}/built" "${K:?}/scene.unity" "${K:?}/thumb.png" "${K:?}/left" "${K:?}/placed"
 }
 recover() { # 前の起動が、本物を開いている途中で止まっていた: 道具を外し、控えから戻す。組み立ての途中だった着は外す
   local i v='' ids=()
-  if [ -e "$TOOL" ] || [ -f "$S/backup.ok" ]; then
+  if [ -f "$S/stage" ] || [ -f "$S/backup.ok" ]; then
     if editor_open owner; then say "前の回が途中で止まっていたので、道具を外します"; untool; set_aside
     else
       say "前の回が途中で止まっていたので、片付けます"; [ -f "$S/stage" ] && read -r v i < "$S/stage"; for i in $i; do [ -n "${DIR[$i]:-}" ] && ids+=("$i"); done
@@ -205,11 +212,12 @@ stage() { # $1=build | update | verify $2…=着 → 0 結果が ok / 1 それ�
   [ "$v" = build ] && batch=(--batchmode)
   rm -rf "${L:?}" "${S:?}/out/gate.png" "${S:?}/out/gate.png.sdk.png"; mkdir -p "$L"; [ -x "$EDITOR_BIN" ] || { say "$v: Editor の置き場所が無い"; return 1; }
   editor_open owner && { say "$v: ご本人の Unity が開いているので始めません"; return 2; }
+  for f in "$TOOL" "$TOOL.meta"; do [ ! -e "$f" ] || { say "$v: 道具の置き場所に別の物があるので始めません: ${f#"$SRC/"}"; return 1; }; done
   [ "$(df -B1 --output=avail "$W" | tail -n1)" -gt "${HITOHAKO_MIN_FREE:-21474836480}" ] || { say "$v: 空きが 20GB より少ないので始めません"; return 1; }
   say "$v: 始める前の控えを取っています（$*）"; backup; n=$?
   if editor_open owner; then rm -rf "${B:?}" "${S:?}/backup.ok" "${S:?}/backup.txt"; say "$v: 控えを取る間にご本人の Unity が開いたので、始めません"; return 2; fi # まだ何も置いていないので、控えは要らない
   [ $n = 0 ] || { say "$v: 控えを取れないので始めません"; return 1; }
-  echo "$v $*" > "$S/stage"; place "$v" "$1" || { say "$v: 道具を置けないので始めません"; untool; put_back "$L" "$v" "$@"; return 1; }
+  rm -f "${S:?}/closed"; echo "$v $*" > "$S/stage"; place "$v" "$1" || { say "$v: 道具を置けないので始めません"; untool; put_back "$L" "$v" "$@"; return 1; }
   say "$v: 編集用のプロジェクトを開いています（$*）"; t=$SECONDS
   ( export "${MARK?}" HITOHAKO_OUT="$L" HITOHAKO_STATE="$M" HITOHAKO_SETS="$SETS" HITOHAKO_IDS="$*" HITOHAKO_FOLLOW="$S/kit/hitohako/follow.tsv" HITOHAKO_PLANS="$PLANS"
     exec vrchat-unity-vgl unity --non-interactive open "$SRC" --editor-path "$EDITOR_BIN" --build-target StandaloneWindows64 --wait "${batch[@]}" --args "-logFile $L/editor.raw -executeMethod HitohakoStage.${v^}" ) > "$L/cli.raw" 2>&1 &
@@ -231,7 +239,7 @@ stage() { # $1=build | update | verify $2…=着 → 0 結果が ok / 1 それ�
     sleep "$TICK"
   done
   for ((n = 0; n < 60; n++)); do kill -0 "$pid" 2>/dev/null || editor_open ours || break; [ -f "$L/end" ] || break; sleep 1; done
-  stop_ours; : > "$L/closed"; pkill -f -- "-logFile $L/editor.raw" 2>/dev/null; wait "$pid" 2>/dev/null; untool
+  shut; pkill -f -- "-logFile $L/editor.raw" 2>/dev/null; wait "$pid" 2>/dev/null; untool
   # 3回続けて見えて譲った時は、いま閉じていても（こちらが閉じている間に、保存して閉じた）戻さない
   if [ $first -ge 3 ] || { [ $first -gt 0 ] && editor_open owner; }; then say "$v: ご本人の Unity が先に開いたので、こちらは閉じて待ちます"; set_aside; return 2; fi
   tidy_log "$L/editor.raw" "$L/editor.log"; tidy_log "$L/cli.raw" "$L/cli.txt"
@@ -245,8 +253,8 @@ do_build() { # いま見ている着を組み立てて検査する
     [ "$(made)" = "$(cat "$K/built")" ] && drop_new || { say "$CUR: 前に組み立てた物に手が入っているか、もう送っているので、作り直しません"; return 1; }
   fi
   for f in "$AVATAR" "$AVATAR.meta" "$NEW_SCENE" "$NEW_SCENE.meta" "${NAME}Shots"; do [ ! -e "$SRC/$f" ] || { say "$CUR: 同じ場所に別の物があるので始めません: $f"; return 1; }; done
-  stage build "$CUR"; r=$?; [ $r = 2 ] && { drop_new; return 2; }
-  if [ $r = 0 ] && [ -s "$SRC/$NEW_SCENE" ] && [ -s "$pic" ] && cp -p "$SRC/$NEW_SCENE" "$K/scene.unity" && cp "$pic" "$K/thumb.png"; then made > "$K/built"; return 0; fi
+  stage build "$CUR"; r=$?; [ $r = 2 ] && { drop_new keep; return 2; } # 本人が先に開いたプロジェクトの中なので、消さずに移す
+  if [ $r = 0 ] && ! touched && [ -s "$SRC/$NEW_SCENE" ] && [ -s "$pic" ] && cp -p "$SRC/$NEW_SCENE" "$K/scene.unity" && cp "$pic" "$K/thumb.png"; then made > "$K/built"; return 0; fi
   drop_new; say "$CUR: 組み立てと検査が終わらなかったので、この着だけを外しました"; return 1
 }
 do_update() { # 結果がまだ無い着を、全部まとめて。1着でもそろっていなければ、どの着も送らない
@@ -268,7 +276,7 @@ do_update() { # 結果がまだ無い着を、全部まとめて。1着でもそ
       for i in "${doubt[@]}"; do [ "$(sha "$SRC/Assets/Scenes/${DIR[$i]}.unity")" = "$(cat "$M/$i/left" 2>/dev/null)" ] && same+=" $i "; done
       stage verify "${doubt[@]}"; r=$?
       for i in "${doubt[@]}"; do
-        pick "$i"; [[ "$same" == *" $i "* ]] && [ "$(verdict "$i")" = unchanged ] && cp -p "$K/scene.unity" "$SRC/$NEW_SCENE" && say "$i: 送信は成立していないので、新しい場面を検査した時の中身へ戻しました"
+        pick "$i"; [[ "$same" == *" $i "* ]] && [ "$(verdict "$i")" = unchanged ] && ! late "$NEW_SCENE" && cp -p "$K/scene.unity" "$SRC/$NEW_SCENE" && say "$i: 送信は成立していないので、新しい場面を検査した時の中身へ戻しました"
       done; return $r ;;
     update) stage update "${go[@]}" ;;
     stop) say "そろっていない着があるので、どの着も送りません"; return 1 ;;
@@ -295,10 +303,10 @@ give_way() { # 本人の Unity が閉じて、決めた時間がたつまで待�
   while wanted && in_time && [ $((SECONDS - calm)) -lt "$QUIET" ]; do editor_open owner && calm=$SECONDS; sleep "$TICK"; done
 }
 leave() { # 外された、または設定が変わった
-  local keep=(); stop_ours
+  local keep=(); shut
   if [ -s "$ONE/run.sh" ] && [ -s "$ONE/id" ] && [ -s "$ONE/kit.txt" ] && [ -s "$ONE/plans.txt" ] && [ -s "$ONE/sets.tsv" ]; then say "設定が変わったので、新しい中身で始め直します"; exec /bin/bash "$ONE/run.sh"; fi
   recover; pkill -f "tail -n 4 -F $S/progress.txt" 2>/dev/null
-  if [ -e "$S/backup.ok" ]; then keep+=(! -name mark ! -name send ! -name plans.json ! -name backup ! -name backup.ok ! -name backup.txt ! -name stage); elif [ -n "$(unsure)" ]; then keep+=(! -name mark ! -name send ! -name plans.json); fi # 送信の成否が片付くまで、印は消さない。戻せていない控えも消さない
+  if [ -e "$S/backup.ok" ]; then keep+=(! -name mark ! -name send ! -name plans.json ! -name backup ! -name backup.ok ! -name backup.txt ! -name stage ! -name closed); elif [ -n "$(unsure)" ]; then keep+=(! -name mark ! -name send ! -name plans.json); fi # 送信の成否が片付くまで、印は消さない。戻せていない控えも消さない
   [ -e "$S/backup.kept" ] && { keep+=(! -name backup.kept); echo "hitohako[$ID]: 戻していない控えを残します: $S/backup.kept"; }
   find "${S:?}" -mindepth 1 -maxdepth 1 "${keep[@]}" -exec rm -rf {} +; rmdir "$S" 2>/dev/null
   echo "hitohako[$ID]: 外されたので、作業用の物を消して終わります（組み立てた着と場面は残します）"; exit 0
@@ -306,7 +314,7 @@ leave() { # 外された、または設定が変わった
 
 main() {
   local calm=$SECONDS
-  stop_ours; load_plans; recover # 前の起動の残り
+  shut; load_plans; recover # 前の起動の残り
   [ -n "${DISPLAY:-}" ] && ! pgrep -f "tail -n 4 -F $S/progress.txt" >/dev/null && {
     touch "$S/progress.txt"; (for _ in 1 2 3 4 5 6; do xterm -fa 'Noto Sans Mono CJK JP' -fs 11 -geometry 96x4-10-10 -title "ひとはこの検査と更新" -e tail -n 4 -F "$S/progress.txt" && break; sleep 5; done) >/dev/null 2>&1 &
   }
