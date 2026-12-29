@@ -180,7 +180,7 @@ drop_new() { # $1=keep なら、消さずに控えの隣へ移す。いま見て
     d="$S/backup.kept/$(date +%s%N)-$CUR"; mkdir -p "$d" || return 1
     for f in "$AVATAR" "$AVATAR.meta" "$NEW_SCENE" "$NEW_SCENE.meta"; do [ ! -e "$SRC/$f" ] || mv "$SRC/$f" "$d/" || return 1; done; say "$CUR: 外す物は、消さずに移します: ${d#"$W/"}"
   fi
-  rm -rf "${SRC:?}/${AVATAR:?}" "${SRC:?}/${AVATAR:?}.meta" "${SRC:?}/${NEW_SCENE:?}" "${SRC:?}/${NEW_SCENE:?}.meta" "${K:?}/built" "${K:?}/scene.unity" "${K:?}/thumb.png" "${K:?}/left" "${K:?}/placed"
+  rm -rf "${SRC:?}/${AVATAR:?}" "${SRC:?}/${AVATAR:?}.meta" "${SRC:?}/${NEW_SCENE:?}" "${SRC:?}/${NEW_SCENE:?}.meta" "${K:?}/built" "${K:?}/scene.unity" "${K:?}/thumb.png" "${K:?}/left" "${K:?}/placed" "${K:?}/by"
 }
 recover() { # 前の起動が、本物を開いている途中で止まっていた: 道具を外し、控えから戻す。組み立ての途中だった着は外す
   local i v='' ids=()
@@ -204,7 +204,7 @@ tidy_log() { # $1→$2。ライセンスの行は、失敗の理由だけを値�
 }
 place() { # $1=段 $2=着。一式（組み立ての段だけ）と道具を置く。道具が使う名前空間の行を、その着の物に替える
   local d=${DIR[$2]:?} kit="$S/kit/hitohako"
-  if [ "$1" = build ]; then echo "$SHA" > "$K/placed"; cp -R "$kit/$d" "$kit/$d.meta" "$SRC/Assets/" || return 1; fi
+  if [ "$1" = build ]; then echo "$SHA" > "$K/placed"; sha "$ONE/HitohakoStage.cs" > "$K/by"; cp -R "$kit/$d" "$kit/$d.meta" "$SRC/Assets/" || return 1; fi
   mkdir -p "$TOOL/Editor" && cp "$ONE/HitohakoUpdate.cs" "$ONE/HitohakoLine.cs" "$TOOL/Editor/" && sed "s/^using Kit = .*/using Kit = $d;/" "$ONE/HitohakoStage.cs" > "$TOOL/Editor/HitohakoStage.cs" && grep -qx "using Kit = $d;" "$TOOL/Editor/HitohakoStage.cs"
 }
 stage() { # $1=build | update | verify $2…=着 → 0 結果が ok / 1 それ以外 / 2 本人の Unity が開いたので、まだ始めていない
@@ -246,10 +246,10 @@ stage() { # $1=build | update | verify $2…=着 → 0 結果が ok / 1 それ�
   put_back "$L" "$v" "$@" || { echo broken >> "$L/end"; return 1; }
   n="$(head -n1 "$L/end" 2>/dev/null)"; say "$v の結果（$*）: ${n:-Unity が途中で終わった（$((SECONDS - t))秒）}"; [[ "$n" == ok* ]]
 }
-do_build() { # いま見ている着を組み立てて検査する
+do_build() { # いま見ている着を組み立てて検査する。済んでいても、一式か検査の道具（by。表紙もこれが撮る）が前と違えば、外して組み立て直す
   local f r pic="$O/build/shots/00_hyoushi.png"
   if [ -f "$K/built" ]; then
-    [ "$(cat "$K/placed" 2>/dev/null)" = "$SHA" ] && { say "$CUR: もう組み立てて検査してあります"; return 0; }
+    [ "$(cat "$K/placed" 2>/dev/null)" = "$SHA" ] && [ "$(cat "$K/by" 2>/dev/null)" = "$(sha "$ONE/HitohakoStage.cs")" ] && { say "$CUR: もう組み立てて検査してあります"; return 0; }
     [ "$(made)" = "$(cat "$K/built")" ] && drop_new || { say "$CUR: 前に組み立てた物に手が入っているか、もう送っているので、作り直しません"; return 1; }
   fi
   for f in "$AVATAR" "$AVATAR.meta" "$NEW_SCENE" "$NEW_SCENE.meta" "${NAME}Shots"; do [ ! -e "$SRC/$f" ] || { say "$CUR: 同じ場所に別の物があるので始めません: $f"; return 1; }; done

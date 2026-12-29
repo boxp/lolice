@@ -36,6 +36,7 @@ tool="$(cd "$(dirname "$0")/../.." && pwd)/scripts/vrchat-unity/hitohako-update"
 ok "git に置く物に、アバターの ID は入っていない" '! grep -rqE "avtr_[0-9a-f]{8}" "$H" "$tool"'
 ok "右下の記録の窓は、案内の窓の下のボタンに重ならない（画面 1600×900。1行 23px・題と枠 25px は、本番のイメージの画面で測った値）" 'r=$(grep -oE "geometry 96x[0-9]+-10-10" "$H/run.sh" | grep -oE "[0-9]+-10-10" | cut -d- -f1); g=$(grep -oE "w.position = new Rect\(745, 30, 800, [0-9]+\)" "$H/HitohakoLine.cs" | grep -oE "[0-9]+\)" | tr -d ")"); [ "$((900 - 10 - 25 - 4 - r * 23))" -ge "$((30 + 25 + g))" ] && [ "$(grep -oE "tail -n [0-9]+ -F" "$H/run.sh" | sort -u)" = "tail -n $r -F" ]'
 
+ok "表紙を撮る写しの三つ編みを起こす角度は、8節の表と同じ（変身後は動かさない）" '[ "$(grep -oE "\{ \"[a-z]+\", [0-9.]+f? \}" "$H/HitohakoStage.cs" | sed -E "s/[{}\" ]//g; s/f$//" | xargs)" = "seifuku,14 shifuku,7.5 kani,9.7 taiso,9.7 mizugi,6.4" ]'
 ok "依頼に使える着は、run.sh と relay.py で一覧と同じ" 'i=$(cut -f1 "$H/sets.tsv" | xargs | tr " " "|"); [ "${IDS:-}" = "$i" ] && grep -qF "($i)" "$H/relay.py"'
 
 # ---- 偽物
@@ -176,6 +177,12 @@ new running ok; echo wait > "$C/build.seifuku"; ship; go; until_ '[ -e "$C/waiti
 s_swap() {
 new swap ok; ship; go; done_n 1; echo mine > "$O/Assets/HitohakoSeifuku8/Hitohako.prefab"; echo v2 > "$C/k/hitohako/HitohakoHenshin2/v2"; kit "$C/kit2.tgz"; use_kit "$C/kit2.tgz"; ok "決めた sha256 が変わったら、新しい一式を待つ" 'until_ "[ \$(grep -c 一式と計画が届くのを待っています $C/log) -ge 1 ]" && until_ "state kit" && [ "$(calls)" = "$B3" ]'
 put "$C/kit2.tgz" kit.tgz; ok "手が入っていない着は、外して組み立て直す。本人が手を入れた着は外さない" 'until_ "[ \"\$(calls)\" = \"$B3 build:henshin build:shifuku\" ]" && until_ "state idle" && [ -e "$O/Assets/HitohakoHenshin2/v2" ] && [ "$(cat "$O/Assets/HitohakoSeifuku8/Hitohako.prefab")" = mine ] && grep -q 手が入っている "$C/log"'; off
+}
+s_retool() { # 検査の道具（HitohakoStage.cs）を直して、番号を変えて出す。前の道具で撮った表紙を送らないように、組み立て直す
+new retool ok; ship; go; done_n 1; echo "// v2" >> "$C/one/HitohakoStage.cs"; touch "$C/t"; echo retool2 > "$C/one/id"; ok "検査の道具が変わると、頼まなくても、手が入っていない着を全部外して組み立て直し、表紙も撮り直す。一式と計画は届け直さない" 'until_ "[ \"\$(calls)\" = \"$B3 $B3\" ]" && until_ "[ \"\$(cat $S/state/retool2/*.last 2>/dev/null)\" = 1 ]" && until_ "state idle" && for i in henshin seifuku shifuku; do [ "$M/$i/thumb.png" -nt "$C/t" ] && grep -qx "// v2" "$C/tool.build.$i" || return; done && [ "$(plain)" = "$was" ] && no_tool'
+echo retool3 > "$C/one/id"; ok "道具が前と同じなら、番号を変えて始め直しても、組み立て直さない" 'until_ "[ \"\$(cat $S/state/retool3/*.last 2>/dev/null)\" = 1 ]" && until_ "state idle" && [ "$(calls)" = "$B3 $B3" ]'
+plan '2 update'; ok "組み立て直した3着は、そのまま送れる" 'until_ "[ \"\$(cat $S/state/retool3/*.last)\" = 2 ]" && until_ "state idle" && [ "$(calls)" = "$B3 $B3 update:henshin,seifuku,shifuku" ] && [ "$(jq -r .updated "$S/out/status.json")" = "henshin=ok seifuku=ok shifuku=ok" ]'; off
+new retoolkeep ok one; ship; go; done_n 1; plan '2 update'; done_n 2; k=$(kept henshin); echo mine > "$O/Assets/$(D seifuku)/Hitohako.prefab"; plan '3 build'; done_n 3; rm -f "$S/in/plan"; echo "// v2" >> "$C/one/HitohakoStage.cs"; echo retoolkeep2 > "$C/one/id"; ok "検査の道具が変わっても、もう送った着と、本人が手を入れた着は作り直さない" 'until_ "[ \"\$(cat $S/state/retoolkeep2/*.last 2>/dev/null)\" = 1 ]" && until_ "state idle" && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku build:shifuku" ] && [ "$(kept henshin)" = "$k" ] && [ "$(cat "$O/Assets/$(D seifuku)/Hitohako.prefab")" = mine ] && [ "$(grep -c "作り直しません" "$C/log")" = 2 ]'; off
 }
 s_swapup() { # 着の一覧（送る名前）は一式と一緒に変わる。前の一式で組み立てた着を、新しい名前で送ってしまわないように
 new swapup ok; ship; go; done_n 1; echo v2 > "$C/k/hitohako/HitohakoHenshin2/v2"; kit "$C/kit2.tgz"; plan '1 update'; use_kit "$C/kit2.tgz"; until_ 'state kit'; put "$C/kit2.tgz" kit.tgz; t="$S/state/swapup/$(cut -c1-8 "$C/one/kit.txt").last"
@@ -330,7 +337,7 @@ new cutowner ok; echo wait > "$C/build.seifuku"; ship; go; until_ '[ -e "$C/wait
 ok "途中で切れた後に本人が先に開いていたら、本人の変更を消さない。控えは残す" 'until_ "state yield" && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ ! -e "$O/Assets/HitohakoUpdate" ] && [ "$(cat "$S/backup.kept/"*"/Assets/a b.png")" = png ] && [ "$(calls)" = "build:henshin build:seifuku" ]'; kill $owner; off; ok "外されても、その控えは残す" '[ "$(ls "$S")" = backup.kept ]'
 }
 
-par=(s_build6 s_onebad s_pickbuild s_there s_full s_cut s_running s_swap s_swapup s_none s_start s_late s_early s_update s_rest s_changed s_retry s_retrynew s_lost s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_gate s_sets s_hang s_verifyoff s_queue s_plans s_after s_afternew s_afterfail s_afterlost s_afterstuck); seq=(s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
+par=(s_build6 s_onebad s_pickbuild s_there s_full s_cut s_running s_swap s_retool s_swapup s_none s_start s_late s_early s_update s_rest s_changed s_retry s_retrynew s_lost s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_gate s_sets s_hang s_verifyoff s_queue s_plans s_after s_afternew s_afterfail s_afterlost s_afterstuck); seq=(s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
 [ ${#want[@]} = 0 ] || { par=(); seq=("${want[@]}"); } # 名前を渡すと、その場面だけを流す
 for f in "${par[@]}"; do while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-6}" ]; do sleep 0.2; done; $f > "$T/$f.out" 2>&1 & done; wait # 一度に6つまで
 for f in "${par[@]}"; do cat "$T/$f.out"; done; for f in "${seq[@]}"; do $f; done
