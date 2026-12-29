@@ -3,10 +3,10 @@ set -euo pipefail
 : "${REPO_ROOT:?}"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-# The digest pins the fetched contents of this merged revision (arch#14473, arch#14489, arch#14495, arch#14545, arch#14548, arch#14596, arch#14742).
-arch_revision=cd363ffebfdec791a7c0c4bf27808ef1cf4eec48
+# The digest pins the fetched contents of this merged revision (arch#14473, arch#14489, arch#14495, arch#14545, arch#14548, arch#14596, arch#14742, arch#17482).
+arch_revision=ee77af926d01943fa749ebbef6e5cf5822c8c273
 curl -fsSL "https://raw.githubusercontent.com/boxp/arch/${arch_revision}/docker/codex-workspace/task-board/langfuse_exporter.bb" > "$tmp/exporter.bb"
-echo "1e6725b1bb28eaa4e1619c5719ce37acb158c47c504b5fa9e5a974b3d349ad92  $tmp/exporter.bb" | sha256sum -c >&2
+echo "5dd699cabee593f04fdc70d59162d147a89d25ba20491dd9a2758f0fb52a6a80  $tmp/exporter.bb" | sha256sum -c >&2
 if [[ -n ${MANIFEST_DIR:-} && -f $MANIFEST_DIR/codex-workspace.yaml ]]; then
   cp "$MANIFEST_DIR/codex-workspace.yaml" "$tmp/render.yaml"
 else
@@ -28,6 +28,8 @@ jq -n --slurpfile d "$tmp/deploy.json" --rawfile exporter "$tmp/exporter.bb" --r
     .image = "docker.io/babashka/babashka:1.13.219" | .imagePullPolicy = "IfNotPresent" |
     .env |= map(if .name == "LANGFUSE_URL" then .value = "http://sink:8080"
                 elif .name == "LANGFUSE_POLL_SECONDS" then .value = "2"
+                elif .name == "LANGFUSE_WATCH_SECONDS" then .value = "10"
+                elif .name == "LANGFUSE_LIVE_SECONDS" then .value = "2"
                 elif .name == "GRAFANA_SERVICE_ACCOUNT_TOKEN" then del(.valueFrom) | .value = "syntheticgrafanavalue428"
                 else . end) |
     .volumeMounts += [{name:"scripts",mountPath:"/opt/codex-workspace/task-board",readOnly:true}]) as $c |

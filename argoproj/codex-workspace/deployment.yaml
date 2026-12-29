@@ -984,7 +984,7 @@ spec:
                   public_key=$(cat "$keys/LANGFUSE_PUBLIC_KEY")
                   secret_key=$(cat "$keys/LANGFUSE_SECRET_KEY")
                   if [ -n "$public_key" ] && [ -n "$secret_key" ]; then
-                    LANGFUSE_PUBLIC_KEY="$public_key" LANGFUSE_SECRET_KEY="$secret_key" timeout 900 nice -n 19 bb "$script" once &
+                    LANGFUSE_PUBLIC_KEY="$public_key" LANGFUSE_SECRET_KEY="$secret_key" timeout 4200 nice -n 19 bb "$script" watch &
                     child=$!
                     wait "$child" || :
                     child=""
@@ -1006,6 +1006,12 @@ spec:
               value: /home/boxp/.codex
             - name: LANGFUSE_URL
               value: http://langfuse-web.langfuse.svc.cluster.local:3000
+            # BOXP-1510: `watch` sends progress of running runs every LANGFUSE_LIVE_SECONDS and exits
+            # after LANGFUSE_WATCH_SECONDS; the loop above then starts it again with the current key.
+            - name: LANGFUSE_WATCH_SECONDS
+              value: "3600"
+            - name: LANGFUSE_LIVE_SECONDS
+              value: "15"
             - name: LANGFUSE_POLL_SECONDS
               value: "60"
             - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
@@ -1026,7 +1032,8 @@ spec:
               cpu: "25m"
               memory: "64Mi"
             limits:
-              cpu: "250m"
+              # The first pass after a start reads the whole log of each running run.
+              cpu: "1"
               memory: "1Gi"
           volumeMounts:
             - name: home
