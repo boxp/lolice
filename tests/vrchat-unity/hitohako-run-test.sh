@@ -55,6 +55,7 @@ log=$(grep -oE -- '-logFile [^ ]+' <<< "$*" | cut -d' ' -f2); printf 'import ok\
 end() { [ -n "${1:-}" ] && echo "$1" > "$HITOHAKO_OUT/end"; exit 0; }
 dirty() { echo broken > "$p/Assets/a b.png"; rm -f "$p/Assets/csc.rsp"; echo broken > "$p/Assets/KohakoNavi/k.fbx"; touch -d 2001-01-01 "$p/Packages/manifest.json"; echo new > "$p/Assets/added.asset"; for v in '' 21 23 26 Henshin Seifuku; do echo broken > "$p/Assets/Hitohako$v/Hitohako.prefab"; rm -f "$p/Assets/Scenes/Hitohako$v.unity"; done
   for i in $(cut -f1 "$HITOHAKO_SETS"); do [[ " $ids " = *" $i "* ]] || [ ! -d "$p/Assets/$(dir $i)" ] || { echo broken > "$p/Assets/$(dir $i)/Hitohako.prefab"; echo broken > "$(scene $i)"; }; done; } # この段の着ではない、前に組み立てた着も汚す
+temps() { local d="$p/Packages/nadena.dev.ndmf/__Generated"; mkdir -p "$d/a (Clone)/_assets"; for f in "$d.meta" "$d/a (Clone).meta" "$d/a (Clone)/_assets.meta" "$d/a (Clone)/_assets/assets 1.asset" "$p/Assets/prefab-id-v1_avtr_0000-aaaa_012345.prefab" "$p/Assets/prefab-id-v1_avtr_0000-aaaa_012345.prefab.meta"; do echo "${1:-temp}" > "$f"; done; } # 書き出しが失敗した時に、NDMF と SDK が残す物
 waits() { touch "$FAKE/waiting.$j"; for _ in $(seq 600); do [ -e "$FAKE/go.$j" ] && return; sleep 0.1; done; }
 save() { echo "scene $one $(date +%N)" > "$(scene $one)"; echo meta > "$(scene $one).meta"; echo "prefab $one" > "$p/Assets/$(dir $one)/Hitohako.prefab"; mkdir -p "$p/$(dir $one)Shots" "$HITOHAKO_OUT/shots"; echo "png $one" > "$HITOHAKO_OUT/shots/a.png"; echo "hyoushi $one" > "$HITOHAKO_OUT/shots/00_hyoushi.png"; }
 send() { jq -r --arg f "Assets/$(dir "$1")" '.plans[] | select(.folder == $f) | .state + "/" + .planId' "$HITOHAKO_PLANS"; }; sending() { mkdir -p "$(send $1)"; echo t > "$(send $1)/sending"; echo "saved $1" >> "$(scene $1)"; }; result() { printf '%s\t%s\tid\tname\ttext\n' "$2" "$(basename "$(send $1)")" > "$(send $1)/result"; } # 道具（HitohakoUpdate.cs）が書く印
@@ -67,6 +68,7 @@ case "$j $m" in
   "build brief" | "update brief") trap 'kill "$(cat "$FAKE/owner")"; exit 1' TERM; first; waits ;; # こちらが閉じ始めた時に、本人の方も閉じる
   "build ok") save; end ok ;; "build dirty") dirty; save; end ok ;; "build fail") dirty; save; end "failed: x" ;; "build crash") dirty; save; exit 139 ;; "build wait") dirty; save; waits; end ok ;; "build nothumb") save; rm "$HITOHAKO_OUT/shots/00_hyoushi.png"; end ok ;;
   "update ok") dirty; dry; for i in $ids; do sending $i; result $i ok; done; end "ok 更新した 全部" ;;
+  "update temps") dry; temps; echo new > "$p/Assets/added.asset"; [ ! -e "$FAKE/failrm" ] || sleep 1.1; end "failed: 書き出しの試しが止まった" ;;
   "update one") dry; sending $one; result $one ok; end "later あとにする。更新した 1体" ;; # 本人が、1体目の後に「閉じて、あとにする」
   "update early") dirty; dry; end "failed: 送る前に止まった" ;; "update later") dry; end "later あとにする。更新した 0体" ;; "update hang") dirty; dry; waits ;;
   "update gate") dry; echo "本人の操作待ち: 押してください" > "$HITOHAKO_OUT/ui.txt"; echo mado > "$HITOHAKO_OUT/gate.png"; echo sdk > "$HITOHAKO_OUT/gate.png.sdk.png"; waits; end "later あとにする。更新した 0体" ;;
@@ -85,6 +87,17 @@ cat > "$T/bin/cp" <<'S'
 # 控えを取っている間に、本人が Unity を開く（opencp。中に場所があれば、そこへ直しも保存する）・控えから戻せない（failcp）
 [ -e "$FAKE/failcp" ] && [[ "$*" == "-p "*/backup/* ]] && exit 1
 /bin/cp "$@"; r=$?; [ -e "$FAKE/opencp" ] && [[ "${*: -1}" == */backup/ ]] && { f=$(cat "$FAKE/opencp"); rm "$FAKE/opencp"; (exec -a /opt/unity/Editor/Unity sleep 300 > /dev/null 2>&1) & echo $! > "$FAKE/owner"; [ -z "$f" ] || echo owner > "$f"; sleep 0.5; }; exit $r
+S
+cat > "$T/bin/rm" <<'S'
+#!/bin/bash
+# 書き出しの一時の物を消せない（failrm）
+[ -e "$FAKE/failrm" ] && [[ "$*" == "-f "*/prefab-id-* ]] && exit 1
+exec /bin/rm "$@"
+S
+cat > "$T/bin/mv" <<'S'
+#!/bin/bash
+# 前の回の一時の物を外している間に、本人が Unity を開く（opensweep。中に場所があれば、そこへ新しい物もできる）・Pod が落ちる（cutsweep。落とすまで、2つ目を移した所で止まっている）
+/bin/mv "$@"; r=$?; [ -e "$FAKE/cutsweep" ] && [[ "${*: -1}" == */.sweep/out/* ]] && { echo x >> "$FAKE/cutsweep"; [ "$(wc -l < "$FAKE/cutsweep")" -lt 2 ] || { rm "$FAKE/cutsweep"; touch "$FAKE/cut"; sleep 30; }; }; [ -e "$FAKE/opensweep" ] && [[ "${*: -1}" == */.sweep/out/* ]] && { f=$(cat "$FAKE/opensweep"); rm "$FAKE/opensweep"; [ -z "$f" ] || echo owner > "$f"; (exec -a /opt/unity/Editor/Unity sleep 300 > /dev/null 2>&1) & echo $! > "$FAKE/owner"; sleep 0.5; }; exit $r
 S
 cat > "$T/bin/pkill" <<'S'
 #!/bin/bash
@@ -230,6 +243,29 @@ s_retry() {
 local m; for m in early later; do new "retry$m" ok $m; ship; go; done_n 1; k=$(kept henshin seifuku shifuku); plan '2 update'; ok "送らずに終わったら（$m）、書き換わった場面と材質を、検査した時の中身へ戻す" 'done_n 2 && [ "$(kept henshin seifuku shifuku)" = "$k" ] && [ "$(plain)" = "$was" ] && no_tool'
 echo ok > "$C/update"; plan '3 update'; ok "その後、頼み直せば送れる（$m）" 'done_n 3 && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku update:henshin,seifuku,shifuku" ] && grep -q saved "$(sc shifuku)"'; off; done
 }
+s_temps() { # 書き出しの試しが失敗した時に残る、SDK と NDMF の一時の物
+local g f; new temps ok temps; g="$O/Packages/nadena.dev.ndmf"; ship; go; done_n 1; plan '2 update'; ok "書き出しの試しが失敗したら、残った一時の物を、入れ物ごと外す。知らない物は消さずに知らせる" 'done_n 2 && [ ! -e "$g/__Generated" ] && [ ! -e "$g/__Generated.meta" ] && ! ls "$O/Assets/"prefab-id-* > /dev/null 2>&1 && [ -e "$O/Assets/added.asset" ] && [ "$(res 2 update/added.txt)" = Assets/added.asset ] && [ "$(plain)" = "$was" ]'; off
+new tempsold ok temps; g="$O/Packages/nadena.dev.ndmf"; mkdir -p "$g/__Generated/kara"; echo old > "$g/__Generated.meta"; f="$O/Assets/prefab-id-v1_avtr_0000-bbbb_99.prefab"; echo mine > "$f"; was=$(plain); ship; go; done_n 1; plan '2 update'; ok "前からあった同じ名前の形の物と、前からあった入れ物（札の無い空の物も）は残す" 'done_n 2 && [ "$(cat "$f")" = mine ] && [ -d "$g/__Generated" ] && [ "$(cat "$g/__Generated.meta")" = old ] && [ "$(ls "$g/__Generated")" = kara ] && [ "$(plain)" = "$was" ]'; off
+new tempsfail ok temps; f="$O/Assets/prefab-id-v1_avtr_0000-aaaa_012345.prefab"; touch "$C/failrm"; ship; go; done_n 1; plan '2 update'; ok "一時の物を消せない時は、消したと書かず、「増えた物」に書く" 'done_n 2 && [ -e "$f" ] && [ -e "$f.meta" ] && [ "$(res 2 update/added.txt | xargs)" = "Assets/added.asset ${f#"$O/"} ${f#"$O/"}.meta" ]'
+rm "$C/failrm"; plan '3 build'; ok "消せるようになった後の回が、それを外す。知らない物は残す" 'done_n 3 && [ ! -e "$f" ] && [ ! -e "$f.meta" ] && [ -e "$O/Assets/added.asset" ] && grep -q "外しました（2 個）" "$C/log"'; off
+}
+s_sweep() { # 前の番号の時に残した一時の物（結果の added.txt に書いてある）は、番号を変えて始める時と、依頼を流す時に外す
+local g q0 t p m f now had='find "$g" "$O/Assets/"prefab-id-* -type f -printf "%p %s %T@\n" | sort'; eval "$(sed -n '/^temps() {/p' "$T/bin/unity")"
+leftover() { # 2分前にこちらの Unity が残した6個・前からあった1個（記録に無い）・こちらの Unity が終わった後に本人の側でできた1個（記録にはある）
+  g="$O/Packages/nadena.dev.ndmf"; q0="$O/Assets/prefab-id-v1_avtr_0000"; p=$O; t="$C/t/x-2/update"; mkdir -p "$t"; temps; find "$g"/__Generated* "$q0"-aaaa* -type f -exec touch -d '-2 minutes' {} +; echo mae > "$q0-cccc_7.prefab"; touch -d '-2 minutes' "$q0-cccc_7.prefab"; echo failed > "$t/end"; touch -d '-1 minute' "$t/end"; echo ato > "$q0-dddd_8.prefab"
+  (cd "$O" && find Packages/nadena.dev.ndmf Assets/prefab-id-v1_avtr_0000-aaaa* Assets/prefab-id-v1_avtr_0000-dddd* -type f | sort) > "$t/added.txt"; (cd "$O" && find Assets Packages ProjectSettings -type f -printf '%H/%P\t%s\t%T@\n' | sort) > "$t/after.txt"; tar -C "$C/t" -cf "$S/out/x-2.tar" x-2; }
+new sweep ok; ship; go; done_n 1; leftover; echo more >> "$q0-aaaa_012345.prefab.meta"; echo sweep2 > "$C/one/id"
+ok "番号を変えて始め直すと、前に残した一時の物だけを外す。その後で変わった物・前からあった物・こちらの Unity が終わった後にできた物は残す" 'until_ "grep -q 一時の物を外しました $C/log" && [ ! -e "$g/__Generated" ] && [ ! -e "$g/__Generated.meta" ] && [ ! -e "$q0-aaaa_012345.prefab" ] && [ -e "$q0-aaaa_012345.prefab.meta" ] && [ "$(cat "$q0-cccc_7.prefab" "$q0-dddd_8.prefab" | xargs)" = "mae ato" ] && grep -q "外しました（5 個）" "$C/log" && until_ "[ ! -e $S/.sweep ]"'; off
+new sweepopen ok; ship; go; done_n 1; leftover; was="$(eval "$had")"; touch "$C/opensweep"; echo sweepopen2 > "$C/one/id"
+ok "外している間に本人が Unity を開いたら、1つも外さずに元へ戻す（中身も時刻も同じ）" 'until_ "grep -q 元のまま残します $C/log" && until_ "[ ! -e $S/.sweep ]" && [ "$(eval "$had")" = "$was" ] && [ "$(wc -l <<< "$was")" = 8 ] && ! grep -q 一時の物を外しました "$C/log"'
+kill "$(cat "$C/owner")"; plan '9 build'; ok "本人が閉じた後、次の依頼を流す時に外す" 'until_ "grep -q 一時の物を外しました（6 $C/log" && [ ! -e "$g/__Generated" ] && [ ! -e "$g/__Generated.meta" ] && [ "$(ls "$O/Assets" | grep -c ^prefab-id-)" = 2 ]'; off
+new sweepclash ok; ship; go; done_n 1; leftover; echo "$q0-aaaa_012345.prefab" > "$C/opensweep"; echo sweepclash2 > "$C/one/id"
+ok "戻す場所に、本人の側の新しい物ができていたら、それを残し、外した物は控えに置く" 'until_ "grep -q 控えに残します $C/log" && [ "$(cat "$q0-aaaa_012345.prefab")" = owner ] && [ "$(cat "$S"/backup.kept/*-temp/Assets/*.prefab)" = temp ] && [ -e "$q0-aaaa_012345.prefab.meta" ] && [ -e "$g/__Generated.meta" ] && [ -e "$g/__Generated/a (Clone)/_assets/assets 1.asset" ] && ! grep -q 一時の物を外しました "$C/log"'; kill "$(cat "$C/owner")"; off
+for m in open clash; do new "sweepcut$m" ok; ship; go; done_n 1; leftover; was="$(eval "$had")"; touch "$C/cutsweep"; echo "sweepcut2$m" > "$C/one/id"; until_ '[ -e "$C/cut" ]'; now="$(eval "$had")"; stop_pod; open_owner; [ $m = open ] || while IFS= read -r f; do [ -e "$f" ] || { echo owner > "$f"; break; }; done < <(cut -d' ' -f1-2 <<< "$was" | sed 's/ [0-9]*$//'); go
+if [ $m = open ]; then ok "外している途中で Pod が落ちたら、次に始まった時に、移した物を元へ戻す（その間に本人が Unity を開いていても。中身も時刻も同じ）" '[ "$(wc -l <<< "$now")" = 6 ] && until_ "grep -q 元へ戻します $C/log" && until_ "state yield" && [ ! -e "$S/.sweep" ] && [ "$(eval "$had")" = "$was" ] && ! grep -q 一時の物を外しました "$C/log"'
+  kill $owner; plan '9 build'; ok "本人が閉じた後、次の依頼を流す時に、改めて外す" 'until_ "grep -q 一時の物を外しました（6 $C/log" && [ ! -e "$g/__Generated" ] && [ ! -e "$g/__Generated.meta" ] && [ "$(ls "$O/Assets" | grep -c ^prefab-id-)" = 2 ]'
+else ok "落ちている間に、同じ場所へ本人の側の新しい物ができていたら、それを残し、移した物は控えに置く" 'until_ "grep -q 控えに残します $C/log" && until_ "state yield" && [ ! -e "$S/.sweep" ] && [ "$(cat "$f")" = owner ] && [ "$(cat "$S"/backup.kept/*-temp/"${f#"$O/"}")" = temp ] && [ "$(find "$S"/backup.kept/*-temp -type f | wc -l)" = 1 ] && [ "$(eval "$had" | wc -l)" = 8 ]'; kill $owner; fi; off; done
+}
 s_retrynew() { # 番号を変えて始め直すと、残っている同じ依頼がもう一度流れる
 new retrynew ok early; ship; go; done_n 1; plan '2 update'; done_n 2; echo ok > "$C/update"; echo retry2 > "$C/one/id"; ok "番号を変えて始め直しても、1つの計画で送るのは1回だけ" 'until_ "[ -e $N/p-shifuku-1/result ]" && until_ "state idle" && sleep 0.5 && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku update:henshin,seifuku,shifuku" ] && [ "$(grep -c saved "$(sc henshin)")" = 1 ]'; off
 }
@@ -337,7 +373,7 @@ new cutowner ok; echo wait > "$C/build.seifuku"; ship; go; until_ '[ -e "$C/wait
 ok "途中で切れた後に本人が先に開いていたら、本人の変更を消さない。控えは残す" 'until_ "state yield" && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ ! -e "$O/Assets/HitohakoUpdate" ] && [ "$(cat "$S/backup.kept/"*"/Assets/a b.png")" = png ] && [ "$(calls)" = "build:henshin build:seifuku" ]'; kill $owner; off; ok "外されても、その控えは残す" '[ "$(ls "$S")" = backup.kept ]'
 }
 
-par=(s_build6 s_onebad s_pickbuild s_there s_full s_cut s_running s_swap s_retool s_swapup s_none s_start s_late s_early s_update s_rest s_changed s_retry s_retrynew s_lost s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_gate s_sets s_hang s_verifyoff s_queue s_plans s_after s_afternew s_afterfail s_afterlost s_afterstuck); seq=(s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
+par=(s_build6 s_onebad s_pickbuild s_there s_full s_cut s_running s_swap s_retool s_swapup s_none s_start s_late s_early s_update s_rest s_changed s_retry s_temps s_retrynew s_lost s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_gate s_sets s_hang s_verifyoff s_queue s_plans s_after s_afternew s_afterfail s_afterlost s_afterstuck); seq=(s_sweep s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
 [ ${#want[@]} = 0 ] || { par=(); seq=("${want[@]}"); } # 名前を渡すと、その場面だけを流す
 for f in "${par[@]}"; do while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-6}" ]; do sleep 0.2; done; $f > "$T/$f.out" 2>&1 & done; wait # 一度に6つまで
 for f in "${par[@]}"; do cat "$T/$f.out"; done; for f in "${seq[@]}"; do $f; done
