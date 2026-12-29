@@ -88,7 +88,7 @@ public class HitohakoGuide : EditorWindow
 {
     public enum Phase { Prepare, Yours, Pressed, Asking, Building, Sending, Reading, Over }
     class Line { public HitohakoLine.Row Row; public Texture2D Image; public bool Done; }
-    List<Line> lines; HitohakoLine.Row now; Phase phase; string hint, over; double armed; Vector2 scroll; GUIStyle head, big, text, small, button; Font font; public bool Later { get; private set; } public string Last; // Last: 前の1回が送られなかった理由
+    List<Line> lines; HitohakoLine.Row now; Phase phase; string hint, over; double armed; Vector2 scroll; GUIStyle head, big, text, small, button; Font font; bool whole; readonly List<Font> fonts = new List<Font>(); public bool Later { get; private set; } public string Last; // Last: 前の1回が送られなかった理由
 
     public static HitohakoGuide Open(IEnumerable<HitohakoLine.Row> rows, Func<HitohakoLine.Row, bool> done)
     {
@@ -98,7 +98,7 @@ public class HitohakoGuide : EditorWindow
     }
     public static void CloseAll() { foreach (var w in Resources.FindObjectsOfTypeAll<HitohakoGuide>()) try { w.Close(); } catch (Exception) { DestroyImmediate(w); } }
     public void Take(HitohakoLine.Row row, Phase p) { if (now != row) Last = null; now = row; Now(p); }
-    public void Now(Phase p) { if (phase == p && p != Phase.Prepare) return; phase = p; hint = null; armed = 0; Repaint(); }
+    public void Now(Phase p) { if (phase == p && p != Phase.Prepare) return; phase = p; hint = null; armed = 0; Fresh(); Repaint(); }
     public void Hint(string s) { if (hint == s) return; hint = s; Repaint(); }
     public void Done(HitohakoLine.Row row) { lines.Single(l => l.Row == row).Done = true; Repaint(); }
     public void End(string how) { over = how; Now(Phase.Over); }
@@ -112,11 +112,15 @@ public class HitohakoGuide : EditorWindow
         catch (Exception) { }
     }
 
-    void OnDestroy() { if (lines != null) foreach (var l in lines) if (l.Image != null) DestroyImmediate(l.Image); if (font != null) DestroyImmediate(font); }
+    void OnDestroy() { if (lines != null) foreach (var l in lines) if (l.Image != null) DestroyImmediate(l.Image); Fresh(); }
     void OnInspectorUpdate() { Repaint(); }
+    // 字の元。場面を開く時に、Unity は、印の無い字の材質と絵を片付ける。残った Font では字が1つも出ない（2026-12-29 の、本人の番の窓がそうなった）。印を付け、段が替わるたびに作り直し（番は、場面を開いた後に始まる）、途中で片付けられた時も作り直す
+    void Fresh() { foreach (var f in fonts) if (f != null) DestroyImmediate(f); fonts.Clear(); font = null; text = null; } // 次に描く時に作り直す。描いている途中では呼ばない
+    static UnityEngine.Object[] Parts(Font f) { var m = f == null ? null : f.material; return new UnityEngine.Object[] { f, m, m == null ? null : m.mainTexture }; }
     void Styles()
     {
-        if (text != null) return; try { font = Font.CreateDynamicFontFromOSFont(new[] { "Noto Sans CJK JP", "Noto Sans Mono CJK JP" }, 13); font.hideFlags = HideFlags.HideAndDontSave; } catch (Exception) { font = null; }
+        if (text != null && (!whole || Parts(font).All(o => o != null))) return;
+        try { font = Font.CreateDynamicFontFromOSFont(new[] { "Noto Sans CJK JP", "Noto Sans Mono CJK JP" }, 13); fonts.Add(font); font.RequestCharactersInTexture("あ", 13); foreach (var o in Parts(font)) if (o != null) o.hideFlags = HideFlags.HideAndDontSave; } catch (Exception) { font = null; } whole = Parts(font).All(o => o != null); // 初めから無い時は、段が替わるまで作り直さない
         text = new GUIStyle(EditorStyles.label) { wordWrap = true, fontSize = 13 }; if (font != null) text.font = font; small = new GUIStyle(text) { fontSize = 11 }; head = new GUIStyle(text) { fontSize = 15, fontStyle = FontStyle.Bold }; big = new GUIStyle(head) { fontSize = 19 };
         button = new GUIStyle(GUI.skin.button) { fontSize = 13, wordWrap = true, fixedHeight = 44 }; if (font != null) button.font = font;
     }
