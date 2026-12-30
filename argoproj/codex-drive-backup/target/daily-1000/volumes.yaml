@@ -1,0 +1,147 @@
+# BOXP-1528（Obsidian Projects/codex-drive-backup/spec.md §7-4b）: 12/29 に退避した巻を codex-drive へ向ける部分マニフェスト。
+# 日次は 10:00 UTC（argoproj/longhorn/recurring-jobs-drive-1000.yaml）。どの job が動くかはラベルで決まる。
+# Prune=false,Delete=false: このファイルを外しても、本番の巻は消えない。
+# 戻す時は、行を消さずに backupTargetName を default と書く（空の宛先は Longhorn が受け付けない）。
+# palserver の 2 巻は、それぞれの Argo CD アプリが持つ argoproj/palserver*/volume.yaml に書いてある。
+# kohako-studio/kohako-studio-data
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-2c18da1d-1286-4a8e-ad21-d5a5e9833efb
+  namespace: longhorn-system
+  labels:
+    recurring-job.longhorn.io/drive-studio-data: enabled
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive
+---
+# kohako-studio/kohako-studio-tts-data
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-cad21c5b-f44a-41e6-b7a2-3add70976c11
+  namespace: longhorn-system
+  labels:
+    recurring-job.longhorn.io/drive-studio-tts: enabled
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive
+---
+# langfuse/data-langfuse-clickhouse-0
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-4724f3ae-1c78-4cd7-806e-f8e1557bded7
+  namespace: longhorn-system
+  labels:
+    recurring-job.longhorn.io/drive-langfuse-clickhouse: enabled
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive
+---
+# langfuse/data-langfuse-minio-0
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-73aa4c95-7b31-4fde-93cb-22703789c09a
+  namespace: longhorn-system
+  labels:
+    recurring-job.longhorn.io/drive-langfuse-minio: enabled
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive
+---
+# langfuse/data-langfuse-postgres-0
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-dba0ceae-dc34-4ff8-924f-fbd2fc24c8f6
+  namespace: longhorn-system
+  labels:
+    recurring-job.longhorn.io/drive-langfuse-postgres: enabled
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive
+---
+# lean-reading/lean-reading-home
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-5e51bbaf-d629-426c-9d9e-3d7aa7d2a7ce
+  namespace: longhorn-system
+  labels:
+    recurring-job.longhorn.io/drive-lean-reading: enabled
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive
+---
+# monitoring/grafana-pvc
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-9d4507a5-ad0f-47d4-9317-87b8a0c489f9
+  namespace: longhorn-system
+  labels:
+    recurring-job.longhorn.io/drive-grafana: enabled
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive
+---
+# monitoring/lolice-dora-metrics
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-719a3b26-76e3-481f-ad2b-4e17ee448f44
+  namespace: longhorn-system
+  labels:
+    recurring-job.longhorn.io/drive-dora-metrics: enabled
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive
+---
+# vrchat-unity/vrchat-unity-home
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-691e8d99-f8a0-4051-8411-d42be1cd3efa
+  namespace: longhorn-system
+  labels:
+    recurring-job.longhorn.io/drive-vrchat-home: enabled
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive
+---
+# vrchat-unity/vrchat-unity-project
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-32886c16-e1b2-4db1-a6bb-1ded3ff96f23
+  namespace: longhorn-system
+  labels:
+    recurring-job.longhorn.io/drive-vrchat-project: enabled
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive
+---
+# 止まっている巻。日次のラベルは、1 回だけの backup（once-drama3.yaml）が終わってから付ける。
+# 送っている間は巻が一時的につながるので、先に付けると 10:00 の日次も動く。
+# kohako-studio/kohako-studio-drama3-data
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-501f1d95-11fa-4577-91a7-938438e8dce9
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive

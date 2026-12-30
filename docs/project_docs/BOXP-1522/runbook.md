@@ -36,16 +36,20 @@ kubectl -n longhorn-system get backups.longhorn.io -l backup-volume="$VOL"
 
 ## PVC を日次に入れる
 
-始める前に、巻の中に残してある控えを見る。日次は新しい控えを取るので、`boxp1288-pre113-` で始まる控え（Longhorn 1.13.1 へ上げる前の退避、13 巻）がある巻では、その控えが消える。この 13 巻は、本人の判断が出るまで日次に入れない（spec §7-2 の区分 C）。
+始める前に、巻の中に残してある控えを見る。日次と 00:00 UTC の trim で、前からの控えは消える。残したい控えがあれば、先に本人に確かめる。
 
 ```sh
 kubectl -n longhorn-system get snapshots.longhorn.io -o json | jq -r --arg v "$VOL" '.items[] | select(.spec.volume == $v) | .metadata.name'
 ```
 
 1. `argoproj/longhorn/recurring-jobs.yaml` に RecurringJob を 1 つ足す（巻ごとに 1 つ。`drive-loki` などと同じ形）。`tests/longhorn/recurring-schedule-test.bb` の一覧にも足す。
+   - 12/29 に退避した 13 巻（BOXP-1528）は 10:00 UTC で、`recurring-jobs-drive-1000.yaml` と `tests/longhorn/daily-1000-test.bb` に分けてある。
 2. 1 が反映されてから、`argoproj/codex-drive-backup/target/` に volume の部分マニフェストを足す（`backupTargetName: codex-drive` と、job の名前のラベル）。
+   - Volume を別の Argo CD アプリが持っている巻（palserver の 2 巻）は、そのアプリの `volume.yaml` に書き足す。同じ Volume を 2 つのアプリに入れない。
    - merge は 03:45〜22:00 UTC。進行中の backup が無い時だけ。
-3. 次の 06:00 UTC の backup が Completed になったら、`pvc-backup-coverage-rules.yaml` に例外があれば消す。
+3. 初回の backup が Completed になったら、`pvc-backup-coverage-rules.yaml` に例外があれば消す。
+
+日次をやめて戻す時は、ラベルを外し、`backupTargetName` を `default` と書く。行を消すと空の宛先になり、Longhorn が受け付けない。
 
 volume を作り直すと名前が変わり、部分マニフェストは古い名前を指したままになる。その時は `PvcBackupMissing` が出るので、2 をやり直す。
 
@@ -56,7 +60,7 @@ volume を作り直すと名前が変わり、部分マニフェストは古い�
 1. 止めた後の状態を 1 回だけ backup する。`argoproj/codex-drive-backup/target/` に `once-<名前>.yaml` を足し、下の形で Snapshot と Backup を 1 つずつ書く。`tests/longhorn/one-time-backup-test.bb` の一覧にも足す。
    - Longhorn が巻を一時的に node へつなぎ、控えを取り、前回の世代との差を送り、終わると切り離す。アプリは起動しない。
    - merge の条件は、日次を足す時と同じ（03:45〜22:00 UTC、進行中の backup が無い、`codex-pack` が 1/1）。巻の宛先が先に `codex-drive` になっていること。
-   - `boxp1288-pre113-` の控えがある巻では、上と同じく本人の判断が要る。
+   - 今ある控えの後に書込みが無ければ（Engine の `volume-head` の大きさが 0）、Snapshot は置かない。その控えの名前を Backup の `snapshotName` に書く。
 2. Backup が Completed になり、巻が `detached` に戻ったら、ファイルを Git から外す（世代と控えは残る）。
 3. `pvc-backup-coverage-rules.yaml` に `reason: stopped` の例外を足す。ark の例と同じく、Pod が PVC を使い始めたら効かなくなる書き方にする。
 

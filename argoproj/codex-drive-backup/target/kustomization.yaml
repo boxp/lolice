@@ -9,6 +9,10 @@ namespace: longhorn-system
 resources:
   - secret-store.yaml
   - backup-target.yaml
+  # BOXP-1528（spec §7-4b）: 12/29 に退避した巻。日次は 10:00 UTC。
+  - daily-1000/volumes.yaml
+  # 1 回だけの backup（spec §7-4b・§7-6）。合格を記録したら外す。
+  - daily-1000/once-drama3.yaml
   - volume-codex-workspace-home.yaml
   - volume-ark-server-data-claim.yaml
   - volume-hermes-agent-data.yaml

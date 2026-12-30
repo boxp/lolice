@@ -110,7 +110,11 @@ esac
 (defn build [dir] (->> (p/shell {:out :string} "kustomize" "build" dir) :out
                        (#(str/split % #"\n---\n")) (map yaml/parse-string) (remove nil?)))
 (def docs (build "argoproj/codex-drive-backup"))
-(def tdocs (build "argoproj/codex-drive-backup/target"))
+;; spec §7-4b（BOXP-1528）: 12/29 に退避した巻（target/daily-1000/）は tests/longhorn/daily-1000-test.bb が見る。ここでは除く。
+(def daily-1000 (set (for [f (fs/glob "argoproj/codex-drive-backup/target/daily-1000" "*.yaml")
+                           d (yaml/parse-stream (clojure.java.io/reader (str f)) :load-all true)]
+                       [(:kind d) (get-in d [:metadata :name])])))
+(def tdocs (remove #(daily-1000 [(:kind %) (get-in % [:metadata :name])]) (build "argoproj/codex-drive-backup/target")))
 (defn doc-of [ds kind name] (first (filter #(and (= kind (:kind %)) (= name (get-in % [:metadata :name]))) ds)))
 
 (let [d (doc-of docs "Deployment" "codex-pack")
