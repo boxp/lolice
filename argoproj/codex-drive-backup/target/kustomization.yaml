@@ -13,3 +13,5 @@ resources:
   - volume-ark-server-data-claim.yaml
   - volume-hermes-agent-data.yaml
   - volume-etcd-snapshots.yaml
+  # 1 回だけの backup（spec §7-6）。合格を記録したら外す。
+  - once-ark-stopped.yaml

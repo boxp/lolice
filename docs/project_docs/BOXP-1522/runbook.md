@@ -36,6 +36,12 @@ kubectl -n longhorn-system get backups.longhorn.io -l backup-volume="$VOL"
 
 ## PVC を日次に入れる
 
+始める前に、巻の中に残してある控えを見る。日次は新しい控えを取るので、`boxp1288-pre113-` で始まる控え（Longhorn 1.13.1 へ上げる前の退避、13 巻）がある巻では、その控えが消える。この 13 巻は、本人の判断が出るまで日次に入れない（spec §7-2 の区分 C）。
+
+```sh
+kubectl -n longhorn-system get snapshots.longhorn.io -o json | jq -r --arg v "$VOL" '.items[] | select(.spec.volume == $v) | .metadata.name'
+```
+
 1. `argoproj/longhorn/recurring-jobs.yaml` に RecurringJob を 1 つ足す（巻ごとに 1 つ。`drive-loki` などと同じ形）。`tests/longhorn/recurring-schedule-test.bb` の一覧にも足す。
 2. 1 が反映されてから、`argoproj/codex-drive-backup/target/` に volume の部分マニフェストを足す（`backupTargetName: codex-drive` と、job の名前のラベル）。
    - merge は 03:45〜22:00 UTC。進行中の backup が無い時だけ。
@@ -47,8 +53,46 @@ volume を作り直すと名前が変わり、部分マニフェストは古い�
 
 日次は動かない（Longhorn の設定 `allow-recurring-job-while-volume-detached` は false のまま）。最後の日次から止めるまでの変更は、どこにも backup されていない。
 
-1. 止めた後の状態を 1 回だけ backup する。
-2. `pvc-backup-coverage-rules.yaml` に `reason: stopped` の例外を足す。ark の例と同じく、Pod が PVC を使い始めたら効かなくなる書き方にする。
+1. 止めた後の状態を 1 回だけ backup する。`argoproj/codex-drive-backup/target/` に `once-<名前>.yaml` を足し、下の形で Snapshot と Backup を 1 つずつ書く。`tests/longhorn/one-time-backup-test.bb` の一覧にも足す。
+   - Longhorn が巻を一時的に node へつなぎ、控えを取り、前回の世代との差を送り、終わると切り離す。アプリは起動しない。
+   - merge の条件は、日次を足す時と同じ（03:45〜22:00 UTC、進行中の backup が無い、`codex-pack` が 1/1）。巻の宛先が先に `codex-drive` になっていること。
+   - `boxp1288-pre113-` の控えがある巻では、上と同じく本人の判断が要る。
+2. Backup が Completed になり、巻が `detached` に戻ったら、ファイルを Git から外す（世代と控えは残る）。
+3. `pvc-backup-coverage-rules.yaml` に `reason: stopped` の例外を足す。ark の例と同じく、Pod が PVC を使い始めたら効かなくなる書き方にする。
+
+```yaml
+apiVersion: longhorn.io/v1beta2
+kind: Snapshot
+metadata:
+  name: <控えの名前>
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+spec:
+  volume: <volume の名前>
+  createSnapshot: true
+---
+apiVersion: longhorn.io/v1beta2
+kind: Backup
+metadata:
+  name: backup-<0-9a-f の 16 文字>
+  namespace: longhorn-system
+  labels:
+    backup-target: codex-drive
+    backup-volume: <volume の名前>
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+spec:
+  snapshotName: <控えの名前>
+  backupMode: incremental
+  backupBlockSize: "2097152"  # 巻の spec.backupBlockSize と同じ値
+  labels:
+    purpose: <何のための backup か>
+```
 
 ## 例外を書く・消す
 
