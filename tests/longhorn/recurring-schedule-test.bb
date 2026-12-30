@@ -61,12 +61,12 @@
        (= (into (set (keys backups)) drive-backups)
           (set (keep (fn [[k v]] (when (= "backup" (get-in v [:spec :task])) k)) jobs))))
 
-;; §7-3: codex-pack を作り直す Renovate の自動 merge は 09:00〜12:59 UTC だけ（06:00 の日次の途中で作り直さない）。
+;; §7-3: codex-pack を作り直す Renovate の自動 merge は 14:00〜17:59 UTC だけ（06:00 の日次の途中で作り直さず、次の 02:00 にも間に合う）。
 (let [rule (->> (json/parse-string (slurp (io/file root "renovate.json")) true)
                 :packageRules
                 (filter #(= ["argoproj/codex-drive-backup/codex-pack.yaml"] (:matchFileNames %))))]
   (check "codex-pack の自動 merge の決まりは 1 つ" (= 1 (count rule)))
-  (check "codex-pack の自動 merge は 09:00〜12:59 UTC" (= ["* 9-12 * * *"] (:automergeSchedule (first rule))))
+  (check "codex-pack の自動 merge は 14:00〜17:59 UTC" (= ["* 14-17 * * *"] (:automergeSchedule (first rule))))
   (check "codex-pack は platformAutomerge を使わない" (false? (:platformAutomerge (first rule)))))
 
 (let [cj (->> (docs "argoproj/longhorn/filesystem-trim-label-sync.yaml")
