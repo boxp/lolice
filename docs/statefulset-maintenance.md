@@ -37,7 +37,7 @@
 
 - 設定が `Retain` / `Retain` なら `kubectl scale sts <name> --replicas=0` で PVC は残る。戻す時は元の replicas へ戻す。
 - Argo CD の自動同期が `selfHeal: true` の Application (langfuse など) は、手で変えた replicas をすぐ戻す。止めておく必要がある時は Git で replicas を変える。
-- Pod の再起動だけでよければ `kubectl rollout restart` を使う。スケールは要らない。
+- Pod の再起動だけでよければ `kubectl rollout restart sts/<name> -n <namespace>` を使う。スケールは要らない。
 - StatefulSet を作り直す時 (変更できない項目の変更など) は、PVC を残すなら `kubectl delete sts <name> --cascade=orphan` を使い、`whenDeleted: Retain` も確かめる。
 
 ## PVC を消す時

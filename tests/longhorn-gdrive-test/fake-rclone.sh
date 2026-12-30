@@ -48,7 +48,11 @@ case "$cmd" in
     done
     if [ $dir = down ]; then
       [ "${FAKE_FAIL_DOWNLOAD:-}" = 1 ] && exit 1
-      [ "${FAKE_CORRUPT_DOWNLOAD:-}" = 1 ] && printf 'X' | dd of="$dst/r0-1.bin" bs=1 count=1 conv=notrunc 2>/dev/null
+      if [ "${FAKE_CORRUPT_DOWNLOAD:-}" = 1 ]; then
+        # The real file is random, so its first byte can already be X: always write a different one.
+        b=X; [ "$(head -c 1 "$dst/r0-1.bin")" != X ] || b=Y
+        printf '%s' "$b" | dd of="$dst/r0-1.bin" bs=1 count=1 conv=notrunc 2>/dev/null
+      fi
       [ "${FAKE_INJECT_FOREIGN:-}" = 1 ] && echo x > "$src/x.txt"
     fi
     exit 0 ;;

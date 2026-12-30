@@ -393,7 +393,18 @@ seed_s3_objects() {
     || { kubectl logs -n "$NS" job/retention-seed || true; diagnose; exit 1; }
 }
 
+# 本番の CronJob は毎時 17 分に同じ処理を起こす。下の検査は同じ jobTemplate から Job を手で起こすので、
+# 定時 Job が同時に走ると先に削除され、手で起こした Job の削除件数が 0 になる (BOXP-1523)。
+# fixture が suspend していることと、定時 Job が 1 つも無いことを確かめる。
+no_scheduled_retention() {
+  test "$(kubectl get cronjob langfuse-retention -n "$NS" -o jsonpath='{.spec.suspend}')" = true \
+    || { echo 'FAIL: fixture の retention CronJob が suspend されていません' >&2; exit 1; }
+  kubectl get jobs -n "$NS" -o json | jq -e '[.items[] | select(any(.metadata.ownerReferences[]?; .kind == "CronJob"))] | length == 0' >/dev/null \
+    || { kubectl get jobs -n "$NS" >&2 || true; echo 'FAIL: 定時の retention Job が検査と同時に動いています' >&2; exit 1; }
+}
+
 retention() {
+  no_scheduled_retention
   # ingest step の raw event は seed より古く、対象マーカーの raw event は seed より新しい。
   local seed_started
   seed_started="$(date +%s)"
@@ -415,13 +426,14 @@ retention() {
     | .spec.template.spec.containers[0].env += [{name: "FORCE_OPTIMIZE", value: "true"}]' | kubectl apply -f - >/dev/null
   kubectl wait -n "$NS" --for=condition=Complete job/retention-chainsaw --timeout=240s \
     || { kubectl logs -n "$NS" job/retention-chainsaw || true; diagnose; exit 1; }
+  no_scheduled_retention
   local report
   # BOXP-1285 の取得フックは report の後に固定の 1 行を出すため、最後の JSON 行を report とする。
   report="$(kubectl logs -n "$NS" job/retention-chainsaw | grep -E '^[{]' | tail -n 1)"
   jq -e '.expired_traces_deleted >= 1 and .public_traces_deleted >= 1 and .optimized == true and .lifecycle == ["events/:1d"]
     and .audit.traces > 0 and .audit.control_rows_ch >= 1 and .audit.marker_rows_ch >= 1 and .audit.marker_objects_s3.matches >= 1 and .audit.marker_objects_s3.scanned >= 1
     and ([keys[] | select(endswith("_error"))] | length == 0)' <<<"$report" >/dev/null \
-    || { echo "retention report が想定と異なります: $report" >&2; exit 1; }
+    || { kubectl get jobs -n "$NS" >&2 || true; echo "retention report が想定と異なります: $report" >&2; exit 1; }
   # キー順で後ろにある実 raw event まで一覧できている (最古は seed より前の ingest、新しい順の先頭はマーカー)。
   jq -e --argjson count "$S3_SEED_COUNT" --argjson min_age "$(( $(date +%s) - seed_started ))" '.audit.s3.truncated == false and .audit.s3.objects > $count
     and .audit.s3.oldest_age_hours * 3600 >= $min_age

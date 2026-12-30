@@ -4,6 +4,8 @@
 # - ExternalSecret langfuse-oidc (Parameter Store。Access for SaaS の値なので合成値の Secret に置換。実経路は本番で確認)
 # - NEXTAUTH_URL (kind に TLS の公開 hostname が無いので Service の URL)。MCP proxy の Host も同じ値に揃える
 # - Longhorn StorageClass (kind は local-path。2 replica・別 node 強制、reclaim と backup 対象外は下の静的検査と本番で確認)
+# - retention CronJob の定時起動 (suspend)。検査は同じ jobTemplate から Job を手で起こすので、定時 Job が同時に走ると
+#   先に削除して件数が 0 になる (BOXP-1523)。schedule と concurrencyPolicy は本番で確認
 set -euo pipefail
 : "${REPO_ROOT:?REPO_ROOT is required}"
 tmp="$(mktemp -d)"
@@ -37,6 +39,7 @@ jq '[.[]
     then .spec.template.spec.containers[0].env |= map(if .name == "NEXTAUTH_URL" then .value = "http://langfuse-web.langfuse.svc.cluster.local:3000" else . end) else . end
   | if (.kind == "Deployment" and .metadata.name == "langfuse-mcp-readonly")
     then .spec.template.spec.containers[0].env |= map(if .name == "LANGFUSE_PUBLIC_HOST" then .value = "langfuse-web.langfuse.svc.cluster.local:3000" else . end) else . end
+  | if .kind == "CronJob" then .spec.suspend = true else . end
   | if .kind == "StatefulSet" then .spec.volumeClaimTemplates |= map(.spec.storageClassName = "standard") else . end]
   | . + [{apiVersion: "v1", kind: "Secret", metadata: {name: "langfuse-oidc", namespace: "langfuse"}, stringData: {
       ISSUER: "http://langfuse-oidc-fixture.langfuse.svc.cluster.local:8080", CLIENT_ID: "synthetic-client",

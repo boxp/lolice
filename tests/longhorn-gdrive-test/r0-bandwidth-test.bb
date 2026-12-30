@@ -122,6 +122,21 @@
       (is (= "ok" (:cleanup res)))
       (is (not (fs/exists? folder))))))
 
+(deftest fake-corrupts-any-first-byte
+  (testing "偽 rclone の破損注入は、先頭バイトが何であっても中身を変える（先頭が偶然 X でも素通りしない）"
+    (doseq [head ["X" "Y" "a"]]
+      (let [tmp (str (fs/create-temp-dir))
+            src (str tmp "/drive/f")
+            dst (str tmp "/down")
+            body (str head "0123456789")]
+        (fs/create-dirs src)
+        (spit (str src "/r0-1.bin") body)
+        (p/shell {:extra-env {"FAKE_ROOT" (str tmp "/drive") "FAKE_CORRUPT_DOWNLOAD" "1"}}
+                 "sh" fake "copy" "gd:f" dst)
+        (let [got (slurp (str dst "/r0-1.bin"))]
+          (is (not= body got) (str "先頭 " head))
+          (is (= (subs body 1) (subs got 1)) "変えるのは先頭 1 バイトだけ"))))))
+
 (deftest foreign-file
   (let [{:keys [exit res folder]} (run-r0 {:env {"FAKE_INJECT_FOREIGN" "1"}})]
     (testing "§6.2 見知らぬファイルがあれば消さない"
