@@ -53,6 +53,11 @@ singleBinary:
     enabled: true
     storageClass: longhorn
     size: 60Gi
+    # BOXP-1521: chart の既定は whenScaled・whenDeleted とも Delete（object storage から取り直せる前提）。
+    # ここは filesystem 保存で PVC が唯一の保存先なので、0 へのスケールや StatefulSet の削除で PVC を消さない。
+    # 2026-12-30 に保守のため 0 へスケールして過去ログを失った（BOXP-1288）。検査: tests/loki/pvc-retention-test.sh
+    whenScaled: Retain
+    whenDeleted: Retain
   nodeSelector:
     kubernetes.io/arch: amd64
   # BOXP-799: Loki ruler のルール（resources/rules-configmap.yaml）
