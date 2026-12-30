@@ -37,3 +37,11 @@ Compatibility = comfy_switcher.Compatibility
 ComfyIntakeTest = comfy_intake.ComfyIntakeTest
 ComfyBoundaryTest = comfy_manifests.ComfyBoundaryTest
 ComfyGatewayRoutingTest = comfy_envoy.ComfyGatewayRoutingTest
+
+
+import unittest
+
+
+class Boxp1383DeliberateFailure(unittest.TestCase):
+    def test_deliberate_failure(self):
+        self.fail("BOXP-1383: わざと失敗させる検証")
