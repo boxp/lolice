@@ -52,7 +52,8 @@ spec:
         # 反映の直前に、Editor が開かれておらず画面につながっていないことを確かめた。更新は終わったので外した。この値は変えない（作り直さない）。
         # 20261229-hitohako-naoshi3: 同じ理由で、不具合を直したひとはこ3着の検査と、同じ ID での更新（hitohako/、BOXP-1519。本人の承認の後に反映する）を始めるために作り直す。
         # 反映の直前に、Editor が開かれておらず画面につながっていないことを確かめた。更新は終わったので外した。この値は変えない（作り直さない）。
-        lolice.io/recreate: "BOXP-1519-20261229-hitohako-naoshi3"
+        # 20261230-hitohako-kunren1: 同じ理由で、ひとはこの訓練着の検査と、非公開の新しい1体の送信（hitohako/、BOXP-1530。本人の承認の後に反映する）を始めるために作り直す。
+        lolice.io/recreate: "BOXP-1530-20261230-hitohako-kunren1"
       labels:
         app: unity-editor
     spec:
