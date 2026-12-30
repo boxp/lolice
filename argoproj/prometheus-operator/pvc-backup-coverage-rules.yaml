@@ -126,7 +126,7 @@ spec:
             namespace: vrchat-unity
             persistentvolumeclaim: vrchat-unity-project
             reason: owner-decision
-        # Longhorn の巻ではないので codex-drive へ送れない。使用 1.25 TB で Drive の枠にも収まらない。期限 2027-01-31 00:00 UTC。
+        # Longhorn の巻ではない（golyat-4 の / の中のディレクトリ、約 110 GiB）ので、codex-drive へそのまま送れない。期限 2027-01-31 00:00 UTC。
         - record: pvc_backup:exemption:until_seconds
           expr: vector(1801353600)
           labels:
