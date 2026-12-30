@@ -408,6 +408,10 @@ retention() {
   otlp present "$TRACE_SHARED" chainsaw 240
   otlp present "$TRACE_FRESH" BOXP428CTRL 240
   otlp present "$TRACE_MID" BOXP428CTRL 240
+  # [再現用・後で戻す] 定時の CronJob が検査の直前に 1 回走った状態を作る (BOXP-1523)。
+  kubectl create job -n "$NS" --from=cronjob/langfuse-retention retention-scheduled-sim >/dev/null
+  kubectl wait -n "$NS" --for=condition=Complete job/retention-scheduled-sim --timeout=240s
+  echo "scheduled-sim report: $(kubectl logs -n "$NS" job/retention-scheduled-sim | grep -E '^[{]' | tail -n 1)" >&2
 
   # 実 CronJob の spec のまま 1 回起動する。OPTIMIZE は UTC の特定時刻だけなので明示する。
   kubectl get cronjob langfuse-retention -n "$NS" -o json | jq '{apiVersion: "batch/v1", kind: "Job",

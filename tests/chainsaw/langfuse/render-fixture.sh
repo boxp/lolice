@@ -37,7 +37,6 @@ jq '[.[]
     then .spec.template.spec.containers[0].env |= map(if .name == "NEXTAUTH_URL" then .value = "http://langfuse-web.langfuse.svc.cluster.local:3000" else . end) else . end
   | if (.kind == "Deployment" and .metadata.name == "langfuse-mcp-readonly")
     then .spec.template.spec.containers[0].env |= map(if .name == "LANGFUSE_PUBLIC_HOST" then .value = "langfuse-web.langfuse.svc.cluster.local:3000" else . end) else . end
-  | if .kind == "CronJob" then .spec.schedule = "* * * * *" else . end
   | if .kind == "StatefulSet" then .spec.volumeClaimTemplates |= map(.spec.storageClassName = "standard") else . end]
   | . + [{apiVersion: "v1", kind: "Secret", metadata: {name: "langfuse-oidc", namespace: "langfuse"}, stringData: {
       ISSUER: "http://langfuse-oidc-fixture.langfuse.svc.cluster.local:8080", CLIENT_ID: "synthetic-client",
