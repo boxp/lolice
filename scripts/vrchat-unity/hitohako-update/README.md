@@ -1,10 +1,10 @@
 # 同じ VRChat アバターを、同じ ID のまま更新する道具（BOXP-1489）
 
-決まりの正本は Obsidian vault の `Projects/hitohako-3d/vrchat-update-spec.md`。ここは使い方だけ。本物の Unity と VRChat で使ったのは、BOXP-1493（2026-12-29 に6体を続けて更新。6体とも更新できた）。
+決まりの正本は Obsidian vault の `Projects/hitohako-3d/vrchat-update-spec.md`。ここは使い方だけ。本物の Unity と VRChat で使ったのは、BOXP-1493（2026-12-29 に6体を続けて更新。6体とも更新できた）と、BOXP-1519（2026-12-30 に3体を続けて更新。3体とも更新できた）。
 
 - `series.bb`: シリーズごとの更新先（1つの ID）の台帳。通信しない。
 - `HitohakoUpdate.cs`: 編集用 Unity に置く道具。用意・見張り・読み直しだけをする。送信は始めない。本人が公式 SDK の画面で Build & Publish を押し、権利の確認の窓が出たら本人が OK を押す。
-- `HitohakoLine.cs`: 何体かを続けて更新する時の進行役と、案内の窓（決まりの8節）。用意・見張り・読み直しは `HitohakoUpdate.cs` の物を使う。組み立てからの全部を1回で流す一時の仕組みは、2026-12-29 に使い終わって外した。最後の版は #2291（`git show baae1de9:argoproj/vrchat-unity/README.md` の「ひとはこ6着の検査と、同じ ID での更新」と、同じコミットの `argoproj/vrchat-unity/hitohako/`・`tests/vrchat-unity/hitohako-{run,relay,stage}-test.sh`）。また使う時は、そこから戻して、`id`・`kit.txt`・`plans.txt`・`sets.tsv` と Job の名前を新しくする。
+- `HitohakoLine.cs`: 何体かを続けて更新する時の進行役と、案内の窓（決まりの8節）。用意・見張り・読み直しは `HitohakoUpdate.cs` の物を使う。組み立てからの全部を1回で流す一時の仕組みは、使い終わるたびに外す。最後の版は #2294（`git show 508e52b8:argoproj/vrchat-unity/README.md` の「ひとはこ3着の検査と、同じ ID での更新」と、同じコミットの `argoproj/vrchat-unity/hitohako/`・`tests/vrchat-unity/hitohako-{run,relay,stage}-test.sh`）。また使う時は、そこから戻して、`id`・`kit.txt`・`plans.txt`・`sets.tsv` と Job の名前を新しくする。
 
 このフォルダーは Argo CD の対象の外。本番の Unity へ置く時は、その更新の票の PR で受け渡しを足す。アバターの ID はこのリポジトリに書かない。
 
