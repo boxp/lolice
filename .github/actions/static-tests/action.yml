@@ -108,6 +108,11 @@ runs:
       shell: bash
       run: bb tests/longhorn-gdrive-test/restore-abort-test.bb
 
+    # BOXP-1521: loki の StatefulSet がスケール・削除で PVC を消さない設定か（chart は render 対象外なので values を見る）。
+    - name: loki PVC retention values
+      shell: bash
+      run: bash tests/loki/pvc-retention-test.sh
+
     # BOXP-891 §9: 容量試験 Job の純粋部分と中継ログのフィルタ（実 Longhorn・実 Drive は呼ばない）。
     - name: longhorn-gdrive-test capacity test tests
       shell: bash
