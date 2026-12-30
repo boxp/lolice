@@ -393,7 +393,18 @@ seed_s3_objects() {
     || { kubectl logs -n "$NS" job/retention-seed || true; diagnose; exit 1; }
 }
 
+# 本番の CronJob は毎時 17 分に同じ処理を起こす。下の検査は同じ jobTemplate から Job を手で起こすので、
+# 定時 Job が同時に走ると先に削除され、手で起こした Job の削除件数が 0 になる (BOXP-1523)。
+# fixture が suspend していることと、定時 Job が 1 つも無いことを確かめる。
+no_scheduled_retention() {
+  test "$(kubectl get cronjob langfuse-retention -n "$NS" -o jsonpath='{.spec.suspend}')" = true \
+    || { echo 'FAIL: fixture の retention CronJob が suspend されていません' >&2; exit 1; }
+  kubectl get jobs -n "$NS" -o json | jq -e '[.items[] | select(any(.metadata.ownerReferences[]?; .kind == "CronJob"))] | length == 0' >/dev/null \
+    || { kubectl get jobs -n "$NS" >&2 || true; echo 'FAIL: 定時の retention Job が検査と同時に動いています' >&2; exit 1; }
+}
+
 retention() {
+  no_scheduled_retention
   # ingest step の raw event は seed より古く、対象マーカーの raw event は seed より新しい。
   local seed_started
   seed_started="$(date +%s)"
@@ -408,10 +419,6 @@ retention() {
   otlp present "$TRACE_SHARED" chainsaw 240
   otlp present "$TRACE_FRESH" BOXP428CTRL 240
   otlp present "$TRACE_MID" BOXP428CTRL 240
-  # [再現用・後で戻す] 定時の CronJob が検査の直前に 1 回走った状態を作る (BOXP-1523)。
-  kubectl create job -n "$NS" --from=cronjob/langfuse-retention retention-scheduled-sim >/dev/null
-  kubectl wait -n "$NS" --for=condition=Complete job/retention-scheduled-sim --timeout=240s
-  echo "scheduled-sim report: $(kubectl logs -n "$NS" job/retention-scheduled-sim | grep -E '^[{]' | tail -n 1)" >&2
 
   # 実 CronJob の spec のまま 1 回起動する。OPTIMIZE は UTC の特定時刻だけなので明示する。
   kubectl get cronjob langfuse-retention -n "$NS" -o json | jq '{apiVersion: "batch/v1", kind: "Job",
@@ -419,6 +426,7 @@ retention() {
     | .spec.template.spec.containers[0].env += [{name: "FORCE_OPTIMIZE", value: "true"}]' | kubectl apply -f - >/dev/null
   kubectl wait -n "$NS" --for=condition=Complete job/retention-chainsaw --timeout=240s \
     || { kubectl logs -n "$NS" job/retention-chainsaw || true; diagnose; exit 1; }
+  no_scheduled_retention
   local report
   # BOXP-1285 の取得フックは report の後に固定の 1 行を出すため、最後の JSON 行を report とする。
   report="$(kubectl logs -n "$NS" job/retention-chainsaw | grep -E '^[{]' | tail -n 1)"
