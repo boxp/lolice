@@ -793,7 +793,9 @@ spec:
               memory: "128Mi"
             limits:
               cpu: "2"
-              memory: "4Gi"
+              # BOXP-1527: 4Gi was shared by every run and OOMKilled 27 times in 14 days; one kill
+              # stops all runs (memory.oom.group=1). To roll back, restore 4Gi.
+              memory: "8Gi"
           volumeMounts:
             - name: home
               mountPath: /home/boxp
