@@ -41,7 +41,7 @@ spec:
             severity: warning
           annotations:
             summary: daily backup of a volume failed
-            description: Longhorn backup {{ $labels.backup }} of volume {{ $labels.volume }} is in Error. The volume gets no new generation until a later backup completes; the existing generations are kept. The dailies go to the encrypted Drive target codex-drive (adapter codex-pack in ns codex-drive-backup). Check the adapter logs (PACK-EVENT / CODEX-PACK-INIT) and the BackupTarget; if it fails again the next day, see spec §6-2 and §7-4 for reverting the volume.
+            description: Longhorn backup {{ $labels.backup }} of volume {{ $labels.volume }} is in Error. The volume gets no new generation until a later backup completes; the existing generations are kept. Check which BackupTarget the volume uses (spec.backupTargetName of the Longhorn volume) and whether it is available. For codex-drive (encrypted Google Drive), also check the logs of the adapter codex-pack in ns codex-drive-backup (PACK-EVENT / CODEX-PACK-INIT). If a daily fails again the next day, see spec §6-2 and §7-4 for reverting the volume.
         - alert: CodexDrivePackUnavailable
           expr: |
             max(kube_deployment_status_replicas_available{namespace="codex-drive-backup", deployment="codex-pack"}) < 1

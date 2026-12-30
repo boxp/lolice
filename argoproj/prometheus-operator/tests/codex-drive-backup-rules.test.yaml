@@ -86,18 +86,18 @@ tests:
               severity: warning
             exp_annotations:
               summary: daily backup of a volume failed
-              description: Longhorn backup backup-ark-err of volume pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43 is in Error. The volume gets no new generation until a later backup completes; the existing generations are kept. The dailies go to the encrypted Drive target codex-drive (adapter codex-pack in ns codex-drive-backup). Check the adapter logs (PACK-EVENT / CODEX-PACK-INIT) and the BackupTarget; if it fails again the next day, see spec §6-2 and §7-4 for reverting the volume.
+              description: Longhorn backup backup-ark-err of volume pvc-e1d6175b-c3d9-40db-8947-d08e07e6aa43 is in Error. The volume gets no new generation until a later backup completes; the existing generations are kept. Check which BackupTarget the volume uses (spec.backupTargetName of the Longhorn volume) and whether it is available. For codex-drive (encrypted Google Drive), also check the logs of the adapter codex-pack in ns codex-drive-backup (PACK-EVENT / CODEX-PACK-INIT). If a daily fails again the next day, see spec §6-2 and §7-4 for reverting the volume.
           - exp_labels:
               backup: backup-grafana-err
               volume: pvc-9d4507a5-ad0f-47d4-9317-87b8a0c489f9
               severity: warning
             exp_annotations:
               summary: daily backup of a volume failed
-              description: Longhorn backup backup-grafana-err of volume pvc-9d4507a5-ad0f-47d4-9317-87b8a0c489f9 is in Error. The volume gets no new generation until a later backup completes; the existing generations are kept. The dailies go to the encrypted Drive target codex-drive (adapter codex-pack in ns codex-drive-backup). Check the adapter logs (PACK-EVENT / CODEX-PACK-INIT) and the BackupTarget; if it fails again the next day, see spec §6-2 and §7-4 for reverting the volume.
+              description: Longhorn backup backup-grafana-err of volume pvc-9d4507a5-ad0f-47d4-9317-87b8a0c489f9 is in Error. The volume gets no new generation until a later backup completes; the existing generations are kept. Check which BackupTarget the volume uses (spec.backupTargetName of the Longhorn volume) and whether it is available. For codex-drive (encrypted Google Drive), also check the logs of the adapter codex-pack in ns codex-drive-backup (PACK-EVENT / CODEX-PACK-INIT). If a daily fails again the next day, see spec §6-2 and §7-4 for reverting the volume.
           - exp_labels:
               backup: backup-new-err
               volume: pvc-added-later
               severity: warning
             exp_annotations:
               summary: daily backup of a volume failed
-              description: Longhorn backup backup-new-err of volume pvc-added-later is in Error. The volume gets no new generation until a later backup completes; the existing generations are kept. The dailies go to the encrypted Drive target codex-drive (adapter codex-pack in ns codex-drive-backup). Check the adapter logs (PACK-EVENT / CODEX-PACK-INIT) and the BackupTarget; if it fails again the next day, see spec §6-2 and §7-4 for reverting the volume.
+              description: Longhorn backup backup-new-err of volume pvc-added-later is in Error. The volume gets no new generation until a later backup completes; the existing generations are kept. Check which BackupTarget the volume uses (spec.backupTargetName of the Longhorn volume) and whether it is available. For codex-drive (encrypted Google Drive), also check the logs of the adapter codex-pack in ns codex-drive-backup (PACK-EVENT / CODEX-PACK-INIT). If a daily fails again the next day, see spec §6-2 and §7-4 for reverting the volume.
