@@ -147,7 +147,7 @@ public static class HitohakoUpdate
     static void Keep() // 毎回の見回りで呼ぶ（SDK の画面は、タブを替えるだけでも作り直される）
     {
         See(); if (VRCSdkControlPanel.window == null) return; var b = Builder(); if (b != null && !ReferenceEquals(b, gated)) { b.OnSdkBuildStart += Closed; gated = b; }
-        foreach (var n in new[] { "platform-switcher-popup", "build-type-dropdown" }) { var e = VRCSdkControlPanel.window.rootVisualElement?.Q(n); if (e != null && e.enabledSelf) e.SetEnabled(false); } // 機種と送り方は替えない
+        foreach (var n in new[] { "platform-switcher-popup", "build-type-dropdown", "save-changes-button" }) { var e = VRCSdkControlPanel.window.rootVisualElement?.Q(n); if (e != null && e.enabledSelf) e.SetEnabled(false); } // 機種と送り方は替えない。Save Changes は、その時に出ているアバターの名前と表紙を、その場で書き換える（SDK は、アバターを替えても、入れてある表紙を忘れない）。Fill が隠すのは、更新先が出ている時だけ
         var m = Main(); if (m == null) return; if (!ReferenceEquals(m, main)) { main = m; m.clicked += () => { if (!held) return; See(); Pressed = true; open = false; m.SetEnabled(false); }; }
         var can = open && guard != null && !guard.Lost && !Edited && !Asking(); if (m.enabledSelf != can) m.SetEnabled(can); // ID が消えた場面で押すと、SDK は新しいアバターを予約する
     }

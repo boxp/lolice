@@ -4,12 +4,12 @@
 // - 本人を呼ぶ前に、全部の体の確かめと、書き出しだけの試しを済ませる。1体でも合わなければ、何も送らずに終わる。
 // - 1体ずつ。前の体が「更新できた」と読めてから、次の体を用意する。それ以外なら、そこで全部止める。
 // - 案内の窓には、送信を始める物を置かない。押せるのは「閉じて、あとにする」だけで、2回押して初めて効く（2026-12-28 に、二度押しで何も送らずに終わった事があるため）。
-using System; using System.Collections.Generic; using System.IO; using System.Linq; using System.Security.Cryptography; using System.Threading.Tasks;
+using System; using System.Collections.Generic; using System.IO; using System.Linq; using System.Security.Cryptography; using System.Text; using System.Threading.Tasks;
 using UnityEditor; using UnityEngine; using VRC.SDKBase.Editor;
 
 public static class HitohakoLine
 {
-    public class Row { public UpdatePlan Plan; public string Memo, Cover; public string Name { get { return Plan.names.Last(); } } } // Memo: この版で変えた所。Cover: この版の検査で撮った表紙の絵
+    public class Row { public UpdatePlan Plan; public string Memo, Cover, Built; public string Name { get { return Plan.names.Last(); } } } // Memo: この版で変えた所。Cover: この版の検査で撮った表紙の絵。Built: 検査した時の控えのファイル（中身は、下の Made と同じ数え方の sha256）
     static Row now; static HitohakoGuide guide; static bool exporting; static string folder, scene; // folder・scene: いまの体の、検査した時の控え
 
     // warm: シェーダーの組み立て役を起こす。dry: その体の書き出しだけを試す（通信なし）。off: 設定が外されたか。picture: 案内と SDK の窓の写しの置き場
@@ -21,8 +21,11 @@ public static class HitohakoLine
         var left = rows.Where(r => !Marks(r).Has("result")).ToArray(); if (left.Length == 0) return "failed: 送れる計画が無い"; HitohakoUpdate.Echo = say; Func<string> same = () => Prints(now).SequenceEqual(new[] { folder, scene }) ? null : "検査の後に、場面か形・材質が変わっている";
         foreach (var r in left)
         {
-            if (off()) return "failed: 設定が外された。何も送っていない"; say("ご本人を呼ぶ前の確かめ: " + r.Name); now = r; HitohakoUpdate.Use(r.Plan, r.Cover, ids, null); if (!File.Exists(r.Cover)) return "failed: 表紙の絵が無い: " + r.Name; await warm();
-            try { await HitohakoUpdate.Try(() => dry(r.Plan)); } catch (Exception e) { return "failed: " + r.Name + " を送れない（" + HitohakoUpdate.Clean(e.Message) + "）。何も送っていない"; } before[r] = Prints(r);
+            if (off()) return "failed: 設定が外された。何も送っていない"; say("ご本人を呼ぶ前の確かめ: " + r.Name); now = r; HitohakoUpdate.Use(r.Plan, r.Cover, ids, null); if (!File.Exists(r.Cover)) return "failed: 表紙の絵が無い: " + r.Name; if (!File.Exists(r.Built)) return "failed: " + r.Name + " の、検査した時の控えが無い。何も送っていない"; await warm();
+            var was = Inspected(r); if (was == null) return "failed: " + r.Name + " の場面か形・材質が、検査した時と違う。何も送っていない"; // Unity を開く前に確かめてあっても、開いてから今まで（ログインを待つ間など）に直された物を、検査した物と取り違えない
+            string odd = null; Action<string, string> look = (when, how) => { if (!Prints(r).SequenceEqual(was)) odd = when + "、" + r.Name + " の場面か形・材質が" + how; };
+            try { await HitohakoUpdate.Try(async () => { look("検査をやり直すと", "変わる"); if (odd != null) return; await dry(r.Plan); look("書き出しを試している間に", "変わった"); }); } catch (Exception e) { return "failed: " + r.Name + " を送れない（" + HitohakoUpdate.Clean(e.Message) + "）。何も送っていない"; }
+            if (odd != null) return "failed: " + odd + "。何も送っていない"; before[r] = Prints(r); // Try は、終わりに場面へ更新先の ID を入れる。ここからは、その場面が元
         }
         foreach (var r in left) // 本人の番の前にも同じ検査をする。その時に控えが変わらない事を、先に見ておく
         {
@@ -45,6 +48,14 @@ public static class HitohakoLine
         return (all ? "ok 読んで確かめた。" : "要確認 ") + string.Join(" / ", text);
     }
 
+    // 思わぬ所で止まった時（Unity が台本を読み直した・この進行役の外で例外が出た）の、結びの文。どこまで進んでいたかは分からないので、送信の印だけで決める。呼ぶのは、この道具を動かす側
+    public static string Cut(IList<UpdatePlan> plans, string why)
+    {
+        Func<UpdatePlan, FileMarks> marks = p => new FileMarks(Path.Combine(p.state, p.planId)); Func<UpdatePlan[], string> names = s => string.Join("、", s.Select(p => p.names.Last())), count = s => s.Length + "体" + (s.Length == 0 ? "" : "（" + names(s) + "）");
+        var good = plans.Where(p => marks(p).Has("result") && marks(p).Read("result").StartsWith("ok\t", StringComparison.Ordinal)).ToArray(); var unsure = plans.Where(p => marks(p).Has("sending") && !marks(p).Has("result")).ToArray();
+        return (unsure.Length != 0 ? "要確認 " + why + "。送信の成否が分からない体がある: " + names(unsure) + "。印は残した。もう一度送らない" : good.Length == plans.Count ? "ok 全部の体の更新は済んでいる（" + why + "）" : "failed: " + why) + "。済んだ " + count(good) + "、まだの " + count(plans.Except(good).ToArray());
+    }
+
     static void Moved(string to)
     {
         if (to != "書き出しの後") { if (to == "書き出し") exporting = true; Show(g => g.Now(to == "送信" ? HitohakoGuide.Phase.Sending : HitohakoGuide.Phase.Building)); return; }
@@ -53,6 +64,14 @@ public static class HitohakoLine
     }
     static FileMarks Marks(Row r) { return new FileMarks(Path.Combine(r.Plan.state, r.Plan.planId)); }
     static void Show(Action<HitohakoGuide> f) { try { if (guide != null) f(guide); } catch (Exception e) { Debug.LogException(e); } } // 案内が出せなくても、送信の見張りは続ける
+    static string[] Inspected(Row r) // 検査した時のままなら、いまの控え。違えば null（消えているファイルがある時も）
+    {
+        try { var p = Prints(r); return File.ReadAllText(r.Built).Trim() == Made(r.Plan) ? p : null; } catch (IOException) { return null; }
+    }
+    static string Made(UpdatePlan p) // 場面と着のファイル全部の控え。検査した側（起動の台本 run.sh の made）と同じ数え方: sha256sum の行を名前の順に並べた物の sha256。検査をやり直すと結果の文が書き換わるので、その前に数える
+    {
+        using (var h = SHA256.Create()) { Func<byte[], string> hex = b => BitConverter.ToString(h.ComputeHash(b)).Replace("-", "").ToLowerInvariant(); return hex(Encoding.UTF8.GetBytes(string.Concat(Directory.GetFiles(p.folder, "*", SearchOption.AllDirectories).Concat(new[] { p.scene, p.scene + ".meta", p.folder + ".meta" }).OrderBy(f => f, StringComparer.Ordinal).Select(f => hex(File.ReadAllBytes(f)) + "  " + f + "\n")))); }
+    }
     static string[] Prints(Row r) { AssetDatabase.SaveAssets(); return new[] { Print(r.Plan.folder, r.Plan.folder + ".meta"), Print(r.Plan.scene, r.Plan.scene + ".meta") }; }
     static string Print(params string[] places) // ファイル全部の控え（保存していない直しは、Prints が先に書く）。検査のたびに書き直される結果の文だけは除く
     {
