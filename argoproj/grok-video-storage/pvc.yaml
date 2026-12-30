@@ -1,4 +1,5 @@
-# 動画と「使用済み」の印。受け口は合計 4 GiB で受付を止める。自動削除とバックアップはない。
+# 動画と「使用済み」の印。受け口は合計 4 GiB で受付を止める。自動削除はない。
+# 毎日 06:00 UTC に暗号化 Drive へ backup する（BOXP-1522、argoproj/codex-drive-backup/target/volume-grok-videos.yaml）。
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
