@@ -40,5 +40,6 @@ run_one aws-cost-rules.yaml aws-cost-rules.test.yaml
 run_one obsidian-git-mirror-rules.yaml obsidian-git-mirror-rules.test.yaml
 run_one argocd-sync-status-rules.yaml argocd-sync-status-rules.test.yaml
 run_one codex-drive-backup-rules.yaml codex-drive-backup-rules.test.yaml
+run_one pvc-backup-coverage-rules.yaml pvc-backup-coverage-rules.test.yaml
 run_one codex-review-refusal-rules.yaml codex-review-refusal-rules.test.yaml
 run_one codex-task-board-unreadable-rules.yaml codex-task-board-unreadable-rules.test.yaml

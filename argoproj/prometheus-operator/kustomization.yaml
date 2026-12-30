@@ -19,6 +19,8 @@ resources:
 - control-plane-node-rules.yaml
 - longhorn-storage-rules.yaml
 - codex-drive-backup-rules.yaml
+# BOXP-1522: 全 PVC に 30 時間以内の backup があるか（日次の付け忘れ・止まり）
+- pvc-backup-coverage-rules.yaml
 - node-failover-memory-rules.yaml
 - log-ingestion-gap-rules.yaml
 - local-llm-gpu-observability-rules.yaml

@@ -195,3 +195,76 @@ spec:
   concurrency: 1
   labels: {}
   parameters: {}
+---
+# BOXP-1522（Obsidian Projects/codex-drive-backup/spec.md §7-3）: 今まで backup の無かった巻の日次。
+# 06:00 UTC（15:00 JST）、保持 3。02:00 の日次（これまでで一番遅い終わりは 05:22）と重ならず、次の trim（00:00）まで 18 時間ある。
+# 巻ごとに 1 つに分ける。Longhorn は 1 巻でも失敗すると job ごとやり直すので、まとめると成功した巻にも同じ日の世代が増え、
+# 保持 3 が 3 日分にならないため。
+# 巻への紐付け（ラベル）と宛先（codex-drive）は argoproj/codex-drive-backup/target/ の部分マニフェストで書く。
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: drive-alertmanager
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: drive-alertmanager
+  task: backup
+  cron: "0 6 * * *"
+  groups: []
+  retain: 3
+  concurrency: 1
+  labels: {}
+  parameters: {}
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: drive-grok-videos
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: drive-grok-videos
+  task: backup
+  cron: "0 6 * * *"
+  groups: []
+  retain: 3
+  concurrency: 1
+  labels: {}
+  parameters: {}
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: drive-loki
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: drive-loki
+  task: backup
+  cron: "0 6 * * *"
+  groups: []
+  retain: 3
+  concurrency: 1
+  labels: {}
+  parameters: {}
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: drive-prometheus
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: drive-prometheus
+  task: backup
+  cron: "0 6 * * *"
+  groups: []
+  retain: 3
+  concurrency: 1
+  labels: {}
+  parameters: {}
