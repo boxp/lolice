@@ -48,6 +48,7 @@ swap 'public static void OpenScene(string path)' 'public static void NewScene(Ne
 swap '(World.SceneGrows ? "書き出しで付いた行" + World.Exports + "\n" : "")' '(World.Touched || World.Kept ? "本人の直し\n" : "")'
 swap 'World.Server.Values.Skip(from)' 'World.List().Skip(from)'
 swap 'Path = l[0] + "/a.fbx"' 'Path = "Assets/" + l[0] + "/a.fbx"'
+swap 'public static void SaveAssets() { }' 'public static void SaveAssets() { World.Save(); }'
 swap 'public IEnumerable<VisualElement> All() { return new[] { this }.Concat(Kids.ToArray().SelectMany(k => k.All())); }' 'public List<VisualElement> All() { var l = new List<VisualElement>(); Walk(l); return l; } void Walk(List<VisualElement> l) { l.Add(this); for (var i = 0; i < Kids.Count; i++) Kids[i].Walk(l); }' # 中身は同じで、速い物
 perl -0pi -e 's/public static class AvatarBuilderSessionState \{.*?\} \} public static class VRCMultiPlatformBuild \{/public static class VRCMultiPlatformBuild { public static bool MPB;/; s/void HandleVisibilityChange\(ChangeEvent<string> e\) \{ \} //; s/void HandleToggleTag\(object s, string t\) \{ \} void HandleAddTag\(object s, string t\) \{ \} //; s/\n        void RestoreSessionState\(\) \{[^\n]*//; s/FindAvatars\(\); Mount\(info\);/FindAvatars(); Covers(top); Mount(info);/' "$T/stubs.cs"
 for s in 'class AvatarBuilderSessionState' 'void HandleVisibilityChange' 'void HandleAddTag' 'void RestoreSessionState'; do ! grep -qF "$s" "$T/stubs.cs" || die "代役が残っている: $s"; done; for s in 'public static bool MPB;' 'Covers(top);'; do grep -qF "$s" "$T/stubs.cs" || die "代役に足せていない: $s"; done
@@ -57,6 +58,7 @@ for s in 'class AvatarBuilderSessionState' 'void HandleVisibilityChange' 'void H
   tr -d '\r' < "$SS" | awk '/^public static class HitohakoStage$/ {on=1} /^    static PipelineManager Fresh[(][)]/ {on=0} /^    \/\/ ---- 送る前の書き出しの試し/ {on=1} on {print} on && /^}$/ {exit}' | sed 's/^public static class HitohakoStage$/public static partial class HitohakoStage/' | timed; } > "$T/stage.cs"
 for s in 'static void Load()' 'static void Tick()' 'static void TickPanel(bool verify)' 'static async Task UploadAll()' 'static async Task ReadAll()' 'static async Task<string> DryRun('; do grep -qF "$s" "$T/stage.cs" || die "台本からの抜き出しに無い: $s"; done
 timed < "$AS" > "$T/add.cs"
+{ grep -m1 '^made() {.*}' "$H/run.sh" || die '起動の台本に無い: made'; echo 'SRC=$1 AVATAR=$2 NEW_SCENE=$3; made'; } > "$T/made.sh"; export MADE="$T/made.sh" # 検査した時の控えを書く、本物の手続き
 "$M/bin-linux64/mono" "$M/lib/mono/4.5/csc.exe" -nologo -langversion:preview -nowarn:0649,0414,0169,0067,1998,0108,0660,0661,4014,0436,0162 -r:System.Runtime.Serialization.dll -r:System.Net.Http.dll -out:"$T/t.exe" "$T/add.cs" "$T/stage.cs" "$T/sdk.cs" "$T/agree.cs" "$T/stubs.cs" "$K/AvatarBuilderSessionState.cs" "$V/API/"{IVRCContent,VRCUnityPackage,VRCAgreement,VRCAvatar,VRCFile}.cs "$R/tests/vrchat-unity/hitohako-add-test.cs"
 
 N=${1:-$(nproc)}; ALL=${2:-$N}; B=${3:-0}; mkdir -p "$T/w"; for ((i = B; i < B + N; i++)); do (mkdir "$T/w/$i"; cd "$T/w/$i"; "$M/bin-linux64/mono" "$T/t.exe" "$i" "$ALL" "$H/sets.tsv" > "$T/o$i" 2>&1 || echo "FAIL $i 番目の組" >> "$T/o$i") & done; wait

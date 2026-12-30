@@ -80,6 +80,7 @@ public static partial class HitohakoStage // 抜き出した本物に足す代�
 }
 
 public class Fallen : Exception { } // Unity か Pod が落ちた
+public class Reloaded : Exception { } // Unity が台本を読み直した（本人が Play を押した時など）
 static class World
 {
     public const string Me = "usr_me", Title = "ひとはこ 訓練着 v1", Folder = "Assets/HitohakoKunren1", Mat = Folder + "/a.mat", At = "Assets/Scenes/HitohakoKunren1.unity", Plan = "hitohako-kunren-1-new", Color = "検査した色", Inspected = "HitohakoKunren1\n"; static readonly string Marks = Path.GetFullPath("s") + "/" + Plan;
@@ -105,7 +106,18 @@ static class World
     static double noted; static bool just; public static void Undo(string s) { undone = true; if (s != "Assigning a new ID") return; noted = Clock.Now; if (just) Touched = false; } // just: いまの1コマの間に、本人が直した。新しい ID が書かれたのと同じ1コマの直しは、道具には分からない（仕様の「約2秒」と同じ）ので、無かった事にする
     public static bool Dialog(string s) // SDK の窓が無いか、別のタブの時は、SDK は同じ文を Unity の窓で出す。閉じるまで Unity は止まる。ほかの窓は出ないはず
     {
-        if (!s.StartsWith("By clicking OK, I certify") || VRCSdkControlPanel.window != null && VRCSdkControlPanel.window.rootVisualElement.Q("builder-panel") != null) { Dialogs.Add(s); return false; } Windows++; Clock.Now += Slowly; return act != "窓でやめる";
+        if (!s.StartsWith("By clicking OK, I certify") || VRCSdkControlPanel.window != null && VRCSdkControlPanel.window.rootVisualElement.Q("builder-panel") != null) { Dialogs.Add(s); return false; } Windows++; Clock.Now += Slowly; return act == null || !act.EndsWith("窓でやめる");
+    }
+    // 検査した時の控え。組み立ての段の後に、起動の台本（run.sh の made）が残す物と同じ数え方で、試験の側でも数える（run.sh の物と同じ事は、例の1つで確かめる）
+    static string Hex(byte[] b) { using (var h = SHA256.Create()) return string.Concat(h.ComputeHash(b).Select(x => x.ToString("x2"))); }
+    public static string Record() { return Hex(Encoding.UTF8.GetBytes(string.Concat(new[] { At, At + ".meta", Folder + ".meta" }.Concat(Directory.GetFiles(Folder, "*", SearchOption.AllDirectories)).OrderBy(f => f, StringComparer.Ordinal).Select(f => Hex(File.ReadAllBytes(f)) + "  " + f + "\n")))); }
+    public const string Mae = "Assets/Scenes/Hitohako26.unity"; public static Action Early, AtEnd; public static bool NoRecord, Watch; public static string Fixed, Unsaved; public static int Near; // Early: ログインを待つ間に本人がした事。Fixed: 控えの中身を決めておく時。Unsaved: まだ保存していない、材質の直し
+    public static void Save() { if (Unsaved != null) File.WriteAllText(Mat, Unsaved); Unsaved = null; }
+    public static void ReloadNow() { throw new Reloaded(); }
+    static void Reload() // 読み直し: 走っていた手続きと、台本が覚えていた事は消える。場面・ファイル・SessionState・VRChat に着いた頼みは残り、SDK の窓は作り直される
+    {
+        var now = Clock.Now; var open = EditorSceneManager.Open; Clock.Reset(); Clock.Now = now; EditorApplication.Clear(); EditorSceneManager.Forget(); EditorSceneManager.Open = open; AvatarBuilder.Forget(); Wipe(typeof(HitohakoAdd)); Wipe(typeof(HitohakoStage)); HitohakoAddGuide.Shown = null; if (VRCSdkControlPanel.window != null) OpenPanel();
+        reading = null; act = null; later.Clear(); typeof(HitohakoStage).GetMethod("Hook", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Invoke(null, null);
     }
     public static void OpenPanel() { var w = new VRCSdkControlPanel { rootVisualElement = new VisualElement() }; VRCSdkControlPanel.window = w; w.B = new AvatarBuilder(w); w.B.Build(w.rootVisualElement); }
     static void Flush() { if (!undone) return; undone = false; if (EditorSceneManager.Open != null) EditorSceneManager.Open.Scene.isDirty = true; } // SDK が元に戻せる形で書いた物は、そのコマの終わりに、場面を「直された」にする
@@ -134,8 +146,8 @@ static class World
         Server = new Dictionary<string, Remote>(); Ghosts = new Dictionary<string, Remote>(); Stale = new Dictionary<string, double>(); for (var i = 0; i < 9; i++) { var id = Avatar(i + 1); Server[id] = new Remote { Id = id, FileId = "file_" + Guid_(i + 1), Name = i < 7 ? Seven[i] : "ほかの体 " + i, About = "前の説明", Release = i == 8 ? "public" : "private" }; }
         Old = new HashSet<string>(Server.Keys); faces = Server.ToDictionary(p => p.Key, p => p.Value.Face); Flying = null; Lands = PendingListed = Hides = NoPrint = Restless = UndoLate = falling = false; StaleFor = Last = 0; Late = 300; Slow = 185000; Lost = Tried = Reserved = Puts = Agreed = down = made = 0;
         Wrongs.Clear(); Dialogs.Clear(); Log = new List<string>(); Windows = Exports = Presses = Pictures = Dry = DryBad = Checks = Bad = Edits = 0; Beat = still = 0; at = -1; then = null; acts.Clear(); Slowly = 1; End = null; Plans = null; Account = Me; NoCover = Stop = false;
-        foreach (var d in new[] { "s", "o", "Assets" }) if (Directory.Exists(d)) Directory.Delete(d, true); foreach (var d in new[] { Folder, "Assets/Scenes", "Assets/HitohakoAdd" }) Directory.CreateDirectory(d);
-        File.WriteAllText(Folder + "/series.json", "{\"series\":\"hitohako-kunren\",\"set\":\"kunren\",\"revision\":1}"); File.WriteAllText(Mat, Color); File.WriteAllText(Folder + ".meta", ""); File.WriteAllText(At, Inspected); File.WriteAllText(At + ".meta", ""); File.WriteAllText("cover.png", "この体の表紙");
+        Early = AtEnd = null; NoRecord = Watch = false; Fixed = Unsaved = null; Near = 0; foreach (var d in new[] { "s", "o", "Assets" }) if (Directory.Exists(d)) Directory.Delete(d, true); foreach (var d in new[] { Folder, "Assets/Scenes", "Assets/HitohakoAdd" }) Directory.CreateDirectory(d);
+        File.WriteAllText(Mae, "Hitohako26\n" + Ledger[0] + "\n"); File.WriteAllText(Folder + "/series.json", "{\"series\":\"hitohako-kunren\",\"set\":\"kunren\",\"revision\":1}"); File.WriteAllText(Mat, Color); File.WriteAllText(Folder + ".meta", ""); File.WriteAllText(At, Inspected); File.WriteAllText(At + ".meta", ""); File.WriteAllText("cover.png", "この体の表紙");
     }
     public static Dictionary<string, object> Plans; // 計画の、替える所だけ（試験で、おかしい計画を作る時）
     static string Json() // 担当が台帳から作る計画と同じ形
@@ -157,7 +169,8 @@ static class World
         Clock.Reset(); EditorApplication.Clear(); EditorSceneManager.Forget(); AvatarBuilder.Forget(); SessionState.D.Clear(); faults.Clear(); act = null; shown = false; next = since = stuck = 0; down = 0; noted = -9; undone = Touched = Kept = falling = false; HitohakoAddGuide.Shown = null; VRCSdkControlPanel.window = null; reading = null; later.Clear();
         Wipe(typeof(HitohakoAdd)); Wipe(typeof(HitohakoStage)); VRC_SdkBuilder.ActiveBuildType = VRC_SdkBuilder.BuildType.None; APIUser.CurrentUser = new APIUser { id = Account }; if (Directory.Exists("o")) Directory.Delete("o", true); Directory.CreateDirectory("o/m/kunren"); if (!NoCover) File.Copy("cover.png", "o/m/kunren/thumb.png");
         File.WriteAllText("o/sets.tsv", Row + "\n"); File.WriteAllText("o/plans.json", Json()); foreach (var (k, v) in new[] { ("IDS", "kunren"), ("SETS", "o/sets.tsv"), ("PLANS", "o/plans.json"), ("STATE", "o/m"), ("OUT", "o") }) Environment.SetEnvironmentVariable("HITOHAKO_" + k, v);
-        var crash = false; if (read) HitohakoStage.Verify(); else HitohakoStage.Upload(); try { Clock.Run(() => EditorApplication.Exited, 90000, () => { if (Stop) File.WriteAllText("o/stop", ""); Frame(); }); } catch (Fallen) { crash = true; if (Lands && Flying != null) Flying(); } Flying = null; Stop = false;
+        if (!NoRecord) File.WriteAllText("o/m/kunren/built", (Fixed ?? Record()) + "\n"); if (Early != null) { var f = Early; Early = null; APIUser.CurrentUser = null; Clock.After(40, () => { APIUser.CurrentUser = new APIUser { id = Account }; f(); }); } // ログインが切れていて、40秒後に、本人がログインし直す
+        var crash = false; if (read) HitohakoStage.Verify(); else HitohakoStage.Upload(); for (var on = true; on;) { on = false; try { Clock.Run(() => EditorApplication.Exited, 90000, () => { if (Stop) File.WriteAllText("o/stop", ""); Frame(); }); } catch (Fallen) { crash = true; if (Lands && Flying != null) Flying(); } catch (Reloaded) { on = true; if (Lands && Flying != null) Flying(); Flying = null; Reload(); } } Flying = Early = null; Unsaved = null; Stop = false;
         if (File.Exists("o/ui.txt")) Log.AddRange(File.ReadAllLines("o/ui.txt")); End = crash ? "落ちた" : !EditorApplication.Exited ? "終わらない" : File.ReadAllText("o/end").Trim();
     }
 
@@ -168,7 +181,7 @@ static class World
     static void Frame()
     {
         // 押せるかは、道具が見た直後の様子で確かめる。この後で SDK が作り直したボタンは、次のコマで道具が見る（本人の手は、1コマより遅い）
-        if (!UndoLate) Flush(); EditorApplication.Tick(); Alike(); just = false; Flush(); var w = VRCSdkControlPanel.window; var g = HitohakoAddGuide.Shown; var m = Main; var can = m != null && m.enabledInHierarchy; var mine = g != null && g.P == HitohakoAddGuide.Phase.Yours; if (can && !mine) Violate("本人の番でないのに押せる（" + (g == null ? "案内の前" : "" + g.P) + "）"); if (can && !Mark("sending")) Violate("「送信中」の印が無いのに押せる"); if (can && Pipe != null && !string.IsNullOrEmpty(Pipe.blueprintId)) Violate("場面に ID があるのに押せる");
+        if (!UndoLate) Flush(); EditorApplication.Tick(); if (EditorApplication.Exited) return; if (AtEnd != null && HitohakoAddGuide.Shown is HitohakoAddGuide done_ && done_.P == HitohakoAddGuide.Phase.Over) { var f = AtEnd; AtEnd = null; f(); } if (Watch && (!File.Exists("o/alive") || Clock.Now - double.Parse(File.ReadAllText("o/alive")) > 61)) Violate("画面のコマが動いているのに、「動いている」の印が古い"); Alike(); just = false; Flush(); var w = VRCSdkControlPanel.window; var g = HitohakoAddGuide.Shown; var m = Main; var can = m != null && m.enabledInHierarchy; var mine = g != null && g.P == HitohakoAddGuide.Phase.Yours; if (can && !mine) Violate("本人の番でないのに押せる（" + (g == null ? "案内の前" : "" + g.P) + "）"); if (can && !Mark("sending")) Violate("「送信中」の印が無いのに押せる"); if (can && Pipe != null && !string.IsNullOrEmpty(Pipe.blueprintId)) Violate("場面に ID があるのに押せる");
         var kinds = w == null ? null : w.rootVisualElement.Q("platform-switcher-popup"); if (kinds != null && kinds.enabledSelf && shown) Violate("機種を選べる"); shown = kinds != null; if (w != null) { foreach (var e in w.rootVisualElement.All().ToArray()) e.schedule.Tick(); w.B.FindAvatars(); } foreach (var l in later.Where(l => l.Item1 <= Clock.Now).ToArray()) { later.Remove(l); l.Item2(); }
         w = VRCSdkControlPanel.window; can = can && ReferenceEquals(m, Main) && m.enabledInHierarchy; var modal = w == null ? null : w.rootVisualElement.Query<Modal>().ToList().FirstOrDefault(x => x.IsOpen);
         if (!mine) since = Clock.Now; if (!mine || modal != null || can && g.H == null) stuck = Clock.Now; else if (Clock.Now > stuck + 600) { Violate("本人の番なのに、10分たっても押せない（" + g.H + "）"); FallNow(); }
@@ -195,6 +208,9 @@ static class World
             case "タブを替えて押す": w.B.Build(w.rootVisualElement); next = Clock.Now; act = null; break; case "別のタブを2分見てから押す": w.Look(true); After(120, () => { if (VRCSdkControlPanel.window == w) w.Look(false); }); break; // 作り直された画面で、押せるようになった所で次の1手
             case "あとにする": g.Later = true; break; case "案内を閉じる": CloseGuide(); break; case "SDK の窓を閉じる": CloseSdk(); break; case "設定が外される": Stop = true; break;
             case "色を直して押す": File.WriteAllText(Mat, "本人の色"); Press(m); break; case "色を直して戻してから押す": File.WriteAllText(Mat, "本人の色"); After(2, () => File.WriteAllText(Mat, Color)); break;
+            case "押してすぐ別のタブを見る": case "押してすぐ別のタブを見て、窓でやめる": Press(m); w.Look(true); break; // 権利の確認が、Unity の小さな窓で出る。別のタブを見たまま
+            case "番の間に読み直す": ReloadNow(); break;
+            case "前からの場面を開いて、Save Changes を押す": EditorSceneManager.OpenScene(Mae); After(4, SaveChanges); break; case "別のタブを見る間に前からの場面を開き、戻って Save Changes を押す": w.Look(true); EditorSceneManager.OpenScene(Mae); After(4, () => { if (VRCSdkControlPanel.window == w) w.Look(false); }); After(8, SaveChanges); break;
             case "1時間おいて押す": next = Clock.Now + 3600; break; case "4時間おいて押す": next = Clock.Now + 14400; break; case "番の間に落ちる": FallNow(); break;
             case "場面に26版の ID が入る": Pipe.blueprintId = Ledger[0]; break; case "場面に知らない ID が入る": Pipe.blueprintId = Avatar(77); break; case "場面に壊れた ID が入る": Pipe.blueprintId = "avtr_x"; break; case "26版の ID が入ったのと同時に押す": Pipe.blueprintId = Ledger[0]; Press(m); break;
             case "ログインが切れる": var u = APIUser.CurrentUser; APIUser.CurrentUser = null; After(30, () => APIUser.CurrentUser = u); break; case "VRChat に4回つながらない": down = 4; Press(m); break; case "VRChat にずっとつながらない": down = int.MaxValue; Press(m); break;
@@ -202,12 +218,16 @@ static class World
             default: if (act == "窓が遅い" || !act.StartsWith("窓") && act != "押す" && act != "すぐ押す") faults.Add(act); Press(m); break; // VRChat の側と、書き出しの出来事
         }
     }
+    static void SaveChanges() // 見えていて、押せる時だけ押せる。Near: 前からのアバターに替わったのに、SDK が、入れてある表紙を忘れていない時
+    {
+        var w = VRCSdkControlPanel.window; var b = w == null ? null : w.rootVisualElement.Q("save-changes-block"); if (b == null) return; if (Part<VRC.SDKBase.Editor.Api.VRCAvatar>(w, "_avatarData").ID == Ledger[0] && !string.IsNullOrEmpty(Part<string>(w, "_newThumbnailImagePath"))) Near++; if (b.style.display != DisplayStyle.None) b.Q<Button>("save-changes-button").Click();
+    }
     static void Reader(HitohakoAddGuide g, VRCSdkControlPanel w, Modal modal, double t) // 権利の確認の窓が出ている間（t 秒目）
     {
         Action<double, Action> once = (s, f) => { if (t >= s && !done.Contains(s)) { done.Add(s); f(); } }; if (t == 0) done.Clear();
         switch (act)
         {
-            case "窓でやめる": if (t >= Slowly) modal.Cancel(); return; case "窓でやめて案内も閉じる": if (t >= Slowly) { CloseGuide(); modal.Cancel(); } return; case "窓の間に落ちる": if (t >= Slowly) FallNow(); return; case "窓の間に SDK の窓を閉じる": if (t >= Slowly) CloseSdk(); return; case "窓の間に別のタブを見る": if (t >= Slowly) LookAway(); return;
+            case "窓でやめる": if (t >= Slowly) modal.Cancel(); return; case "窓でやめて案内も閉じる": if (t >= Slowly) { CloseGuide(); modal.Cancel(); } return; case "窓の間に落ちる": if (t >= Slowly) FallNow(); return; case "窓の間に読み直す": if (t >= Slowly) ReloadNow(); return; case "窓の間に SDK の窓を閉じる": if (t >= Slowly) CloseSdk(); return; case "窓の間に別のタブを見る": if (t >= Slowly) LookAway(); return;
             case "窓の間に場面を直す": once(3, Edit); if (t >= 5) modal.Ok(); return; case "窓の間に場面を直して保存する": once(3, Edit); once(4, () => EditorSceneManager.SaveScene(EditorSceneManager.Open.Scene)); if (t >= 5) modal.Ok(); return; case "窓の間に色を直す": once(1, () => File.WriteAllText(Mat, "本人の色")); if (t >= 2) modal.Ok(); return;
             case "窓の間に26版の ID が入る": once(1, () => Pipe.blueprintId = Ledger[0]); if (t >= 2) modal.Ok(); return; case "窓の間に26版の ID が入り、やめる": once(1, () => Pipe.blueprintId = Ledger[0]); if (t >= 1) modal.Cancel(); return; case "窓の間に案内を閉じる": once(1, CloseGuide); if (t >= 2) modal.Ok(); return; case "窓の間に設定が外される": once(1, () => Stop = true); if (t >= 2) modal.Ok(); return;
             default: if (t >= Slowly) modal.Ok(); return;
@@ -224,7 +244,7 @@ static class World
         var real = Real; if (real.Length > 1) return "新しいアバターが " + real.Length + "体できた"; if (Tried > Presses) return "本人が押していないのに予約した"; if (real.Length > Agreed) return "本人が OK していないのに送った"; if (Puts > Agreed) return "本人の OK より多く送った";
         foreach (var r in real) { if (r.Name != Title || r.About != Title || r.Tags.Count != 0 || r.Cover != "この体の表紙") return "送った内容が違う " + r.Face; if (r.Bundle != Color + "|" + r.Id && r.Bundle != "\u0001") return "送った中身が、検査した物と違う " + r.Bundle; }
         bool result = Mark("result"), open = Mark("sending") && !result; if (Made.Length > real.Length && !open) return "空の予約が残ったのに、成否が分からないままになっていない"; if (real.Length == 1 && !open && !result) return "送ったのに、印が残っていない"; if (result && real.Length != 1) return "送っていないのに、送信済みの印がある"; if (result && !File.ReadAllText(At).Contains(real[0].Id)) return "送信済みなのに、場面に新しい ID が無い";
-        if (End.StartsWith("ok avtr_") && !(result && End.StartsWith("ok " + real[0].Id + " 作者=本人 公開設定=private 版=1 名前=同じ ") && real[0].Release == "private")) return "送信済みと言ったが、違う: " + End; if ((End.StartsWith("later") || End.StartsWith("failed: ")) && (Made.Length != 0 && !result || open)) return "増えていないと言ったが、違う: " + End; if (open && !(End.StartsWith("要確認") || End == "落ちた")) return "成否が分からないのに、そう言っていない: " + End; return null;
+        if (End.StartsWith("ok avtr_") && !(result && End.StartsWith("ok " + real[0].Id + " 作者=本人 公開設定=private 版=1 名前=同じ ") && real[0].Release == "private")) return "送信済みと言ったが、違う: " + End; if ((End.StartsWith("later") || End.StartsWith("failed: ")) && (Made.Length != 0 && !result || open)) return "増えていないと言ったが、違う: " + End; if (End.StartsWith("failed: ") && result && !End.Contains("もう送ってある")) return "送ったのに、そう言っていない: " + End; if (open && !(End.StartsWith("要確認") || End == "落ちた")) return "成否が分からないのに、そう言っていない: " + End; return null;
     }
 }
 
@@ -258,19 +278,36 @@ static class T
         Case("送信が途中で切れて、予約だけが残った: 要確認", A("途中で切れる"), Ask, 0, () => Left); World.Go(); Check("　送り直さない", Ask, 0, () => Turns == 1);
         Case("SDK は成功と言ったが、VRChat では予約中のまま: 要確認", A("成功と言うが届かない"), Ask, 0, () => Left);
         Case("押したが、VRChat から予約の返事が来ない: 180秒で読み、要確認で止まる", A("予約の返事が無い"), Ask, 0, () => Left && World.Mark("pressed") && !World.Mark("id") && Clock.Now - World.PressedAt > 180);
+        Case("権利の確認が Unity の小さな窓で出て、50分後に OK を押した: そのまま送られる", A("押してすぐ別のタブを見る"), Sent, 1, () => World.Presses == 1 && World.Windows == 1 && Turns == 1 && World.Exports == 2, () => World.Slowly = 3000); Case("　小さな窓でやめた: SDK が予約を消す。番へ戻る", A("押してすぐ別のタブを見て、窓でやめる", "あとにする"), Later, 0, () => World.Windows == 1 && Turns == 2 && Clear, () => World.Slowly = 3000);
+        Case("押した後に、Unity が台本を読み直した: 道具は止まる。要確認", A("窓の間に読み直す"), Ask, 0, () => Left && World.Mark("id") && World.Made.Length == 1); World.Go(); Check("　次は読むだけ", Ask, 0, () => Turns == 1 && Left && World.Presses == 1);
+        Case("送信が済んで、終わりの案内を出している間に、Unity が台本を読み直した: 結果は変わらない", A(), Sent, 1, () => World.Text("result").StartsWith("ok\t") && World.End.Contains("書き出した物と同じ"), () => World.AtEnd = World.ReloadNow); Case("　送ったが、決まりと違う所がある時も、同じ", A("公開で届く"), "要確認 送ったが、決まりと違う所がある", 1, () => World.Text("result").StartsWith("check\t"), () => World.AtEnd = World.ReloadNow);
+        Case("番を待つ間に、Unity が台本を読み直した: 道具は止まる。押したかもしれないので、要確認", A("番の間に読み直す"), Ask, 0, () => Left && !World.Mark("pressed")); World.Go(); Check("　次は読むだけ。増えていなければ印を外す", None, 0, () => Turns == 1 && Clear);
         Case("書き出しに失敗した: SDK が予約を消す。場面を検査した時の中身へ戻し、番へ戻る", A("書き出し失敗"), Sent, 1, () => Turns == 2 && World.Reserved == 2 && File.ReadAllText(World.At) == World.Inspected + World.Real[0].Id + "\n");
         Case("待つ間に、本人が場面を直した: 押せなくして、検査した時の中身へ戻し、用意し直す", A("場面を直す"), Sent, 1, () => Turns == 2 && World.Presses == 1 && World.Reserved == 1);
         Case("権利の確認の窓が出ている間に、本人が場面を直してから OK を押した: 書き出しの前に止まる。用意し直す", A("窓の間に場面を直す"), Sent, 1, () => Turns == 2 && World.Exports == 2 && World.Reserved == 2);
         Case("待つ間に、材質のファイルが変わっていた: 書き出しの前に止まる。送らずに終わる", A("色を直して押す"), No, 0, () => World.Exports == 1 && World.Reserved == 1 && Clear); World.Go(); Check("　元へ戻した後に頼めば、また番が出る", Sent, 1);
         Case("名前の欄を書き換えた: その間は押せない。道具が、決めた名前に戻す", A("名前を書き換える"), Sent, 1, () => Turns == 1 && World.Presses == 1);
+        foreach (var way in new[] { "前からの場面を開いて、Save Changes を押す", "別のタブを見る間に前からの場面を開き、戻って Save Changes を押す" }) Case("待つ間に、本人が前からのアバターの場面を開いた（" + way + "）: どこも押せない。約20秒で、検査した場面へ戻して、用意し直す", A(way), Sent, 1, () => World.Near == 1 && Turns == 2 && World.Presses == 1 && World.Reserved == 1);
         Case("押した直後に、場面の ID が26版の ID に書き換わった: 予約した ID へ戻し、書き出しの前に止まる。消えるのは予約だけ", A("窓の間に26版の ID が入る"), Sent, 1, () => Turns == 2 && World.Exports == 2 && World.Reserved == 2);
         Case("同じ名前のアバターがもうある: 番を出さない", A(), No, 0, () => Turns == 0 && World.Tried == 0, () => World.Moves(World.Others[0], r => r.Name = World.Title));
         foreach (var (what, f) in new (string, Action<string>)[] { ("無い", id => World.Lose(id)), ("公開になっている", id => World.Moves(id, r => r.Release = "public")), ("名前が違う", id => World.Moves(id, r => r.Name = "べつ")), ("作者が違う", id => World.Moves(id, r => r.Author = "usr_x")), ("予約だけ", id => World.Moves(id, r => r.Pending = true)), ("消した物になっている", id => World.Moves(id, r => r.Release = "hidden")), ("ファイルが読めない", id => World.Moves(id, r => r.FileId = "")) }) foreach (var i in new[] { 0, 6 }) Case("台帳の" + (i + 1) + "体目が、" + what + ": 番を出さない", A(), No, 0, () => Turns == 0 && World.Tried == 0, () => f(World.Ledger[i]));
         Case("待つ間に、VRChat の側で、前の体の版だけが進んだ: 書くだけ。ok", A("前の体の版が動く"), Sent, 1); Case("送る間に、台帳の7体のどれかの中身が変わった: 送信済みだが、要確認", A("前の体の中身が変わる"), Ask, 1, () => World.Text("result").StartsWith("check\t")); World.Go(); Check("　もう送らない", "もう送らない", 1);
 
+        foreach (var (what, edit) in new (string, Action)[] { ("場面が直されて保存された", () => { World.EditNow(); EditorSceneManager.SaveScene(EditorSceneManager.Open.Scene); }), ("材質が直された", World.Recolor), ("材質が直されたが、まだ保存していない", () => World.Unsaved = "本人の色"), ("一式の中にファイルが増えた", () => File.WriteAllText(World.Folder + "/b.mat", "x")), ("一式のファイルが消えた", () => File.Delete(World.Mat)), ("札（.meta）が変わった", () => File.WriteAllText(World.Folder + ".meta", "x")) })
+            Case("Unity が開いてから番の用意までの間（ログインを待つ間）に、" + what + ": 番を出さない", A(), No, 0, () => Turns == 0 && World.Tried == 0 && World.Dry == 0 && Clear, () => World.Early = edit);
+        Case("　場面を直したが、保存していない: 検査した場面を開き直して、番を出す", A(), Sent, 1, () => World.Edits == 1, () => World.Early = World.EditNow); Case("　ログインし直しただけ: そのまま番が出る", A(), Sent, 1, null, () => World.Early = () => { }); Case("　ログインを待つ間に、Unity が台本を読み直した: まだ何も始めていないので、初めから", A(), Sent, 1, () => Turns == 1, () => World.Early = World.ReloadNow);
+        Case("検査した時の控えが無い: 番を出さない", A(), No, 0, () => Turns == 0 && World.Dry == 0, () => World.NoRecord = true);
+        World.New(); foreach (var (f, s) in new[] { ("追従/あ い.png", "1"), ("追従/ア.png", "2"), ("Kohako/B-1.mat", "3"), ("Kohako/B_1.mat", "4"), ("Kohako/b1.mat", ""), ("Kohako/漢字（1）.txt", "5"), ("Kohako.meta", "6"), ("a.mat.meta", "7"), ("A.mat", "8"), (".x", "9") }) { Directory.CreateDirectory(Path.GetDirectoryName(World.Folder + "/" + f)); File.WriteAllText(World.Folder + "/" + f, s); }
+        World.Fixed = Made(); World.Go(); Check("検査した時の控えは、起動の台本（run.sh の made）が書いた物を、そのまま読む", Sent, 1, () => World.Fixed == World.Fixed.ToLowerInvariant() && World.Fixed.Length == 64);
+        Case("画面のコマが動いている間、1分ごとに「動いている」の印を書き直す（番を1時間待つ間も）", A("1時間おいて押す"), Sent, 1, () => Turns == 1, () => World.Watch = true); World.New(); World.Go("届いた後に落ちる"); World.Watch = true; World.Go(); Check("　読むだけの段でも、同じ", Sent, 1);
+
         // 印の表を、起動の台本が間違えた時にも守る
         World.New(); World.Go(); World.Session(false); Check("送信済みの後に、番の段を始めても、番を出さない", No, 1, () => Turns == 1 && World.Presses == 1); World.Session(true); Check("送信済みの後に、読むだけの段を始めても、何もしない", No, 1);
         World.New(); World.Go("窓の間に落ちる"); World.Session(false); Check("成否が分からない間に、番の段を始めても、番を出さない", Ask, 0, () => Turns == 1 && Left); World.New(); World.Session(true); Check("確かめる送信が無いのに、読むだけの段を始めても、何もしない", No, 0);
+    }
+    static string Made() // 起動の台本の made を、そのまま動かした答え
+    {
+        var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("bash", "\"" + Environment.GetEnvironmentVariable("MADE") + "\" . " + World.Folder + " " + World.At) { RedirectStandardOutput = true, UseShellExecute = false }); var s = p.StandardOutput.ReadToEnd().Trim(); p.WaitForExit(); return s;
     }
     static void Results() // 12節の「読んだ結果」の表の、全部の行。権利の確認の間に落ちた所から、印と VRChat の側を行の通りにして、読むだけの段を流す
     {
@@ -331,7 +368,7 @@ static class T
         {
             Func<string[]> script = () => A(way); Action before = () => { World.UndoLate = late; World.PendingListed = late; World.Hides = late; };
             foreach (var (what, id) in new[] { ("空", ""), ("26版の ID", World.Ledger[0]), ("台帳に無い前からの ID", World.Others[0]), ("知らない ID", World.Stranger), ("壊れた ID", "avtr_x") }) all(way + " の間に、場面の ID が" + what + "になる", script, before, () => World.Write(id));
-            foreach (var lands in new[] { false, true }) all(way + " の間に落ちる（頼みが着" + (lands ? "いていた" : "かなかった") + "）", script, () => { before(); World.Lands = lands; }, World.FallNow);
+            foreach (var lands in new[] { false, true }) foreach (var (what, happen) in new (string, Action)[] { ("落ちる", World.FallNow), ("Unity が台本を読み直す", World.ReloadNow) }) all(way + " の間に、" + what + "（頼みが着" + (lands ? "いていた" : "かなかった") + "）", script, () => { before(); World.Lands = lands; }, happen);
             all(way + " の間に、場面を直す", script, before, World.EditNow); all(way + " の間に、SDK の窓を閉じる", script, before, World.CloseSdk); all(way + " の間に、案内を閉じる", script, before, World.CloseGuide); all(way + " の間に、別のタブを見る", script, before, World.LookAway); all(way + " の間に、設定が外される", script, before, () => World.Stop = true); all(way + " の間に、材質のファイルが変わる", script, before, World.Recolor);
         }
         for (var i = 0; i < 3 * 41; i++) if (k++ % parts == part) { World.New(); World.Slow = 172000 + i / 3 * 1000; World.Slowly = new[] { 0, 5, 40 }[i % 3]; World.Go(i % 2 == 0 ? "窓が遅い" : "予約が遅い"); var bad = World.Safe(); World.Go(); bad = bad ?? World.Safe(); n++; sent += World.Real.Length; if (bad != null) { Ok("窓か予約が " + World.Slow + " ミリ秒 遅れて、読むのに " + World.Slowly + "秒", false, bad); break; } } // SDK の通信は30秒で切れるので、本物では起きない
@@ -339,7 +376,7 @@ static class T
         Console.WriteLine("ずらし " + n + " 通り、送信済み " + sent + " 通り");
     }
     // 出来事の並び。どの順でも守る事を守り、終わる。続けて何回か、頼み直す
-    static readonly string[] Acts = { "押す", "すぐ押す", "二度押し", "窓でやめる", "窓の間に落ちる", "窓の間に SDK の窓を閉じる", "窓の間に別のタブを見る", "窓の間に場面を直す", "窓の間に場面を直して保存する", "窓の間に色を直す", "窓の間に26版の ID が入る", "窓の間に26版の ID が入り、やめる", "窓の間に案内を閉じる", "窓の間に設定が外される", "窓でやめて案内も閉じる", "書き出し失敗", "書き出し失敗の後に直して保存", "場面を直す", "場面を直して押す", "場面を直して保存する", "名前を書き換える", "名前を書き換えて押す", "説明を書いて押す", "公開にする", "公開にして押す", "警告の印を付ける", "機種を足して押す", "タブを替えて押す", "別のタブを2分見てから押す", "あとにする", "案内を閉じる", "SDK の窓を閉じる", "設定が外される", "色を直して押す", "色を直して戻してから押す", "番の間に落ちる", "場面に26版の ID が入る", "場面に知らない ID が入る", "場面に壊れた ID が入る", "26版の ID が入ったのと同時に押す", "ログインが切れる", "予約を断られる", "予約の返事が無い", "予約が遅い", "窓が遅い", "窓でやめて、消せない", "書き出し失敗して、消せない", "VRChat に4回つながらない", "VRChat にずっとつながらない", "途中で切れる", "返らない", "成功と言うが届かない", "送信中に落ちる", "届いた後に落ちる", "違う物が届く", "公開で届く", "遅れて届く", "返事が無い", "大きすぎる", "前の体の版が動く", "前の体の中身が変わる", "ほかの体が増える", "届いた後に4回つながらない", "届いた後にずっとつながらない", "4時間おいて押す" };
+    static readonly string[] Acts = { "押す", "すぐ押す", "二度押し", "窓でやめる", "窓の間に落ちる", "窓の間に SDK の窓を閉じる", "窓の間に別のタブを見る", "窓の間に場面を直す", "窓の間に場面を直して保存する", "窓の間に色を直す", "窓の間に26版の ID が入る", "窓の間に26版の ID が入り、やめる", "窓の間に案内を閉じる", "窓の間に設定が外される", "窓でやめて案内も閉じる", "書き出し失敗", "書き出し失敗の後に直して保存", "場面を直す", "場面を直して押す", "場面を直して保存する", "名前を書き換える", "名前を書き換えて押す", "説明を書いて押す", "公開にする", "公開にして押す", "警告の印を付ける", "機種を足して押す", "タブを替えて押す", "別のタブを2分見てから押す", "あとにする", "案内を閉じる", "SDK の窓を閉じる", "設定が外される", "色を直して押す", "色を直して戻してから押す", "番の間に落ちる", "場面に26版の ID が入る", "場面に知らない ID が入る", "場面に壊れた ID が入る", "26版の ID が入ったのと同時に押す", "ログインが切れる", "予約を断られる", "予約の返事が無い", "予約が遅い", "窓が遅い", "窓でやめて、消せない", "書き出し失敗して、消せない", "VRChat に4回つながらない", "VRChat にずっとつながらない", "途中で切れる", "返らない", "成功と言うが届かない", "送信中に落ちる", "届いた後に落ちる", "違う物が届く", "公開で届く", "遅れて届く", "返事が無い", "大きすぎる", "前の体の版が動く", "前の体の中身が変わる", "ほかの体が増える", "届いた後に4回つながらない", "届いた後にずっとつながらない", "4時間おいて押す", "番の間に読み直す", "窓の間に読み直す", "押してすぐ別のタブを見る", "押してすぐ別のタブを見て、窓でやめる", "前からの場面を開いて、Save Changes を押す", "別のタブを見る間に前からの場面を開き、戻って Save Changes を押す" };
     static readonly string[] Back = { "窓でやめる", "書き出し失敗", "場面を直す", "名前を書き換えて押す", "窓の間に場面を直す", "色を直して戻してから押す", "公開にする" }; // 番へ戻る物。長い並びは、これを多めに選ぶ
     static void Every(int part, int parts)
     {

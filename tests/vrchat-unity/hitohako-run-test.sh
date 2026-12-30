@@ -72,6 +72,8 @@ case "$j $m" in
   "upload cut") dirty; dry; mark sending; reserve 1; exit 139 ;; # 送っている途中で落ちる
   "upload temps") dry; temps; echo new > "$p/Assets/added.asset"; [ ! -e "$FAKE/failrm" ] || sleep 1.1; end "failed: 書き出しの試しが止まった" ;;
   "upload hang") dirty; dry; waits ;;
+  "upload frozen") dirty; dry; mark sending; reserve 1; wake "新しいアバターを送り始めました"; echo 1 > "$HITOHAKO_OUT/alive"; trap '' TERM; waits ;; # 途中で固まった: 「動いている」の印が書き直されず、ふつうの終わりの頼みも聞かない
+  "upload alive") dry; mark sending; reserve 1; wake "本人の操作待ち: 権利の確認"; for _ in $(seq 300); do echo 1 > "$HITOHAKO_OUT/alive"; touch "$FAKE/waiting.upload"; [ -e "$FAKE/go.upload" ] && break; sleep 0.2; done; result ok; end "ok new-1 作者=本人" ;; # 長く待つ間も、印を書き直し続ける
   "upload turn") dry; mark sending; wake "本人の操作待ち: 押してください"; echo mado > "$HITOHAKO_OUT/gate.png"; echo sdk > "$HITOHAKO_OUT/gate.png.sdk.png"; waits stop; rm "$N/sending"; end "later 設定が外された。何も送っていない" ;; # 本人が押すのを待つ
   "upload wait") dry; mark sending; reserve 1; wake "本人の操作待ち: 権利の確認"; waits; result ok; end "ok new-1 作者=本人" ;; # 押した後。外されても、終わるまで続ける
   "verify absent") clear; end "ok 送信は成立していない。印を外した。前からのアバター 7体は同じ" ;; "verify unknown") end "要確認 new-1 の予約だけが残っている" ;; "verify wait") wake "Unity が開きました"; waits ;;
@@ -122,7 +124,7 @@ use_plans() { echo "$(sum "$1") $(stat -c %s "$1")" > "$C/one/plans.txt"; }
 plans() { # $1=書く場所 $2=計画の番号の末尾
   jq -n --arg state "$S/send" --arg n "$2" --arg d "$D" '{plans: [{planId: ("p-" + $n), series: "hitohako-kunren", set: "kunren", revision: 1, name: "ひとはこ 訓練着 v1", folder: ("Assets/" + $d), scene: ("Assets/Scenes/" + $d + ".unity"), checker: ($d + ".HitohakoChecker"), state: $state, keep: [range(7) | {id: ("avtr_0000000" + tostring + "-0000-4000-8000-000000000000"), name: ("前の体 " + tostring), series: ("s-" + tostring)}]}]}' > "$1"
 }
-go() { env PATH="$T/bin:$PATH" HOME="$A" VRCHAT_UNITY_WORK="$C/work" HITOHAKO_START="${START:-0}" HITOHAKO_TICK=0.2 HITOHAKO_QUIET="${QUIET:-2}" HITOHAKO_GRACE=1 HITOHAKO_BOOT_SECONDS="${BOOT:-3600}" HITOHAKO_MAX_SECONDS=600 HITOHAKO_MIN_FREE="${FREE:-0}" FAKE="$C" DISPLAY= bash "$C/one/run.sh" >> "$C/log" 2>&1 & pid=$!; }
+go() { env PATH="$T/bin:$PATH" HOME="$A" VRCHAT_UNITY_WORK="$C/work" HITOHAKO_START="${START:-0}" HITOHAKO_TICK=0.2 HITOHAKO_QUIET="${QUIET:-2}" HITOHAKO_GRACE=1 HITOHAKO_BOOT_SECONDS="${BOOT:-3600}" HITOHAKO_HANG_SECONDS="${HANG:-10800}" HITOHAKO_MAX_SECONDS=600 HITOHAKO_MIN_FREE="${FREE:-0}" FAKE="$C" DISPLAY= bash "$C/one/run.sh" >> "$C/log" 2>&1 & pid=$!; }
 put() { cp "$1" "$S/in/.p" && mv "$S/in/.p" "$S/in/$2"; }
 plan() { echo "$1" > "$C/p"; put "$C/p" plan; }
 ship() { put "$C/kit.tgz" kit.tgz; put "$C/plans.json" plans.json; }
@@ -351,6 +353,12 @@ s_afterfail() {
 new afterfail fail; echo "$O/Assets/$D/mine.mat" > "$C/after"; ship; go; ok "組み立てが通らずに外す物に、本人が手を入れていたら、消さずに移す" 'done_n 1 && none && [ "$(cat "$S/backup.kept/"*-kunren/"$D/mine.mat")" = owner ] && no_tool'; off
 new afterok ok; echo "$O/Assets/$D/mine.mat" > "$C/after"; ship; go; ok "組み立ては通っても、閉じた直後に手が入ったら、検査が済んだ事にしない" 'done_n 1 && none && [ ! -e "$M/built" ] && [ "$(cat "$S/backup.kept/"*-kunren/"$D/mine.mat")" = owner ] && [ -z "$(status built)" ]'; off
 }
+s_frozen() { # Unity が固まった（道具の中の時計も止まるので、外から見る）
+local HANG=3; new frozen ok frozen; ship; go; done_n 1; plan '2 upload'; ok "Unity が固まったら、決めた時間で止める。印と、場面に入った ID は残し、ほかは元に戻す" 'done_n 2 && grep -q 固まっている "$C/log" && doubt && grep -qx "saved new-1" "$sc" && [ "$(plain)" = "$was" ] && no_tool && [ "$(status unsure)" = kunren ]'; echo absent > "$C/verify"; plan '3 upload'; ok "　次は読むだけ" 'done_n 3 && [ "$(calls)" = "build upload verify" ] && unmarked'; off
+}
+s_alive() {
+local HANG=2; new alive ok alive; ship; go; done_n 1; plan '2 upload'; until_ '[ -e "$C/waiting.upload" ]'; ok "画面のコマが動いている間は、決めた時間を過ぎて待っても、止めない" 'sleep 5 && kill -0 $pid && state upload && ! grep -q 固まっている "$C/log"'; touch "$C/go.upload"; ok "　本人が押した後の結果を受け取る" 'done_n 2 && [ "$(status sent)" = kunren=ok ]'; off
+}
 s_afterlost() {
 new afterlost ok cut; ship; go; done_n 1; echo "$sc" > "$C/after"; plan '2 upload'; done_n 2; rm "$C/after"; echo absent > "$C/verify"; plan '3 upload'; ok "成否が分からないまま閉じた直後に、本人が直した場面は、成立していないと分かっても戻さない" 'done_n 3 && unmarked && [ "$(cat "$sc")" = owner ]'; off
 new afterverify ok cut; ship; go; done_n 1; plan '2 upload'; done_n 2; echo "$sc" > "$C/after"; echo absent > "$C/verify"; plan '3 upload'; ok "読むだけの段が閉じた直後に直した場面も、戻さない" 'done_n 3 && unmarked && [ "$(cat "$sc")" = owner ]'; off
@@ -370,7 +378,7 @@ new cutowner wait; ship; go; until_ '[ -e "$C/waiting.build" ]'; stop_pod; echo 
 ok "途中で切れた後に本人が先に開いていたら、本人の変更を消さない。控えは残す" 'until_ "state yield" && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ ! -e "$O/Assets/HitohakoAdd" ] && [ "$(cat "$S/backup.kept/"*"/Assets/a b.png")" = png ] && [ "$(calls)" = build ]'; kill $owner; off; ok "外されても、その控えは残す" '[ "$(ls "$S")" = backup.kept ]'
 }
 
-par=(s_build s_bad s_words s_there s_full s_cut s_running s_swap s_retool s_swapup s_none s_start s_late s_early s_upload s_changed s_retry s_temps s_retrynew s_lost s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_turn s_sets s_hang s_verifyoff s_queue s_plans s_after s_afterup s_afterfail s_afterlost s_afterstuck); seq=(s_sweep s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
+par=(s_build s_bad s_words s_there s_full s_cut s_running s_swap s_retool s_swapup s_none s_start s_late s_early s_upload s_changed s_retry s_temps s_retrynew s_lost s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_turn s_sets s_hang s_frozen s_alive s_verifyoff s_queue s_plans s_after s_afterup s_afterfail s_afterlost s_afterstuck); seq=(s_sweep s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
 [ ${#want[@]} = 0 ] || { par=(); seq=("${want[@]}"); } # 名前を渡すと、その場面だけを流す
 for f in "${par[@]}"; do while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-6}" ]; do sleep 0.2; done; $f > "$T/$f.out" 2>&1 & done; wait # 一度に6つまで
 for f in "${par[@]}"; do cat "$T/$f.out"; done; for f in "${seq[@]}"; do $f; done

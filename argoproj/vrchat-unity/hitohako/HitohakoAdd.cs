@@ -17,12 +17,13 @@ public static class HitohakoAdd
     static double pressedAt, noted; static int saves; static byte[] saved, habit; static Button main; static List<object> heard; static string fault;
     static double Now { get { return EditorApplication.timeSinceStartup; } }
 
-    // warm: シェーダーの組み立て役を起こす。dry: 書き出しだけの試し（通信なし）。off: 設定が外されたか。shot: 案内と SDK の窓の写しの置き場
+    // record: 検査した時の控え（起動の台本の made）。warm: シェーダーの組み立て役を起こす。dry: 書き出しだけの試し（通信なし）。off: 設定が外されたか。shot: 案内と SDK の窓の写しの置き場
     // 返す文の頭: ok（送信済み。ID 付き）・later（送らずに終えた）・要確認（成否か中身を言い切れない）・failed:（何も増えていない）
-    public static async Task<string> Run(AddPlan p, string memo, string picture, Func<Task> warm, Func<Task> dry, Func<bool> off, Action<string> log, string shot)
+    public static async Task<string> Run(AddPlan p, string memo, string picture, string record, Func<Task> warm, Func<Task> dry, Func<bool> off, Action<string> log, string shot)
     {
         var no = Begin(p, log); if (no != null) return no; if (marks.Has("result")) return "failed: もう送ってある。もう送らない"; if (marks.Has("sending")) return "要確認 前の送信の結果が分からない。先に、読むだけの段で確かめる";
         cover = picture; if (!File.Exists(cover)) return "failed: 表紙の絵が無い。何も送っていない"; if (off()) return "later 設定が外された。何も送っていない"; kept = File.ReadAllBytes(plan.scene); folder = Prints();
+        if (!File.Exists(record) || File.ReadAllText(record).Trim() != Made()) return "failed: 場面か一式のファイルが、検査した時と違う。何も送っていない"; // Unity が開いてから今まで（ログインを待つ間など）に直された物を、検査した物と取り違えない
         Say("ご本人を呼ぶ前の確かめ: " + plan.name); try { await warm(); await Look(); trying = true; try { await dry(); } finally { trying = false; } } catch (Exception e) { return "failed: 送れる形になっていない（" + Why(e) + "）。何も送っていない"; }
         guide = HitohakoAddGuide.Open(plan.name, memo, cover, plan.keep.Length); var how = await Turns(warm, off, shot); Show(g => g.End(how)); await Task.Delay(how.StartsWith("ok", StringComparison.Ordinal) ? 20000 : 40000); return how; // 本人が終わりを読めるように、少し待つ
     }
@@ -32,6 +33,13 @@ public static class HitohakoAdd
         var no = Begin(p, log); if (no != null) return no; if (marks.Has("result")) return "failed: もう送ってある。もう送らない"; if (!marks.Has("sending")) return "failed: 確かめる送信が無い";
         AddResult r; try { r = await Reread(); } catch (Exception e) { return "要確認 VRChat を読み直せない（" + Why(e) + "）。印は残した"; } return Settle(r) ?? "ok 送信は成立していない。印を外した。" + r.Text;
     }
+    // 思わぬ所で止まった時の文（Unity が台本を読み直した時など）。送信が済んでいれば、その結果。「送信中」の印だけがあれば、「何も増えていない」とは言わない
+    public static string Cut(AddPlan p, string why)
+    {
+        if (AddRules.BadPlan(p) != null) return "failed: " + why; var m = new AddMarks(Path.Combine(p.state, p.planId)); if (m.Has("result")) { var r = m.Read("result").Split(new[] { '\t' }, 4); return Told(r[0] == "ok", r[3]); }
+        return m.Has("sending") ? "要確認 " + why + "。送信の成否が分からない。印は残した。もう一度送らない" : "failed: " + why;
+    }
+    static string Told(bool good, string text) { return (good ? "ok " : "要確認 送ったが、決まりと違う所がある。もう送らない。") + text; } // 送信済みの時の文
     static string Begin(AddPlan p, Action<string> log) { Hold(true); plan = p; say = log; var bad = AddRules.BadPlan(p); if (bad != null) return "failed: " + bad; marks = new AddMarks(Path.Combine(p.state, p.planId)); return null; }
 
     static async Task<string> Turns(Func<Task> warm, Func<bool> off, string shot) // 用意 → 本人の番 → 読む。無いと言い切れたら、番へ戻る
@@ -96,6 +104,10 @@ public static class HitohakoAdd
     {
         AssetDatabase.SaveAssets(); using (var h = SHA256.Create()) return string.Join("\n", Directory.GetFiles(plan.folder, "*", SearchOption.AllDirectories).Concat(new[] { plan.folder + ".meta", plan.scene + ".meta" }).Where(f => !Path.GetFileName(f).StartsWith("検査結果.txt", StringComparison.Ordinal)).OrderBy(f => f, StringComparer.Ordinal).Select(f => f + " " + BitConverter.ToString(h.ComputeHash(File.ReadAllBytes(f)))));
     }
+    static string Made() // 場面と一式のファイル全部の控え。起動の台本（run.sh）の made と同じ数え方
+    {
+        using (var h = SHA256.Create()) { Func<byte[], string> hex = b => BitConverter.ToString(h.ComputeHash(b)).Replace("-", "").ToLowerInvariant(); return hex(Encoding.UTF8.GetBytes(string.Concat(Directory.GetFiles(plan.folder, "*", SearchOption.AllDirectories).Concat(new[] { plan.scene, plan.scene + ".meta", plan.folder + ".meta" }).OrderBy(f => f, StringComparer.Ordinal).Select(f => hex(File.ReadAllBytes(f)) + "  " + f + "\n")))); }
+    }
     static async Task Expose() // 用意した場面を SDK の画面に出し、名前と表紙を入れて、落ち着くまで待つ
     {
         var w = EditorWindow.GetWindow(typeof(VRCSdkControlPanel), false, "VRChat SDK"); w.Show(); w.Focus();
@@ -153,7 +165,7 @@ public static class HitohakoAdd
     }
 
     // ---- 見張り。Unity の毎コマで見る（SDK の画面は、タブを替えるだけでも作り直される）
-    public static void Hold(bool on) { EditorApplication.update -= Tick; held = on; turn = open = false; if (heard == null) heard = new List<object>(); if (on) EditorApplication.update += Tick; } // HitohakoStage.cs が、SDK の窓を開く前に呼ぶ。Build & Publish は、本人の番の間だけ押せる
+    public static void Hold(bool on) { EditorApplication.update -= Tick; held = on; turn = open = false; if (heard == null) heard = new List<object>(); if (!on) return; EditorApplication.update += Tick; Tick(); } // HitohakoStage.cs が、SDK の窓を開く前に呼ぶ（窓がもう開いていれば、その場で閉じる）。Build & Publish は、本人の番の間だけ押せる
     static void Tick()
     {
         try { Keep(); fault = null; } catch (Exception e) { try { var m = Main(); if (m != null) m.SetEnabled(false); } catch (Exception) { } if (fault != e.Message) Debug.LogException(e); fault = e.Message; } // 見張れない間は、押せなくしておく
@@ -161,7 +173,7 @@ public static class HitohakoAdd
     static void Keep()
     {
         See(); var root = Root(); if (root == null) return; var b = Sdk(); if (b != null && !heard.Contains(b)) { heard.Add(b); Listen(b); }
-        foreach (var n in new[] { "platform-switcher-popup", "build-type-dropdown" }) { var e = root.Q(n); if (e != null && e.enabledSelf) e.SetEnabled(false); } // 機種と送り方は替えない
+        foreach (var n in new[] { "platform-switcher-popup", "build-type-dropdown", "save-changes-button" }) { var e = root.Q(n); if (e != null && e.enabledSelf) e.SetEnabled(false); } // 機種と送り方は替えない。Save Changes は、いまあるアバターの名前と表紙を、その場で書き換える（SDK は、アバターを替えても、入れてある表紙を忘れない）
         var m = Main(); if (m == null) return; if (!ReferenceEquals(m, main)) { main = m; m.clicked += () => Clicked(m); } var can = open && !pressed && guard != null && guard.Fresh && !edited && guide != null && !guide.Later && !Asking() && Wrong() == null; if (m.enabledSelf != can) m.SetEnabled(can);
     }
     static void See() // 場面の ID と、押されたかと、場面の直しを見る
@@ -197,10 +209,10 @@ public static class HitohakoAdd
     static bool Quit(Func<bool> off) { return off() || guide == null || guide.Later; }
     static async Task<(AddRules.Step, string)> Turn(Func<bool> off, string shot)
     {
-        var g = guard; turn = open = true; Tick(); Show(v => v.Now(HitohakoAddGuide.Phase.Yours)); Say("本人の操作待ち: 「" + plan.name + "」の番です。VRChat SDK の窓で Build & Publish を押してください"); double start = Now, began = -1, over = -1, tick = 0; var asked = false;
+        var g = guard; turn = open = true; Tick(); Show(v => v.Now(HitohakoAddGuide.Phase.Yours)); Say("本人の操作待ち: 「" + plan.name + "」の番です。VRChat SDK の窓で Build & Publish を押してください"); double start = Now, began = -1, over = -1, tick = 0, last = Now; var asked = false;
         while (true)
         {
-            await Task.Delay(200); AddRules.Step step; string why;
+            await Task.Delay(200); if (Now - last > 5) pressedAt += Now - last; last = Now; AddRules.Step step; string why; // 権利の確認が Unity の小さな窓で出ている間は、Unity ごと止まる。その間は、待ちに数えない
             try
             {
                 var asking = Asking(); if (asking || g.Busy) pressedAt = Now; if (!g.Busy) began = -1; else if (began < 0) began = Now; if (asking && pressed && !asked) { asked = true; Say("本人の操作待ち: 「" + plan.name + "」の権利の確認です。読んで、よければ OK を押してください"); }
@@ -233,7 +245,7 @@ public static class HitohakoAdd
     static string Settle(AddResult r) // 読んだ結果で、印と場面を決める。無いと言い切れて、番へ戻ってよい時は null
     {
         if (r.Verdict == AddVerdict.Unsure) return "要確認 " + r.Text; if (r.Verdict == AddVerdict.Absent) { marks.Clear(); return r.Good ? null : "要確認 送信は成立していないが、前からのアバターに違う所がある。" + r.Text; }
-        try { Write(r.Id); marks.Put("result", (r.Good ? "ok" : "check") + "\t" + plan.planId + "\t" + r.Id + "\t" + r.Text); } catch (Exception e) { return "要確認 送信は成立しているが、場面か印に残せない（" + Why(e) + "）。もう送らない。" + r.Text; } return (r.Good ? "ok " : "要確認 送ったが、決まりと違う所がある。もう送らない。") + r.Text;
+        try { Write(r.Id); marks.Put("result", (r.Good ? "ok" : "check") + "\t" + plan.planId + "\t" + r.Id + "\t" + r.Text); } catch (Exception e) { return "要確認 送信は成立しているが、場面か印に残せない（" + Why(e) + "）。もう送らない。" + r.Text; } return Told(r.Good, r.Text);
     }
     static void Write(string id) // 送った物の場面に、新しい ID を残す（組み立てた物は prefab の実体なので、記録しないと保存されない）
     {

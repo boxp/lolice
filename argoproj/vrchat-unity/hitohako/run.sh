@@ -258,6 +258,7 @@ stage() { # $1=build | upload | verify $2…=着 → 0 結果が ok / 1 それ�
     titles=$(xdotool search --onlyvisible --class '^Unity$' getwindowname %@ 2>/dev/null | cut -c1-80 | sort -u | tr '\n' '|'); [ "$titles" != "$last" ] && { last=$titles; echo "hitohako[$ID]: 窓 $titles"; }
     [ "$v" = build ] && [ $((SECONDS - t)) -ge "${HITOHAKO_BUILD_SECONDS:-7200}" ] && { say "$v: 時間がかかりすぎたので止めます"; break; }
     [ "$v" != build ] && [ "$n" = 0 ] && [ $((SECONDS - t)) -ge "${HITOHAKO_BOOT_SECONDS:-3600}" ] && { say "$v: 道具が動き始めないので止めます"; break; } # 道具は、動いたらすぐ1行書く
+    [ "$v" != build ] && [ "$n" != 0 ] && [ $(($(date +%s) - $(stat -c %Y "$L/alive" 2>/dev/null || date +%s))) -ge "${HITOHAKO_HANG_SECONDS:-10800}" ] && { say "$v: Unity が固まっているようなので止めます"; break; } # 道具の中の時計は、Unity と一緒に止まる。画面のコマが動いている間、道具は1分ごとに alive を書き直す
     if ! wanted; then # 送信中の着が終わるまでは閉じない。道具は stop を見て、次の着を始めずに終わる
       touch "$L/stop"; off=${off:-$SECONDS}; [ "$v" = upload ] && { [ -n "$(unsure)" ] || [ $((SECONDS - off)) -lt "${HITOHAKO_GRACE:-120}" ]; } || break
     fi

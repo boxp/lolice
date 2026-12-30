@@ -18,7 +18,7 @@ public static class HitohakoStage
     static readonly string[] SwayChecks = { "合格  揺れの二重設定がない", "合格  胸元は控えめに付いて行くだけ" }; // 揺れの項目
     static readonly string[] KohakoChecks = { "合格  ちびコハコの肩の場所", "合格  ちびコハコは上の胸の骨に付く", "合格  ちびコハコの切り替えは", "合格  ちびコハコの動きは", "合格  ちびコハコの揺れ1つと制約", "合格  メニューの一番上に「ちびコハコ」が並ぶ", "合格  ちびコハコのメニューに「よぶ」があり", "合格  SDK の性能ランク（PC。ちびコハコ付き。" }; // 肩のちびコハコの項目。最後が性能の段階
     const BindingFlags Any = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-    static double t0; static int phase; static bool over, told; static Task task; static EditorWindow panel; static readonly List<Material> warm = new List<Material>();
+    static double t0, beat; static int phase; static bool over, told; static Task task; static EditorWindow panel; static readonly List<Material> warm = new List<Material>();
 
     class Outfit { public string Id, Folder, Name, Rank, Memo; } // sets.tsv の1行: 着・置く場所（場面の中の名前も同じ）・送る名前・性能の段階・受けている指摘
     static Outfit[] table, outfits; static Outfit cur; // 表の全部・この回に頼まれた着（表の順）・いま見ている着
@@ -60,13 +60,21 @@ public static class HitohakoStage
         if (over) return; over = true; SessionState.SetString(K + "job", ""); HitohakoAddGuide.CloseAll(); // 残すと、次に本人が開いた時の窓の並びに、もう無い窓が入る
         File.WriteAllText(Out("end"), result.Replace("\n", " ") + "\n"); EditorApplication.Exit(0);
     }
+    static void Alive() // 「動いている」の印。1分ごとに書き直す（中身は、Unity が開いてからの秒）。3時間書き直されなければ、Unity が固まったと見て、起動の台本（run.sh）が止める
+    {
+        var t = EditorApplication.timeSinceStartup; if (beat > 0 && t < beat + 60) return; beat = t; try { File.WriteAllText(Out("alive"), t.ToString("0", CultureInfo.InvariantCulture) + "\n"); } catch (Exception) { }
+    }
+    static void Broke(string why) // 思わぬ所で止まった。番の途中だったかもしれない時は、送る道具の印を見て、言い方を決める
+    {
+        var said = "failed: " + why; if (SessionState.GetString(K + "job", "") != "build") try { said = HitohakoAdd.Cut(Plan(), why); } catch (Exception) { } End(said);
+    }
     static void Tick()
     {
-        if (over || EditorApplication.isCompiling || EditorApplication.isUpdating) { t0 = EditorApplication.timeSinceStartup; return; }
+        Alive(); if (over || EditorApplication.isCompiling || EditorApplication.isUpdating) { t0 = EditorApplication.timeSinceStartup; return; }
         try { Load(); var job = SessionState.GetString(K + "job", ""); if (job == "build") TickBuild(); else TickPanel(job == "verify"); }
-        catch (Exception e) { End("failed: " + Why(e)); }
+        catch (Exception e) { Broke(Why(e)); }
     }
-    static void Finished() { if (task.IsCompleted) End("failed: " + (task.Exception == null ? "結果を書かずに終わった" : Why(task.Exception))); }
+    static void Finished() { if (task.IsCompleted) Broke(task.Exception == null ? "結果を書かずに終わった" : Why(task.Exception)); }
     // 組み立てや SDK の書き出しを始めた後に Unity が読み直しをしたら、続きから始めずに止まる
     static void Begun() { SessionState.SetBool(K + "called", true); }
     static void NotBegun() { if (SessionState.GetBool(K + "called", false)) throw new Exception("途中で Unity が読み直しをした"); }
@@ -376,7 +384,7 @@ public static class HitohakoStage
         var p = all[0]; if (p.set != cur.Id || p.folder != "Assets/" + cur.Folder || p.scene != Scene || p.name != cur.Name || p.checker != cur.Folder + ".HitohakoChecker") throw new Exception("計画が、着の一覧と合わない"); return p;
     }
     static async Task Heat() { Warm(); for (var n = 0; !Warmed(n); n++) await Task.Delay(1000); }
-    static async Task UploadAll() { End(await HitohakoAdd.Run(Plan(), cur.Memo, State("thumb.png"), Heat, () => DryRun(Builder()), () => File.Exists(Out("stop")), Say, Out("gate.png"))); }
+    static async Task UploadAll() { End(await HitohakoAdd.Run(Plan(), cur.Memo, State("thumb.png"), State("built"), Heat, () => DryRun(Builder()), () => File.Exists(Out("stop")), Say, Out("gate.png"))); }
     static async Task ReadAll() { End(await HitohakoAdd.Read(Plan(), Say)); }
 }
 
