@@ -132,6 +132,11 @@ runs:
         bb tests/longhorn/recurring-schedule-test.bb
         bb tests/longhorn/one-time-backup-test.bb
 
+    # BOXP-1522: sd-webui-data の写し（一時フォルダ相手、実クラスタは呼ばない）と、写し・backup の時刻の前後関係。
+    - name: sd-webui-data mirror tests
+      shell: bash
+      run: bb tests/stable-diffusion/data-mirror-test.bb
+
     # BOXP-1521: loki の StatefulSet がスケール・削除で PVC を消さない設定か（chart は render 対象外なので values を見る）。
     - name: loki PVC retention values
       shell: bash

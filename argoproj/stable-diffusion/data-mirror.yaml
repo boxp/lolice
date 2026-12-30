@@ -1,0 +1,147 @@
+# BOXP-1522（Obsidian Projects/codex-drive-backup/spec.md §7-6b）: sd-webui-data を毎日 Drive へ守る。
+# sd-webui-data は golyat-4 のディスクの上のフォルダで、Longhorn の巻ではないので、そのままでは backup できない。
+# 取り直せない物（画像・設定・LoRA など）を Longhorn の PVC sd-data-mirror へ写し、その PVC を codex-drive へ backup する。
+#   07:30 UTC 写し始める → 08:25 までに終える → 08:30 Longhorn の日次 drive-sd-data → 08:50 に Pod を終える
+# 日次は付いている巻だけに動く。写しに失敗すると Pod が終わって巻が外れ、その日の backup も動かない。
+# 古い写しを backup して「成功」に見せないための形なので、写し終えても 08:50 までは Pod を残す。
+# 失敗には KubeJobFailed と、sd-data-mirror の PvcBackupMissing が気付く。手順: docs/project_docs/BOXP-1522/runbook.md
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: sd-data-mirror-longhorn
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+# parameters は後から変えられず、新しい volume にだけ効く。
+# 宛先と日次をここで決めるので、PVC を作り直しても backup の設定が外れない。
+parameters:
+  # 副本は、元の golyat-4 とは別の 2 ノード（golyat-1・golyat-3）の USB SSD に 1 つずつ。
+  numberOfReplicas: "2"
+  replicaSoftAntiAffinity: "disabled"
+  diskSelector: "usb-ssd"
+  dataLocality: disabled
+  staleReplicaTimeout: "30"
+  fsType: ext4
+  unmapMarkSnapChainRemoved: ignored
+  disableRevisionCounter: "true"
+  dataEngine: v1
+  backupTargetName: codex-drive
+  recurringJobSelector: '[{"name":"drive-sd-data","isGroup":false}]'
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sd-data-mirror
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: sd-data-mirror-longhorn
+  resources:
+    requests:
+      # 写す量は 11.2 GiB（2026-12-30）。足りなくなると写しが no-space で失敗するので、その時に広げる。
+      storage: 30Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: sd-data-mirror
+spec:
+  schedule: "30 7 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 5400
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app: sd-data-mirror
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          # 場所が無い時は待ち、ほかの Pod を追い出さない。ノードは sd-webui-data の PV が golyat-4 に決める。
+          priorityClassName: drive-backup-low
+          tolerations:
+            - key: lolice.io/gpu-worker
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+          # fsGroup は付けない。付けると、kubelet が巻の全部の持ち主と権限を書き換えに行く。
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: mirror
+              image: docker.io/babashka/babashka:1.13.232@sha256:2a55803da73f41375e10b0eb77d688ade54e81c60d7230de8b83045cef991675
+              command: ["bb", "/app/data-mirror.clj", "mirror", "/source", "/mirror"]
+              env:
+                # どちらも UTC の時刻。日次 drive-sd-data（08:30）が、この 2 つの間に来るようにする。
+                - name: COPY_UNTIL
+                  value: "08:25"
+                - name: HOLD_UNTIL
+                  value: "08:50"
+                # 日本語のファイル名を読むために要る。
+                - name: LANG
+                  value: C.UTF-8
+                - name: HOME
+                  value: /tmp
+              # 元には root だけが読めるファイル（SD.Next の設定）と、uid 1000 だけが読めるファイル（ワークフロー）が
+              # ある。両方を読むため root と DAC_OVERRIDE を使う。元は読み取り専用で付けるので、書き換えはできない。
+              securityContext:
+                runAsUser: 0
+                runAsGroup: 0
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+                  add: ["DAC_OVERRIDE"]
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: source
+                  mountPath: /source
+                  readOnly: true
+                - name: mirror
+                  mountPath: /mirror
+                - name: app
+                  mountPath: /app
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: source
+              persistentVolumeClaim:
+                claimName: sd-webui-data
+                readOnly: true
+            - name: mirror
+              persistentVolumeClaim:
+                claimName: sd-data-mirror
+            - name: app
+              configMap:
+                name: sd-data-mirror-code
+            - name: tmp
+              emptyDir:
+                sizeLimit: 16Mi
+---
+# 写すだけなので、通信はどこへもできない。
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: sd-data-mirror
+spec:
+  selector: app == 'sd-data-mirror'
+  types:
+    - Ingress
+    - Egress
