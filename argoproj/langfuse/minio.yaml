@@ -18,8 +18,9 @@ spec:
   selector:
     matchLabels:
       app: langfuse-minio
+  # BOXP-1521: スケールでも StatefulSet の削除でも PVC を残す。PVC を消す時は docs/statefulset-maintenance.md の手順で手で消す。
   persistentVolumeClaimRetentionPolicy:
-    whenDeleted: Delete
+    whenDeleted: Retain
     whenScaled: Retain
   template:
     metadata:
