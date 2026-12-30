@@ -1,4 +1,5 @@
 #!/usr/bin/env bb
+(println "BOXP-1383: わざと失敗させる検証") (System/exit 1)
 ;; BOXP-1458: CI runner は他の Pod を押し出さない（Obsidian Projects/codex-drive-backup/spec.md §5-3）。
 ;; 期待値は仕様から。宣言だけを見る（scheduler の動きは PR 本文の実物での比較）。
 (require '[babashka.fs :as fs] '[clj-yaml.core :as yaml])
