@@ -1,0 +1,341 @@
+# BOXP-1522: 期待値は Obsidian Projects/codex-drive-backup/spec.md §7-1・§7-5 の例から取る（実装の式からは取らない）。
+# promtool の時計は 1970-01-01T00:00Z から始まる。値の時刻も期限も、その秒数で書く。
+#   30 時間 = 108000 秒。評価は 5 分ごと。
+rule_files:
+  - __RULE_FILE__
+evaluation_interval: 5m
+tests:
+  # §7-5: 作成から 29 時間は鳴らず、32 時間で鳴る。backup が一度も無い巻の Longhorn の値は 0。
+  - name: a new PVC without any backup is warned 30h after creation
+    interval: 5m
+    input_series:
+      - series: 'kube_persistentvolumeclaim_info{namespace="app",persistentvolumeclaim="new",storageclass="longhorn",volumename="pvc-new"}'
+        values: '1x500'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-new",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-new"}'
+        values: '1x500'
+      - series: 'kube_persistentvolumeclaim_created{namespace="app",persistentvolumeclaim="new"}'
+        values: '0x500'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-new",pvc="new",pvc_namespace="app",node="golyat-1",namespace="longhorn-system"}'
+        values: '0x500'
+    alert_rule_test:
+      - eval_time: 29h
+        alertname: PvcBackupMissing
+        exp_alerts: []
+      - eval_time: 32h
+        alertname: PvcBackupMissing
+        exp_alerts:
+          - exp_labels: {namespace: app, persistentvolumeclaim: new, severity: warning}
+            exp_annotations:
+              summary: PVC app/new has no recent backup
+              description: "PVC app/new has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 1d 8h 0m 0s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing
+
+  # §7-5: 日次が 02:00 に動かないと 08:00 に 30 時間を超え、09:00 過ぎに鳴る。毎日成功していれば鳴らない。
+  # 0 日目 02:00 = 7200 秒、1 日目 02:00 = 93600 秒。missed は 1 日目の分が無い。
+  - name: a missed daily is warned the same morning, a successful one is not
+    interval: 5m
+    input_series:
+      - series: 'kube_persistentvolumeclaim_info{namespace="etcd-snapshots",persistentvolumeclaim="missed",volumename="pvc-missed"}'
+        values: '1x600'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-missed",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-missed"}'
+        values: '1x600'
+      - series: 'kube_persistentvolumeclaim_created{namespace="etcd-snapshots",persistentvolumeclaim="missed"}'
+        values: '0x600'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-missed",node="golyat-3"}'
+        values: '0x24 7200x575'
+      - series: 'kube_persistentvolumeclaim_info{namespace="hermes-agent",persistentvolumeclaim="daily",volumename="pvc-daily"}'
+        values: '1x600'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-daily",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-daily"}'
+        values: '1x600'
+      - series: 'kube_persistentvolumeclaim_created{namespace="hermes-agent",persistentvolumeclaim="daily"}'
+        values: '0x600'
+      # 1 日目の分は 05:22 に終わる（それまでの値は 0 日目の 02:00）。
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-daily",node="golyat-3"}'
+        values: '0x24 7200x327 93600x247'
+      # PV の名前と Longhorn の volume 名が違う巻（palserver の形）。毎日成功しているので鳴らない。
+      - series: 'kube_persistentvolumeclaim_info{namespace="palserver",persistentvolumeclaim="static",volumename="static-pv"}'
+        values: '1x600'
+      - series: 'kube_persistentvolume_info{persistentvolume="static-pv",csi_driver="driver.longhorn.io",csi_volume_handle="static-volume"}'
+        values: '1x600'
+      - series: 'kube_persistentvolumeclaim_created{namespace="palserver",persistentvolumeclaim="static"}'
+        values: '0x600'
+      - series: 'longhorn_volume_last_backup_at{volume="static-volume",node="golyat-1"}'
+        values: '0x24 7200x327 93600x247'
+    alert_rule_test:
+      # 1 日目 05:00 = 29h。daily は 27 時間、missed も 27 時間。
+      - eval_time: 29h
+        alertname: PvcBackupMissing
+        exp_alerts: []
+      # 1 日目 08:30 = 32h30m。30 時間を超えたが、続いた時間がまだ 1 時間に足りない。
+      - eval_time: 32h30m
+        alertname: PvcBackupMissing
+        exp_alerts: []
+      # 1 日目 09:30 = 33h30m。
+      - eval_time: 33h30m
+        alertname: PvcBackupMissing
+        exp_alerts:
+          - exp_labels: {namespace: etcd-snapshots, persistentvolumeclaim: missed, severity: warning}
+            exp_annotations:
+              summary: PVC etcd-snapshots/missed has no recent backup
+              description: "PVC etcd-snapshots/missed has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 1d 7h 30m 0s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing
+
+  # §7-1 の 3、§7-5: PVC の名前ではなく volume の名前で結び付ける。作り直した PVC を古い volume の記録で守られたことにしない。
+  - name: a recreated PVC is not covered by the old volume's backup
+    interval: 5m
+    input_series:
+      - series: 'kube_persistentvolumeclaim_info{namespace="monitoring",persistentvolumeclaim="storage",volumename="pvc-second"}'
+        values: '1x500'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-second",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-second"}'
+        values: '1x500'
+      - series: 'kube_persistentvolumeclaim_created{namespace="monitoring",persistentvolumeclaim="storage"}'
+        values: '0x500'
+      # 古い volume（PVC の名前は同じ）は昨日 backup がある。
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-first",pvc="storage",pvc_namespace="monitoring",node="golyat-1"}'
+        values: '90000x500'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-second",pvc="storage",pvc_namespace="monitoring",node="golyat-2"}'
+        values: '0x500'
+    alert_rule_test:
+      - eval_time: 32h
+        alertname: PvcBackupMissing
+        exp_alerts:
+          - exp_labels: {namespace: monitoring, persistentvolumeclaim: storage, severity: warning}
+            exp_annotations:
+              summary: PVC monitoring/storage has no recent backup
+              description: "PVC monitoring/storage has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 1d 8h 0m 0s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing
+
+  # §7-5: Longhorn 以外の PVC（Longhorn の値が無い）も、作成から 30 時間を超えたら鳴る。
+  - name: a PVC outside Longhorn is warned too
+    interval: 5m
+    input_series:
+      - series: 'kube_persistentvolumeclaim_info{namespace="gpu",persistentvolumeclaim="local-data",storageclass="ssd-storage",volumename="local-pv-1"}'
+        values: '1x500'
+      - series: 'kube_persistentvolume_info{persistentvolume="local-pv-1",storageclass="ssd-storage",local_path="/mnt/ssd/x"}'
+        values: '1x500'
+      - series: 'kube_persistentvolumeclaim_created{namespace="gpu",persistentvolumeclaim="local-data"}'
+        values: '0x500'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-unrelated",node="golyat-1"}'
+        values: '0x500'
+    alert_rule_test:
+      - eval_time: 32h
+        alertname: PvcBackupMissing
+        exp_alerts:
+          - exp_labels: {namespace: gpu, persistentvolumeclaim: local-data, severity: warning}
+            exp_annotations:
+              summary: PVC gpu/local-data has no recent backup
+              description: "PVC gpu/local-data has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 1d 8h 0m 0s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing
+
+  # §7-5: 値が全部消えたら PvcBackupMetricsAbsent だけ。PvcBackupMissing を PVC の数だけ鳴らさない（§7-1 の 5: 守られているとも見なさない）。
+  - name: no Longhorn metric at all raises only the metrics alert
+    interval: 5m
+    input_series:
+      - series: 'kube_persistentvolumeclaim_info{namespace="app",persistentvolumeclaim="a",volumename="pvc-a"}'
+        values: '1x500'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-a",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-a"}'
+        values: '1x500'
+      - series: 'kube_persistentvolumeclaim_created{namespace="app",persistentvolumeclaim="a"}'
+        values: '0x500'
+    alert_rule_test:
+      - eval_time: 40h
+        alertname: PvcBackupMissing
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: PvcBackupMetricsAbsent
+        exp_alerts: []
+      - eval_time: 40h
+        alertname: PvcBackupMetricsAbsent
+        exp_alerts:
+          - exp_labels: {metric: longhorn_volume_last_backup_at, severity: warning}
+            exp_annotations:
+              summary: PVC backup coverage cannot be judged
+              description: The metric longhorn_volume_last_backup_at has had no series for 30 minutes, so a PVC without a backup would go unnoticed. Check the Longhorn and kube-state-metrics scrape targets, and whether an upgrade renamed the metric.
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmetricsabsent
+  - name: no PV information at all raises only the metrics alert
+    interval: 5m
+    input_series:
+      - series: 'kube_persistentvolumeclaim_info{namespace="app",persistentvolumeclaim="a",volumename="pv-a"}'
+        values: '1x500'
+      - series: 'kube_persistentvolumeclaim_created{namespace="app",persistentvolumeclaim="a"}'
+        values: '0x500'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-a",node="golyat-1"}'
+        values: '140000x500'
+    alert_rule_test:
+      - eval_time: 40h
+        alertname: PvcBackupMissing
+        exp_alerts: []
+      - eval_time: 40h
+        alertname: PvcBackupMetricsAbsent
+        exp_alerts:
+          - exp_labels: {metric: kube_persistentvolume_info, severity: warning}
+            exp_annotations:
+              summary: PVC backup coverage cannot be judged
+              description: The metric kube_persistentvolume_info has had no series for 30 minutes, so a PVC without a backup would go unnoticed. Check the Longhorn and kube-state-metrics scrape targets, and whether an upgrade renamed the metric.
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmetricsabsent
+  - name: a missing PVC list or creation time raises the metrics alert
+    interval: 5m
+    input_series:
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-a",node="golyat-1"}'
+        values: '0x100'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: PvcBackupMetricsAbsent
+        exp_alerts:
+          - exp_labels: {metric: kube_persistentvolumeclaim_info, severity: warning}
+            exp_annotations:
+              summary: PVC backup coverage cannot be judged
+              description: The metric kube_persistentvolumeclaim_info has had no series for 30 minutes, so a PVC without a backup would go unnoticed. Check the Longhorn and kube-state-metrics scrape targets, and whether an upgrade renamed the metric.
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmetricsabsent
+          - exp_labels: {metric: kube_persistentvolume_info, severity: warning}
+            exp_annotations:
+              summary: PVC backup coverage cannot be judged
+              description: The metric kube_persistentvolume_info has had no series for 30 minutes, so a PVC without a backup would go unnoticed. Check the Longhorn and kube-state-metrics scrape targets, and whether an upgrade renamed the metric.
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmetricsabsent
+          - exp_labels: {metric: kube_persistentvolumeclaim_created, severity: warning}
+            exp_annotations:
+              summary: PVC backup coverage cannot be judged
+              description: The metric kube_persistentvolumeclaim_created has had no series for 30 minutes, so a PVC without a backup would go unnoticed. Check the Longhorn and kube-state-metrics scrape targets, and whether an upgrade renamed the metric.
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmetricsabsent
+  - name: all metrics present, no metrics alert
+    interval: 5m
+    input_series:
+      - series: 'kube_persistentvolumeclaim_info{namespace="app",persistentvolumeclaim="a",volumename="pvc-a"}'
+        values: '1x100'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-a",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-a"}'
+        values: '1x100'
+      - series: 'kube_persistentvolumeclaim_created{namespace="app",persistentvolumeclaim="a"}'
+        values: '0x100'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-a",node="golyat-1"}'
+        values: '0x100'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: PvcBackupMetricsAbsent
+        exp_alerts: []
+
+  # §7-1 の 2、§7-2・§7-5: 例外は 19 個だけ。どれも理由と期限を持つ。期限は §7-5 の表（UNIX 秒）。
+  - name: the exemptions are exactly the ones of the spec, each with a reason and an expiry
+    interval: 5m
+    promql_expr_test:
+      - expr: count by (reason) (pvc_backup:exemption:until_seconds)
+        eval_time: 10m
+        exp_samples:
+          - {labels: '{reason="first-backup-pending"}', value: 4}
+          - {labels: '{reason="no-drive-route"}', value: 1}
+          - {labels: '{reason="owner-decision"}', value: 13}
+          - {labels: '{reason="stopped"}', value: 1}
+      - expr: count(pvc_backup:exemption:until_seconds{namespace!="",persistentvolumeclaim!=""})
+        eval_time: 10m
+        exp_samples:
+          - {labels: '{}', value: 19}
+      # 2027-01-01T00:00:00Z / 2027-01-14T00:00:00Z / 2027-01-31T00:00:00Z
+      - expr: max by (reason) (pvc_backup:exemption:until_seconds) == min by (reason) (pvc_backup:exemption:until_seconds)
+        eval_time: 10m
+        exp_samples:
+          - {labels: '{reason="first-backup-pending"}', value: 1798761600}
+          - {labels: '{reason="no-drive-route"}', value: 1801353600}
+          - {labels: '{reason="owner-decision"}', value: 1799884800}
+          - {labels: '{reason="stopped"}', value: 1799884800}
+      - expr: group by (namespace, persistentvolumeclaim) (pvc_backup:exemption:until_seconds{reason="first-backup-pending"})
+        eval_time: 10m
+        exp_samples:
+          - {labels: '{namespace="grok-video-storage",persistentvolumeclaim="videos"}', value: 1}
+          - {labels: '{namespace="monitoring",persistentvolumeclaim="alertmanager-main-db-alertmanager-main-0"}', value: 1}
+          - {labels: '{namespace="monitoring",persistentvolumeclaim="prometheus-k8s-db-prometheus-k8s-0"}', value: 1}
+          - {labels: '{namespace="monitoring",persistentvolumeclaim="storage-loki-0"}', value: 1}
+      - expr: group by (namespace, persistentvolumeclaim) (pvc_backup:exemption:until_seconds{reason="owner-decision"})
+        eval_time: 10m
+        exp_samples:
+          - {labels: '{namespace="kohako-studio",persistentvolumeclaim="kohako-studio-data"}', value: 1}
+          - {labels: '{namespace="kohako-studio",persistentvolumeclaim="kohako-studio-drama3-data"}', value: 1}
+          - {labels: '{namespace="kohako-studio",persistentvolumeclaim="kohako-studio-tts-data"}', value: 1}
+          - {labels: '{namespace="langfuse",persistentvolumeclaim="data-langfuse-clickhouse-0"}', value: 1}
+          - {labels: '{namespace="langfuse",persistentvolumeclaim="data-langfuse-minio-0"}', value: 1}
+          - {labels: '{namespace="langfuse",persistentvolumeclaim="data-langfuse-postgres-0"}', value: 1}
+          - {labels: '{namespace="lean-reading",persistentvolumeclaim="lean-reading-home"}', value: 1}
+          - {labels: '{namespace="monitoring",persistentvolumeclaim="grafana-pvc"}', value: 1}
+          - {labels: '{namespace="monitoring",persistentvolumeclaim="lolice-dora-metrics"}', value: 1}
+          - {labels: '{namespace="palserver-2",persistentvolumeclaim="palserver-2-saved-claim"}', value: 1}
+          - {labels: '{namespace="palserver",persistentvolumeclaim="palserver-saved-claim-v2"}', value: 1}
+          - {labels: '{namespace="vrchat-unity",persistentvolumeclaim="vrchat-unity-home"}', value: 1}
+          - {labels: '{namespace="vrchat-unity",persistentvolumeclaim="vrchat-unity-project"}', value: 1}
+      - expr: group by (namespace, persistentvolumeclaim) (pvc_backup:exemption:until_seconds{reason=~"no-drive-route|stopped"})
+        eval_time: 10m
+        exp_samples:
+          - {labels: '{namespace="ark-survival-ascended",persistentvolumeclaim="ark-server-data-claim"}', value: 1}
+          - {labels: '{namespace="stable-diffusion",persistentvolumeclaim="sd-webui-data"}', value: 1}
+
+  # §7-5: 期限の前の例外は鳴らない（promtool の時計は 1970 年なので、本物の期限はどれも先にある）。
+  # ark は Pod が PVC を使い始めたら例外が外れる。
+  - name: an exempted PVC is not warned, and the stopped exemption ends when a Pod uses the PVC
+    interval: 5m
+    input_series:
+      - series: 'kube_persistentvolumeclaim_info{namespace="monitoring",persistentvolumeclaim="grafana-pvc",volumename="pvc-grafana"}'
+        values: '1x800'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-grafana",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-grafana"}'
+        values: '1x800'
+      - series: 'kube_persistentvolumeclaim_created{namespace="monitoring",persistentvolumeclaim="grafana-pvc"}'
+        values: '0x800'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-grafana",node="golyat-1"}'
+        values: '0x800'
+      - series: 'kube_persistentvolumeclaim_info{namespace="ark-survival-ascended",persistentvolumeclaim="ark-server-data-claim",volumename="pvc-ark"}'
+        values: '1x800'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-ark",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-ark"}'
+        values: '1x800'
+      - series: 'kube_persistentvolumeclaim_created{namespace="ark-survival-ascended",persistentvolumeclaim="ark-server-data-claim"}'
+        values: '0x800'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-ark",node="golyat-1"}'
+        values: '0x800'
+      # 40 時間目に ark が起動する（kubelet の値は、Pod が PVC を使っている間だけ出る）。
+      - series: 'kubelet_volume_stats_used_bytes{namespace="ark-survival-ascended",persistentvolumeclaim="ark-server-data-claim",node="golyat-4"}'
+        values: '_x480 1000x320'
+    alert_rule_test:
+      - eval_time: 39h
+        alertname: PvcBackupMissing
+        exp_alerts: []
+      - eval_time: 42h
+        alertname: PvcBackupMissing
+        exp_alerts:
+          - exp_labels: {namespace: ark-survival-ascended, persistentvolumeclaim: ark-server-data-claim, severity: warning}
+            exp_annotations:
+              summary: PVC ark-survival-ascended/ark-server-data-claim has no recent backup
+              description: "PVC ark-survival-ascended/ark-server-data-claim has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 1d 18h 0m 0s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing
+
+  # §7-1 の 2、§7-5: 期限（2027-01-14 00:00 UTC = 1799884800）を過ぎた例外は効かず、鳴る。
+  # この test だけ時計を 2027-01-13 18:00 UTC（1799863200）から始める。最後の backup は 12/29 01:05:37（1798506337）。
+  - name: an exemption stops working after its expiry
+    start_timestamp: 1799863200
+    interval: 5m
+    input_series:
+      - series: 'kube_persistentvolumeclaim_info{namespace="monitoring",persistentvolumeclaim="grafana-pvc",volumename="pvc-grafana"}'
+        values: '1x200'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-grafana",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-grafana"}'
+        values: '1x200'
+      - series: 'kube_persistentvolumeclaim_created{namespace="monitoring",persistentvolumeclaim="grafana-pvc"}'
+        values: '1733504369x200'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-grafana",node="golyat-1"}'
+        values: '1798506337x200'
+      # この時計の開始と同時に作った PVC。backup が無い印の 0 を「1970 年に backup した」と読まず、作成から数える（§7-1 の 3）。
+      - series: 'kube_persistentvolumeclaim_info{namespace="app",persistentvolumeclaim="fresh",volumename="pvc-fresh"}'
+        values: '1x200'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-fresh",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-fresh"}'
+        values: '1x200'
+      - series: 'kube_persistentvolumeclaim_created{namespace="app",persistentvolumeclaim="fresh"}'
+        values: '1799863200x200'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-fresh",node="golyat-1"}'
+        values: '0x200'
+    alert_rule_test:
+      # 期限の 5 分前（23:55）
+      - eval_time: 5h55m
+        alertname: PvcBackupMissing
+        exp_alerts: []
+      # 期限の 2 時間後（02:00）。1/14 02:00 - 12/29 01:05:37 = 16 日 0 時間 54 分 23 秒
+      - eval_time: 8h
+        alertname: PvcBackupMissing
+        exp_alerts:
+          - exp_labels: {namespace: monitoring, persistentvolumeclaim: grafana-pvc, severity: warning}
+            exp_annotations:
+              summary: PVC monitoring/grafana-pvc has no recent backup
+              description: "PVC monitoring/grafana-pvc has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 16d 0h 54m 23s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing

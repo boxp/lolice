@@ -3,7 +3,8 @@
 ;; 期待値はチケット（trim 09:00 JST = 00:00 UTC、日次 backup 11:00 JST = 02:00 UTC）と、
 ;; 変更前の本番 RecurringJob（2026-12-09 kubectl get で確認した retain / concurrency / groups）から取る。
 ;; 使い方: bb tests/longhorn/recurring-schedule-test.bb
-(require '[clj-yaml.core :as yaml]
+(require '[cheshire.core :as json]
+         '[clj-yaml.core :as yaml]
          '[clojure.java.io :as io]
          '[clojure.string :as str])
 
@@ -43,8 +44,30 @@
          (let [o (get-in jobs [n :metadata :annotations :argocd.argoproj.io/sync-options] "")]
            (and (str/includes? o "Prune=false") (str/includes? o "Delete=false")))))
 
-(check "backup の RecurringJob は 9 件だけ"
-       (= (set (keys backups)) (set (keep (fn [[k v]] (when (= "backup" (get-in v [:spec :task])) k)) jobs))))
+;; BOXP-1522（Obsidian Projects/codex-drive-backup/spec.md §7-3）: 今まで backup の無かった巻の日次。巻ごとに 1 つ、06:00 UTC、保持 3、同時 1。
+(def drive-backups #{"drive-alertmanager" "drive-grok-videos" "drive-loki" "drive-prometheus"})
+(doseq [n (sort drive-backups)
+        :let [s (get-in jobs [n :spec])]]
+  (check (str n " がある") (some? s))
+  (check (str n " は backup・06:00 UTC") (and (= "backup" (:task s)) (= "0 6 * * *" (:cron s))))
+  (check (str n " は保持 3・同時 1") (and (= 3 (:retain s)) (= 1 (:concurrency s))))
+  (check (str n " は groups が空（巻は自分のラベルでだけ選ばれる）")
+         (and (= [] (vec (:groups s))) (= {} (:labels s)) (= {} (:parameters s)) (= n (:name s))))
+  (check (str n " は Argo の prune/delete で消さない")
+         (let [o (get-in jobs [n :metadata :annotations :argocd.argoproj.io/sync-options] "")]
+           (and (str/includes? o "Prune=false") (str/includes? o "Delete=false")))))
+
+(check "backup の RecurringJob は 02:00 の 9 件と 06:00 の 4 件だけ"
+       (= (into (set (keys backups)) drive-backups)
+          (set (keep (fn [[k v]] (when (= "backup" (get-in v [:spec :task])) k)) jobs))))
+
+;; §7-3: codex-pack を作り直す Renovate の自動 merge は 09:00〜12:59 UTC だけ（06:00 の日次の途中で作り直さない）。
+(let [rule (->> (json/parse-string (slurp (io/file root "renovate.json")) true)
+                :packageRules
+                (filter #(= ["argoproj/codex-drive-backup/codex-pack.yaml"] (:matchFileNames %))))]
+  (check "codex-pack の自動 merge の決まりは 1 つ" (= 1 (count rule)))
+  (check "codex-pack の自動 merge は 09:00〜12:59 UTC" (= ["* 9-12 * * *"] (:automergeSchedule (first rule))))
+  (check "codex-pack は platformAutomerge を使わない" (false? (:platformAutomerge (first rule)))))
 
 (let [cj (->> (docs "argoproj/longhorn/filesystem-trim-label-sync.yaml")
               (filter #(= "CronJob" (:kind %))) first)]
