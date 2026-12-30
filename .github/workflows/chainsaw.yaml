@@ -117,7 +117,7 @@ jobs:
           fi
 
   # 静的ゲート (BOXP-266): kustomize render + Rego (conftest) + workflow の unit test。
-  # kind を使わないので数十秒で終わる。chainsaw とは並列に走らせ、結果は status-check で集約する。
+  # kind は使わない。static-tests・chainsaw とは並列に走らせ、結果は status-check で集約する。
   static-policy:
     needs: detect
     runs-on: ubuntu-latest
@@ -162,9 +162,6 @@ jobs:
         uses: DeLaGuardo/setup-clojure@13.8.0
         with:
           bb: 1.13.229
-
-      - name: Repository static tests
-        uses: ./.github/actions/static-tests
 
       # BOXP-800: 対応票への引継ぎのモデル（仕様 11.6）。定理が通ること、照合の表がモデルの出力と同じであること。
       # elan は版を固定した release の実行ファイルを使う（install script を流し込まない）。
@@ -221,6 +218,42 @@ jobs:
 
       - name: Render manifests and run Rego policy (conftest test)
         run: scripts/static-manifest-check.sh
+
+  # リポジトリ内のテスト一式。static-policy の中で最も長いため別 job で並列に走らせる (BOXP-1383)。
+  # kustomize が無いと ticket-usage-test.sh は build の確認を黙って省くので、static-policy と同じ版を入れる。
+  static-tests:
+    needs: detect
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      KUSTOMIZE_VERSION: v5.8.3
+      KUSTOMIZE_SHA256: cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install kustomize
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o kustomize.tar.gz \
+            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
+          echo "${KUSTOMIZE_SHA256}  kustomize.tar.gz" | sha256sum -c -
+          tar -xzf kustomize.tar.gz kustomize
+          sudo install -m 555 kustomize /usr/local/bin/kustomize
+          rm kustomize kustomize.tar.gz
+          kustomize version
+
+      - name: Install Babashka
+        uses: DeLaGuardo/setup-clojure@13.8.0
+        with:
+          bb: 1.13.229
+
+      - name: Repository static tests
+        uses: ./.github/actions/static-tests
 
   # renovate.json を変更する PR だけ、Renovate 本体の validator で設定を strict 検証する。
   renovate-config-validator:
@@ -945,6 +978,7 @@ jobs:
       - detect
       - adr
       - static-policy
+      - static-tests
       - renovate-config-validator
       - renovate-coverage
       - renovate-automerge-guard

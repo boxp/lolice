@@ -76,11 +76,12 @@ value: "150"
 ---
 # BOXP-619 L1e: Longhorn 本体更新後に各 volume の engine を既定 engine image へ自動で live upgrade する。
 # 1 ノードあたり同時 1 volume ずつに制限し、段階的に進める（0 にすると自動 upgrade を止める）。
-# BOXP-1288: 1.12.2 → 1.13.1 は戻せない更新のため、本体の更新と engine の更新を分けて観測する。
-# 本体更新の前に 0（自動 upgrade 停止）にし、本体更新後 1 日の観測を終えてから 1 へ戻す。
+# BOXP-1288: 戻せない本体更新（1.12.2 → 1.13.1、2026-12-29）の間は 0 にして engine の更新を分けた。
+# 本体更新後 1 日の観測（trim・snapshot cleanup・定期 backup）が合格したので 1 へ戻した。
+# 次に戻せない本体更新をするときも、先に 0 にしてから本体を上げ、観測後に 1 へ戻す。
 apiVersion: longhorn.io/v1beta2
 kind: Setting
 metadata:
   name: concurrent-automatic-engine-upgrade-per-node-limit
   namespace: longhorn-system
-value: "0"
+value: "1"

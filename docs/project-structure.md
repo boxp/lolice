@@ -15,7 +15,7 @@ loliceプロジェクトは、オンプレミスのKubernetesクラスタを管�
 │   └── workflows/           # GitHub Actions ワークフロー
 │       ├── argocd-diff.yaml # ArgoCD diff（情報用）
 │       ├── argocd-prune-guard.yaml # 親 argocd-apps の削除チェック（BOXP-864、必須ではない）
-│       ├── chainsaw.yaml    # Manifest Validation（static-policy / chainsaw / status-check）
+│       ├── chainsaw.yaml    # Manifest Validation（static-policy / static-tests / chainsaw / status-check）
 │       └── gitleaks.yaml
 ├── .gitignore               # Gitの除外ファイル設定
 ├── LICENSE                  # ライセンスファイル
