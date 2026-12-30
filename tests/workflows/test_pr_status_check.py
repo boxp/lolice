@@ -65,6 +65,32 @@ class StatusCheckWiringTest(unittest.TestCase):
         self.assertIn('python3 -B -m unittest discover -s tests/workflows', block)
         self.assertEqual(block.count('sha256sum -c -'), 2, 'kustomize and conftest downloads must be checksum verified')
 
+    def test_static_tests_run_in_their_own_unconditional_job(self):
+        # BOXP-1383: static-policy と並列に走らせる。条件や continue-on-error が付くと失敗が必須判定に届かない。
+        block = job_block(self.text, 'static-tests')
+        self.assertIn('uses: ./.github/actions/static-tests\n', block)
+        self.assertEqual(self.text.count('uses: ./.github/actions/static-tests\n'), 1)
+        self.assertIsNone(re.search(r'^\s+(- )?if:', block, flags=re.MULTILINE))
+        self.assertNotIn('continue-on-error', block)
+        self.assertIn('needs: detect\n', block)
+        # kustomize が無いと ticket-usage-test.sh は build の確認を黙って省く。版は static-policy と揃える。
+        self.assertEqual(block.count('sha256sum -c -'), 1)
+        for key in ('KUSTOMIZE_VERSION', 'KUSTOMIZE_SHA256'):
+            pin = re.compile(rf'^      {key}: (\S+)$', flags=re.MULTILINE)
+            self.assertEqual(pin.findall(block), pin.findall(job_block(self.text, 'static-policy')))
+            self.assertEqual(len(pin.findall(block)), 1)
+        self.assertIn('uses: DeLaGuardo/setup-clojure@', block)
+
+    def test_static_policy_keeps_every_other_check(self):
+        block = job_block(self.text, 'static-policy')
+        for run in ('bash tests/kohako-studio/render-check.sh',
+                    'tests/incident/lean/Handoff.lean', 'tests/incident/lean/AlertReview.lean',
+                    'tests/hermes-agent/lean/Reconcile.lean', 'tests/grok-video-storage/lean/OneShot.lean',
+                    'bash scripts/alert-entry-dashboard/test.sh', 'bash tests/argocd-upstream/test.sh',
+                    'scripts/argocd-upstream/vendor.sh --check', 'bash scripts/kohako-hikae-dashboard/test.sh',
+                    'unittest discover -s tests/codex-workspace', 'conftest verify --no-color -p policy/references'):
+            self.assertIn(run, block)
+
     def test_chainsaw_still_selects_components_from_detect(self):
         block = job_block(self.text, 'chainsaw')
         self.assertIn("if: needs.detect.outputs.has_tests == 'true'", block)
