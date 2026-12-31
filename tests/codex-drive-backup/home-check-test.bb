@@ -291,6 +291,12 @@ int openat(int d, const char *p, int f, ...) { if (!strcmp(p, \"open\") || strst
   (let [r (use-check "repos" h)]
     (check "repos: a worktree whose repository is outside the home -> why=outside"
            (and (= 1 (:exit r)) (line? r (str "HOME-REPO p=" (id h wt) " kind=worktree why=outside known=0")) (line? r "HOME-REPOS code=ng repos=2 worktrees=1 ok=2 ng=1 known=0")) (:all r))))
+;; .git そのものが、home の外の健全なリポジトリへのリンク
+(let [{:keys [h a]} (home) outside (str (tmp) "/moved.git")]
+  (fs/copy-tree (str a "/.git") outside) (fs/delete-tree (str a "/.git")) (fs/create-sym-link (str a "/.git") outside)
+  (let [r (use-check "repos" h)]
+    (check "repos: .git is a link to a repository outside the home -> why=outside"
+           (and (= 1 (:exit r)) (= (str "HOME-REPO p=" (id h a) " kind=repo why=outside known=0\nHOME-REPOS code=ng repos=2 worktrees=0 ok=1 ng=1 known=0\n") (:out r))) (:all r))))
 (let [{:keys [h]} (home) _ (fs/delete-tree (str h "/ghq")) r (use-check "repos" h)] (check "repos: nothing under ghq -> no_repo" (and (= 1 (:exit r)) (= "HOME-REPOS code=no_repo repos=1 worktrees=0 ok=1 ng=0 known=0\n" (:out r))) (:all r)))
 (def tdir "/Documents/obsidian-headless/BOXP/Tickets/")
 (defn ticket [h n id] (fs/create-dirs (str h tdir)) (spit (str h tdir "BOXP-" n ".md") (str "---\nid: " id "\ntype: task\n---\n\n# SECRET\n")))

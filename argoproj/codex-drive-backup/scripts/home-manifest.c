@@ -176,6 +176,7 @@ static void do_file(int d, const char *path, const char *name, const struct stat
   const rec *p = in_prev(s);
   if (p || hot(s)) {
     if (!peek(d, path, name, s, buf)) { if (!vanished()) emit(s, UNREADABLE, 0); return; }
+    // この後で書き換わっても誤らない。書けば ctime が変わるので、戻した側では「変わった」になり、このハッシュとは比べない
     if (p) n_reused++;
     emit(s, p ? OK : HOT, p ? p->hash : 0);
     return;

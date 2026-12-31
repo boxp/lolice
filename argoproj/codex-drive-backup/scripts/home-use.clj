@@ -27,10 +27,10 @@
                        "git" "-C" dir args))))
 
 (defn outside?
-  "worktree の本体が home の外にあるか（もう無い時も）。.git は絶対パスなので、戻した側でなく元の home を調べてしまうのを防ぐ。"
+  "worktree の本体や .git のリンク先が home の外にあるか（もう無い時も）。どちらも絶対パスなので、戻した側でなく元の home を調べてしまうのを防ぐ。"
   [home dir]
-  (when (fs/regular-file? (fs/path dir ".git"))
-    (when-let [to (second (re-find #"\Agitdir: ([^\n]+)" (slurp (str dir "/.git"))))]
+  (let [git (fs/path dir ".git")]
+    (when-let [to (if (fs/regular-file? git) (second (re-find #"\Agitdir: ([^\n]+)" (slurp (str git)))) git)]
       (not (fs/starts-with? (fs/canonicalize (.resolve (fs/path dir) to)) (fs/canonicalize home))))))
 
 (defn repo-problem [home dir]
