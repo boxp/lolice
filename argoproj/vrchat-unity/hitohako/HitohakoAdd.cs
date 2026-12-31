@@ -24,7 +24,7 @@ public static class HitohakoAdd
         var no = Begin(p, log); if (no != null) return no; if (marks.Has("result")) return "failed: もう送ってある。もう送らない"; if (marks.Has("sending")) return "要確認 前の送信の結果が分からない。先に、読むだけの段で確かめる";
         cover = picture; if (!File.Exists(cover)) return "failed: 表紙の絵が無い。何も送っていない"; if (off()) return "later 設定が外された。何も送っていない"; kept = File.ReadAllBytes(plan.scene); folder = Prints();
         if (!File.Exists(record) || File.ReadAllText(record).Trim() != Made()) return "failed: 場面か一式のファイルが、検査した時と違う。何も送っていない"; // Unity が開いてから今まで（ログインを待つ間など）に直された物を、検査した物と取り違えない
-        Say("ご本人を呼ぶ前の確かめ: " + plan.name); try { await warm(); await Look(); trying = true; try { await dry(); } finally { trying = false; } } catch (Exception e) { return "failed: 送れる形になっていない（" + Why(e) + "）。何も送っていない"; }
+        Say("ご本人を呼ぶ前の確かめ: " + plan.name); try { await warm(); await Look(); trying = true; try { await dry(); } finally { trying = false; } } catch (Exception e) { return marks.Has("sending") ? Cut(p, Why(e)) : "failed: 送れる形になっていない（" + Why(e) + "）。何も送っていない"; } // 印があるのは、前の送信が遅れて届いていた時（Late）
         guide = HitohakoAddGuide.Open(plan.name, memo, cover, plan.keep.Length); var how = await Turns(warm, off, shot); Show(g => g.End(how)); await Task.Delay(how.StartsWith("ok", StringComparison.Ordinal) ? 20000 : 40000); return how; // 本人が終わりを読めるように、少し待つ
     }
     // 前の送信の結果が分からない時に、読むだけ
@@ -47,7 +47,7 @@ public static class HitohakoAdd
         for (var tries = 0; ;)
         {
             if (Quit(off)) return "later あとにする。何も送っていない"; string why; AddRules.Step step;
-            try { Show(g => g.Now(HitohakoAddGuide.Phase.Prepare)); Say("用意しています: " + plan.name); await warm(); await Ready(); } catch (Exception e) { return Quit(off) || Root() == null ? "later あとにする。何も送っていない" : "failed: 用意できない（" + Why(e) + "）。何も送っていない"; } // 用意の途中で、本人が窓を閉じた時を含む
+            try { Show(g => g.Now(HitohakoAddGuide.Phase.Prepare)); Say("用意しています: " + plan.name); await warm(); await Ready(); } catch (Exception e) { return marks.Has("sending") ? Cut(plan, Why(e)) : Quit(off) || Root() == null ? "later あとにする。何も送っていない" : "failed: 用意できない（" + Why(e) + "）。何も送っていない"; } // 用意の途中で、本人が窓を閉じた時を含む
             (step, why) = await Turn(off, shot); shot = null;
             if (step == AddRules.Step.Later || step == AddRules.Step.Retry || step == AddRules.Step.Renew) // 押されていない。印を外す
             {
@@ -82,8 +82,15 @@ public static class HitohakoAdd
         var bad = (int)check.Invoke(null, new object[] { go }); if (bad != 0) throw new Exception("この版の検査に不合格が " + bad + "件ある"); pipe = Fresh(); // 検査が場面に触っていても、送る物に残さない
         if (Changed() != null) throw new Exception("検査の後に、場面か、一式のファイルが変わっている");
         var u = APIUser.CurrentUser; if (!APIUser.IsLoggedIn || u == null) throw new Exception("VRChat のログインが切れている"); if (!u.canPublishAvatars) throw new Exception("このアカウントはアバターを送れない");
-        var gone = marks.Gone(); rows = (await Again(Mine)).Where(r => !gone.Contains(r.Key)).ToDictionary(r => r.Key, r => r.Value); var keep = new List<AddRemote>(); foreach (var k in plan.keep) keep.Add(await Again(() => Remote(k.id, false)));
+        var gone = marks.Gone(); await Late(gone); rows = (await Again(Mine)).Where(r => !gone.Contains(r.Key)).ToDictionary(r => r.Key, r => r.Value); var keep = new List<AddRemote>(); foreach (var k in plan.keep) keep.Add(await Again(() => Remote(k.id, false)));
         no = AddRules.Before(plan, keep, rows, u.id); if (no != null) throw new Exception(no); before = new AddBefore { me = u.id, keep = keep.ToArray() };
+    }
+    static async Task Late(ICollection<string> gone) // 前に「無い」と決めた ID が、いまも無いか。あれば、前の送信が遅れて届いていた。印を元へ戻して止める（次は読むだけになる）
+    {
+        foreach (var id in gone) for (var n = 0; !AddRules.Lost(await Again(() => Remote(id, false))); n++)
+        {
+            if (n == AddRules.Waits.Length) { marks.Back(id); throw new Exception("前に「無い」と読んだ " + id + " が、VRChat に見つかった"); } if (n == 0) Say("前に「無い」と読んだアバターが見えます。消えかけの物かもしれないので、90秒ほど読み直します"); await Task.Delay(AddRules.Waits[n] * 1000);
+        }
     }
     static PipelineManager Only()
     {
@@ -236,8 +243,8 @@ public static class HitohakoAdd
         for (var n = 0; ; n++)
         {
             await Task.Delay(AddRules.Waits[n] * 1000); var u = APIUser.CurrentUser; if (u == null || u.id != was.me) throw new Exception("VRChat のログインが、用意した時と違う");
-            var id = marks.Has("id") ? marks.Read("id") : ""; var now = id == "" ? null : await Again(() => Remote(id, true)); var also = new List<AddRemote>(); if (marks.Has("ids")) foreach (var o in marks.Read("ids").Split('\n').Distinct().Where(o => o != id)) also.Add(await Again(() => Remote(o, false))); var list = await Again(Mine);
-            Func<IList<AddRemote>, AddResult> judge = all => AddRules.Judge(plan, was, old, gone, marks.Has("pressed"), id, marks.Has("print") ? marks.Read("print").Split('\t')[0] : "", now, also, list, all); var r = judge(null);
+            var id = marks.Has("id") ? marks.Read("id") : ""; var now = id == "" ? null : await Again(() => Remote(id, true)); var also = new List<AddRemote>(); if (marks.Has("ids")) foreach (var o in marks.Read("ids").Split('\n').Distinct().Where(o => o != id)) also.Add(await Again(() => Remote(o, false))); foreach (var o in gone) also.Add(await Again(() => Remote(o, false))); var list = await Again(Mine);
+            Func<IList<AddRemote>, AddResult> judge = all => AddRules.Judge(plan, was, old, gone, marks.Has("pressed"), guard != null && guard.Started, id, marks.Has("print") ? marks.Read("print").Split('\t')[0] : "", now, also, list, all); var r = judge(null);
             if (r.Verdict != AddVerdict.Unsure) { var keep = new List<AddRemote>(); foreach (var k in was.keep) keep.Add(await Again(() => Remote(k.id, false))); r = judge(keep); }
             if (r.Good || n + 1 == AddRules.Waits.Length) return r; if (n == 0) Say("まだ言い切れません。遅れて届く事があるので、90秒ほど読み直します");
         }
@@ -296,7 +303,9 @@ public class AddMarks // 送信の印。1つの計画に1つの場所
     public void Put(string n, string text) { if (Has(n)) throw new IOException("印がもうある: " + n); Write(n, text); }
     public void Write(string n, string text) { using (var f = new FileStream(At(n + ".tmp"), FileMode.Create)) { var b = Encoding.UTF8.GetBytes(text + "\n"); f.Write(b, 0, b.Length); f.Flush(true); } if (Has(n)) File.Delete(At(n)); File.Move(At(n + ".tmp"), At(n)); } // 書き切ってから名前を付ける（途中で落ちた物を印と数えない）
     public void Clear() { var n = 1; while (Directory.Exists(At("absent-" + n))) n++; Directory.CreateDirectory(At("absent-" + n)); foreach (var m in new[] { "pressed", "id", "ids", "print", "sending" }) if (Has(m)) File.Move(At(m), Path.Combine(At("absent-" + n), m)); } // 無いと言い切れた1回の印を、よける。「送信中」は最後（途中で落ちても、次は読む所から）
-    public HashSet<string> Gone() { return new HashSet<string>(Directory.GetDirectories(dir, "absent-*").SelectMany(d => new[] { "id", "ids" }.Select(n => Path.Combine(d, n))).Where(File.Exists).SelectMany(File.ReadAllLines).Where(l => l != "")); } // 前に予約して、消えた ID。後から一覧に出る事がある
+    public void Back(string id) { var d = Directory.GetDirectories(dir, "absent-*").First(x => Ids(x).Contains(id)); Put("sending", DateTime.UtcNow.ToString("o")); foreach (var m in new[] { "pressed", "id", "ids", "print" }) if (File.Exists(Path.Combine(d, m))) File.Move(Path.Combine(d, m), At(m)); } // よけた印を、元へ戻す。「送信中」は最初（同じ理由）
+    static IEnumerable<string> Ids(string d) { return new[] { "id", "ids" }.Select(n => Path.Combine(d, n)).Where(File.Exists).SelectMany(File.ReadAllLines).Where(l => l != ""); }
+    public HashSet<string> Gone() { return new HashSet<string>(Directory.GetDirectories(dir, "absent-*").SelectMany(Ids)); } // 前に「無い」と決めた ID。一覧に残っている事も、遅れて見つかる事もあるので、いつも ID で読み直す
 }
 
 public static class AddRules
@@ -320,7 +329,7 @@ public static class AddRules
     }
     public static string WrongKit(AddPlan p, AddLabel l) { return l == null || l.series != p.series || l.set != p.set || l.revision != p.revision ? "一式の札が、計画と違う" : null; }
     static string Part(string url, int n) { var m = Regex.Match(url ?? "", @"/(file_[0-9a-f-]{36})/([0-9]+)(/|$)"); return m.Success ? m.Groups[n].Value : ""; } public static string FileId(string url) { return Part(url, 1); } public static string FileNo(string url) { return Part(url, 2); }
-    static bool Lost(AddRemote r) { return r == null || !r.exists || r.release == "hidden"; } // VRChat で消した物は、番号だけが残る事がある
+    public static bool Lost(AddRemote r) { return r == null || !r.exists || r.release == "hidden"; } // VRChat で消した物は、番号だけが残る事がある
     static bool Hidden(string[] row) { return row[3] == "hidden"; }
     public static string Before(AddPlan p, IList<AddRemote> keep, IDictionary<string, string[]> list, string me) // 番を出してよいか。だめなら、その理由
     {
@@ -331,11 +340,12 @@ public static class AddRules
         }
         return list.Values.Any(r => r[4] == p.name && !Hidden(r)) ? "「" + p.name + "」という名前のアバターが、もうある" : null;
     }
-    // 読んだ値だけで決める（仕様12節の「読んだ結果」の表）。also: 新しい ID の控えのほかに、場面へ割り込んだ ID。keep が null の時は、変えない体をまだ読んでいない
-    public static AddResult Judge(AddPlan p, AddBefore was, IDictionary<string, string[]> old, ICollection<string> gone, bool pressed, string id, string print, AddRemote now, IList<AddRemote> also, IDictionary<string, string[]> list, IList<AddRemote> keep)
+    // 読んだ値だけで決める（仕様12節の「読んだ結果」の表と「遅れて届く物」）。started: この回で、SDK が中身を送り始めた。also: 新しい ID の控えのほかに、場面へ割り込んだ ID と、前に「無い」と決めた ID。keep が null の時は、変えない体をまだ読んでいない
+    public static AddResult Judge(AddPlan p, AddBefore was, IDictionary<string, string[]> old, ICollection<string> gone, bool pressed, bool started, string id, string print, AddRemote now, IList<AddRemote> also, IDictionary<string, string[]> list, IList<AddRemote> keep)
     {
-        var extra = list.Values.Where(r => !Hidden(r) && r[0] != id && !old.ContainsKey(r[0]) && !gone.Contains(r[0])).ToArray(); Func<string, AddResult> unsure = s => new AddResult { Verdict = AddVerdict.Unsure, Id = id, Text = s + "。印は残した。もう一度送らない" };
+        var extra = list.Values.Where(r => !Hidden(r) && r[0] != id && !old.ContainsKey(r[0]) && !gone.Contains(r[0])).ToArray(); Func<string, AddResult> unsure = s => new AddResult { Verdict = AddVerdict.Unsure, Id = id, Text = s + "。印は残した。もう一度送らない" }; // gone は、一覧ではなく、ID で読み直した物（also）で見る
         var other = also.FirstOrDefault(o => !Lost(o)); if (other != null && (id == "" || Lost(now))) return unsure("新しい ID の控えのほかに、" + other.id + " が VRChat にある" + (other.pending ? "（予約だけ）" : ""));
+        if (started && Lost(now)) return unsure("中身を送り始めたのに、" + id + " が VRChat に見えない（遅れているのかもしれない）"); // 送り始めた後は、SDK は予約を消さない
         if (id == "" && pressed) return unsure("本人が押した後、新しい ID を受け取れていない。空の予約が残ったかもしれない（中身は送られていない）" + (extra.Length == 0 ? "" : "。控えに無いアバターが " + extra.Length + "体ある"));
         if (id == "" || Lost(now)) { if (extra.Length != 0) return unsure("新しいアバターは無いが、控えに無いアバターが " + extra.Length + "体ある"); } else if (now.pending) return unsure(id + " の予約だけが残っている（中身は届いていない）"); else if (now.author != was.me) return unsure(id + " の作者が、ログインしている人と違う");
         // ここまで来れば、送信済みか、無いかの、どちらか。前からのアバターが同じかを見る
@@ -358,6 +368,7 @@ public class AddGuard
     public string Broken { get; private set; } // この用意が使えなくなった理由
     public string Stopped { get; private set; } // この見張りが、書き出しか送信の前に止めた理由。その時は、SDK から終わりの知らせが来ない
     public bool Busy { get; private set; } // 書き出しか送信の途中
+    public bool Started { get; private set; } // SDK が中身を送り始めた
     public bool Over { get; private set; } // 終わったか、止めた
     public bool Fresh { get { return Reserved == "" && Broken == null && !Busy && !Over; } }
     public void Spoil(string why) { if (Broken != null) return; Broken = why; say("この用意は使えません: " + why); }
@@ -378,7 +389,7 @@ public class AddGuard
     public void BuildStart(Func<string> wrong) { if (Busy) { Tick(); throw new Exception("前の書き出しか送信が、まだ終わっていない"); } Check(wrong); Busy = true; built = false; } // wrong: 送る内容が、決めた物と違う所
     public void Built() { Check(null); built = true; }
     public void BuildFinish() { if (built) Check(null); else Finish(); } // SDK は、書き出しが終わった時と、送信が終わった時に「終わり」と言う。書き出せた後の1つ目は、まだ途中
-    public void UploadStart() { Tick(); Busy = true; } // ここからは止めない。止めると、空の予約が残る
+    public void UploadStart() { Tick(); Busy = Started = true; } // ここからは止めない。止めると、空の予約が残る
     public void Failed() { Tick(); built = false; }
     public void Finish() { Tick(); Over = true; Busy = false; }
 }
