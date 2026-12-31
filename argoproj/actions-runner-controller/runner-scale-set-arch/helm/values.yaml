@@ -11,6 +11,9 @@ minRunners: 0
 # These image builds are intentionally serialized on the single GPU worker.
 # Its CPU is heavily reserved by other workloads, so a modest request lets the
 # runner schedule while retaining headroom through the 8 CPU limit.
+# BOXP-1542: since kohako-stt-haas took 2 CPU of this node (2026-12-20), a 2 CPU request has fit
+# only about 2% of the time, so the Pod stayed Pending. 500m matches the hitohako-gbc runner,
+# which shares the node.
 maxRunners: 1
 template:
   spec:
@@ -25,7 +28,7 @@ template:
       - /home/runner/run.sh
       resources:
         requests:
-          cpu: 2
+          cpu: 500m
           memory: 8Gi
           ephemeral-storage: 100Gi
         limits:
