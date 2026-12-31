@@ -5,6 +5,8 @@ metadata:
   namespace: kohako-studio
   annotations:
     argocd.argoproj.io/sync-wave: "1"
+    # BOXP-1557: この Secret は起動の時に 1 回だけ読む。後からできた時・入れ替えた時に Pod を起動し直す。
+    secret.reloader.stakater.com/reload: "kohako-cli-device-access"
 spec:
   replicas: 1
   # RWO PVC、単一 writer JSON、メモリ内承認のため 1 を超えてはならない。
