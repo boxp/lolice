@@ -64,24 +64,33 @@ public static class HitohakoUpdate
         var skins = go.GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(s => s.sharedMesh != null).ToArray(); if (skins.Length == 0 || !skins.Any(s => AssetDatabase.GetAssetPath(s.sharedMesh).StartsWith(plan.folder + "/", StringComparison.Ordinal))) throw new Exception("場面のアバターが、この版の一式から作られていない");
         var check = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(plan.checker)).FirstOrDefault(t => t != null)?.GetMethod("Check", BindingFlags.Static | BindingFlags.Public, null, new[] { typeof(GameObject) }, null); if (check == null) throw new Exception("この版の検査の台本が見つからない: " + plan.checker);
         var bad = (int)check.Invoke(null, new object[] { go }); if (bad != 0) throw new Exception("この版の検査に不合格が " + bad + "件ある");
-        EditorSceneManager.OpenScene(plan.scene); var pipe = Only(); target = pipe.gameObject; Edited = null; exported = false; // 検査や本人が場面に触っていても、送る物に残さない。ここから先の直しは、Changed が見る
+        var pipe = Fresh(); // 検査や本人が場面に触っていても、送る物に残さない
         if (!APIUser.IsLoggedIn || APIUser.CurrentUser == null) { Panel(); throw new Exception("VRChat のログインが切れています。VRChat SDK の画面でログインしてから、もう一度選んでください"); }
         if (!APIUser.CurrentUser.canPublishAvatars) throw new Exception("このアカウントはアバターを送れない");
         var mine = await Mine(); var now = await Remote(); stop = UpdateRules.WrongTarget(plan, now, APIUser.CurrentUser.id, pipe.blueprintId); if (stop != null) throw new Exception(stop);
         if (!mine.ContainsKey(plan.id)) throw new Exception("自分のアバターの一覧に、更新先が無い"); return new Found { Now = now, Mine = mine, Pipe = pipe };
     }
+    static PipelineManager Fresh() { EditorSceneManager.OpenScene(plan.scene); var pipe = Only(); target = pipe.gameObject; Edited = null; exported = false; return pipe; } // 場面をファイルから開き直す。保存していない直しは残らない。ここから先の直しは、Changed が見る
     static void Put(PipelineManager pipe) // ここで初めて、場面へ更新先の ID を書く（組み立てた物は prefab の実体なので、記録しないと保存されない）
     {
         if (pipe.blueprintId == plan.id) return; if (!string.IsNullOrWhiteSpace(pipe.blueprintId)) throw new Exception("場面に別の ID が入っている"); var scene = pipe.gameObject.scene;
         pipe.blueprintId = plan.id; PrefabUtility.RecordPrefabInstancePropertyModifications(pipe); EditorUtility.SetDirty(pipe); EditorSceneManager.MarkSceneDirty(scene); if (!EditorSceneManager.SaveScene(scene) || !File.ReadAllText(plan.scene).Contains(plan.id)) throw new Exception("場面に更新先の ID を保存できない");
     }
-    internal static async Task Try(Func<Task> build) { await Look(); if (build != null) { trying = true; try { await build(); } finally { trying = false; } } Put(Only()); } // 本人を呼ぶ前の確かめ: 見る → 書き出しだけの試し → 場面へ ID
+    internal static async Task Try(Func<Task> build) // 本人を呼ぶ前の確かめ: 見る → 書き出しだけの試し → 場面へ ID
+    {
+        await Look(); if (build != null) { trying = true; try { await build(); } finally { trying = false; } Fresh(); } // 試しの後に入った直しを、ID と一緒に保存しない
+        if (!Gone()) Put(Only()); // 見ている間に直された場面（着ごと消した・別の場面を開いた時も）には書かない。呼んだ側が Edited を見て、開き直す
+    }
+    internal static void Restore(byte[] was) // 場面のファイルを、本人を呼ぶ前の確かめが済んだ時の中身へ戻す。開いている場面のファイルを書き換えると、Unity が「読み直すか」の窓を出す事があるので、何も無い場面に替えてから書いて、読み込ませておく
+    {
+        if (File.ReadAllBytes(plan.scene).SequenceEqual(was)) return; EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single); File.WriteAllBytes(plan.scene, was); AssetDatabase.ImportAsset(plan.scene); Say("書き出しの時に保存された場面を、確かめた時の中身へ戻しました");
+    }
     internal static async Task<UpdateRemote> Ready() // 見る → 場面へ ID → SDK の画面に出す → 見張りを付ける
     {
         var f = await Look(); Put(f.Pipe); File.WriteAllLines(Path.Combine(Dir, "before.list"), f.Mine.Values); File.WriteAllText(Path.Combine(Dir, "before.json"), JsonUtility.ToJson(f.Now));
         await Show(f.Pipe); if (Edited != null) return f.Now; SessionState.SetString(Armed, plan.planId); Attach(); return f.Now; // 用意の間に直された物は、使わない（進行役が Edited を見て、用意し直す）
     }
-    static bool Gone() { if (held && Edited == null && target == null) Edited = Fixed + "（着が場面から無くなった）"; return Edited != null; }
+    internal static bool Gone() { if (held && Edited == null && target == null) Edited = Fixed + "（着が場面から無くなった）"; return Edited != null; }
     static async Task Show(PipelineManager pipe) // 途中で直されたら、そこでやめる
     {
         if (Gone()) return; var panel = Panel(); var shown = pipe.GetComponent<VRCAvatarDescriptor>();

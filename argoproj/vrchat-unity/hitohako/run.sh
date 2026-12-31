@@ -275,8 +275,8 @@ stage() { # $1=build | update | verify $2…=着 → 0 結果が ok / 1 それ�
   if [ $first -ge 3 ] || { [ $first -gt 0 ] && editor_open owner; }; then say "$v: ご本人の Unity が先に開いたので、こちらは閉じて待ちます"; set_aside; return 2; fi
   tidy_log "$L/editor.raw" "$L/editor.log"; tidy_log "$L/cli.raw" "$L/cli.txt"
   [ -s "$L/end" ] || lost "$v" "Unity が途中で終わった（$((SECONDS - t))秒）" > "$L/end"
-  put_back "$L" "$v" "$@" || { echo broken >> "$L/end"; return 1; }
-  n="$(head -n1 "$L/end")"; say "$v の結果（$*）: $n"; [[ "$n" == ok* ]]
+  local back=; put_back "$L" "$v" "$@" || { back=1; echo broken >> "$L/end"; } # 戻せなくても、結果の行は書く（送ったかもしれない体を隠さない）
+  n="$(head -n1 "$L/end")"; say "$v の結果（$*）: $n${back:+。前からあったファイルを、控えから戻せなかった}"; [ -z "$back" ] && [[ "$n" == ok* ]]
 }
 do_build() { # いま見ている着を組み立てて検査する。済んでいても、一式か検査の道具（by。表紙もこれが撮る）が前と違えば、外して組み立て直す
   local f r pic="$O/build/shots/00_hyoushi.png"

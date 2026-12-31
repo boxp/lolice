@@ -76,6 +76,7 @@ case "$j $m" in
   "update same2") dry; n=0; for i in $ids; do n=$((n + 1)); sending $i; [ $n = 2 ] && { result $i unchanged; end "failed: 2体目は更新されていない（前のまま）"; }; result $i ok; done ;; # 2体目が断られて、前のまま。道具はそこで全部止める
   "update crash") dirty; dry; exit 139 ;; # 番を待つ間に落ちる（まだ何も送っていない）
   "update cut2") dry; n=0; for i in $ids; do n=$((n + 1)); sending $i; [ $n = 2 ] && exit 139; result $i ok; done ;; # 2体目の途中で落ちる
+  "update lostdirty") dirty; dry; sending $one; exit 139 ;; # 1体目を送っている途中で落ちる。前からあったファイルも変わっている
   "update wait") dry; sending $one; echo "本人の操作待ち: 窓" > "$HITOHAKO_OUT/ui.txt"; waits; result $one ok; [ -e "$HITOHAKO_OUT/stop" ] && end "later あとにする。更新した 1体"; for i in ${ids#$one}; do sending $i; result $i ok; done; end "ok 更新した 全部" ;;
   "update frozen") dirty; dry; sending $one; echo "本人の操作待ち: 窓" > "$HITOHAKO_OUT/ui.txt"; echo 1 > "$HITOHAKO_OUT/alive"; trap '' TERM; waits ;; # 送信の途中で固まった: 「動いている」の印が書き直されず、ふつうの終わりの頼みも聞かない
   "update alive") dry; echo "本人の操作待ち: 押してください" > "$HITOHAKO_OUT/ui.txt"; for _ in $(seq 300); do echo 1 > "$HITOHAKO_OUT/alive"; touch "$FAKE/waiting.update"; [ -e "$FAKE/go.update" ] && break; sleep 0.2; done; for i in $ids; do sending $i; result $i ok; done; end "ok 更新した 全部" ;; # 本人を長く待つ間も、印を書き直し続ける
@@ -387,12 +388,16 @@ s_stuck() {
 new stuck dirty; touch "$C/failcp"; ship; go; done_n 1; ok "（控えから戻せないファイルがある時は、控えを残す）" '[ -e "$S/backup.ok" ] && grep -q 戻せないファイル "$C/log"'; rm "$C/failcp"
 open_owner; until_ 'state yield'; echo owner > "$O/Assets/a b.png"; kill $owner; plan '2 build'; ok "その後に本人が直した物は、次の回でも控えで消さない。控えは残す" 'done_n 2 && [ "$(calls)" = "build:henshin $B3" ] && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ "$(cat "$S/backup.kept/"*"/Assets/a b.png")" = png ]'; off; ok "外されても、その控えは残す" '[ "$(ls "$S")" = backup.kept ]'
 }
+s_stucklost() {
+new stucklost ok lostdirty; ship; go; done_n 1; touch "$C/failcp"; plan '2 update'; done_n 2; ok "送っている間に Unity が落ち、前からあったファイルも控えから戻せなかった: それでも結果の行に「要確認」と、どの体かを書く。控えは残す" 'l=$(grep -o "update の結果.*" "$C/log") && [[ "$l" == "update の結果（henshin seifuku shifuku）: 要確認 Unity が途中で終わった"*"体がある: $(title henshin)。印は残した"* ]] && grep -q 戻せないファイル "$C/log" && [ -e "$S/backup.ok" ] && [ -e "$N/p-henshin-1/sending" ] && [ "$(jq -r .unsure "$S/out/status.json")" = henshin ]'
+rm "$C/failcp"; plan '3 update'; ok "控えから戻せるようになった次の回は、1体目を読むだけ" 'done_n 3 && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku verify:henshin" ]'; off
+}
 s_cutowner() {
 new cutowner ok; echo wait > "$C/build.seifuku"; ship; go; until_ '[ -e "$C/waiting.build" ]'; stop_pod; echo owner > "$O/Assets/a b.png"; open_owner; go
 ok "途中で切れた後に本人が先に開いていたら、本人の変更を消さない。控えは残す" 'until_ "state yield" && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ ! -e "$O/Assets/HitohakoUpdate" ] && [ "$(cat "$S/backup.kept/"*"/Assets/a b.png")" = png ] && [ "$(calls)" = "build:henshin build:seifuku" ]'; kill $owner; off; ok "外されても、その控えは残す" '[ "$(ls "$S")" = backup.kept ]'
 }
 
-par=(s_build6 s_onebad s_pickbuild s_there s_full s_cut s_running s_swap s_retool s_swapup s_none s_start s_late s_early s_update s_rest s_changed s_retry s_temps s_retrynew s_lost s_died s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_gate s_sets s_hang s_frozen s_alive s_verifyoff s_queue s_plans s_after s_afternew s_afterfail s_afterlost s_afterstuck); seq=(s_sweep s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
+par=(s_build6 s_onebad s_pickbuild s_there s_full s_cut s_running s_swap s_retool s_swapup s_none s_start s_late s_early s_update s_rest s_changed s_retry s_temps s_retrynew s_lost s_died s_stucklost s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_gate s_sets s_hang s_frozen s_alive s_verifyoff s_queue s_plans s_after s_afternew s_afterfail s_afterlost s_afterstuck); seq=(s_sweep s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
 [ ${#want[@]} = 0 ] || { par=(); seq=("${want[@]}"); } # 名前を渡すと、その場面だけを流す
 for f in "${par[@]}"; do while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-6}" ]; do sleep 0.2; done; $f > "$T/$f.out" 2>&1 & done; wait # 一度に6つまで
 for f in "${par[@]}"; do cat "$T/$f.out"; done; for f in "${seq[@]}"; do $f; done
