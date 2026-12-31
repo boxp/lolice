@@ -154,8 +154,9 @@ exec /bin/rm "$@"
 S
 cat > "$T/bin/tar" <<'S'
 #!/bin/bash
-# 回の終わりに渡す結果を、まとめられない（failtar）・届いた一式を開いている途中で、空きが尽きる（fulltar）
+# 結果をまとめられない（failpack。回の終わりの分だけなら failtar）・届いた一式を開いている途中で、空きが尽きる（fulltar）
 [ -e "$FAKE/failtar" ] && [[ "$*" == *" owari" ]] && exit 1
+[ -e "$FAKE/failpack" ] && [[ "$*" == *"/out/.result "* ]] && { echo half > "${*: -2:1}"; exit 2; }
 [ -e "$FAKE/fulltar" ] && [[ "$1" == xzf ]] && { echo x >> "$FAKE/fulltar"; echo half > "$4/half"; exit 2; }
 exec /usr/bin/tar "$@"
 S
@@ -598,6 +599,10 @@ new powercode wait; ship; go; until_ '[ -e "$C/waiting.build" ]'; stop_pod; : > 
 }
 s_nospace() { # 印を書けない（空きが無い）時
 local b AGAIN=5; for b in cp tar; do new "full$b" ok; touch "$C/full$b"; ship; go; ok "届いた一式か計画を開けない間（空きが無い。$b）は、始めない。書きかけを残さず、その訳を様子に出し、間をあけてやり直す" 'until_ "grep -q やり直します $C/log" && sleep 1.5 && [ ! -s "$C/calls" ] && [ ! -e "$S/kit" ] && [ ! -e "$S/.plans" ] && [[ "$(jq -r .detail "$S/out/status.json")" == *空き* ]] && [ "$(wc -l < "$C/full$b")" -le 2 ]'; rm "${C:?}/full$b"; ok "…空きが戻れば、送り直さなくても、届いていた物で始める" 'done_n 1 && [ "$(calls)" = "$B3" ]'; off; done
+AGAIN=1; new packfull ok; touch "$C/failpack"; ship; go; ok "結果をまとめられない間（空きが無い）は、その依頼を流し終わった事にしない。訳を様子に出す" 'until_ "grep -q 結果をまとめられない $C/log" && sleep 1.5 && [ ! -s "$S/last" ] && [[ "$(jq -r .detail "$S/out/status.json")" == *空き* ]]'
+rm "${C:?}/failpack"; ok "…空きが戻れば、組み立て直さずに、絵と記録を渡す" 'done_n 1 && [ "$(calls)" = "$B3" ] && [ "$(for i in henshin seifuku shifuku; do res 1 build/$i/shots/00_hyoushi.png; done | wc -l)" = 3 ] && [ -z "$(ls -A "$S/res")" ]'
+touch "$C/failpack"; plan '2 update'; until_ '[ "$(grep -c 結果をまとめられない "$C/log")" = 2 ]'; rm "${C:?}/failpack"; ok "…送った後も同じ。送り直さずに、体ごとの結果を渡す" 'done_n 2 && [ "$(calls)" = "$B3 $U3" ] && [ "$(res 2 send/p-shifuku-1/result | cut -f1)" = ok ]'
+touch "$C/failpack"; plan '3 build'; sleep 0.5; plan '4 update'; nashi; sleep 1; rm "${C:?}/failpack"; ok "…待つ間に許可が終わったら、やめて片付ける。送った結果は、回の終わりに渡す" 'until_ gone && [ "$(calls)" = "$B3 $U3" ] && [ "$(res owari send/p-henshin-1/result | cut -f1)" = ok ]'; halt
 new nospace ok; mkdir -p "$S/stage.new"; ship; go; ok "段の印を書けない時は、開かない。道具も一式も残さない" 'done_n 1 && [ ! -s "$C/calls" ] && clean && grep -q 始めません "$C/log"'; rmdir "$S/stage.new"; plan '2 build'; ok "…書けるようになれば、組み立てられる" 'done_n 2 && [ "$(calls)" = "$B3" ]'; off
 local TICK=1 a b; new spin ok; mkdir -p "$S/last.new"; ship; go; until_ 'grep -q もう組み立てて検査してあります "$C/log"'; a=$(grep -c もう組み立てて検査してあります "$C/log"); sleep 3; b=$(grep -c もう組み立てて検査してあります "$C/log"); ok "流し終わった番号を書けない間、同じ依頼を休みなく繰り返さない（3秒で $((b - a)) 行）" '[ $((b - a)) -le 12 ]'; rmdir "$S/last.new"; ok "…書けるようになれば、次へ進む" 'done_n 1 && [ "$(calls)" = "$B3" ]'; off
 }

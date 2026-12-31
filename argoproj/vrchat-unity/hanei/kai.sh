@@ -362,8 +362,11 @@ adopt() { # $1=結果のファイルの名前。いま見ている着が合格�
   local v d="$O/build/$CUR" pic="$O/build/$CUR/shots/00_hyoushi.png"
   [[ "$(head -n1 "$d/end" 2>/dev/null)" == ok* ]] && ! touched && [ -s "$SRC/$NEW_SCENE" ] && [ -s "$pic" ] && cp -p "$SRC/$NEW_SCENE" "$K/scene.unity" && cp "$pic" "$K/thumb.png" && sync "$K/scene.unity" "$K/thumb.png" && echo "$1" > "$K/from" && v="$(made)" && put_file "$K/built" <<< "$v" # 数え終わってから印を置く
 }
-pack() { # $1=名前 $2…=tar に渡す物。結果をまとめて、受け口が見せる場所へ置く → 1 置けなかった
-  local r=0; tar -C "$S/res" "${@:2}" -cf "$S/out/.result" "$TAG" && sync "$S/out/.result" && mv -f "$S/out/.result" "$S/out/$1.tar" || r=1; rm -rf "${O:?}"; return $r
+pack() { # $1=名前 $2…=tar に渡す物。結果をまとめて、受け口が見せる場所へ置く → 1 置けなかった（中身は残っている）
+  tar -C "$S/res" "${@:2}" -cf "$S/out/.result" "$TAG" && sync "$S/out/.result" && mv -f "$S/out/.result" "$S/out/$1.tar" && rm -rf "${O:?}"
+}
+surely() { # $*=結果をまとめる命令。できない間（空きが無い など）は、その依頼を流し終わった事にせず、間をあけてやり直す。許可が終わればやめる（送った結果は、回の終わりに渡す）
+  until "$@"; do rm -f "${S:?}/out/.result"; wanted || return 1; state "${STATE%% *}" "結果をまとめられないので、1分おきにやり直します（空きを見てください）"; sleep "${HANEI_AGAIN:-60}"; done
 }
 pack_send() { # 計画と、計画ごとの送った印と結果も入れて、まとめる
   local i; mkdir -p "$O/send" || return 1; [ ! -f "$PLANS" ] || cp "$PLANS" "$O/plans.json" || return 1
@@ -383,7 +386,7 @@ do_build() { # $1=依頼の番号 $2…=残りの着。1回に、まとめて1�
     pick "$i"; name=$TAG; [ -n "$alone" ] || name+="-$i"; if [ $r = 0 ] && adopt "$name.tar"; then continue; fi
     [ $r = 3 ] || { drop_new; say "$i: 組み立てと検査が終わらなかったので、この着だけを外しました"; }; [ -n "$alone" ] || left+=("$i")
   done
-  for i in $OUTED; do out+=("--exclude=$TAG/build/$i"); done; pack "$TAG" "${out[@]}"
+  for i in $OUTED; do out+=("--exclude=$TAG/build/$i"); done; surely pack "$TAG" "${out[@]}"
   if [ $r = 3 ] || [ -n "$BROKE" ] || [ ${#left[@]} = 0 ]; then fin "$n"; else put_file "$S/now" <<< "$n build ${left[*]}"; fi # 始められない・戻せない時は、残りの着も同じなので止める
   return 0
 }
@@ -420,7 +423,7 @@ run_request() { # $1=依頼 → 2 本人の Unity が先 / 4 許可が変わっ�
   if [ "$v" = build ]; then do_build "$n" $ids; return; fi
   TAG=$n; O="$S/res/$TAG"; rm -rf "${O:?}"; mkdir -p "$O"; state update "いまの${#ALL[@]}体を更新する用意をしています。ご本人の操作が要る時は、ここに書きます"
   do_update; r=$?; case $r in 2 | 4) rm -rf "${O:?}"; return $r ;; esac
-  pack_send; fin "$n"
+  surely pack_send; fin "$n"
 }
 give_way() { # 本人の Unity が閉じて、決めた時間がたつまで待つ
   local calm=$SECONDS; state yield "Unity が開いているので、閉じるまで待ちます"; stain; set_aside
