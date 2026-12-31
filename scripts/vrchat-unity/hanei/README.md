@@ -45,6 +45,7 @@ $K kiku --ticket BOXP-N --sets $W/sets.tsv --kit $W/kit.tgz --page '<比べる�
 git fetch origin && $K tsukuru --ticket BOXP-N --cd CD-NN --sets $W/sets.tsv --kit $W/kit.tgz --out $W/hanei
 
 # 3. 変わった3つのファイルだけの PR を出す。CI とレビューの門を通ったら、直前に ready を見てマージする
+#    見るのは、本人の Unity が閉じているか。Pod は作り直されないので、画面のタブが開いたままでも待たなくてよい（Unity が開いていれば、台本の方が閉じるまで待つ）
 $H ready
 
 # 4. 口が動いたら送る（マージから2〜3分）。ここから先は、頼まなくても全部の着の組み立てと検査が始まる
