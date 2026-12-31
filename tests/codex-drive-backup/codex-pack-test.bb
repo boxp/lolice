@@ -194,6 +194,10 @@ esac
    ["etcd-snapshots" "pvc-948d20d3-2c85-4fb2-92c1-a058fe44912c"]
    ["hermes-agent-data" "pvc-6178bf56-e149-46d5-8c34-277953d78167"]])
 (def switched #{"ark-server-data-claim" "etcd-snapshots" "hermes-agent-data"})
+;; §7-3（BOXP-1522）: 06:00 UTC の日次の 4 巻（alertmanager・grok の videos・loki・prometheus）。
+;; どの job がどの巻に付くかは tests/longhorn/recurring-schedule-test.bb が見る。
+(def daily-0600 #{"pvc-287649f1-0bea-4cbd-beee-5a4b5c03a403" "pvc-b6b7623f-29ec-4032-b388-117b22bbcb24"
+                  "pvc-f5d1cdab-ff5e-4a2f-aed3-6b994605542d" "pvc-385be0a8-13a4-4f2e-b788-40200163f332"})
 ;; §6-4 の隔離復元 volume（別名・本番 PVC に結び付けない）は部分マニフェストの決まりの外。期待値は §6-4a。
 ;; §6-4c: ark の隔離復元は合格を記録して片付けた。次（etcd）の隔離復元を足すときにここへ名前を入れる。
 ;; §6-4e: etcd の隔離復元も合格を記録して片付けた。次（hermes）の隔離復元を足すときにここへ名前を入れる。
@@ -208,8 +212,8 @@ esac
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
       present (filterv #(contains? by-name (second %)) rest-volumes)]
-  (check "s6: Volume objects are the codex volume plus the switched ones only"
-         (= (into #{"pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"} (map second (filter #(switched (first %)) rest-volumes)))
+  (check "s6/s7-3: Volume objects are the codex volume, the switched ones and the four 06:00 ones only"
+         (= (into (conj daily-0600 "pvc-f81b80fe-11e7-4539-b36a-dbe28416f524") (map second (filter #(switched (first %)) rest-volumes)))
             (set (keys by-name)))
          (keys by-name))
   (check "s6: one manifest per volume (no duplicates)" (= (count vs) (count by-name)))
@@ -269,7 +273,10 @@ esac
 (check "s6-4c: the codex-workspace-home patch is kept"
        (= {:backupTargetName "codex-drive"} (:spec (doc-of tdocs "Volume" "pvc-f81b80fe-11e7-4539-b36a-dbe28416f524"))))
 (check "stage3c: BackupTarget codex-drive is kept" (some? (doc-of tdocs "BackupTarget" "codex-drive")))
-(check "stage3c: no Snapshot CR is managed" (empty? (filter #(= "Snapshot" (:kind %)) tdocs)))
+;; §7-6: 止まっている巻の 1 回だけの backup（once-*.yaml）だけは Snapshot を持つ。形は tests/longhorn/one-time-backup-test.bb が見る。
+(check "stage3c/s7-6: the only Snapshot CRs are those of the one-time backups (once-*.yaml)"
+       (= (set (mapcat #(re-seq #"(?m)(?<=^kind: Snapshot\nmetadata:\n  name: )\S+" (slurp (str %))) (fs/glob "argoproj/codex-drive-backup/target" "once-*.yaml")))
+          (set (map #(get-in % [:metadata :name]) (filter #(= "Snapshot" (:kind %)) tdocs)))))
 (check "default BackupTarget is not in this app" (nil? (doc-of tdocs "BackupTarget" "default")))
 
 

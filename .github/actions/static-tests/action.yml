@@ -93,6 +93,23 @@ runs:
       shell: bash
       run: bb tests/codex-drive-backup/consent-test.bb
 
+    # BOXP-1522: Drive へ向ける巻・アダプタ・検査の資源の形と、検査スクリプト（模擬 debugfs 相手、実 Drive・実クラスタは呼ばない）。
+    - name: codex-drive-backup manifest tests
+      shell: bash
+      run: |
+        bb tests/codex-drive-backup/codex-pack-test.bb
+        bb tests/codex-drive-backup/e1-key-check-test.bb
+        bb tests/codex-drive-backup/etcd-files-test.bb
+        bb tests/codex-drive-backup/s7-checks-test.bb
+        bb tests/codex-drive-backup/s7-diag-test.bb
+
+    # BOXP-1522: 中継と restic の Job のスクリプト（模擬 rclone・restic 相手、実 Drive は呼ばない）。
+    - name: codex-drive-backup relay and restic script tests
+      shell: bash
+      run: |
+        bb tests/codex-drive-backup/drive-backup-test.bb
+        bb tests/codex-drive-backup/drive-relay-test.bb
+
     # BOXP-891: Longhorn Drive 容量試験の同意ページ（模擬 Google・模擬 Kubernetes API 相手、実 Google・実クラスタは呼ばない）。
     - name: longhorn-gdrive-test consent page tests
       shell: bash

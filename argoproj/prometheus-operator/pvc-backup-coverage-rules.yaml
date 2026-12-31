@@ -133,11 +133,12 @@ spec:
             namespace: stable-diffusion
             persistentvolumeclaim: sd-webui-data
             reason: no-drive-route
-        # アプリを止めている巻（BOXP-1508）。日次は attached の巻だけに動く。期限 2027-01-14 00:00 UTC。
+        # アプリを止めている巻（BOXP-1508）。日次は attached の巻だけに動く。止めた後の状態は backup-1522a20261228184 にある。
+        # 期限 2027-03-31 00:00 UTC。
         # Pod がこの PVC を使い始めたら（kubelet の値が出たら）、期限の前でも効かない。
         - record: pvc_backup:exemption:until_seconds
           expr: |
-            vector(1799884800)
+            vector(1806451200)
             unless on ()
             kubelet_volume_stats_used_bytes{namespace="ark-survival-ascended", persistentvolumeclaim="ark-server-data-claim"}
           labels:

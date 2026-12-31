@@ -18,7 +18,7 @@
   (when-not ok (swap! failures inc)))
 
 ;; いま Git に置く 1 回だけの backup。合格を記録したら Git から外し、ここも空にする（§7-6 の手順 5）。
-(def once {"once-ark-stopped.yaml" "volume-ark-server-data-claim.yaml"})
+(def once {})
 
 (def files (filter #(str/starts-with? % "once-") (map #(.getName %) (.listFiles (io/file root target-dir)))))
 (def listed (set (:resources (first (docs "kustomization.yaml")))))
