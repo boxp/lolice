@@ -44,7 +44,7 @@ Argo CD の同期の途中に、待つだけの Job（更新の門）を置く�
 
 - 開けるのは task-board-runner。前からある `pods/exec` で、門の Pod の中に印のファイルを置く。
 - runner から 5 分間「待って」が来なければ、門は自分で開く。runner が落ちていても更新は止まらない。
-- 新しい画像が来た時と、待っている変更が取り消された時は、門は失敗で終わり、Argo CD が最新の commit でやり直す（`retry.refresh: true`）。
+- 新しい画像が来た時と、待っている変更が取り消された時は、門は失敗で終わり、Argo CD が最新の commit でやり直す（下の「入れてから直した事」）。
 
 採らなかった置き方:
 
@@ -56,7 +56,6 @@ Argo CD の同期の途中に、待つだけの Job（更新の門）を置く�
 
 - `argoproj/codex-workspace/rollout-gate.yaml`（新規）、`kustomization.yaml`
 - `image-prepull-daemonset.yaml`・`prepull-namespace.yaml`: wave を 1 つ前へ
-- `application.yaml`: `retry: {limit: 5, refresh: true}`（limit は Argo CD の既定と同じ）
 - `tests/codex-workspace/test_rollout_gate.py`（新規）、`test_restart_path.py`、`test_prepull_isolation.py`
 - `README.md`
 
@@ -80,6 +79,18 @@ Deployment の Pod の中身は変えないので、この変更だけでは Pod
 | runner の本物の関数で通す（待つ・譲る・開ける・開始を止める・新しい Pod で戻る） | 全部通った |
 
 - 本番の警報 227 件のうち、待っている門で鳴る物は無い（`KubeJobNotCompleted` は 12 時間から。失敗した門はすぐ消えるので `KubeJobFailed` にならない）。
+
+## 入れてから直した事（2026-12-31）
+
+`application.yaml` に `retry: {limit: 5, refresh: true}` を足して入れたところ、`argocd-apps` が約 2 秒ごとに同期をやり直し続けた
+（毎分 35〜44 回。コントローラーの CPU は 0.05 → 0.6 コア。ほかの Application の同期は進んでいた）。
+
+- 原因: 本番の Application の CRD は 2024 年に手で入れた物のままで、Argo CD v3.6.7 が持つ `retry.refresh` の欄が無い。
+  API サーバーがこの欄を落とすので、Git との差がいつまでも残った。同じ理由で、やり直しの間隔を空けるための回数
+  （`selfHealAttemptsCount`）も落ちるため、間隔が空かなかった。隔離環境の CRD は v3.6.7 だったので、気づけなかった。
+- 直し: `retry` を丸ごと外した。書かなければ、Argo CD は同じ commit で 5 回やり直し、使い切ると最新の commit で始める。
+  門に譲らせる時は、runner が 5 回とも譲る（boxp/arch の PR）。
+- 試験: `test_the_sync_policy_has_only_what_the_live_crd_keeps`。
 
 ## 反映の順と戻し方
 
