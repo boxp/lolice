@@ -208,7 +208,7 @@ esac
 ;; §7-7（BOXP-1522）: 06:00 の日次の 4 巻の隔離復元。
 (def isolated-restores #{"alertmanager-drive-verify-1" "grok-videos-drive-verify-1" "loki-drive-verify-1" "prometheus-drive-verify-1"})
 ;; 復元が済んで検査の資源（PV/PVC・Job・ConfigMap）を足したもの。手順 1 の間は空。
-(def checked-restores #{})
+(def checked-restores isolated-restores)
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
@@ -319,7 +319,7 @@ esac
                   ["Job" "hermes-drive-verify-1-fsck"] ["NetworkPolicy" "hermes-drive-verify-1-fsck"]]]
   (check (str "s6-4e-3: removed " kind "/" n) (nil? (doc-of docs kind n))))
 (check "s6-4e-3/s6-4h: the verify-fsck ConfigMap is generated only while an isolated restore is checked"
-       (= (count checked-restores) (count (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs))))
+       (= (if (empty? checked-restores) 0 1) (count (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs))))
 (check "s6-4e-3: file removed hermes-verify-1-fsck.yaml" (not (fs/exists? "argoproj/codex-drive-backup/hermes-verify-1-fsck.yaml")))
 (let [rv (json/parse-string (slurp "renovate.json") true)
       off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules rv))))]
