@@ -228,7 +228,7 @@ public static class HitohakoUpdate
     static void BuildStart(object s, object go) { if (VRC_SdkBuilder.ActiveBuildType != VRC_SdkBuilder.BuildType.Publish) return; See(); guard.BuildStart(target != null && ReferenceEquals(go, target) && target.scene.path == plan.scene, held && !turn ? "本人の番でない" : Wrong()); if (Moved != null) Moved("書き出し"); }
     static void Built(object s, string path)
     {
-        built = path; exported |= guard.Busy; if (Edited != null) { Say("書き出した物を捨てます: " + Edited); File.Delete(path); } // 無い物は送れないので、SDK は自分で失敗として片付ける。SDK の知らせの中で例外を投げて断ると、「書き出し中」か「送信中」のまま残り、次の着へ進めない
+        built = path; exported |= guard.Busy; if (Edited != null) { Say("書き出した物を捨てます: " + Edited); try { File.Delete(path); } catch (Exception e) { Debug.LogException(e); } } // 無い物は送れないので、SDK は自分で失敗として片付ける。SDK の知らせの中で例外を投げて断ると、「書き出し中」か「送信中」のまま残り、次の着へ進めない（消せなかった時だけは、送り始める所でそうして断る）
         guard.Built(); if (Moved != null) Moved("書き出しの後");
     }
     static void UploadStart(object s, EventArgs e) { guard.UploadStart(Stamp(built), Edited); if (Moved != null) Moved("送信"); }
