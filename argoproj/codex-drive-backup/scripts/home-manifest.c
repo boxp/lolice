@@ -8,6 +8,7 @@
 //           途中で切れた時は、5 分ごとに書く OUT.part を PREV に渡せば続きになる。
 //   HOT_SEC （環境変数、既定 300）ctime がこの秒数より新しい物は、書かれている途中とみて印 1 を付ける。
 //           0 は「動かない木」。名前が見えるのに開けない物は、歩く間に消えたのではなく、読めない物とする。
+//   SAVE_SEC（環境変数、既定 300）OUT.part を書く間隔。
 // 終わり方: 0 = 全部読めた、3 = 読めない物があった、1・2 = 動かせなかった。
 // 組み立て: gcc -O2 -pthread home-manifest.c /usr/lib/x86_64-linux-gnu/libcrypto.so.3（image に OpenSSL のヘッダは無い）
 //
@@ -314,12 +315,15 @@ static void save(const char *out, int final) {
   }
   uint64_t head[8] = {0, htobe64(m), htobe64(now(CLOCK_REALTIME))};
   memcpy(head, "HOMEMAN1", 8);
-  char part[4096];
+  // 別の名前に書き終えてから入れ替える。PREV として読んでいる OUT.part も、途中で止められた時の OUT.part も壊さない。
+  char tmp[4096], part[4096];
+  snprintf(tmp, sizeof tmp, "%s.tmp", out);
   snprintf(part, sizeof part, "%s.part", out);
-  FILE *f = fopen(part, "w");
+  FILE *f = fopen(tmp, "w");
   if (!f || fwrite(head, sizeof head, 1, f) != 1 || fwrite(c, sizeof *c, m, f) != m ||
       (final && fwrite(db_list, 1, db_len, f) != db_len) || fflush(f) || fsync(fileno(f)) || fclose(f) ||
-      (final && rename(part, out))) { perror("save"); exit(1); }
+      rename(tmp, final ? out : part)) { perror("save"); exit(1); }
+  if (final) unlink(part);
   free(c);
 }
 
@@ -347,7 +351,7 @@ int main(int argc, char **argv) {
     if (prev_n > (size_t)s.st_size / 64 - 1) { fprintf(stderr, "PREV is cut short\n"); return 1; }
   }
   seen_set = must(calloc(seen_cap, sizeof *seen_set));
-  double start = mono(), shown = start, saved = start;
+  double start = mono(), shown = start, saved = start, every = getenv("SAVE_SEC") ? atof(getenv("SAVE_SEC")) : 300;
   push(must(strdup(argv[1])), &root);
   pthread_t t[256];
   for (int i = 0; i < threads; i++) if (pthread_create(&t[i], 0, worker, 0)) { perror("thread"); return 1; }
@@ -357,7 +361,7 @@ int main(int argc, char **argv) {
     end = finished;
     pthread_mutex_unlock(&queue_mu);
     if (mono() - shown > 60) { show("progress", start); shown = mono(); }
-    if (mono() - saved > 300) { save(argv[2], 0); saved = mono(); }
+    if (mono() - saved > every) { save(argv[2], 0); saved = mono(); }
   }
   for (int i = 0; i < threads; i++) pthread_join(t[i], 0);
   if (fclose(dbs)) { perror("memory"); return 1; }

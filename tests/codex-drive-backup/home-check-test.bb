@@ -103,6 +103,14 @@ for k in sorted(seen): print(*seen[k])
     (check "manifest: a directory that cannot be opened is marked 2; a file reachable by another name keeps its hash"
            (and (= 3 (:exit r)) (= {:one [[0 (h "1")]] :two [[0 (h "2")]] :closed [2]} got)) (:all r) got)))
 
+;; 途中で切れた続き: OUT.part を PREV に渡す。5 分ごと（ここでは 0.1 秒ごと）の保存で OUT.part が入れ替わっても、読んでいる前の台帳は壊れない。
+(let [d (tmp) m (str (tmp) "/m") names (map #(format "%02d" %) (range 60))]
+  (doseq [n names] (spit (str d "/" n) n))
+  (manifest d (str m ".part") "-")
+  (doseq [n (take-nth 2 names)] (spit (str d "/" n) (str n "x"))) ; 1 個おきに読み直しになる。毎秒 100 回に絞って 0.3 秒かける
+  (let [r (run {"HOT_SEC" "0" "SAVE_SEC" "0"} bin d m (str m ".part") "1" "500" "100")]
+    (check "manifest: continuing from OUT.part survives the periodic save of OUT.part" (and (zero? (:exit r)) (re-find #" hashed=30 .* reused=30 " (:out r)) (= 61 (count (read-man m))) (= ["m"] (map fs/file-name (fs/list-dir (fs/parent m))))) (:all r))))
+
 ;; 名前は見えるのに「無い」と返る物（壊れたフォルダの索引など）。動かない木（HOT_SEC=0）では読めない物、稼働中の木では歩く間に消えた物。
 (let [d (tmp) lib (str (tmp) "/lib.so") c (str lib ".c") m (str (tmp) "/m")]
   (doseq [f ["stat" "open" "dir/x" "keep"]] (fs/create-dirs (fs/parent (str d "/" f))) (spit (str d "/" f) "1"))
