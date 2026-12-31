@@ -2,7 +2,7 @@
 # 何体かを続けて更新する道具の、通しの試験（BOXP-1493）。本番と同じイメージの中で流す: リポジトリを /r、公式の com.vrchat.avatars・com.vrchat.base 3.10.1 を /t/Packages に置いて bash /r/tests/vrchat-unity/hitohako-line-test.sh
 # HitohakoUpdate.cs（全部）と HitohakoLine.cs（案内の窓の絵を除く全部）を、SDK の本物のコード（画面の読み込み・Build & Publish・権利の確認・書き出しと送信の順番・失敗の後始末・場面を閉じた時の取り消し）につないで動かす。
 # 代役は、Unity の部品・画面の部品・VRChat・書き出しと送信の中身・時計だけ。時計は仮の物なので、1時間の待ちもすぐ終わる。本人の役は、画面に出ている物だけを押す。
-# 引数: 並びの試験を何個に分けて同時に流すか（無ければ CPU の数）。LINE_SRC・UPDATE_SRC で、別の道具を試せる。STAGE_SRC に一回限りの台本を渡すと、その更新と読むだけの段の、本物の入口から流す（計画と着の一覧を読む所・待つ所・書き出しの試し・終わりの書き方）
+# 引数: 並びの試験を何個に分けて同時に流すか（無ければ CPU の数）。DEPTH=0 MORE=0 SWEEP=0 で、例だけを流す。LINE_SRC・UPDATE_SRC で、別の道具を試せる。STAGE_SRC に一回限りの台本を渡すと、その更新と読むだけの段の、本物の入口から流す（計画と着の一覧を読む所・待つ所・書き出しの試し・終わりの書き方）
 set -eu; export LC_ALL=C.UTF-8
 R="$(cd "$(dirname "$0")/../.." && pwd)"; M=/opt/unity/Editor/Data/MonoBleedingEdge; P="${SDK_PACKAGES:-/t/Packages}"; T=$(mktemp -d "$( [ -w /dev/shm ] && echo /dev/shm || echo /tmp )/hl.XXXXXX"); trap 'rm -rf "${T:?}"' EXIT
 A="$P/com.vrchat.avatars/Editor/VRCSDK/SDK3A/VRCSdkControlPanelAvatarBuilder.cs"; C="$P/com.vrchat.base/Editor/VRCSDK/Dependencies/VRChat/VRCCopyrightAgreement.cs"; D="$R/scripts/vrchat-unity/hitohako-update"; US="${UPDATE_SRC:-$D/HitohakoUpdate.cs}"; LS="${LINE_SRC:-$D/HitohakoLine.cs}"
