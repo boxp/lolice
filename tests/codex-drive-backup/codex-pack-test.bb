@@ -205,7 +205,8 @@ esac
 ;; §6-4g: 追加確認（§6-4f）の隔離復元 3 つも結果を記録して片付けた。
 ;; §6-4h: 案B反映前の ark 世代の隔離復元も合格を記録して片付けた。
 ;; §6-4i（BOXP-1438）: 索引を並列で読むアダプタの反映後に行った etcd の 12/27 世代の隔離復元も合格を記録して片付けた。
-(def isolated-restores #{})
+;; §7-7（BOXP-1522）: 06:00 の日次の 4 巻の隔離復元。
+(def isolated-restores #{"alertmanager-drive-verify-1" "grok-videos-drive-verify-1" "loki-drive-verify-1" "prometheus-drive-verify-1"})
 ;; 復元が済んで検査の資源（PV/PVC・Job・ConfigMap）を足したもの。手順 1 の間は空。
 (def checked-restores #{})
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)

@@ -106,10 +106,33 @@ lock の手動削除は、Deployment が 1 replica、旧 owner UID の Pod が�
 
 仕様は vault `Projects/codex-workspace-restart/spec.md`。測り方は「旧 runner の `prepared shutdown` ログ → 新 runner の最初の `started N new ticket(s)` ログ」で、Pod の Ready だけでは復帰完了としません。
 
-- **イメージの事前取得**: `image-prepull-daemonset.yaml`（ns `codex-workspace-prepull`、sync-wave `-1`）が amd64 全ノードへ新イメージを取得し終えてから、Argo CD は wave 0 の Deployment を更新します。旧 Pod は取得の間も作業を続けます。Deployment の tag 付きイメージを足す・変えるときは prepull 側も同じ文字列にします（`tests/codex-workspace/test_restart_path.py` が検査）。
+- **イメージの事前取得**: `image-prepull-daemonset.yaml`（ns `codex-workspace-prepull`、sync-wave `-2`）が amd64 全ノードへ新イメージを取得し終えてから、Argo CD は次の「更新の門」（wave `-1`）へ進み、門が開いた後に wave 0 の Deployment を更新します。旧 Pod は取得の間も作業を続けます。Deployment の tag 付きイメージを足す・変えるときは prepull 側も同じ文字列にします（`tests/codex-workspace/test_restart_path.py` が検査）。
 - **停止**: 全コンテナが SIGTERM で数秒以内に終わること。PID 1 の python / bash は既定で SIGTERM を無視するので、新しい sidecar にも終了処理（`signal.signal` / `trap ... TERM`）か `tini` を付けます。
 - **pull policy**: codex-workspace イメージは sha 固定 tag で配備されるため `IfNotPresent`。
-- **既知の限界**: amd64 ノードのどれかが NotReady のまま、または新イメージが取得できないと、sync は wave -1 で待ち続けます（旧 Pod は動いたまま、新版の反映だけが遅れる）。`kubectl -n codex-workspace-prepull get ds codex-workspace-image-prepull` と Argo CD の sync 状態で確認し、ノード復旧か Argo CD で該当 sync を terminate して原因を直します。golyat-4 に空きがなく別ノードへ移る場合の Longhorn detach 待ち（約30秒）は残ります。
+- **既知の限界**: amd64 ノードのどれかが NotReady のまま、または新イメージが取得できないと、sync は wave -2 で待ち続けます（旧 Pod は動いたまま、新版の反映だけが遅れる）。`kubectl -n codex-workspace-prepull get ds codex-workspace-image-prepull` と Argo CD の sync 状態で確認し、ノード復旧か Argo CD で該当 sync を terminate して原因を直します。golyat-4 に空きがなく別ノードへ移る場合の Longhorn detach 待ち（約30秒）は残ります。
+
+### 更新の門（BOXP-1547）
+
+ふだんの更新は、動いている Task Board の作業（run）の切れ目に入ります。仕様は vault `Projects/codex-workspace-restart/spec.md`（R7〜R17）。
+
+- **しくみ**: `rollout-gate.yaml` の Job `codex-workspace-rollout-gate`（Sync hook、wave `-1`）が終わるまで、Argo CD は Deployment を更新しません。待つ間、旧 Pod は動き続け、新しい run も始まります。Argo CD の画面には `waiting for completion of hook batch/Job/codex-workspace-rollout-gate` と出ます。異常ではありません。
+- **開く時**: task-board-runner が 30 秒ごとに決めます。
+
+| 門が立ってから | 開く条件 |
+| --- | --- |
+| 1 時間まで | 動いている run が 0 本 |
+| 1〜3 時間 | 1 本以下 |
+| 3〜4 時間 | 2 本以下 |
+| 4 時間 | 何本動いていても開く |
+| いつでも | Pod の替わらない変更、手で始めた sync、急ぎの依頼は、待たずに開く |
+
+- **runner がいない時**: 5 分の間 runner から「待って」が届かなければ、門は自分で開きます。壊れた runner の直しは止まりません。
+- **新しい版が来た時**: 待っている古い版は入れず、新しい版の取得からやり直します。Argo CD は先に古い版で 5 回やり直し（門はその度に譲る）、その後に最新の版で始めるので、取得が始まるまで 5 分ほどかかります。この間、画面には `Retrying attempt #1` や sync の失敗が出ますが、異常ではありません。待ち時間は数え直しません。待っている変更が後の commit で取り消された時も、入れずにやり直します。
+- **状態を見る**（runner の Pod の中）: `bb /opt/codex-workspace/task-board/task_board_runner.bb rollout-gate-status`。外からは `kubectl -n codex-workspace logs job/codex-workspace-rollout-gate`。
+- **急いで入れる**: Pod の中なら `bb /opt/codex-workspace/task-board/task_board_runner.bb rollout-gate-open --by 名前 --reason 理由`（その後 60 分の間に立つ門も、待たずに開きます。画像ができる前に打っても効きます）。外からは `kubectl -n codex-workspace exec job/codex-workspace-rollout-gate -- sh -c 'echo urgent > /gate/open'`。動いている run は切れ、新しい Pod で最初に再開します。
+- **手で延ばす**: runner を止めずに `kubectl -n codex-workspace exec job/codex-workspace-rollout-gate -- touch /gate/hold` で 5 分延びます。runner が門を開けると決めた時は止められません。
+- **門をやめる**: `kustomization.yaml` から `rollout-gate.yaml` を外して merge します。待っている門が残っていれば、上のどちらかで開けます。
+- **限界**: 門が待つ間は、同じ Application のほかの変更と自動修復（selfHeal）も待ちます。ノード障害や退避で Pod が消える時は、門を通りません。
 
 ### Remaining single points of failure
 

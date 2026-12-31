@@ -4,35 +4,46 @@
 // - 本人を呼ぶ前に、全部の体の確かめと、書き出しだけの試しを済ませる。1体でも合わなければ、何も送らずに終わる。
 // - 1体ずつ。前の体が「更新できた」と読めてから、次の体を用意する。それ以外なら、そこで全部止める。
 // - 案内の窓には、送信を始める物を置かない。押せるのは「閉じて、あとにする」だけで、2回押して初めて効く（2026-12-28 に、二度押しで何も送らずに終わった事があるため）。
-using System; using System.Collections.Generic; using System.IO; using System.Linq; using System.Security.Cryptography; using System.Threading.Tasks;
+using System; using System.Collections.Generic; using System.IO; using System.Linq; using System.Security.Cryptography; using System.Text; using System.Threading.Tasks;
 using UnityEditor; using UnityEngine; using VRC.SDKBase.Editor;
 
 public static class HitohakoLine
 {
-    public class Row { public UpdatePlan Plan; public string Memo, Cover; public string Name { get { return Plan.names.Last(); } } } // Memo: この版で変えた所。Cover: この版の検査で撮った表紙の絵
-    static Row now; static HitohakoGuide guide; static bool exporting; static string folder, scene; // folder・scene: いまの体の、検査した時の控え
+    public class Row { public UpdatePlan Plan; public string Memo, Cover, Built; public string Name { get { return Plan.names.Last(); } } } // Memo: この版で変えた所。Cover: この版の検査で撮った表紙の絵。Built: 検査した時の控えのファイル（中身は、下の Made と同じ数え方の sha256）
+    static Row now; static HitohakoGuide guide; static bool exporting; static string folder, scene, saved; // folder・scene: いまの体の、本人を呼ぶ前の確かめが済んだ時の控え。saved: SDK が書き出しの始めに保存した場面の控え
 
     // warm: シェーダーの組み立て役を起こす。dry: その体の書き出しだけを試す（通信なし）。off: 設定が外されたか。picture: 案内と SDK の窓の写しの置き場
     // 返す文の頭: ok（全部できた）・later（残りを送らずに終えた）・要確認（成否が分からない）・failed:
     public static async Task<string> Run(IList<Row> rows, Func<Task> warm, Func<UpdatePlan, Task> dry, Func<bool> off, Action<string> say, string picture)
     {
-        HitohakoUpdate.Hold(true); var bad = UpdateLine.Bad(rows.Select(r => r.Plan).ToArray()); if (bad != null) return "failed: " + bad; var ids = rows.Select(r => r.Plan.id).ToArray(); var before = new Dictionary<Row, string[]>();
+        HitohakoUpdate.Hold(true); var bad = UpdateLine.Bad(rows.Select(r => r.Plan).ToArray()); if (bad != null) return "failed: " + bad; var ids = rows.Select(r => r.Plan.id).ToArray(); var before = new Dictionary<Row, string[]>(); var kept = new Dictionary<Row, byte[]>();
         if (rows.Any(r => Marks(r).Has("sending") && !Marks(r).Has("result"))) return "failed: 前の送信の結果が分からない体がある。先に、読むだけの段で確かめる";
         var left = rows.Where(r => !Marks(r).Has("result")).ToArray(); if (left.Length == 0) return "failed: 送れる計画が無い"; HitohakoUpdate.Echo = say; Func<string> same = () => Prints(now).SequenceEqual(new[] { folder, scene }) ? null : "検査の後に、場面か形・材質が変わっている";
         foreach (var r in left)
         {
-            if (off()) return "failed: 設定が外された。何も送っていない"; say("ご本人を呼ぶ前の確かめ: " + r.Name); now = r; HitohakoUpdate.Use(r.Plan, r.Cover, ids, null); if (!File.Exists(r.Cover)) return "failed: 表紙の絵が無い: " + r.Name; await warm();
-            try { await HitohakoUpdate.Try(() => dry(r.Plan)); } catch (Exception e) { return "failed: " + r.Name + " を送れない（" + HitohakoUpdate.Clean(e.Message) + "）。何も送っていない"; } before[r] = Prints(r);
+            if (off()) return "failed: 設定が外された。何も送っていない"; say("ご本人を呼ぶ前の確かめ: " + r.Name); now = r; HitohakoUpdate.Use(r.Plan, r.Cover, ids, null); if (!File.Exists(r.Cover)) return "failed: 表紙の絵が無い: " + r.Name; if (!File.Exists(r.Built)) return "failed: " + r.Name + " の、検査した時の控えが無い。何も送っていない"; await warm();
+            var was = Inspected(r); if (was == null) return "failed: " + r.Name + " の場面か形・材質が、検査した時と違う。何も送っていない"; // Unity を開く前に確かめてあっても、開いてから今まで（ログインを待つ間など）に直された物を、検査した物と取り違えない
+            string odd = null; Action<string, string> look = (when, how) => { if (!Prints(r).SequenceEqual(was)) odd = when + "、" + r.Name + " の場面か形・材質が" + how; };
+            try { await HitohakoUpdate.Try(async () => { look("検査をやり直すと", "変わる"); if (odd != null) return; await dry(r.Plan); look("書き出しを試している間に", "変わった"); }); } catch (Exception e) { return "failed: " + r.Name + " を送れない（" + HitohakoUpdate.Clean(e.Message) + "）。何も送っていない"; }
+            if (odd != null) return "failed: " + odd + "。何も送っていない"; before[r] = Prints(r); kept[r] = File.ReadAllBytes(r.Plan.scene); // Try は、終わりに場面へ更新先の ID を入れる。ここからは、その場面が元
         }
-        foreach (var r in left) // 本人の番の前にも同じ検査をする。その時に控えが変わらない事を、先に見ておく
+        foreach (var r in left) // 本人の番の前にも同じ検査をする。その時に控えが変わらない事と、誰も触っていないのに「直された」と出ない事を、先に見ておく（何体か送った後で止まらないように）
         {
-            now = r; HitohakoUpdate.Use(r.Plan, r.Cover, ids, null); try { await HitohakoUpdate.Try(null); } catch (Exception e) { return "failed: " + r.Name + " を送れない（" + HitohakoUpdate.Clean(e.Message) + "）。何も送っていない"; } if (!Prints(r).SequenceEqual(before[r])) return "failed: 検査をやり直すと、" + r.Name + " の場面か形・材質が変わる。何も送っていない";
+            now = r; HitohakoUpdate.Use(r.Plan, r.Cover, ids, null); string odd = null;
+            for (var n = 0; n == 0 || odd != null; n++)
+            {
+                if (n == 3) return "failed: " + r.Name + " は、場面を開くだけで「" + odd + "」と出る。何も送っていない"; if (n > 0) say("もう一度開いて確かめます: " + r.Name + "（" + odd + "）");
+                try { await HitohakoUpdate.Try(null); } catch (Exception e) { return "failed: " + r.Name + " を送れない（" + HitohakoUpdate.Clean(e.Message) + "）。何も送っていない"; } await Task.Delay(3000); odd = HitohakoUpdate.Gone() ? HitohakoUpdate.Edited : null;
+            }
+            if (!Prints(r).SequenceEqual(before[r])) return "failed: 検査をやり直すと、" + r.Name + " の場面か形・材質が変わる。何も送っていない";
         }
-        guide = HitohakoGuide.Open(rows, r => Marks(r).Has("result")); HitohakoUpdate.Moved = Moved; var tries = 0;
+        guide = HitohakoGuide.Open(rows, r => Marks(r).Has("result")); HitohakoUpdate.Moved = Moved; saved = null;
         Func<int, Task> ready = async i =>
         {
-            if (now != left[i] || tries == 0) { now = left[i]; folder = before[now][0]; scene = before[now][1]; } tries++; Show(g => g.Take(now, HitohakoGuide.Phase.Prepare)); say("用意しています: " + now.Name);
-            await warm(); HitohakoUpdate.Use(now.Plan, now.Cover, ids, same); await HitohakoUpdate.Ready();
+            now = left[i]; folder = before[now][0]; scene = before[now][1]; Show(g => g.Take(now, HitohakoGuide.Phase.Prepare)); say("用意しています: " + now.Name);
+            await warm(); HitohakoUpdate.Use(now.Plan, now.Cover, ids, same);
+            if (saved != null && Print(now.Plan.scene, now.Plan.scene + ".meta") == saved) HitohakoUpdate.Restore(kept[now]); saved = null; // SDK が保存した場面には、書き出しの前に本人が直した物が入っている事がある。その後で本人が保存した物なら、戻さない（検査した物と違うので、送らずに終わる）
+            await HitohakoUpdate.Ready();
         };
         var how = await UpdateLine.Run(left.Select(r => r.Name).ToArray(), ready, i => Wait(off, say, i == 0 ? picture : null), async i => { Show(g => g.Now(HitohakoGuide.Phase.Reading)); var r = await HitohakoUpdate.Read(); say(now.Name + ": " + r.Verdict + " " + r.Text); if (r.Verdict == "ok") Show(g => g.Done(now)); return r; }, HitohakoUpdate.Clean);
         Show(g => g.End(how)); await Task.Delay(how.StartsWith("ok", StringComparison.Ordinal) ? 20000 : 40000); return how; // 本人が終わりを読めるように、少し待つ
@@ -45,14 +56,30 @@ public static class HitohakoLine
         return (all ? "ok 読んで確かめた。" : "要確認 ") + string.Join(" / ", text);
     }
 
+    // 思わぬ所で止まった時（Unity が台本を読み直した・この進行役の外で例外が出た）の、結びの文。どこまで進んでいたかは分からないので、送信の印だけで決める。呼ぶのは、この道具を動かす側
+    public static string Cut(IList<UpdatePlan> plans, string why)
+    {
+        Func<UpdatePlan, FileMarks> marks = p => new FileMarks(Path.Combine(p.state, p.planId)); Func<UpdatePlan[], string> names = s => string.Join("、", s.Select(p => p.names.Last())), count = s => s.Length + "体" + (s.Length == 0 ? "" : "（" + names(s) + "）");
+        var good = plans.Where(p => marks(p).Has("result") && marks(p).Read("result").StartsWith("ok\t", StringComparison.Ordinal)).ToArray(); var unsure = plans.Where(p => marks(p).Has("sending") && !marks(p).Has("result")).ToArray();
+        return (unsure.Length != 0 ? "要確認 " + why + "。送信の成否が分からない体がある: " + names(unsure) + "。印は残した。もう一度送らない" : good.Length == plans.Count ? "ok 全部の体の更新は済んでいる（" + why + "）" : "failed: " + why) + "。済んだ " + count(good) + "、まだの " + count(plans.Except(good).ToArray());
+    }
+
     static void Moved(string to)
     {
         if (to != "書き出しの後") { if (to == "書き出し") exporting = true; Show(g => g.Now(to == "送信" ? HitohakoGuide.Phase.Sending : HitohakoGuide.Phase.Building)); return; }
-        if (!exporting) return; exporting = false; // SDK は、書き出す時に場面を保存する。その直後に1回だけ、場面の控えを取り直す。失敗して用意し直す時に、その後で本人が直して保存した場面を、検査した物と取り違えないため
-        try { scene = Print(now.Plan.scene, now.Plan.scene + ".meta"); } catch (Exception e) { scene = null; Debug.LogException(e); }
+        if (!exporting) return; exporting = false; // SDK は、書き出しの始めに場面を保存する。書き出した直後に1回だけ控えを取り、用意し直す時に、SDK が保存した物か、その後で本人が保存した物かを見分ける
+        try { saved = Print(now.Plan.scene, now.Plan.scene + ".meta"); } catch (Exception e) { saved = null; Debug.LogException(e); }
     }
     static FileMarks Marks(Row r) { return new FileMarks(Path.Combine(r.Plan.state, r.Plan.planId)); }
     static void Show(Action<HitohakoGuide> f) { try { if (guide != null) f(guide); } catch (Exception e) { Debug.LogException(e); } } // 案内が出せなくても、送信の見張りは続ける
+    static string[] Inspected(Row r) // 検査した時のままなら、いまの控え。違えば null（消えているファイルがある時も）
+    {
+        try { var p = Prints(r); return File.ReadAllText(r.Built).Trim() == Made(r.Plan) ? p : null; } catch (IOException) { return null; }
+    }
+    static string Made(UpdatePlan p) // 場面と着のファイル全部の控え。検査した側（起動の台本 run.sh の made）と同じ数え方: sha256sum の行を名前の順に並べた物の sha256。検査をやり直すと結果の文が書き換わるので、その前に数える
+    {
+        using (var h = SHA256.Create()) { Func<byte[], string> hex = b => BitConverter.ToString(h.ComputeHash(b)).Replace("-", "").ToLowerInvariant(); return hex(Encoding.UTF8.GetBytes(string.Concat(Directory.GetFiles(p.folder, "*", SearchOption.AllDirectories).Concat(new[] { p.scene, p.scene + ".meta", p.folder + ".meta" }).OrderBy(f => f, StringComparer.Ordinal).Select(f => hex(File.ReadAllBytes(f)) + "  " + f + "\n")))); }
+    }
     static string[] Prints(Row r) { AssetDatabase.SaveAssets(); return new[] { Print(r.Plan.folder, r.Plan.folder + ".meta"), Print(r.Plan.scene, r.Plan.scene + ".meta") }; }
     static string Print(params string[] places) // ファイル全部の控え（保存していない直しは、Prints が先に書く）。検査のたびに書き直される結果の文だけは除く
     {
@@ -61,6 +88,7 @@ public static class HitohakoLine
 
     static async Task<UpdateLine.Step> Wait(Func<bool> off, Action<string> say, string picture) // 本人の番。1回目だけ、画面の写しを取る（担当が、押す所が見えているかを確かめてから知らせる）
     {
+        Func<string, UpdateLine.Step> redo = no => { say((HitohakoUpdate.Exported ? "送る" : "書き出しの") + "前に止めました: " + no + "。用意し直します"); Show(g => g.Last = no); return UpdateLine.Step.Retry; }; if (HitohakoUpdate.Edited != null) return redo(HitohakoUpdate.Edited); // 用意の間に、場面が直された。本人は呼ばない
         var marks = Marks(now); var from = HitohakoUpdate.Guard; var ends = from == null ? 0 : from.Ends; HitohakoUpdate.Turn(true); Show(g => g.Now(HitohakoGuide.Phase.Yours)); say("本人の操作待ち: 「" + now.Name + "」の番です。VRChat SDK の窓で Build & Publish を押してください");
         double start = Clock, pressed = -1, began = -1, over = -1, tick = 0; var asked = false; var step = UpdateLine.Step.Wait; string why = null;
         while (step == UpdateLine.Step.Wait)
@@ -68,7 +96,7 @@ public static class HitohakoLine
             await Task.Delay(200); var seen = new UpdateLine.Seen();
             try
             {
-                var g = HitohakoUpdate.Guard; seen.Watched = g != null; seen.Sending = marks.Has("sending"); if (g != null) { seen.Busy = g.Busy; seen.Stopped = g.Stopped; seen.Spoiled = g.Lost ? "場面の ID が外れている" : HitohakoUpdate.Edited ? "用意した後に、場面が直されている" : over >= 0 && Clock - over > UpdateLine.Stay ? HitohakoUpdate.Covered() : null; seen.Ended = g.Ends != ends; } seen.Asking = HitohakoUpdate.Asking(); seen.Panel = VRCSdkControlPanel.window != null; seen.Quit = off() || guide == null || guide.Later;
+                var g = HitohakoUpdate.Guard; seen.Watched = g != null; seen.Sending = marks.Has("sending"); if (g != null) { seen.Busy = g.Busy; seen.Stopped = g.Stopped; seen.Spoiled = g.Lost ? "場面の ID が外れている" : HitohakoUpdate.Edited ?? (over >= 0 && Clock - over > UpdateLine.Stay ? HitohakoUpdate.Covered() : null); seen.Ended = g.Ends != ends; } seen.Asking = HitohakoUpdate.Asking(); seen.Panel = VRCSdkControlPanel.window != null; seen.Quit = off() || guide == null || guide.Later;
                 seen.Pressed = HitohakoUpdate.Pressed; if (seen.Pressed && pressed < 0) { pressed = Clock; say("本人が Build & Publish を押しました: " + now.Name); } if (seen.Asking || seen.Busy) pressed = pressed < 0 ? pressed : Clock; if (!seen.Busy) began = -1; else if (began < 0) began = Clock;
                 seen.Idle = pressed < 0 ? 0 : Clock - pressed; seen.Long = began < 0 ? 0 : Clock - began; if (seen.Asking && !asked) { asked = true; say("本人の操作待ち: 「" + now.Name + "」の権利の確認です。読んで、よければ OK を押してください"); }
             }
@@ -77,8 +105,7 @@ public static class HitohakoLine
             Show(g => g.Now(seen.Asking ? HitohakoGuide.Phase.Asking : HitohakoUpdate.Pressed ? HitohakoGuide.Phase.Pressed : HitohakoGuide.Phase.Yours)); if (Clock < tick) continue; tick = Clock + 1;
             if (!HitohakoUpdate.Pressed && !seen.Asking) { var no = HitohakoUpdate.Fill(); Show(g => g.Hint(no ?? HitohakoUpdate.Hidden())); over = HitohakoUpdate.Covered() == null ? -1 : over < 0 ? Clock : over; } if (picture != null && Clock > start + 4) { Show(g => g.Copy(picture)); picture = null; }
         }
-        HitohakoUpdate.Turn(false); if (step == UpdateLine.Step.Retry && why != null) { say("書き出しの前に止めました: " + why + "。用意し直します"); Show(g => g.Last = why); } else Show(g => g.Last = step == UpdateLine.Step.Again ? "送らずに戻りました（権利の確認を閉じたか、書き出しに失敗しました）" : null);
-        return step;
+        HitohakoUpdate.Turn(false); if (step == UpdateLine.Step.Retry && why != null) return redo(why); Show(g => g.Last = step == UpdateLine.Step.Again ? "送らずに戻りました（権利の確認を閉じたか、書き出しに失敗しました）" : null); return step;
     }
     static double Clock { get { return EditorApplication.timeSinceStartup; } }
 }

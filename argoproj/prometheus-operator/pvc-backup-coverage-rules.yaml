@@ -21,31 +21,6 @@ spec:
     - name: pvc-backup-coverage.rules
       rules:
         # --- 例外 ---
-        # 初回の backup 待ち。期限 2027-01-01 00:00 UTC（初回は 2026-12-31 06:00 UTC の予定）。
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1798761600)
-          labels:
-            namespace: monitoring
-            persistentvolumeclaim: alertmanager-main-db-alertmanager-main-0
-            reason: first-backup-pending
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1798761600)
-          labels:
-            namespace: grok-video-storage
-            persistentvolumeclaim: videos
-            reason: first-backup-pending
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1798761600)
-          labels:
-            namespace: monitoring
-            persistentvolumeclaim: storage-loki-0
-            reason: first-backup-pending
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1798761600)
-          labels:
-            namespace: monitoring
-            persistentvolumeclaim: prometheus-k8s-db-prometheus-k8s-0
-            reason: first-backup-pending
         # 本人の判断待ち。期限 2027-01-14 00:00 UTC。日次を始めると、BOXP-1288 が巻の中に残した
         # 更新前の控え（snapshot boxp1288-pre113-*）が消えるため（spec §7-2 の区分 C）。
         - record: pvc_backup:exemption:until_seconds
@@ -126,13 +101,18 @@ spec:
             namespace: vrchat-unity
             persistentvolumeclaim: vrchat-unity-project
             reason: owner-decision
-        # Longhorn の巻ではない（golyat-4 の / の中のディレクトリ、約 110 GiB）ので、codex-drive へそのまま送れない。期限 2027-01-31 00:00 UTC。
+        # Longhorn の巻ではない（golyat-4 のディスクの上のフォルダ）ので、毎日 PVC sd-data-mirror へ写し、そちらを backup する
+        # （argoproj/stable-diffusion/data-mirror.yaml、spec §7-6b）。写し先の PVC が無くなったら、期限の前でも効かない。
+        # 写しと backup が止まったことは、sd-data-mirror の PvcBackupMissing が知らせる。期限 2027-06-30 00:00 UTC。
         - record: pvc_backup:exemption:until_seconds
-          expr: vector(1801353600)
+          expr: |
+            vector(1814313600)
+            and on ()
+            kube_persistentvolumeclaim_info{namespace="stable-diffusion", persistentvolumeclaim="sd-data-mirror"}
           labels:
             namespace: stable-diffusion
             persistentvolumeclaim: sd-webui-data
-            reason: no-drive-route
+            reason: mirrored
         # アプリを止めている巻（BOXP-1508）。日次は attached の巻だけに動く。止めた後の状態は backup-1522a20261228184 にある。
         # 期限 2027-03-31 00:00 UTC。
         # Pod がこの PVC を使い始めたら（kubelet の値が出たら）、期限の前でも効かない。

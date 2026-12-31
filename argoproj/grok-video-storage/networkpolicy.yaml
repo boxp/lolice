@@ -29,7 +29,8 @@ spec:
           - 8081
   egress: []
 ---
-# cloudflared は受け口の 8080 と DNS、Cloudflare の接続先だけ。クラスタ内のほかの Service や家の LAN には出ない。
+# cloudflared へ入れるのは monitoring の Prometheus から 2000（metrics）だけ（BOXP-1550）。
+# 外向きは受け口の 8080 と DNS、Cloudflare の接続先だけ。クラスタ内のほかの Service や家の LAN には出ない。
 apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
 metadata:
@@ -40,7 +41,16 @@ spec:
   types:
     - Ingress
     - Egress
-  ingress: []
+  ingress:
+    # cloudflared metrics scrape (PodMonitor monitoring/cloudflared-pod-monitor)
+    - action: Allow
+      protocol: TCP
+      source:
+        namespaceSelector: kubernetes.io/metadata.name == 'monitoring'
+        selector: app.kubernetes.io/name == 'prometheus'
+      destination:
+        ports:
+          - 2000
   egress:
     - action: Allow
       protocol: TCP
