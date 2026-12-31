@@ -52,7 +52,7 @@ temps() { local d="$p/Packages/nadena.dev.ndmf/__Generated"; mkdir -p "$d/a (Clo
 waits() { touch "$FAKE/waiting.$j"; for _ in $(seq 600); do [ -e "$FAKE/go.$j" ] && return; [ "${1:-}" = stop ] && [ -e "$HITOHAKO_OUT/stop" ] && return; sleep 0.1; done; }
 save() { echo "scene $i $(date +%N)" > "$scene"; echo meta > "$scene.meta"; echo "prefab $i" > "$p/Assets/$d/Hitohako.prefab"; mkdir -p "$p/${d}Shots" "$HITOHAKO_OUT/shots"; echo "png $i" > "$HITOHAKO_OUT/shots/a.png"; echo "hyoushi $i" > "$HITOHAKO_OUT/shots/00_hyoushi.png"; }
 # 道具（HitohakoAdd.cs）が書く印と、SDK が場面へ書く新しい ID
-N="$(jq -r '.plans[0] | .state + "/" + .planId' "$HITOHAKO_PLANS" 2>/dev/null)"; mark() { mkdir -p "$N"; for f in "$@"; do echo t > "$N/$f"; done; }; reserve() { mark pressed; echo "new-$1" > "$N/id"; echo "saved new-$1" >> "$scene"; }; result() { printf '%s\t%s\tnew-1\ttext\n' "$1" "$(basename "$N")" > "$N/result"; }; clear() { mkdir -p "$N/absent-1"; for f in pressed id sending; do [ ! -e "$N/$f" ] || mv "$N/$f" "$N/absent-1/"; done; }
+N="$(jq -r '.plans[0] | .state + "/" + .planId' "$HITOHAKO_PLANS" 2>/dev/null)"; mark() { mkdir -p "$N"; for f in "$@"; do echo t > "$N/$f"; done; }; reserve() { mark pressed; echo "new-$1" > "$N/id"; echo "saved new-$1" >> "$scene"; }; result() { printf '%s\t%s\tnew-1\tnew-1 作者=本人 公開設定=private 版=1 名前=同じ\n' "$1" "$(basename "$N")" > "$N/result"; }; clear() { mkdir -p "$N/absent-1"; for f in pressed id sending; do [ ! -e "$N/$f" ] || mv "$N/$f" "$N/absent-1/"; done; }
 dry() { echo "target" >> "$scene"; echo dry > "$p/Assets/$d/Hitohako.prefab"; echo dry > "$p/Assets/$d/dry.mat"; } # 用意と書き出しの試しの間に、書き換わる物
 wake() { echo "$1" > "$HITOHAKO_OUT/ui.txt"; }
 first() { echo ok > "$FAKE/$j"; echo owner > "$p/Assets/a b.png"; env -i bash -c '(exec -a /opt/unity/Editor/Unity sleep 300) & echo $! > "$1"' _ "$FAKE/owner" > /dev/null 2>&1; sleep 0.5; } # 本人が先に同じプロジェクトを開いて、直しを保存した
@@ -70,13 +70,15 @@ case "$j $m" in
   "upload lost") dirty; dry; mark sending; reserve 1; end "要確認 new-1 の予約だけが残っている" ;; # 押した後の成否が分からないまま終わった
   "upload noid") dry; mark sending pressed; end "要確認 本人が押した後、新しい ID を受け取れていない" ;; # 場面に ID は入っていない
   "upload cut") dirty; dry; mark sending; reserve 1; exit 139 ;; # 送っている途中で落ちる
+  "upload crash") dirty; dry; exit 139 ;; "upload crashturn") dirty; dry; mark sending; exit 139 ;; # 番の用意の間（「送信中」の印を付ける前）に落ちる・番を待つ間に落ちる
+  "upload crashok" | "upload crashcheck") dirty; dry; mark sending; reserve 1; result "${m#crash}"; exit 139 ;; # 送信済みと読めた後、終わりの案内を出している間に落ちる
   "upload temps") dry; temps; echo new > "$p/Assets/added.asset"; [ ! -e "$FAKE/failrm" ] || sleep 1.1; end "failed: 書き出しの試しが止まった" ;;
   "upload hang") dirty; dry; waits ;;
   "upload frozen") dirty; dry; mark sending; reserve 1; wake "新しいアバターを送り始めました"; echo 1 > "$HITOHAKO_OUT/alive"; trap '' TERM; waits ;; # 途中で固まった: 「動いている」の印が書き直されず、ふつうの終わりの頼みも聞かない
   "upload alive") dry; mark sending; reserve 1; wake "本人の操作待ち: 権利の確認"; for _ in $(seq 300); do echo 1 > "$HITOHAKO_OUT/alive"; touch "$FAKE/waiting.upload"; [ -e "$FAKE/go.upload" ] && break; sleep 0.2; done; result ok; end "ok new-1 作者=本人" ;; # 長く待つ間も、印を書き直し続ける
   "upload turn") dry; mark sending; wake "本人の操作待ち: 押してください"; echo mado > "$HITOHAKO_OUT/gate.png"; echo sdk > "$HITOHAKO_OUT/gate.png.sdk.png"; waits stop; rm "$N/sending"; end "later 設定が外された。何も送っていない" ;; # 本人が押すのを待つ
   "upload wait") dry; mark sending; reserve 1; wake "本人の操作待ち: 権利の確認"; waits; result ok; end "ok new-1 作者=本人" ;; # 押した後。外されても、終わるまで続ける
-  "verify absent") clear; end "ok 送信は成立していない。印を外した。前からのアバター 7体は同じ" ;; "verify unknown") end "要確認 new-1 の予約だけが残っている" ;; "verify wait") wake "Unity が開きました"; waits ;;
+  "verify absent") clear; end "ok 送信は成立していない。印を外した。前からのアバター 7体は同じ" ;; "verify unknown") end "要確認 new-1 の予約だけが残っている" ;; "verify wait") wake "Unity が開きました"; waits ;; "verify crash") wake "Unity が開きました"; exit 139 ;;
   "verify ok") grep -q "saved new-1" "$scene" || echo "saved new-1" >> "$scene"; result ok; end "ok new-1 作者=本人 公開設定=private 版=1 名前=同じ" ;;
 esac; exit 1
 S
@@ -103,8 +105,8 @@ cat > "$T/bin/mv" <<'S'
 S
 cat > "$T/bin/pkill" <<'S'
 #!/bin/bash
-# こちらの Unity が閉じた直後に、本人が開いて直しを保存する（after。中に場所がある）
-[ -e "$FAKE/after" ] && [[ "$*" == *-logFile* ]] && f=$(cat "$FAKE/after") && [ -d "${f%/*}" ] && { sleep 0.05; echo owner > "$f"; }; exec /usr/bin/pkill "$@"
+# こちらの Unity が閉じた直後に、本人が開いて直しを保存する（after。中に場所がある。afterslow もあれば、こちらが続きをするまで1秒より長くあく）
+[ -e "$FAKE/after" ] && [[ "$*" == *-logFile* ]] && f=$(cat "$FAKE/after") && [ -d "${f%/*}" ] && { sleep 0.05; echo owner > "$f"; [ ! -e "$FAKE/afterslow" ] || sleep 1.1; }; exec /usr/bin/pkill "$@"
 S
 chmod +x "$T/bin/"*
 sum() { sha256sum < "$1" | cut -c1-64; }
@@ -134,6 +136,8 @@ status() { jq -r ".$1" "$S/out/status.json"; }
 calls() { cut -d' ' -f1 "$C/calls" | sed 's/:kunren$//' | xargs; } # 開いた段の並び（どれも、渡す着は kunren だけ）
 plain() { (cd "$O" && find . -regextype posix-extended -type f ! -regex "./Assets/(Scenes/)?$D[./].*" ! -name added.asset ! -path './Library/*' -printf '%P %s %T@\n' | sort; cat "$O/Assets/a b.png" "$O/Assets/csc.rsp" "$O/Assets/KohakoNavi/k.fbx" "$O/Assets/Scenes/IchihakoKohako.unity"; for v in "${OLD[@]}"; do cat "$O/Assets/Hitohako$v/"* "$O/Assets/Scenes/Hitohako$v.unity"; done) 2>/dev/null; } # 前からあったファイル（前からある版の全部を含む）の中身と更新の時刻
 kept() { (cd "$O" && find "Assets/$D" "Assets/$D.meta" "Assets/Scenes/$D.unity" "Assets/Scenes/$D.unity.meta" -type f -printf '%H/%P %s %T@\n' | sort; cat "Assets/$D/Hitohako.prefab" "Assets/Scenes/$D.unity") 2>/dev/null; } # 組み立てた着の中身と時刻
+line() { grep -o "$1 の結果（.*" "$C/log" | tail -n1; } # 記録に出た、その段の最後の結果の行
+CUT='upload の結果（kunren）: 要確認 Unity が途中で終わった（*秒）。送信の成否が分からない。印は残した。もう一度送らない'; UNPUT='。前からあったファイルを、控えから戻せなかった' # 12節: Unity ごと落ちた時に、起動の台本が書く文
 res() { tar xOf "$(ls "$S/out"/*-"$1".tar)" --wildcards "*/$2"; }
 done_n() { until_ "[ \"\$(cat $S/state/${C##*/}/*.last 2>/dev/null)\" = $1 ]" && until_ "state idle"; }
 open_owner() { (exec -a /opt/unity/Editor/Unity sleep 300) & owner=$!; until_ 'pgrep -f "^/opt/unity/Editor/Unity" >/dev/null'; }
@@ -163,7 +167,7 @@ ok "表紙は、検査の時に撮った物" '[ "$(cat "$M/thumb.png")" = "hyous
 k=$(kept); off; ok "外しても、組み立てた物は残る。ほかは残らない" 'gone && [ "$(kept)" = "$k" ] && [ "$(plain)" = "$was" ]'
 }
 s_bad() {
-local m; for m in fail crash nothumb; do new "bad$m" $m; ship; go; ok "組み立てか検査が$m: 訓練着の物を外し、始める前と同じに戻る" 'done_n 1 && [ "$(calls)" = build ] && none && no_tool && [ "$(plain)" = "$was" ] && [ -z "$(status built)" ]'
+local m; for m in fail crash nothumb; do new "bad$m" $m; ship; go; ok "組み立てか検査が$m: 訓練着の物を外し、始める前と同じに戻る" 'done_n 1 && { [ $m != crash ] || [[ "$(line build)" == "build の結果（kunren）: Unity が途中で終わった（"*"秒）" ]]; } && [ "$(calls)" = build ] && none && no_tool && [ "$(plain)" = "$was" ] && [ -z "$(status built)" ]'
 echo ok > "$C/build"; plan '2 build'; ok "$m の後、もう一度頼めば組み立てる" 'done_n 2 && [ "$(calls)" = "build build" ] && [ -s "$sc" ]'; plan '3 upload'; ok "$m の後も、検査に通れば番を出せる" 'done_n 3 && [ "$(calls)" = "build build upload" ]'; off; done
 }
 s_words() {
@@ -237,7 +241,7 @@ cp -p "$C/n" "$sc"; echo x > "$O/Assets/$D/new.mat"; plan '3 upload'; ok "材質
 rm "$O/Assets/$D/new.mat"; plan '4 upload'; ok "検査した時の中身と同じに戻れば、番を出す" 'done_n 4 && [ "$(calls)" = "build upload" ]'; off
 }
 s_retry() {
-local m; for m in early later; do new "retry$m" ok $m; ship; go; done_n 1; k=$(kept); plan '2 upload'; ok "送らずに終わったら（$m）、書き換わった場面と材質を、検査した時の中身へ戻す。印は残らない" 'done_n 2 && [ "$(kept)" = "$k" ] && [ "$(plain)" = "$was" ] && no_tool && unmarked && [ -z "$(status unsure)" ]'
+local m; for m in early later; do new "retry$m" ok $m; ship; go; done_n 1; k=$(kept); plan '2 upload'; ok "送らずに終わったら（$m）、書き換わった場面と材質を、検査した時の中身へ戻す。印は残らない。結果の行は、道具が書いたまま" 'done_n 2 && [ "$(line upload)" = "upload の結果（kunren）: $([ $m = later ] && echo "later あとにする。何も送っていない" || echo "failed: 送れる形になっていない（x）。何も送っていない")" ] && [ "$(kept)" = "$k" ] && [ "$(plain)" = "$was" ] && no_tool && unmarked && [ -z "$(status unsure)" ]'
 echo ok > "$C/upload"; plan '3 upload'; ok "その後、頼み直せば、また番を出す（$m）" 'done_n 3 && [ "$(calls)" = "build upload upload" ] && grep -q "saved new-1" "$sc"'; off; done
 }
 s_temps() { # 書き出しの試しが失敗した時に残る、SDK と NDMF の一時の物
@@ -267,12 +271,27 @@ s_retrynew() { # 番号を変えて始め直すと、残っている同じ依頼
 new retrynew ok early; ship; go; done_n 1; plan '2 upload'; done_n 2; echo ok > "$C/upload"; echo retry2 > "$C/one/id"; ok "番号を変えて始め直しても、送るのは1回だけ" 'until_ "[ -e $N/result ]" && until_ "state idle" && sleep 0.5 && [ "$(calls)" = "build upload upload" ] && [ "$(grep -c "saved new-1" "$sc")" = 1 ]'; echo retry3 > "$C/one/id"; ok "もう1度始め直して、同じ依頼がまた流れても、送らない" 'until_ "[ \"\$(cat $S/state/retry3/*.last 2>/dev/null)\" = 2 ]" && until_ "state idle" && [ "$(calls)" = "build upload upload" ]'; off
 }
 s_lost() { # 押した後の成否が分からないまま終わった・途中で落ちた。どちらも、次からは読むだけ
-local m; for m in lost cut; do new "lost$m" ok $m; ship; go; done_n 1; k=$(kept); plan '2 upload'; done_n 2; ok "成否が分からなければ（$m）、印と、場面に入った ID を残す。前からあったファイルと材質は元のまま" 'doubt && [ "$(cat "$N/id")" = new-1 ] && grep -qx "saved new-1" "$sc" && [ "$(plain)" = "$was" ] && [ "$(cat "$O/Assets/$D/Hitohako.prefab")" = "prefab kunren" ] && no_tool && [ "$(status unsure)" = kunren ] && [ -z "$(status sent)" ]'
+local m CUT=$CUT; for m in cut lost; do new "lost$m" ok $m; ship; go; done_n 1; k=$(kept); plan '2 upload'; done_n 2; ok "成否が分からなければ（$m）、印と、場面に入った ID を残す。前からあったファイルと材質は元のまま" 'doubt && [ "$(cat "$N/id")" = new-1 ] && grep -qx "saved new-1" "$sc" && [ "$(plain)" = "$was" ] && [ "$(cat "$O/Assets/$D/Hitohako.prefab")" = "prefab kunren" ] && no_tool && [ "$(status unsure)" = kunren ] && [ -z "$(status sent)" ]'
+[ $m = cut ] || CUT='upload の結果（kunren）: 要確認 new-1 の予約だけが残っている'; ok "その時の結果の行は「要確認」（$m。結果の中の end も同じ）" '[[ "$(line upload)" == $CUT ]] && [ "$(res 2 upload/end)" = "$(line upload | cut -d: -f2- | cut -c2-)" ]'
 echo unknown > "$C/verify"; plan '3 upload'; ok "その次は、読むだけで番を出さない。分からなければ印を残す（$m）" 'done_n 3 && [ "$(calls)" = "build upload verify" ] && doubt && grep -q "番は出しません" "$C/log" && ! grep -q -- --batchmode "$C/args.verify"'
 plan '4 upload'; ok "分からない間は、何度頼まれても読むだけ（$m）" 'done_n 4 && [ "$(calls)" = "build upload verify verify" ] && doubt && grep -qx "saved new-1" "$sc"'
 echo absent > "$C/verify"; plan '5 upload'; done_n 5; ok "送信は成立していないと分かったら、印を外し、場面を検査した時の中身へ戻す（$m）" '[ "$(calls)" = "build upload verify verify verify" ] && unmarked && [ "$(kept)" = "$k" ] && [ "$(plain)" = "$was" ] && [ -z "$(status unsure)" ] && [ "$(cat "$N/absent-1/id")" = new-1 ]'
 echo ok > "$C/upload"; plan '6 upload'; ok "その後に頼めば、また番を出す（$m）" 'done_n 6 && [ "$(calls)" = "build upload verify verify verify upload" ] && [ "$(grep -c "^saved" "$sc")" = 1 ] && [ "$(status sent)" = kunren=ok ]'; off; done
 new noid ok noid; ship; go; done_n 1; k=$(kept); plan '2 upload'; done_n 2; echo unknown > "$C/verify"; plan '3 upload'; ok "押した後に新しい ID を受け取れていない時も、次は読むだけ" 'done_n 3 && [ "$(calls)" = "build upload verify" ] && doubt && [ "$(plain)" = "$was" ]'; off
+}
+s_died() { # Unity ごと落ちると、道具は結びの文を書けない。起動の台本が、印を見て書く
+local m w='new-1 作者=本人 公開設定=private 版=1 名前=同じ'; new died ok crash; ship; go; done_n 1; k=$(kept); plan '2 upload'; done_n 2; ok "番の用意の間に落ちたら、結果の行に「要確認」とは書かない。検査した時の中身へ戻す" '[[ "$(line upload)" == "upload の結果（kunren）: Unity が途中で終わった（"*"秒）" ]] && unmarked && [ "$(kept)" = "$k" ] && [ "$(plain)" = "$was" ] && [ -z "$(status unsure)" ] && no_tool'
+echo ok > "$C/upload"; plan '3 upload'; ok "もう一度頼めば、また番が出る" 'done_n 3 && [ "$(calls)" = "build upload upload" ] && [ "$(status sent)" = kunren=ok ]'; off
+new diedturn ok crashturn; ship; go; done_n 1; plan '2 upload'; done_n 2; ok "番を待つ間に落ちたら、押されたかは外から分からないので「要確認」と書く" '[[ "$(line upload)" == $CUT ]] && doubt && [ "$(status unsure)" = kunren ] && [ "$(plain)" = "$was" ]'
+echo crash > "$C/verify"; plan '3 upload'; ok "読むだけの段で落ちても、同じに書く。印は残る" 'done_n 3 && [ "$(calls)" = "build upload verify" ] && [[ "$(line verify)" == ${CUT/upload/verify} ]] && doubt'; off
+for m in ok check; do new "died$m" ok crash$m; ship; go; done_n 1; plan '2 upload'; done_n 2; [ $m = ok ] && w="ok $w" || w="要確認 送ったが、決まりと違う所がある。もう送らない。${w#ok }"; ok "送信済みと読めた後に落ちたら（$m）、その結果を、道具と同じ形で書く（結果の中の end も同じ。台帳に渡せる）。もう送らない" '[ "$(line upload)" = "upload の結果（kunren）: $w" ] && [ "$(res 2 upload/end)" = "$w" ] && [ "$(status sent)" = kunren=$m ] && plan "3 upload" && done_n 3 && [ "$(calls)" = "build upload" ]'; off; done
+}
+s_diedstuck() {
+new diedstuck ok cut; ship; go; done_n 1; touch "$C/failcp"; plan '2 upload'; done_n 2; ok "送信の途中で落ち、前からあったファイルも控えから戻せなかったら、結果の行に両方を書く。控えは残す" '[[ "$(line upload)" == $CUT$UNPUT ]] && [ -e "$S/backup.ok" ] && grep -q 戻せないファイル "$C/log" && doubt && [ "$(status unsure)" = kunren ]'
+rm "$C/failcp"; echo unknown > "$C/verify"; plan '3 upload'; ok "戻せるようになった次の回は、控えから戻して、読むだけ" 'done_n 3 && [ "$(calls)" = "build upload verify" ] && [ "$(plain)" = "$was" ] && doubt'; off
+}
+s_diedafter() {
+local f; new diedafter ok cut; f="$O/Assets/prefab-id-v1_avtr_0000-eeee_9.prefab"; ship; go; done_n 1; echo "$f" > "$C/after"; touch "$C/afterslow"; plan '2 upload'; done_n 2; rm "$C/after"; echo unknown > "$C/verify"; plan '3 upload'; ok "Unity ごと落ちた直後に本人の側でできた物は、次の回の掃除でも外さない" 'done_n 3 && [ "$(calls)" = "build upload verify" ] && [ "$(cat "$f")" = owner ]'; off
 }
 s_lostok() {
 local m; for m in cut noid; do new "lostok$m" ok $m; ship; go; done_n 1; plan '2 upload'; done_n 2; plan '3 upload'; ok "届いていたと分かったら、場面に新しい ID を残し、もう送らない（$m）" 'done_n 3 && [ "$(calls)" = "build upload verify" ] && [ "$(cut -f1 "$N/result")" = ok ] && [ "$(grep -c "saved new-1" "$sc")" = 1 ] && [ "$(status sent)" = kunren=ok ] && [ "$(plain)" = "$was" ] && plan "4 upload" && done_n 4 && [ "$(calls)" = "build upload verify" ]'; off; done
@@ -354,7 +373,7 @@ new afterfail fail; echo "$O/Assets/$D/mine.mat" > "$C/after"; ship; go; ok "組
 new afterok ok; echo "$O/Assets/$D/mine.mat" > "$C/after"; ship; go; ok "組み立ては通っても、閉じた直後に手が入ったら、検査が済んだ事にしない" 'done_n 1 && none && [ ! -e "$M/built" ] && [ "$(cat "$S/backup.kept/"*-kunren/"$D/mine.mat")" = owner ] && [ -z "$(status built)" ]'; off
 }
 s_frozen() { # Unity が固まった（道具の中の時計も止まるので、外から見る）
-local HANG=3; new frozen ok frozen; ship; go; done_n 1; plan '2 upload'; ok "Unity が固まったら、決めた時間で止める。印と、場面に入った ID は残し、ほかは元に戻す" 'done_n 2 && grep -q 固まっている "$C/log" && doubt && grep -qx "saved new-1" "$sc" && [ "$(plain)" = "$was" ] && no_tool && [ "$(status unsure)" = kunren ]'; echo absent > "$C/verify"; plan '3 upload'; ok "　次は読むだけ" 'done_n 3 && [ "$(calls)" = "build upload verify" ] && unmarked'; off
+local HANG=3; new frozen ok frozen; ship; go; done_n 1; plan '2 upload'; ok "Unity が固まったら、決めた時間で止める。印と、場面に入った ID は残し、ほかは元に戻す。結果の行は「要確認」" 'done_n 2 && grep -q 固まっている "$C/log" && [[ "$(line upload)" == $CUT ]] && doubt && grep -qx "saved new-1" "$sc" && [ "$(plain)" = "$was" ] && no_tool && [ "$(status unsure)" = kunren ]'; echo absent > "$C/verify"; plan '3 upload'; ok "　次は読むだけ" 'done_n 3 && [ "$(calls)" = "build upload verify" ] && unmarked'; off
 }
 s_alive() {
 local HANG=2; new alive ok alive; ship; go; done_n 1; plan '2 upload'; until_ '[ -e "$C/waiting.upload" ]'; ok "画面のコマが動いている間は、決めた時間を過ぎて待っても、止めない" 'sleep 5 && kill -0 $pid && state upload && ! grep -q 固まっている "$C/log"'; touch "$C/go.upload"; ok "　本人が押した後の結果を受け取る" 'done_n 2 && [ "$(status sent)" = kunren=ok ]'; off
@@ -370,7 +389,7 @@ s_worker() {
 local m; for m in worker ghost; do new "$m" $m; ship; go; ok "こちらの Unity が起こした手伝いのプロセスは（$m）、印が無くても、一瞬だけ離れて残っても、本人の Unity と取り違えない" 'done_n 1 && [ "$(calls)" = build ] && [ -s "$sc" ] && ! grep -q 先に開いた "$C/log"'; off; done
 }
 s_stuck() {
-new stuck dirty; touch "$C/failcp"; ship; go; done_n 1; ok "（控えから戻せないファイルがある時は、控えを残す）" '[ -e "$S/backup.ok" ] && grep -q 戻せないファイル "$C/log"'; rm "$C/failcp"
+new stuck dirty; touch "$C/failcp"; ship; go; done_n 1; ok "（控えから戻せないファイルがある時は、控えを残す）" '[ -e "$S/backup.ok" ] && grep -q 戻せないファイル "$C/log" && [ "$(line build)" = "build の結果（kunren）: ok$UNPUT" ] && [ -z "$(status built)" ]'; rm "$C/failcp"
 open_owner; until_ 'state yield'; echo owner > "$O/Assets/a b.png"; kill $owner; plan '2 build'; ok "その後に本人が直した物は、次の回でも控えで消さない。控えは残す" 'done_n 2 && [ "$(calls)" = "build build" ] && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ "$(cat "$S/backup.kept/"*"/Assets/a b.png")" = png ]'; off; ok "外されても、その控えは残す" '[ "$(ls "$S")" = backup.kept ]'
 }
 s_cutowner() {
@@ -378,7 +397,7 @@ new cutowner wait; ship; go; until_ '[ -e "$C/waiting.build" ]'; stop_pod; echo 
 ok "途中で切れた後に本人が先に開いていたら、本人の変更を消さない。控えは残す" 'until_ "state yield" && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ ! -e "$O/Assets/HitohakoAdd" ] && [ "$(cat "$S/backup.kept/"*"/Assets/a b.png")" = png ] && [ "$(calls)" = build ]'; kill $owner; off; ok "外されても、その控えは残す" '[ "$(ls "$S")" = backup.kept ]'
 }
 
-par=(s_build s_bad s_words s_there s_full s_cut s_running s_swap s_retool s_swapup s_none s_start s_late s_early s_upload s_changed s_retry s_temps s_retrynew s_lost s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_turn s_sets s_hang s_frozen s_alive s_verifyoff s_queue s_plans s_after s_afterup s_afterfail s_afterlost s_afterstuck); seq=(s_sweep s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
+par=(s_build s_bad s_words s_there s_full s_cut s_running s_swap s_retool s_swapup s_none s_start s_late s_early s_upload s_changed s_retry s_temps s_retrynew s_lost s_died s_diedstuck s_diedafter s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_turn s_sets s_hang s_frozen s_alive s_verifyoff s_queue s_plans s_after s_afterup s_afterfail s_afterlost s_afterstuck); seq=(s_sweep s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
 [ ${#want[@]} = 0 ] || { par=(); seq=("${want[@]}"); } # 名前を渡すと、その場面だけを流す
 for f in "${par[@]}"; do while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-6}" ]; do sleep 0.2; done; $f > "$T/$f.out" 2>&1 & done; wait # 一度に6つまで
 for f in "${par[@]}"; do cat "$T/$f.out"; done; for f in "${seq[@]}"; do $f; done

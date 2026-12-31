@@ -57,6 +57,10 @@ has() { [ -n "${PID[$1]:-}" ] && [ -e "$N/${PID[$1]}/$2" ]; } # その着の計�
 verdict() { has "$1" result && cut -f1 "$N/${PID[$1]}/result"; } # ok（決めたとおりに送れた）か check（送ったが、決まりと違う所がある）
 action() { upload_action "$(yn has "$1" result)" "$(yn has "$1" sending)"; }
 unsure() { local i out=(); for i in "${ALL[@]}"; do [ "$(action "$i")" = verify ] && out+=("$i"); done; echo "${out[*]}"; } # 送信の成否が分からない着
+lost() { # $1=段 $2=着 $3=何があったか。道具が結びの文を書けずに終わった時（Unity ごと落ちた・固まったので止めた）の、結びの文。印を見て、道具が書く文（HitohakoAdd.Cut）と同じ形で書く
+  if [ "$1" != build ] && has "$2" result; then if [ "$(verdict "$2")" = ok ]; then echo -n 'ok '; else echo -n '要確認 送ったが、決まりと違う所がある。もう送らない。'; fi; cut -f4- "$N/${PID[$2]}/result"
+  elif [ "$1" != build ] && has "$2" sending; then echo "要確認 $3。送信の成否が分からない。印は残した。もう一度送らない"; else echo "$3"; fi
+}
 stray() { local d; for d in "$N"/*/; do d=${d%/}; [ -e "$d/sending" ] && [ ! -e "$d/result" ] && [[ " ${PID[*]} " != *" ${d##*/} "* ]] && echo "${d##*/}"; done; } # いまの計画に無い、成否が分からないままの計画（台帳の道具は作らせないが、あれば何もしない）
 results() { local i out=(); for i in "${ALL[@]}"; do has "$i" result && out+=("$i=$(verdict "$i")"); done; echo "${out[*]}"; }
 
@@ -233,7 +237,7 @@ place() { # $1=段 $2=着。一式（組み立ての段だけ）と道具を置�
   mkdir -p "$TOOL/Editor" && cp "$ONE/HitohakoStage.cs" "$ONE/HitohakoAdd.cs" "$ONE/HitohakoAddGuide.cs" "$TOOL/Editor/"
 }
 stage() { # $1=build | upload | verify $2…=着 → 0 結果が ok / 1 それ以外 / 2 本人の Unity が開いたので、まだ始めていない
-  local v=$1 L="$O/$1" batch=() pid t shown=0 n f titles last='' gone=0 off='' first=0; shift
+  local v=$1 L="$O/$1" batch=() pid t shown=0 n f titles last='' gone=0 off='' first=0 back=''; shift
   [ "$v" = build ] && batch=(--batchmode)
   rm -rf "${L:?}" "${S:?}/out/gate.png" "${S:?}/out/gate.png.sdk.png"; mkdir -p "$L"; [ -x "$EDITOR_BIN" ] || { say "$v: Editor の置き場所が無い"; return 1; }
   editor_open owner && { say "$v: ご本人の Unity が開いているので始めません"; return 2; }
@@ -269,8 +273,9 @@ stage() { # $1=build | upload | verify $2…=着 → 0 結果が ok / 1 それ�
   # 3回続けて見えて譲った時は、いま閉じていても（こちらが閉じている間に、保存して閉じた）戻さない
   if [ $first -ge 3 ] || { [ $first -gt 0 ] && editor_open owner; }; then say "$v: ご本人の Unity が先に開いたので、こちらは閉じて待ちます"; set_aside; return 2; fi
   tidy_log "$L/editor.raw" "$L/editor.log"; tidy_log "$L/cli.raw" "$L/cli.txt"
-  put_back "$L" "$v" "$@" || { echo broken >> "$L/end"; return 1; }
-  n="$(head -n1 "$L/end" 2>/dev/null)"; say "$v の結果（$*）: ${n:-Unity が途中で終わった（$((SECONDS - t))秒）}"; [[ "$n" == ok* ]]
+  [ -s "$L/end" ] || { lost "$v" "$1" "Unity が途中で終わった（$((SECONDS - t))秒）" > "$L/end"; touch -r "$S/closed" "$L/end"; } # 時刻は、こちらの Unity が閉じた時（掃除は、これより後にできた物を外さない）
+  put_back "$L" "$v" "$@" || { back='。前からあったファイルを、控えから戻せなかった'; echo broken >> "$L/end"; } # 戻せなくても、結果の行は書く（送ったかもしれない事を隠さない）
+  n="$(head -n1 "$L/end")"; say "$v の結果（$*）: $n$back"; [ -z "$back" ] && [[ "$n" == ok* ]]
 }
 do_build() { # いま見ている着を組み立てて検査する。済んでいても、一式か検査の道具（by。表紙もこれが撮る）が前と違えば、外して組み立て直す
   local f r pic="$O/build/shots/00_hyoushi.png"

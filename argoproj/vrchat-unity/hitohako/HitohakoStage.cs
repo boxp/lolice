@@ -1,6 +1,6 @@
 // BOXP-1530（反映は、本人がその票で承認した後だけ）: 「ひとはこ」の7着目（訓練着 v1。sets.tsv）を、本人の編集用プロジェクトで組み立てて検査し、非公開の新しいアバターとして1体だけ足す。
 // 仕様: Obsidian vault Projects/hitohako-3d/vrchat-upload-spec.md の12節（組み立てと検査は2節と11節）。run.sh が一時的にプロジェクトへ置き、終わったら消す。
-// - Build（組み立てと検査。画面なし）は、3着を更新した時（BOXP-1519、lolice #2294）に本番を通った物と同じ。違うのは、着の名前と置き場所だけ。
+// - Build（組み立てと検査。画面なし）は、3着を更新した時（BOXP-1519、lolice #2294）に本番を通った物に、足した表情（ぐるぐる目・頬の赤み）の確かめ（TrackingChecks・Reload の3つ・Auto）を足した物。決まりは12節の「足した表情の検査」。
 // - Upload（番を出す）と Verify（読むだけ）は、ログインと画面の用意だけをして、HitohakoAdd.cs（用意・見張り・本人の番・読み直し）に渡す。案内の窓は HitohakoAddGuide.cs。
 // - 送信を始めるのも、権利の確認で OK を押すのも本人。この道具は、どちらも押さない。
 // - 前からある版のファイルと場面はそのまま残す。訓練着は、名前と番号が初めから別の一式を、別の場所に置く。いま VRChat にある7体には触らない。
@@ -14,7 +14,7 @@ public static class HitohakoStage
 {
     // Kit は、一式の台本の名前空間（どの着も作りは同じ）
     const string K = "hitohakoTsuika.", Dry = "Assets/HitohakoAdd/DryRun.unity";
-    const int TrackingChecks = 7; // 配布物の検査のうち、顔の追従を付けた時に出る項目の数
+    const int TrackingChecks = 8; // 配布物の検査のうち、顔の追従を付けた時に出る項目の数。表情を足した着は、メニューの「合図の顔で自動」の分が1つ多い（足していない着は7）
     static readonly string[] SwayChecks = { "合格  揺れの二重設定がない", "合格  胸元は控えめに付いて行くだけ" }; // 揺れの項目
     static readonly string[] KohakoChecks = { "合格  ちびコハコの肩の場所", "合格  ちびコハコは上の胸の骨に付く", "合格  ちびコハコの切り替えは", "合格  ちびコハコの動きは", "合格  ちびコハコの揺れ1つと制約", "合格  メニューの一番上に「ちびコハコ」が並ぶ", "合格  ちびコハコのメニューに「よぶ」があり", "合格  SDK の性能ランク（PC。ちびコハコ付き。" }; // 肩のちびコハコの項目。最後が性能の段階
     const BindingFlags Any = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -229,6 +229,45 @@ public static class HitohakoStage
         File.WriteAllText(Out("follow.txt"), text.ToString());
     }
 
+    // 合図の顔で自動（face-tracking-spec の6.5の表）: 書き出した物に合図の値を入れて、出た時と消えた時を測る。知らせるだけで、違っても止めない
+    static void Auto(GameObject prefab)
+    {
+        var text = new StringBuilder(); var off = 0; var count = 0;
+        try
+        {
+            var own = Kit.HitohakoData.Load(); var made = AssetDatabase.FindAssets("t:AnimatorController", new[] { Root + "/FaceTracking" }).Select(g => AssetDatabase.LoadAssetAtPath<AnimatorController>(AssetDatabase.GUIDToAssetPath(g))).SelectMany(c => c.layers).ToArray();
+            foreach (var (item, layer, name, sign, wait) in new[] { (own.extras[0], "Hitohako Auto Guru", "寄り目", "FT/v2/EyeLeftX=0.6,FT/v2/EyeRightX=-0.6", .4f), (own.extras[1], "Hitohako Auto Hoho", "頬をふくらませる", "FT/v2/CheekPuffLeft=1,FT/v2/CheekPuffLeft1=1,FT/v2/CheekPuffLeft2=1,FT/v2/CheekPuffLeft4=1", .35f) })
+            {
+                var drives = made.Single(l => l.name == layer).stateMachine.states.ToDictionary(s => Animator.StringToHash(s.state.name), s => s.state.behaviours.OfType<VRCAvatarParameterDriver>().SelectMany(b => b.parameters).ToArray()); var stop = string.Join(",", Pairs(sign).Keys.Select(k => k + "=0")); var show = (wait, .8f); var gone = (1.5f, 2f);
+                foreach (var (what, auto, then, seconds, want) in new[] { ("8秒続ける", 1, "", 8, new[] { show, (wait + 4.9f, 5.9f) }), ("1.5秒でやめる", 1, stop, 4, new[] { show, gone }), ("続けたまま、1.5秒の所で「えがお」を選ぶ", 1, "HitohakoFace=1,HitohakoHold=3,HitohakoNow=1", 4, new[] { show, gone }), ("自動は切のまま、3秒続ける", 0, "", 3, new (float, float)[0]) })
+                {
+                    var at = Play(prefab, layer, item.shape, drives, own.auto.param + "=" + auto, sign, then, seconds); count++; var good = TurnLine.Fine(at, want); if (!good) off++;
+                    text.AppendLine((good ? "同じ" : "違う") + "\t" + name + "を、" + what + ": " + (at.Count == 0 ? "何も出ない" : string.Join("、", at.Select((t, i) => t.ToString("0.00", CultureInfo.InvariantCulture) + "秒で" + (i % 2 == 0 ? "出る" : "消える")))));
+                }
+            }
+        }
+        catch (Exception e) { off++; text.AppendLine("途中で止まった " + Why(e)); }
+        File.WriteAllText(Out("auto.txt"), text.ToString()); Say("合図の顔で自動の試し: " + count + "通りのうち、決まりと違う物 " + off + "通り");
+    }
+    // 合図を入れてから、形が半分より強くなった時と、弱くなった時の秒を、順に返す。then は1.5秒の所で入れる値。値を書く部品（VRCAvatarParameterDriver）は VRChat の中でしか働かないので、その部品に書いてある値（drives）を、その段に入った時にこちらで入れる（「よぶ」と同じ）
+    static List<float> Play(GameObject prefab, string layer, string shape, Dictionary<int, VRC.SDKBase.VRC_AvatarParameterDriver.Parameter[]> drives, string auto, string sign, string then, int seconds)
+    {
+        var go = UnityEngine.Object.Instantiate(prefab); var turns = new List<float>();
+        try
+        {
+            var an = Started(go); var body = go.GetComponent<VRCAvatarDescriptor>().VisemeSkinnedMesh; var n = body.sharedMesh.GetBlendShapeIndex(shape); var at = Enumerable.Range(0, an.layerCount).First(i => an.GetLayerName(i).Contains(layer)); int was = 0; var on = false;
+            void Enter(string set) { foreach (var v in Pairs(set)) if (!Put(an, v.Key, v.Value)) throw new Exception("無い名前 " + v.Key); }
+            Enter("EyeTrackingActive=1,LipTrackingActive=1,IsLocal=1,Smoothing/Local=0.25," + auto);
+            for (var i = -60; i < seconds * 60; i++) // はじめの1秒は、落ち着くまで待つ
+            {
+                if (i == 0) Enter(sign); if (i == 90) Enter(then); an.Update(1 / 60f); var state = an.GetCurrentAnimatorStateInfo(at).shortNameHash; if (state != was) foreach (var p in drives[was = state]) Put(an, p.name, p.value);
+                if (body.GetBlendShapeWeight(n) > 50 != on) { on = !on; turns.Add((i + 1) / 60f); }
+            }
+            return turns;
+        }
+        finally { UnityEngine.Object.DestroyImmediate(go); }
+    }
+
     static Animator Started(GameObject go) // 書き出した物の写しに、その中の FX の制御表を付けて動かし始める
     {
         var an = go.GetComponent<Animator>(); an.cullingMode = AnimatorCullingMode.AlwaysAnimate; an.runtimeAnimatorController = go.GetComponent<VRCAvatarDescriptor>().baseAnimationLayers.First(l => l.type == VRCAvatarDescriptor.AnimLayerType.FX).animatorController; an.Rebind(); an.Update(0); return an;
@@ -334,11 +373,12 @@ public static class HitohakoStage
         {
             var go = bundle.LoadAsset<GameObject>(bundle.GetAllAssetNames().First(a => a.EndsWith(".prefab", StringComparison.Ordinal))); var skins = go.GetComponentsInChildren<SkinnedMeshRenderer>(true); var human = go.GetComponent<Animator>().avatar; var d = go.GetComponent<VRCAvatarDescriptor>();
             var lost = go.GetComponentsInChildren<Component>(true).Count(c => c == null) + skins.Sum(s => s.bones.Count(b => b == null) + s.sharedMaterials.Count(m => m == null || m.shader == null)); var triangles = skins.Sum(s => Enumerable.Range(0, s.sharedMesh.subMeshCount).Sum(i => (long)s.sharedMesh.GetIndexCount(i))) / 3;
-            var fx = d.baseAnimationLayers.First(l => l.type == VRCAvatarDescriptor.AnimLayerType.FX).animatorController; var sync = d.expressionParameters; var table = Kit.HitohakoData.Load().ft;
+            var fx = d.baseAnimationLayers.First(l => l.type == VRCAvatarDescriptor.AnimLayerType.FX).animatorController; var sync = d.expressionParameters; var made = sync == null ? null : sync.parameters; var own = Kit.HitohakoData.Load(); var table = own.ft;
             var parts = new[] { ("人型", human != null && human.isValid && human.isHuman), ("口の形", d.VisemeSkinnedMesh != null && d.VisemeBlendShapes.Length == 15 && d.VisemeBlendShapes.All(s => d.VisemeSkinnedMesh.sharedMesh.GetBlendShapeIndex(s) >= 0)), ("表情の切り替え", fx != null), ("メニュー", d.expressionsMenu != null && sync != null), ("壊れた部品なし", lost == 0),
-                ("追従の形", table.shapes.Concat(table.own).All(s => d.VisemeSkinnedMesh.sharedMesh.GetBlendShapeIndex(s) >= 0)), ("追従の入り切り", new[] { "EyeTrackingActive", "LipTrackingActive", "FT/v2/JawOpen", "HitohakoFace" }.All(n => sync != null && sync.parameters.Any(p => p.name == n))), ("同期する量", sync != null && sync.CalcTotalCost() <= 256), ("ちびコハコ", skins.Count(s => s.sharedMesh.name.StartsWith(Navi, StringComparison.Ordinal)) == 1), ("ちびコハコの設定", NaviNames.All(n => sync != null && sync.parameters.Any(p => p.name == n))) };
+                ("追従の形", table.shapes.Concat(table.own).All(s => d.VisemeSkinnedMesh.sharedMesh.GetBlendShapeIndex(s) >= 0)), ("追従の入り切り", new[] { "EyeTrackingActive", "LipTrackingActive", "FT/v2/JawOpen", "HitohakoFace" }.All(n => sync != null && sync.parameters.Any(p => p.name == n))), ("同期する量", sync != null && sync.CalcTotalCost() <= 256), ("ちびコハコ", skins.Count(s => s.sharedMesh.name.StartsWith(Navi, StringComparison.Ordinal)) == 1), ("ちびコハコの設定", NaviNames.All(n => sync != null && sync.parameters.Any(p => p.name == n))),
+                ("ぐるぐる目と頬の赤みの形", own.extras.Length == 2 && own.extras.All(e => d.VisemeSkinnedMesh.sharedMesh.GetBlendShapeIndex(e.shape) >= 0)), ("ぐるぐる目と頬の赤みの入切（はじめは切・保存しない）", own.extras.All(e => SwitchLine.Fine(made, e.param, false, true) && SwitchLine.Fine(made, e.auto, false, true))), ("合図の顔で自動の入切（はじめは切・同期しない）", SwitchLine.Fine(made, own.auto.param, true, false)) };
             var missing = parts.Where(p => !p.Item2).Select(p => p.Item1).ToArray(); if (missing.Length != 0) throw new Exception("書き出した物に足りない: " + string.Join("、", missing));
-            Say("書き出した物を開き直した: 形 " + skins.Length + "、三角形 " + triangles + "、揺れ " + go.GetComponentsInChildren<VRCPhysBone>(true).Length + "、" + string.Join("・", parts.Select(p => p.Item1)) + "。同期 " + sync.CalcTotalCost() + " / 256、動き " + fx.animationClips.Length); Follow(go); Kohako(go);
+            Say("書き出した物を開き直した: 形 " + skins.Length + "、三角形 " + triangles + "、揺れ " + go.GetComponentsInChildren<VRCPhysBone>(true).Length + "、" + string.Join("・", parts.Select(p => p.Item1)) + "。同期 " + sync.CalcTotalCost() + " / 256、動き " + fx.animationClips.Length); Follow(go); Auto(go); Kohako(go);
         }
         finally { bundle.Unload(true); }
     }
@@ -396,4 +436,20 @@ public static class RankLine
         var rank = Regex.Match(line ?? "", @"）: ([A-Za-z]+)（").Groups[1].Value; var good = new[] { "Excellent", "Good", "Medium" }.Contains(rank);
         return limit == "Medium" ? good : limit == "VeryPoor" && (good || rank == "Poor" || rank == "VeryPoor");
     }
+}
+
+// 書き出した物の中の入切が決まりどおりか: その名前の物が1つだけあり、入と切の2つだけの型で、はじめは切。save: 保存する。send: 同期する
+public static class SwitchLine
+{
+    public static bool Fine(VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionParameters.Parameter[] all, string name, bool save, bool send)
+    {
+        var own = all == null ? null : all.Where(p => p.name == name).ToArray();
+        return own != null && own.Length == 1 && own[0].valueType == VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionParameters.ValueType.Bool && own[0].defaultValue == 0 && own[0].saved == save && own[0].networkSynced == send;
+    }
+}
+
+// 合図の顔で自動の試しの答え合わせ。at: 合図を入れてから、出た時・消えた時の秒を順に並べた物。want: その順の、早くてもこの秒・遅くてもこの秒。回数が違えば違う（消えた後にまた出た、など）
+public static class TurnLine
+{
+    public static bool Fine(IList<float> at, IList<(float from, float to)> want) { return at.Count == want.Count && at.Select((t, i) => t >= want[i].from && t <= want[i].to).All(x => x); }
 }
