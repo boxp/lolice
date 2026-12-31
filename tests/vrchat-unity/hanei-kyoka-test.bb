@@ -1,0 +1,205 @@
+#!/usr/bin/env bb
+;; 許可を作る道具（scripts/vrchat-unity/hanei/kyoka.bb）と、許可の形（argoproj/vrchat-unity/hanei/kyoka.jq）の試験（BOXP-1548）。
+;; 期待値は vault の Projects/hitohako-3d/vrchat-standing-reflection-spec.md 2節（作る時の6つ・受け口）と5節（1回で聞く）から決めた。通信はしない。承認の文も票も台帳も、ここで作った物だけを使う。
+;; 使い方: bb tests/vrchat-unity/hanei-kyoka-test.bb（どこでも流せる。約3秒）
+(require '[babashka.fs :as fs] '[babashka.process :as p] '[cheshire.core :as json] '[clojure.string :as str])
+(def root (str (fs/canonicalize (fs/path (fs/parent *file*) "../.."))))
+(def tool (str root "/scripts/vrchat-unity/hanei/kyoka.bb"))
+(def hanei "argoproj/vrchat-unity/hanei")
+(def bad (atom 0))
+(def good (atom 0))
+(defn ok [what pass & more] (if pass (do (swap! good inc) (println "ok  " what)) (do (swap! bad inc) (println "FAIL" what) (doseq [m more] (println "      " m)))))
+(when-not (fs/exists? tool) (println "FAIL kyoka.bb が無い") (System/exit 1))
+(load-file tool)
+(defn sh [& args] (let [r (apply p/sh args)] (when-not (zero? (:exit r)) (throw (ex-info (str "試験の用意に失敗: " (:cmd r) (:err r)) {}))) (:out r)))
+(defn run "道具をそのまま流す → [通ったか 出した文]" [& args]
+  (let [out (java.io.StringWriter.)] (try (binding [*out* out] (apply (resolve 'kyoka/run) args)) [true (str out)]
+                                          (catch clojure.lang.ExceptionInfo e (if (:stop (ex-data e)) [false (ex-message e)] (throw e))))))
+
+;; ---- 許可の形。1つの jq で全部を見る
+(def sha (apply str (repeat 64 "a")))
+(def base {:permit "boxp-9-1" :until "2027-01-03T00:00:00Z" :try 1 :basis {:ticket "BOXP-9" :cd "CD-02" :approval "0123456789ab" :mark "ba9876543210"} :kit {:sha256 sha :bytes 70000000} :plans {:sha256 sha :bytes 3000}
+           :outfits [{:id "henshin" :folder "HitohakoHenshin7" :name "ひとはこ 変身後 v7" :rank "VeryPoor" :memo "薙刀を足した" :tracking 8 :braid 0 :extras 2}
+                     {:id "kani" :folder "HitohakoKani10" :name "ひとはこ 簡易フォーム v10" :rank "Medium" :memo "薙刀を足した" :tracking 8 :braid 9.7 :extras 2}]})
+(def nth-outfit (fn [n] {:id (str "chaku" n) :folder (str "HitohakoChaku" n) :name (str "ひとはこ 着 v" n) :rank "Medium" :memo "x" :tracking 0 :braid 0 :extras 0}))
+(def text-of (fn [n] (apply str (repeat n "あ"))))
+(def shapes
+  (concat
+   (for [[what d] {"見本" base "まとめて開くかを書いた" (assoc base :together false) "指摘が200字" (assoc-in base [:outfits 0 :memo] (text-of 200)) "try が99" (assoc base :try 99) "12着" (assoc base :outfits (mapv nth-outfit (range 1 13))) "none だけ" {:permit "none"}}] [what true [d]])
+   (for [k [:permit :until :try :basis :kit :plans :outfits]] [(str (name k) " が無い") false [(dissoc base k)]])
+   (for [[path ks] {[:basis] [:ticket :cd :approval :mark] [:kit] [:sha256 :bytes] [:plans] [:sha256 :bytes] [:outfits 0] [:id :folder :name :rank :memo :tracking :braid :extras]} k ks] [(str (str/join "." (map #(if (keyword? %) (name %) %) path)) "." (name k) " が無い") false [(update-in base path dissoc k)]])
+   (for [path [[:x] [:basis :x] [:kit :x] [:plans :x] [:outfits 0 :x]]] [(str "決めていない項目がある: " path) false [(assoc-in base path 1)]])
+   (for [[path vs] {[:permit] ["BOXP-9-1" "-a" "a_b" (apply str (repeat 49 "a")) "boxp-9-1\n" "" 1 "none"] [:until] ["2027-01-03T00:00:00" "2027-01-03T00:00:00+09:00" "2027-02-30T00:00:00Z" "2027-01-03T00:00:00.5Z" "2027-01-03T00:00:00Z\n" 1800000000 nil] [:try] [0 100 1.5 "1" nil] [:together] ["true" 1 nil]
+                    [:basis :ticket] ["BOXP-" "X-1" "BOXP-9\n"] [:basis :cd] ["CD-1" "TD-01" "CD-02\n"] [:basis :approval] ["0123456789a" "0123456789abc" "0123456789AB"] [:basis :mark] ["" nil]
+                    [:kit :sha256] [(subs sha 1) (str sha "a") (str/upper-case sha)] [:kit :bytes] [0 1.5 1073741825 "1"] [:plans :bytes] [0 1048577]
+                    [:outfits] [[] (mapv nth-outfit (range 1 14)) {} nil] [:outfits 0 :id] ["Henshin" "1a" "a-b" (apply str (repeat 17 "a")) "kani"] [:outfits 0 :folder] ["Hitohako7" "hitohakoHenshin7" "HitohakoHenshin07" "HitohakoHenshin" "HitohakoHenshin/7" "HitohakoHenshin8" "HitohakoHenshin7\n"]
+                    [:outfits 0 :name] ["ひとはこ 変身後" "変身後 v7" "ひとはこ 変身後 v8" "ひとはこ 変身後 v7\n" "ひとはこ 変\t身後 v7" (str "ひとはこ " (text-of 60) " v7")] [:outfits 0 :rank] ["Good" "medium" ""] [:outfits 0 :memo] ["" (text-of 201) "a\tb" "a\nb" 1]
+                    [:outfits 0 :tracking] [-1 100 1.5 "8"] [:outfits 0 :braid] [-1 91 "0"] [:outfits 0 :extras] [-1 "2"]} v vs] [(str "形が違う " (str/join "." (map #(if (keyword? %) (name %) %) path)) " = " (pr-str (if (and (string? v) (> (count v) 30)) (str (subs v 0 20) "…") (if (coll? v) (count v) v)))) false [(assoc-in base path v)]])
+   (for [w ["avtr_01234567-0123-0123-0123-0123456789ab" "avtr_" "usr_x" "https://example.com/" "http://x"]] [(str "公開の置き場に書けない物: " w) false [(assoc-in base [:outfits 0 :memo] (str "前の物は " w))]])
+   [["同じ場所の着が2つ" false [(assoc-in base [:outfits 1 :folder] "HitohakoHenshin7")]] ["同じ名前の着が2つ" false [(assoc-in base [:outfits 1 :name] "ひとはこ 変身後 v7")]] ["JSON が2つ" false [base base]] ["何も無い" false []] ["none に、ほかの項目がある" false [{:permit "none" :x 1}]] ["並び" false [[base]]] ["数" false [1]]]))
+(let [r (json/parse-string (:out (p/sh {:in (json/generate-string (map last shapes))} "jq" "-c" "-L" (str root "/" hanei) "import \"kyoka\" as k; map(k::chigai)")))]
+  (doseq [[[what want] got] (map vector shapes r)] (ok (str "許可の形: " what (if want "（よい）" "（だめ）")) (= want (empty? got)) got))
+  (ok "形の例の数だけ答えが返る" (= (count shapes) (count r))))
+
+;; ---- 承認の文の読み方
+(def outfits (:outfits base))
+(def run-id "20270101T000000Z-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+(def asked {:ticket "BOXP-9" :mark "ba9876543210" :answer "1" :run run-id})
+(defn why [text & {:keys [event questions targets] :or {event (str "BOXP-9-" run-id "-blocked") questions [asked] targets outfits}}]
+  ((resolve 'kyoka/unapproved) {:text text :event event :ticket "BOXP-9" :outfits targets :mark "ba9876543210" :questions questions}))
+(doseq [t ["変身後 v7 と簡易フォーム v10 を採用し、VRChat へも1回入れる" "変身後v7・簡易フォームv10のみ、既存の2体を同一IDのまま各1回更新。新規登録・公開・無断再送なし。Build & Publishと権利確認は本人のみ" "変身後第7版と簡易フォーム第10版をVRChatへ反映" "変身後ｖ７、簡易フォームｖ１０をＶＲＣｈａｔへ入れてよい" "変身後は v5 → v7、簡易フォームは v9→v10 に更新してよい" "変身後（薙刀つき）v7と簡易フォーム（薙刀つき）v10をVRChatへ1回。検査が不合格なら送らない"]]
+  (ok (str "承認の文に、着と版が全部ある: " t) (nil? (why t :questions [])) (why t :questions [])))
+(doseq [[t w] {"変身後と簡易フォームを採用し、VRChat へも入れる" "版が無い" "変身後 v7 と簡易フォームを VRChat へ入れる" "1着だけ版が無い" "変身後と簡易フォーム v10 を VRChat へ入れる" "変身後の版が無い" "変身後 v6 と簡易フォーム v10 を VRChat へ入れる" "版が違う" "変身後 v70 と簡易フォーム v10 を VRChat へ入れる" "版が違う（70）"
+               "変身後 v7 を VRChat へ入れる" "書いていない着がある" "変身後 v7 と簡易フォーム v10 の見た目を採用" "反映の言葉が無い" "" "空" "変身後 v7 と簡易フォーム v10 を採用。VRChat への反映は別承認" "別承認" "変身後 v7 と簡易フォーム v10 を採用。VRChat へ入れるのは別途本人承認" "別途" "変身後 v7 と簡易フォーム v10 は見た目だけ採用。VRChat は後で" "見た目だけ"
+               "変身後 v7 と簡易フォーム v10 を採用。VRChat へはまだ入れない" "まだ" "変身後 v7 と簡易フォーム v10 の VRChat への反映は保留" "保留" "変身後 v7 と簡易フォーム v10 の VRChat 更新は見送り" "見送り" "変身後 v7 と簡易フォーム v10 を採用。今回の選択は VRChat 送信の承認ではない" "承認ではない" "変身後 v7 と簡易フォーム v10 を採用。VRChat へは入れない" "入れない"}]
+  (ok (str "承認の文からは作らない（" w "）: " t) (some? (why t :questions []))))
+(doseq [t ["1" "1：この見た目で決めて、VRChatへも1回入れる。" "１。両方採用し反映" "本人「1」：この見た目で決めて VRChat へも1回入れる" "本人1：採用と反映" "本人選択1。変身後v7・簡易フォームv10を各1回更新" "この見た目で決めて、VRChat へも1回入れる"]]
+  (ok (str "問いへの返事で作れる: " t) (nil? (why t)) (why t)))
+(doseq [[t w] {"2：見た目だけ決める" "見た目だけ" "2" "番号が違う" "3：簡易フォームの柄を直して" "直し" "10：この案" "番号が違う（10）" "1：ただし簡易フォームは直してほしい" "片方の着だけが出てくる" "1：変身後v7だけ入れる" "片方の着だけ" "1：変身後v6・簡易フォームv10を入れる" "版が違う" "1：見た目を採用。VRChat への反映は別承認" "別承認" "進めて" "番号も文も無い"}]
+  (ok (str "問いへの返事からは作らない（" w "）: " t) (some? (why t))))
+(ok "問いを書いた回と、承認の event が違えば作らない" (some? (why "1" :event "BOXP-9-20270102T000000Z-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee-blocked")))
+(ok "event の無い承認からは、返事の道では作らない" (some? (why "1" :event nil)))
+(ok "ほかの票の問いへの返事では作らない" (some? (why "1" :event (str "BOXP-8-" run-id "-blocked"))))
+(ok "照合の印が違えば作らない（問いの後に一式を作り直した）" (some? (why "1" :questions [(assoc asked :mark "000000000000")])))
+(ok "問いが無ければ作らない" (some? (why "1" :questions [])))
+(ok "同じ回の問いが2つあって、片方だけが合う時は作らない（どちらへの返事か分からない）" (some? (why "1" :questions [asked (assoc asked :mark "000000000000")])))
+(ok "前の回の問いが残っていても、返事の回の問いだけを見る" (nil? (why "1" :questions [(assoc asked :mark "000000000000" :run "20261231T000000Z-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee") asked])))
+
+;; ---- 道具を、仮の置き場・票・台帳・一式で流す
+(def T (str (fs/create-temp-dir)))
+(def id-of (fn [s] (str "avtr_" (format "%08x" (Math/abs (hash s))) "-0000-4000-8000-000000000000")))
+(defn setup "仮の置き場を作る。着: 変身後 v5→v7、簡易フォーム v9→v10" [where]
+  (let [d (str T "/" where) repo (str d "/repo") vault (str d "/vault") k (str d "/k/hitohako")]
+    (doseq [x [(str repo "/" hanei) (str repo "/scripts/vrchat-unity") (str vault "/Tickets") (str d "/old") k]] (fs/create-dirs x))
+    (fs/copy-tree (str root "/" hanei) (str repo "/" hanei) {:replace-existing true})
+    (doseq [x ["hanei" "hitohako-update"]] (fs/copy-tree (str root "/scripts/vrchat-unity/" x) (str repo "/scripts/vrchat-unity/" x)))
+    (spit (str repo "/argoproj/vrchat-unity/kustomization.yaml") "resources:\n  - deployment.yaml\n  - hanei\n")
+    (spit (str d "/sets.tsv") (str/join (for [o outfits] (str (str/join "\t" (map o [:id :folder :name :rank :memo :tracking :braid :extras])) "\n"))))
+    (doseq [[o s r] [[(outfits 0) "s-henshin" 7] [(outfits 1) "s-kani" 10]]] (let [f (str k "/" (:folder o))] (fs/create-dirs (str f "/Editor")) (spit (str f ".meta") "guid") (spit (str f "/Hitohako.fbx") "fbx") (spit (str f "/series.json") (json/generate-string {:series s :set (:id o) :revision r}))))
+    (spit (str k "/follow.tsv") "x\n") (sh {:dir (str d "/k")} "tar" "czf" (str d "/kit.tgz") "hitohako")
+    (doseq [x ["h5" "k9"]] (spit (str d "/old/" x) x))
+    (spit (str d "/ledger.json") (json/generate-string {:series {:s-henshin {:set "henshin" :current {:id (id-of "h") :name "ひとはこ 変身後 v5" :revision 5 :kit {:file (str d "/old/h5") :sha256 (series/sha256 (str d "/old/h5"))}} :plans 2}
+                                                               :s-kani {:set "kani" :current {:id (id-of "k") :name "ひとはこ 簡易フォーム v9" :revision 9 :kit {:file (str d "/old/k9") :sha256 (series/sha256 (str d "/old/k9"))}} :plans 3}}}))
+    (spit (str vault "/Tickets/BOXP-9.md") "# BOXP-9\n\n## Notes\n\n")
+    ;; task_board_todos.bb の代わり。本物の `conditions list BOXP-N --vault V --json` と同じ形（項目の並び）を返す
+    (spit (str d "/todos.bb") (str "(let [[_ _ t & more] (cons nil *command-line-args*)] (when-not (= [\"list\" \"BOXP-9\" \"--vault\" " (pr-str vault) " \"--json\"] (vec (rest *command-line-args*))) (System/exit 3)) (print (slurp " (pr-str (str d "/conditions.json")) ")))"))
+    (sh {:dir repo} "git" "init" "-q" "-b" "main") (sh {:dir repo} "git" "config" "user.name" "t") (sh {:dir repo} "git" "config" "user.email" "t@example.invalid")
+    {:d d :repo repo :vault vault :ledger (str d "/ledger.json")}))
+(defn main! "いまの置き場を main に入れる（マージされた）" [{:keys [repo]}] (sh {:dir repo} "git" "add" "-A") (sh {:dir repo} "git" "commit" "-q" "--allow-empty" "-m" "x") (sh {:dir repo} "git" "update-ref" "refs/remotes/origin/main" "HEAD"))
+(defn text-sha [s] (first (str/split (:out (p/sh {:in s} "sha256sum")) #" ")))
+(defn approve! [{:keys [d]} & items] (spit (str d "/conditions.json") (json/generate-string (for [[id text more] items] (merge {:id id :kind "approval" :text text :in-force? true :hash (text-sha text) :children [(str "  - 由来: hermes-agent reply_id=x event=BOXP-9-" run-id "-blocked")]} more)))))
+(def direct "変身後 v7 と簡易フォーム v10 を採用し、VRChat へも1回入れる")
+(defn call [{:keys [d repo vault ledger]} cmd & args] (apply run cmd "--repo" repo "--vault" vault "--ledger" ledger "--todos" (str d "/todos.bb") args))
+(defn make [{:keys [d] :as w} & args] (apply call w "tsukuru" "--ticket" "BOXP-9" "--cd" "CD-02" "--sets" (str d "/sets.tsv") "--kit" (str d "/kit.tgz") "--out" (str d "/out") args))
+(defn files [{:keys [repo ledger d]}] (into {} (for [f (concat (map #(str repo "/" hanei "/" %) ["kyoka.json" "kustomization.yaml" "uke/relay.yaml"]) [ledger (str d "/out/plans.json")])] [f (when (fs/exists? f) (slurp f))])))
+(defn permit-of [{:keys [repo]}] (json/parse-string (slurp (str repo "/" hanei "/kyoka.json")) true))
+(defn refuses [w what part f] (let [b (files w) [pass out] (f)] (ok what (and (not pass) (str/includes? out part) (= b (files w))) (str (if pass "通ってしまった: " "訳: ") out) (when (not= b (files w)) "書いた物が変わった"))))
+(defn ledger-of [{:keys [ledger]}] (:series (json/parse-string (slurp ledger) true)))
+(def now-s (fn [] (quot (System/currentTimeMillis) 1000)))
+(def until-s (fn [k] (.getEpochSecond (java.time.Instant/parse (:until k)))))
+
+(let [w (setup "make") relay #(slurp (str (:repo w) "/" hanei "/uke/relay.yaml")) kust #(slurp (str (:repo w) "/" hanei "/kustomization.yaml")) before (files w)]
+  (main! w)
+  (ok "はじめは、許可なしで正しい" (first (call w "miru")) (second (call w "miru")))
+  (approve! w ["CD-01" "制約" {:kind "constraint" :in-force? nil}] ["CD-02" direct {:in-force? false}])
+  (refuses w "承認が有効でない（取り消し・直接書き足し）" "いま有効な【承認】ではない" #(make w))
+  (approve! w ["CD-02" direct {:kind "constraint" :in-force? nil}]) (refuses w "【制約】からは作らない" "いま有効な【承認】ではない" #(make w))
+  (approve! w ["CD-02" direct {:kind "constraint" :in-force? true}]) (refuses w "いま効いている【制約】からも作らない（道具の返す形が変わっても）" "いま有効な【承認】ではない" #(make w))
+  (approve! w ["CD-03" direct]) (refuses w "その番号の項目が無い" "いま有効な【承認】ではない" #(make w))
+  (approve! w ["CD-02" direct])
+  (doseq [h ["0" "73" "-1" "x" "1.5"]] (refuses w (str "期限は72時間まで: " h) "--hours" #(make w "--hours" h)))
+  (let [kf (str (:repo w) "/argoproj/vrchat-unity/kustomization.yaml") b (slurp kf)]
+    (spit kf (str b "  - hitohako\n")) (refuses w "一回限りの仕組みが置いてある間は作らない" "一回限りの仕組み" #(make w))
+    (spit kf (str/replace b "  - hanei\n" "")) (refuses w "まだ本番につないでいない間は作らない" "つないで" #(make w)) (spit kf b))
+  (let [[pass out] (make w) k (permit-of w)]
+    (ok "例: 承認から許可を作る" pass out)
+    (ok "番号は 票-1、やり直しは1、元の承認が入る" (= ["boxp-9-1" 1 "BOXP-9" "CD-02" (subs (text-sha direct) 0 12)] [(:permit k) (:try k) (get-in k [:basis :ticket]) (get-in k [:basis :cd]) (get-in k [:basis :approval])]) k)
+    (ok "期限は、断らなければ48時間" (< (- (* 48 3600) 60) (- (until-s k) (now-s)) (inc (* 48 3600))))
+    (ok "着は、渡した一覧の順のまま" (= outfits (:outfits k)) (:outfits k))
+    (ok "一式と計画の sha256 と大きさが入る" (= [(series/sha256 (str (:d w) "/kit.tgz")) (fs/size (str (:d w) "/kit.tgz")) (series/sha256 (str (:d w) "/out/plans.json")) (fs/size (str (:d w) "/out/plans.json"))] [(get-in k [:kit :sha256]) (get-in k [:kit :bytes]) (get-in k [:plans :sha256]) (get-in k [:plans :bytes])]))
+    (ok "台帳に、その計画の「結果待ち」が入る" (= [["s-henshin-7-3" 7] ["s-kani-10-4" 10]] (map (juxt (comp :planId :pending) (comp :revision :pending)) ((juxt :s-henshin :s-kani) (ledger-of w)))) (ledger-of w))
+    (ok "流す側（kai.sh）が受け取る計画になる" (zero? (:exit (p/sh "bash" "-c" "eval \"$(sed -n '/^good_plans() {/,/^}/p' \"$1/kai.sh\")\"; SETS=$2; N=/work/.ops/hanei/send; good_plans \"$3\"" "_" (str root "/" hanei) (str (:d w) "/sets.tsv") (str (:d w) "/out/plans.json")))))
+    (ok "口の名前に、番号とやり直しの番号が入る" (and (str/includes? (relay) "  name: hanei-uke-boxp-9-1-1 # 許可ごと\n") (str/includes? (relay) "        hanei-kyoka: boxp-9-1 # 許可ごと\n")))
+    (ok "口が入る" (str/includes? (kust) "\nresources: [uke] #"))
+    (ok "見直しても正しい" (first (call w "miru")) (second (call w "miru")))
+    (ok "git に置く物に、アバターの ID も、本人の言葉も、返信の番号も入らない" (not-any? #(re-find #"avtr_|採用し|reply_id|event=" (slurp (str %))) (filter fs/regular-file? (map #(str (:repo w) "/" hanei "/" %) ["kyoka.json" "kustomization.yaml" "uke/relay.yaml"]))))
+    (let [b (dissoc (permit-of w) :until) l (slurp (:ledger w))] (make w) (ok "マージの前に作り直しても、番号も計画も台帳も同じ" (and (= b (dissoc (permit-of w) :until)) (= l (slurp (:ledger w))))))
+    (make w "--together" "false") (ok "1着ずつ開く許可も作れる" (false? (:together (permit-of w)))) (make w))
+  (let [f (str (:repo w) "/" hanei "/kyoka.json") b (slurp f)]
+    (spit f (str/replace b "boxp-9-1" "boxp-9-7")) (ok "手で番号を変えると、口と合わないのが分かる" (not (first (call w "miru"))))
+    (spit f (str/replace b "VeryPoor" "Good")) (ok "手で形を壊すと分かる" (not (first (call w "miru")))) (spit f b)
+    (let [kf (str (:repo w) "/" hanei "/kustomization.yaml") kb (slurp kf)] (spit kf (str/replace kb "[uke]" "[]")) (ok "許可があるのに口が無いと分かる" (not (first (call w "miru")))) (spit kf kb)))
+  (ok "期限を延ばす" (first (call w "nobasu" "--hours" "72")))
+  (let [k (permit-of w)] (ok "延ばすと、やり直しの番号と口の名前も上がる。ほかは同じ" (and (= [2 "boxp-9-1"] [(:try k) (:permit k)]) (< (- (* 72 3600) 60) (- (until-s k) (now-s)) (inc (* 72 3600))) (str/includes? (relay) "  name: hanei-uke-boxp-9-1-2 # 許可ごと\n") (= outfits (:outfits k)) (first (call w "miru")))))
+  (refuses w "72時間より先へは延ばさない" "--hours" #(call w "nobasu" "--hours" "80"))
+  (approve! w ["CD-02" direct {:kind "cancelled" :in-force? nil}]) (refuses w "承認が取り消されていたら、延ばさない" "いま有効な【承認】ではない" #(call w "nobasu"))
+  (approve! w ["CD-02" (str direct "。") {}]) (refuses w "承認の行が書き替わっていたら、延ばさない" "書き替わ" #(call w "nobasu"))
+  (approve! w ["CD-02" direct])
+  (ok "none に戻す" (first (call w "nashi"))) (ok "戻すと、初めの3つのファイルと1字も違わない" (= (select-keys before (map #(str (:repo w) "/" hanei "/" %) ["kyoka.json" "kustomization.yaml" "uke/relay.yaml"])) (select-keys (files w) (map #(str (:repo w) "/" hanei "/" %) ["kyoka.json" "kustomization.yaml" "uke/relay.yaml"]))))
+  (refuses w "許可が無ければ、延ばせない" "許可が無い" #(call w "nobasu")))
+
+(let [w (setup "again") led #(spit (:ledger w) (json/generate-string (update (json/parse-string (slurp (:ledger w)) true) :series %)))]
+  (main! w) (approve! w ["CD-02" direct] ["CD-03" (str direct "（2回目）")]) (make w) (main! w)
+  (refuses w "前の許可がまだ期限の中なら、終わったと確かめるまで次を作らない" "--mae boxp-9-1" #(make w)) (refuses w "確かめた番号が違えば作らない" "--mae boxp-9-1" #(make w "--mae" "boxp-9-0"))
+  (refuses w "ほかの承認からでも同じ" "--mae boxp-9-1" #(call w "tsukuru" "--ticket" "BOXP-9" "--cd" "CD-03" "--sets" (str (:d w) "/sets.tsv") "--kit" (str (:d w) "/kit.tgz") "--out" (str (:d w) "/out")))
+  (led #(-> % (update-in [:s-henshin :current] merge {:revision 7 :name "ひとはこ 変身後 v7" :kit (get-in % [:s-henshin :pending :kit])}) (update :s-henshin dissoc :pending)))
+  (let [[pass out] (make w "--mae" "boxp-9-1") k (permit-of w)]
+    (ok "同じ承認からの2枚目: まだ入っていない着だけ。番号の末尾が上がる" (and pass (= ["boxp-9-2" ["kani"]] [(:permit k) (map :id (:outfits k))])) out)
+    (ok "2枚目の計画も、残りの着だけ" (= ["s-kani-10-4"] (map :planId (:plans (json/parse-string (slurp (str (:d w) "/out/plans.json")) true))))))
+  (led #(-> % (update-in [:s-kani :current] merge {:revision 10 :name "ひとはこ 簡易フォーム v10" :kit (get-in % [:s-kani :pending :kit])}) (update :s-kani dissoc :pending)))
+  (refuses w "もう全部入っていれば作らない" "もう全部" #(make w "--mae" "boxp-9-1")))
+
+(let [w (setup "late")] (main! w) (approve! w ["CD-02" direct]) (make w)
+     (let [f (str (:repo w) "/" hanei "/kyoka.json")] (spit f (str/replace (slurp f) #"\"until\"( ?: ?)\"[^\"]+\"" "\"until\"$1\"2027-01-01T00:00:00Z\"")) (spit f (str/replace (slurp f) "BOXP-9" "BOXP-8")) (spit f (str/replace (slurp f) "boxp-9-1" "boxp-8-1")) (main! w)
+          (spit f (str/replace (slurp f) "2027-01-01T00:00:00Z" "2020-01-01T00:00:00Z")) (main! w))
+     (let [[pass out] (make w)] (ok "ほかの票の、期限の過ぎた許可が残っていても作れる。番号は票ごと" (and pass (= "boxp-9-1" (:permit (permit-of w)))) out)))
+
+(let [w (setup "kit") {:keys [d]} w sets (str d "/sets.tsv") b (slurp sets) re-kit #(sh {:dir (str d "/k")} "tar" "czf" (str d "/kit.tgz") "hitohako") sj (str d "/k/hitohako/HitohakoKani10/series.json") j (slurp sj)]
+  (main! w) (approve! w ["CD-02" direct])
+  (spit sj (str/replace j "10" "11")) (re-kit) (refuses w "一式の中の版が、着の一覧と違う" "版" #(make w)) (spit sj j)
+  (fs/move (str d "/k/hitohako/HitohakoKani10.meta") (str d "/m")) (re-kit) (refuses w "一式に足りない物がある" "一式に無い" #(make w)) (fs/move (str d "/m") (str d "/k/hitohako/HitohakoKani10.meta"))
+  (fs/move (str d "/k/hitohako/follow.tsv") (str d "/m")) (re-kit) (refuses w "一式に追従の表が無い" "一式に無い" #(make w)) (fs/move (str d "/m") (str d "/k/hitohako/follow.tsv")) (re-kit)
+  (spit sets (str/replace b "Medium" "Good")) (refuses w "着の一覧が、許可の形に合わない" "着の一覧" #(make w)) (spit sets (str/replace b "\t2\n" "\n")) (refuses w "着の一覧の列が足りない" "8列" #(make w)) (spit sets b)
+  (let [l (slurp (:ledger w)) edit #(spit (:ledger w) (json/generate-string (update (json/parse-string l true) :series %)))]
+    (edit #(assoc-in % [:s-kani :pending] {:planId "s-kani-10-4" :revision 10 :kit {:file "/x" :sha256 "other"} :plan {}})) (refuses w "台帳に、別の一式の「結果待ち」がある" "結果" #(make w))
+    (edit #(dissoc % :s-kani)) (refuses w "台帳に無い体（新しい1体）は扱わない" "台帳に無い" #(make w))
+    (edit #(assoc-in % [:s-kani :current :revision] 12)) (refuses w "いま入っている版の方が新しい" "新しくない" #(make w)) (spit (:ledger w) l))
+  (ok "直せば作れる" (first (make w)) (second (make w))))
+
+(let [w (setup "ask") {:keys [d vault]} w ask #(call w "kiku" "--ticket" "BOXP-9" "--sets" (str d "/sets.tsv") "--kit" (str d "/kit.tgz") "--run" run-id "--page" "https://example.invalid/x")
+      [pass text] (do (main! w) (approve! w) (ask)) t (str vault "/Tickets/BOXP-9.md")]
+  (ok "聞く文ができる" pass text)
+  (doseq [part ["変身後: いま VRChat にある v5 → **v7**" "簡易フォーム: いま VRChat にある v9 → **v10**" "1. この見た目で決めて、VRChat へも1回入れる" "2. 見た目だけ決める" "3. 直してほしい" "同じ ID のまま" "公開にもなりません" "https://example.invalid/x" (str "許可の照合: BOXP-9 `") (str "答え=1 回=" run-id)]] (ok (str "聞く文に入る: " part) (str/includes? text part) text))
+  (ok "聞くだけでは、許可も台帳も変わらない" (= {:permit "none"} (permit-of w)))
+  (let [l (slurp (:ledger w)) edit #(spit (:ledger w) (json/generate-string (update (json/parse-string l true) :series %)))]
+    (edit #(assoc-in % [:s-kani :pending] {:planId "s-kani-11-1" :revision 11 :kit {:file "/x" :sha256 "other"} :plan {}})) (refuses w "別の版の「結果待ち」がある間は、聞かない" "別の版" ask)
+    (edit #(dissoc % :s-kani)) (refuses w "更新先が無い体（新しい1体）は、聞かない" "台帳に無い" ask) (spit (:ledger w) l))
+  (spit t (str (slurp t) "- 2027-01-01 00:00:00 UTC [claude-opus]: " text "\n")) (approve! w ["CD-02" "1：この見た目で決めて、VRChatへも1回入れる"])
+  (let [[pass out] (make w)] (ok "例: その問いへの「1」から、許可を作れる" pass out) (ok "照合の印が、許可に入る" (str/includes? text (str "`" (get-in (permit-of w) [:basis :mark]) "`"))))
+  (call w "nashi") (spit (:ledger w) (json/generate-string (update (json/parse-string (slurp (:ledger w)) true) :series #(update-vals % (fn [e] (dissoc e :pending))))))
+  (spit (str d "/k/hitohako/HitohakoKani10/Hitohako.fbx") "fbx2") (sh {:dir (str d "/k")} "tar" "czf" (str d "/kit.tgz") "hitohako") (refuses w "例11: 問いを書いた後に一式を作り直したら、作らない" "照合" #(make w)))
+
+(let [w (setup "close") {:keys [d]} w _ (do (main! w) (approve! w ["CD-02" direct]) (make w)) l0 (slurp (:ledger w)) plans (:plans (json/parse-string (slurp (str d "/out/plans.json")) true)) [ph pk] (map :planId plans)
+      results (fn [m] (fs/delete-tree (str d "/r")) (fs/create-dirs (str d "/r/2/send")) (doseq [[pid v] m] (let [pl (first (filter #(= pid (:planId %)) plans))] (fs/create-dirs (str d "/r/2/send/" pid)) (spit (str d "/r/2/send/" pid "/result") (str v "\t" pid "\t" (:id pl) "\t" (last (:names pl)) "\t文\n")))) (sh {:dir (str d "/r")} "tar" "cf" (str d "/2.tar") "2"))
+      state (fn [m] (spit (str d "/state.json") (json/generate-string {:permit "boxp-9-1" :status (merge {:id "boxp-9-1" :state "owari" :detail "片付けました（送った着と場面は残します）" :updated "henshin=ok kani=ok" :unsure ""} m)})))
+      close #(call w "tojiru" "--plans" (str d "/out/plans.json") "--state" (str d "/state.json") "--kekka" (str d "/2.tar"))]
+  (results {ph "ok" pk "ok"}) (state {:state "idle" :detail "待っています"}) (refuses w "回が終わるまで、台帳を閉じない" "終わっていない" close)
+  (state {:unsure "kani" :updated "henshin=ok"}) (refuses w "成否が分からない体がある間は、閉じない" "分からない" close)
+  (state {:id "boxp-9-2"}) (refuses w "別の回の様子では、閉じない" "別の回" close)
+  (state {:updated "henshin=ok"}) (refuses w "様子に無い結果があれば、閉じない" "合わない" close)
+  (results {ph "ok"}) (state {}) (refuses w "様子にある結果が届いていなければ、閉じない" "合わない" close)
+  (results {ph "ok" pk "check"}) (state {}) (refuses w "要確認のままの結果では、閉じない" "" close)
+  (results {ph "ok" pk "ok"}) (state {}) (let [[pass out] (close)] (ok "2体とも入ったら、版が進んで「結果待ち」が消える" (and pass (= [[7 "ひとはこ 変身後 v7" nil] [10 "ひとはこ 簡易フォーム v10" nil]] (map (juxt (comp :revision :current) (comp :name :current) :pending) ((juxt :s-henshin :s-kani) (ledger-of w))))) out))
+  (spit (:ledger w) l0) (results {ph "ok"}) (state {:updated "henshin=ok"}) (let [[pass out] (close)] (ok "送らなかった体は、前の版のままで「結果待ち」だけが消える" (and pass (= [[7 nil] [9 nil]] (map (juxt (comp :revision :current) :pending) ((juxt :s-henshin :s-kani) (ledger-of w))))) out))
+  (spit (:ledger w) l0) (results {ph "unchanged"}) (state {:updated "henshin=unchanged"}) (ok "前のままだった体も同じ" (and (first (close)) (= [[5 nil] [9 nil]] (map (juxt (comp :revision :current) :pending) ((juxt :s-henshin :s-kani) (ledger-of w)))))))
+
+;; 本物の task_board_todos.bb があれば、返す形が代役と同じか・票に手で書き足した【承認】を「有効」と言わないかを見る
+(let [real "/opt/codex-workspace/task-board/task_board_todos.bb" w (setup "real")]
+  (when (fs/exists? real)
+    (spit (str (:vault w) "/Tickets/BOXP-9.md") (str "---\nid: BOXP-9\n---\n\n# BOXP-9\n\n## Conditions\n\n- CD-02【承認】" direct "\n  - 由来: hermes-agent reply_id=x event=BOXP-9-" run-id "-blocked\n\n## Notes\n\n")) (main! w)
+    (let [[i & more :as items] (json/parse-string (:out (p/sh "bb" real "conditions" "list" "BOXP-9" "--vault" (:vault w) "--json")) true)]
+      (ok "本物の道具も、項目の並びを返す" (and (sequential? items) (empty? more) (= ["CD-02" "approval" direct] [(:id i) (:kind i) (:text i)]) (re-matches #"[0-9a-f]{64}" (str (:hash i))) (re-find #"event=" (first (:children i)))) items))
+    (refuses w "票に手で書き足した【承認】からは作らない" "いま有効な【承認】ではない" #(call w "tsukuru" "--ticket" "BOXP-9" "--cd" "CD-02" "--sets" (str (:d w) "/sets.tsv") "--kit" (str (:d w) "/kit.tgz") "--out" (str (:d w) "/out") "--todos" real))))
+
+(fs/delete-tree T)
+(println (if (zero? @bad) (str "all ok（" @good " 件）") (str "FAILED（ok " @good " 件、だめ " @bad " 件）"))) (System/exit (if (zero? @bad) 0 1))

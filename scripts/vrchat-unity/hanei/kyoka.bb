@@ -1,0 +1,159 @@
+#!/usr/bin/env bb
+;; BOXP-1548: 常設の反映の「許可」（argoproj/vrchat-unity/hanei/kyoka.json）を作る・延ばす・やめる道具。本人に聞く文と、終わった後の台帳の締めも、ここで作る。
+;; 仕様: Obsidian vault Projects/hitohako-3d/vrchat-standing-reflection-spec.md 2節と5節。使い方は README.md。
+;; - 許可は、票の Conditions にある、いま有効な本人の承認からだけ作る。有効かどうかは task_board_todos.bb の答えをそのまま使い、ここでは決めない。
+;; - 承認の文を読む所は、迷ったら作らない側に倒してある。作れなかった時は、手で許可を書かずに、`kiku` の文で本人に聞き直す。
+;; - 通信はしない。読むのは票・台帳・一式、書くのは許可の3つのファイル・計画・台帳だけ。送る操作も、承認の登録もしない。
+(ns kyoka
+  (:require [babashka.fs :as fs] [babashka.process :as p] [cheshire.core :as json] [clojure.string :as str]))
+(def here (str (fs/parent (fs/canonicalize *file*))))
+(load-file (str here "/../hitohako-update/series.bb"))
+(def place "argoproj/vrchat-unity/hanei")
+(def send-marks "/work/.ops/hanei/send") ; 送った印の置き場（kai.sh の $N）。回が替わっても同じ
+(def main-ref "refs/remotes/origin/main")
+(def none "{\"permit\": \"none\"}\n")
+(def stop series/stop)
+(defn digest [s] (apply str (map #(format "%02x" %) (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes (str s) "UTF-8")))))
+(defn short-digest [s] (subs s 0 12))
+(defn read-json [f] (json/parse-string (slurp f) true))
+(defn now-s [] (quot (System/currentTimeMillis) 1000))
+(defn left-s [{:keys [until]}] (- (.getEpochSecond (java.time.Instant/parse until)) (now-s)))
+(defn hours [{:keys [hours]}] (let [h (or hours "48")] (if (and (re-matches #"[0-9]{1,2}" h) (<= 1 (parse-long h) 72)) (parse-long h) (stop "--hours は 1〜72 の数にする"))))
+(defn until-in [h] (str (java.time.Instant/ofEpochSecond (+ (now-s) (* 3600 h)))))
+
+;; ---- 着の一覧と一式
+(def columns [:id :folder :name :rank :memo :tracking :braid :extras])
+(defn read-sets [f]
+  (when-not (fs/regular-file? f) (stop "着の一覧が無い: " f))
+  (vec (for [l (remove str/blank? (str/split-lines (slurp f))) :let [v (str/split l #"\t" -1)]]
+         (if (= 8 (count v)) (into (array-map) (map (fn [k x] [k (if (#{:tracking :braid :extras} k) (or (parse-long x) (parse-double x) x) x)]) columns v)) (stop "着の一覧は、タブで区切った8列にする: " l)))))
+(defn label "着の呼び名" [{:keys [name]}] (or (second (re-matches #"ひとはこ (.+) v[0-9]+" name)) (stop "着の一覧の名前は「ひとはこ … vN」にする: " name)))
+(defn version [{:keys [name]}] (parse-long (re-find #"[0-9]+$" name)))
+(defn mark "照合の印。聞いた時と作る時で、票・着・版・一式が1つでも違えば変わる" [ticket outfits kit-sha]
+  (short-digest (digest (str/join "\n" (concat [ticket] (sort (map #(str (:name %) "|" (:folder %)) outfits)) [kit-sha])))))
+(defn read-kit "一式の中の series.json を、着の順に" [kit outfits]
+  (when-not (fs/regular-file? kit) (stop "一式が無い: " kit))
+  (let [names (set (map #(str/replace % #"/$" "") (str/split-lines (:out (p/sh "tar" "tzf" kit))))) in #(str "hitohako/" (:folder %1) %2)]
+    (doseq [n (cons "hitohako/follow.tsv" (for [o outfits x [".meta" "/Editor" "/series.json"]] (in o x))) :when (not (names n))] (stop "一式に無い: " n))
+    (fs/with-temp-dir [t {}]
+      (apply p/shell {:out nil} "tar" "xzf" kit "-C" (str t) (map #(in % "/series.json") outfits))
+      (vec (for [o outfits :let [s (read-json (str t "/" (in o "/series.json")))]] (if (= (version o) (:revision s)) s (stop "一式の中の版（" (:revision s) "）が、着の一覧と違う: " (:name o))))))))
+
+;; ---- 承認
+(defn approval "いま有効な【承認】の行。有効かどうかは task_board_todos.bb が決める" [{:keys [todos vault]} ticket cd]
+  (let [r (p/sh "bb" todos "conditions" "list" ticket "--vault" vault "--json") _ (when-not (zero? (:exit r)) (stop "票の Conditions を読めない: " (:err r)))
+        items (json/parse-string (:out r) true) _ (when-not (sequential? items) (stop "票の Conditions の形が、知っている物と違う")) [i & more] (filter #(= cd (:id %)) items)]
+    (when-not (and i (empty? more) (= "approval" (:kind i)) (true? (:in-force? i))) (stop ticket " の " cd " は、いま有効な【承認】ではない"))
+    (assoc i :event (some #(second (re-find #"由来:.*\sevent=(\S+)" %)) (:children i)))))
+(defn plain "全角と半角・空白・大文字と小文字の違いをなくす" [s] (-> (java.text.Normalizer/normalize (str s) java.text.Normalizer$Form/NFKC) (str/replace #"\s+" "") str/lower-case))
+(def if-failed #"(?:検査)?(?:が|に)?不合格(?:なら|の時は?|の場合は?|だったら)[^。、]*") ; 「検査が不合格なら送らない」は、反映を断る言葉ではない
+(def refusal #"別承認|別途|別に承認|別に聞|別の判断|見た目だけ|見た目のみ|採用だけ|採用のみ|承認では?ない|承認しない|(?:反映|更新|送信)は?しない|送らない|入れない|保留(?!解除)|見送|まだ[^。]*(?:ない|ません)|後で|直して|やり直")
+(def reflect #"vrc|反映|更新|送信|入れ")
+(def option "vrchatへも1回入れる") ; 5節の問いの「1」の文
+(defn versions "文の中で、その着に付いている版。間に入ってよいのは、かっこ書きと助詞だけ（「変身後と簡易フォーム v10」を、変身後の v10 と読まない）" [t o]
+  (let [t (str/replace t #"(?:v|第)?[0-9]+版?(?:→|->|⇒|から)(?=(?:v|第)?[0-9])" "")] ; 「v5 → v7」は、後の方だけを読む
+    (set (map (comp parse-long second) (re-seq (re-pattern (str (java.util.regex.Pattern/quote (plain (label o))) "(?:\\([^()]*\\))?[はのをが:=「」『』*_-]{0,3}(?:v|第)?([0-9]+)")) t)))))
+(defn unapproved "この承認から、この着の許可を作ってはいけない訳。作ってよければ nil" [{:keys [text event ticket outfits mark questions]}]
+  (let [t (str/replace (plain text) if-failed "") said (filter #(str/includes? t (plain (label %))) outfits)
+        q (distinct (filter #(and (= ticket (:ticket %)) event (str/starts-with? event (str ticket "-" (:run %) "-"))) questions)) {:keys [answer] :as asked} (first q)
+        chose (second (re-find #"^(?:本人)?(?:の)?(?:選択|回答|返事|返信)?:?[「『\"]?([0-9a-z])[」』\"]?(?=[:。、.)]|で|$)" t))]
+    (cond (str/blank? t) "承認の文が空"
+          (re-find refusal t) (str "承認の文に、反映を許していないと読める言葉がある: 「" (re-find refusal t) "」")
+          (and (re-find reflect t) (every? #(= #{(version %)} (versions t %)) outfits)) nil ; 着と版が全部書いてある
+          (empty? q) "承認の文に、入れる着と版が全部は書いていない。この承認の元になった問い（kiku の「許可の照合」の行）も、票に見つからない"
+          (or (next q) (not= mark (:mark asked))) "問いの「許可の照合」の印が、いま入れようとしている物（着・版・一式）と違う。聞き直す"
+          (not (or (= (plain answer) chose) (str/includes? t option))) (str "答えが「" answer "」ではない")
+          (not (or (empty? said) (= (count said) (count outfits)))) (str "承認の文に出てくる着が、入れる着と違う: " (str/join "・" (map label said)))
+          (not-every? #(contains? #{#{} #{(version %)}} (versions t %)) said) "承認の文の版が、入れる版と違う")))
+(defn questions "票に書いてある問いの「許可の照合」の行" [{:keys [vault]} ticket]
+  (for [[_ t m a r] (re-seq #"許可の照合: (BOXP-[0-9]+) `([0-9a-f]{12})` 答え=(\S+) 回=([0-9A-Za-z-]+)" (slurp (str vault "/Tickets/" ticket ".md")))] {:ticket t :mark m :answer a :run r}))
+
+;; ---- 許可の3つのファイル（kyoka.json・口の名前・口を入れるか）
+(defn file-of [{:keys [repo]} n] (str repo "/" place "/" n))
+(defn check-shape "許可の形。決まりは kyoka.jq だけに書く" [o doc]
+  (let [r (p/sh {:in doc} "jq" "-rs" "-L" (file-of o "") "import \"kyoka\" as k; k::chigai | join(\"、\")")] (when-not (and (zero? (:exit r)) (= "\n" (:out r))) (stop "許可の形が決まりに合わない: " (str/trim (str (:out r) (:err r)))))))
+(defn swap-line [text re to what] (if (= 1 (count (re-seq re text))) (str/replace text re (java.util.regex.Matcher/quoteReplacement to)) (stop what " の、道具が書き換える行が1つではない")))
+(defn wanted-files "許可の文に合う、3つのファイルの中身" [o doc]
+  (let [{:keys [permit try]} (json/parse-string doc true) no (= "none" permit)]
+    {"kyoka.json" doc
+     "kustomization.yaml" (swap-line (slurp (file-of o "kustomization.yaml")) #"(?m)^resources: \[[a-z]*\]" (str "resources: [" (when-not no "uke") "]") "kustomization.yaml")
+     "uke/relay.yaml" (-> (slurp (file-of o "uke/relay.yaml")) (swap-line #"name: hanei-uke-\S+ # 許可ごと" (str "name: hanei-uke-" permit "-" (if no 0 try) " # 許可ごと") "relay.yaml")
+                          (swap-line #"hanei-kyoka: \S+ # 許可ごと" (str "hanei-kyoka: " permit " # 許可ごと") "relay.yaml"))}))
+(defn put! [o doc] (check-shape o doc) (doseq [[n s] (wanted-files o doc)] (spit (file-of o n) s)))
+(defn pretty [doc] (str (json/generate-string doc {:pretty true}) "\n"))
+(defn show [{:keys [permit until outfits] :as k}] (if (= "none" permit) (println "許可なし") (println (str "許可 " permit "（try " (:try k) "、期限 " until "、" (if (pos? (left-s k)) (format "あと %.1f 時間" (/ (left-s k) 3600.0)) "期限切れ") "）: " (str/join "・" (map :name outfits))))))
+
+;; ---- main に入った許可
+(defn git [repo & args] (let [r (apply p/sh {:dir repo} "git" args)] (when (zero? (:exit r)) (:out r))))
+(defn past "main に入った事のある許可。新しい順" [{:keys [repo]}]
+  (when-not (git repo "rev-parse" "-q" "--verify" main-ref) (stop "main を読めない（先に git fetch origin）"))
+  (for [c (str/split-lines (str (git repo "log" "--format=%H" main-ref "--" (str place "/kyoka.json")))) :when (seq c)] (json/parse-string (git repo "show" (str c ":" place "/kyoka.json")) true)))
+(defn next-id [ticket ks] (let [t (str/lower-case ticket)] (str t "-" (inc (reduce max 0 (keep #(some-> (re-matches (re-pattern (str t "-([0-9]+)")) (str (:permit %))) second parse-long) ks))))))
+(defn check-place [{:keys [repo]}]
+  (let [k (slurp (str repo "/argoproj/vrchat-unity/kustomization.yaml"))]
+    (when (re-find #"(?m)^\s*- hitohako\s*$" k) (stop "一回限りの仕組み（hitohako/）が置いてある。外れてから作る（同じ Unity を使うので、外れるまで常設の方は始まらない）"))
+    (when-not (re-find #"(?m)^\s*- hanei\s*$" k) (stop "常設の仕組み（hanei/）を、まだ本番につないでいない"))))
+
+;; ---- 計画と台帳
+(defn plan-one "その着の計画 → [台帳 計画（もう入っていれば nil）]。同じ版・同じ一式の「結果待ち」があれば、その計画を使う" [ledger kit o {:keys [series set revision]}]
+  (let [{:keys [current pending]} (series/entry ledger series) folder (str "Assets/" (:folder o)) {:keys [plan]} pending]
+    (cond (= [revision (:name o)] [(:revision current) (:name current)]) [ledger nil]
+          (and pending (= [revision (:sha256 kit) folder send-marks (:name o)] [(:revision pending) (get-in pending [:kit :sha256]) (:folder plan) (:state plan) (last (:names plan))])) [ledger plan]
+          :else (series/plan ledger {:series series :set set :revision (str revision) :kit (:file kit) :folder folder :scene (str "Assets/Scenes/" (:folder o) ".unity") :checker (str (:folder o) ".HitohakoChecker") :state send-marks :new-name (:name o)}))))
+
+;; ---- する事
+(defn kiku "本人に聞く文（見た目の採用と、VRChat へ入れてよいかを1回で）" [{:keys [ticket sets kit ledger page run] :as o}]
+  (series/need o :ticket :sets :kit :run)
+  (let [outfits (read-sets sets) facts (read-kit kit outfits) l (series/load-ledger ledger) n (count outfits) sha (series/sha256 kit)
+        from (vec (for [f facts :let [{:keys [current pending]} (series/entry l (:series f))]] (do (when (and pending (not= (:revision f) (:revision pending))) (stop "台帳に、別の版の「結果待ち」がある: " (:planId pending))) (or (:revision current) (stop "まだ更新先が無い: " (:series f))))))]
+    (println (str "【本人に決めてほしい事】ひとはこの" n "着ができました。見た目と、VRChat へ入れてよいかを、まとめて決めてください。\n"
+                  (str/join (map #(str "・" (label %1) ": いま VRChat にある v" %2 " → **v" (version %1) "**\n") outfits from))
+                  "比べるページ: " (or page "（場所）") "\n"
+                  "1. この見た目で決めて、VRChat へも1回入れる\n2. 見た目だけ決める（VRChat へ入れるかは、後で別に聞く）\n3. 直してほしい（どの着の、どこを）\n"
+                  "1 を選ぶと: いまの非公開の" n "体の中身を、同じ ID のまま1回ずつ入れ替えます。用意ができたら知らせるので、体ごとに Build & Publish と、権利の確認の OK を1回ずつ押してください（" (* 2 n) "回、" (* 4 n) "分ほど）。新しいアバターは増えず、公開にもなりません。本物の Unity の検査に通らなければ、送らずに報告します。\n"
+                  "（担当向け）許可の照合: " ticket " `" (mark ticket outfits sha) "` 答え=1 回=" run))))
+(defn tsukuru "承認から、許可・計画・台帳の「結果待ち」を作る" [{:keys [ticket cd sets kit ledger out mae together] :as o}]
+  (series/need o :ticket :cd :sets :kit :out)
+  (let [h (hours o) _ (check-place o) outfits (read-sets sets) facts (read-kit kit outfits) kit {:file (str (fs/absolutize kit)) :sha256 (series/sha256 kit) :bytes (fs/size kit)} m (mark ticket outfits (:sha256 kit))
+        a (approval o ticket cd) no (unapproved {:text (:text a) :event (:event a) :ticket ticket :outfits outfits :mark m :questions (questions o ticket)}) _ (when no (stop no))
+        ks (past o) live (first ks) before (or (when (and live (not= "none" (:permit live)) (pos? (left-s live))) live) (first (filter #(= [ticket cd] [(get-in % [:basis :ticket]) (get-in % [:basis :cd])]) ks)))
+        _ (when (and before (not= mae (:permit before))) (stop "前の許可 " (:permit before) " が終わった事（hanei.sh log の「回 " (:permit before) " を終えました」）を確かめてから、--mae " (:permit before) " を付ける"))
+        raw (slurp ledger) [l plans] (reduce (fn [[l ps] [o f]] (let [[l p] (plan-one l kit o f)] [l (conj ps p)])) [(series/load-ledger ledger) []] (map vector outfits facts))
+        chosen (vec (keep (fn [[o p]] (when p o)) (map vector outfits plans))) _ (when (empty? chosen) (stop "もう全部入っている"))
+        doc-plans (pretty {:plans (mapv #(into (sorted-map) %) (remove nil? plans))})
+        doc (pretty (cond-> (array-map :permit (next-id ticket ks) :until (until-in h) :try 1) together (assoc :together (parse-boolean together))
+                      true (assoc :basis (array-map :ticket ticket :cd cd :approval (short-digest (:hash a)) :mark m) :kit (dissoc kit :file) :plans (array-map :sha256 (digest doc-plans) :bytes (count (.getBytes doc-plans "UTF-8"))) :outfits chosen)))]
+    (check-shape o doc) (wanted-files o doc) ; 書けない物が無い事を、先に見る
+    (when-not (= raw (slurp ledger)) (stop "台帳が、いま変わった。もう一度流す"))
+    (fs/create-dirs out) (when-not (= l (series/load-ledger ledger)) (series/save! ledger l)) (spit (str out "/plans.json") doc-plans) (put! o doc)
+    (show (json/parse-string doc true)) (println "計画:" (str out "/plans.json"))))
+(defn miru "いまの許可と、3つのファイルが合っているか" [o]
+  (let [doc (slurp (file-of o "kyoka.json"))] (check-shape o doc) (doseq [[n s] (wanted-files o doc)] (when-not (= s (slurp (file-of o n))) (stop n " が、許可と合っていない（手で直さず、道具で作り直す）"))) (show (json/parse-string doc true))))
+(defn nobasu "期限を延ばす。やり直しの番号が上がるので、直した台本にも替わる" [o]
+  (let [h (hours o) {:keys [permit basis] :as k} (read-json (file-of o "kyoka.json")) _ (when (= "none" permit) (stop "延ばす許可が無い")) a (approval o (:ticket basis) (:cd basis))]
+    (when-not (= (:approval basis) (short-digest (:hash a))) (stop "元の承認の行が、作った時から書き替わっている"))
+    (let [doc (pretty (-> k (assoc :until (until-in h)) (update :try inc)))] (put! o doc) (show (json/parse-string doc true)))))
+(defn nashi "許可をやめる。始まっていた回は、片付けて終わる" [o] (put! o none) (println "許可なし"))
+(defn tojiru "終わった回の様子（hanei.sh state）と結果（最後の <番号>.tar）で、台帳の「結果待ち」を締める" [{:keys [ledger plans state kekka] :as o}]
+  (series/need o :plans :state :kekka)
+  (let [{:keys [permit outfits] :as k} (read-json (file-of o "kyoka.json")) {:keys [id detail unsure updated] :as st} (:status (read-json state)) ps (:plans (read-json plans)) seen (into {} (map #(str/split % #"=" 2)) (remove str/blank? (str/split (str updated) #" ")))]
+    (when-not (and (= id permit) (= (series/sha256 plans) (get-in k [:plans :sha256]))) (stop "別の回の様子か、別の計画"))
+    (when-not (and (= "owari" (:state st)) (str/starts-with? (str detail) "片付けました")) (stop "回が、まだ終わっていない: " detail))
+    (when-not (str/blank? unsure) (stop "送信の成否が分からない体がある: " unsure))
+    (fs/with-temp-dir [t {}]
+      (series/save! ledger
+        (reduce (fn [l [{:keys [id] :as outfit} {:keys [planId series name] :as p}]]
+                  (let [r (p/sh "tar" "xOf" kekka "--wildcards" (str "*/send/" planId "/result")) line (when (zero? (:exit r)) (not-empty (:out r))) f (str t "/r")]
+                    (when-not (= (get seen id) (some-> line (str/split #"\t") first)) (stop "様子と結果が合わない: " (:name outfit) "（様子 " (get seen id) "、結果 " (some-> line (str/split #"\t") first) "）"))
+                    (spit f (or line (str/join "\t" ["unchanged" planId (:id p) name "送っていない"]))) ; 送信中の印も結果も無い
+                    (println (str (:name outfit) ": " (or (get seen id) "送っていない"))) (series/close l {:series series :result f})))
+                (series/load-ledger ledger) (map vector outfits ps))))
+    (println "台帳を閉じた")))
+(defn run [cmd & args]
+  (when (odd? (count args)) (stop "引数は --名前 値 の組にする"))
+  (let [vault (System/getenv "CODEX_TASK_BOARD_VAULT") given (into {} (map (fn [[k v]] [(keyword (str/replace k #"^--" "")) v]) (partition 2 args))) v (:vault given vault)
+        o (merge {:vault v :ledger (str v "/Projects/hitohako-3d/vrchat-series.json") :repo (str (fs/normalize (fs/path here "../../.."))) :todos "/opt/codex-workspace/task-board/task_board_todos.bb" :run (System/getenv "CODEX_TASK_BOARD_RUN_ID")} given)]
+    (case cmd "kiku" (kiku o) "tsukuru" (tsukuru o) "miru" (miru o) "nobasu" (nobasu o) "nashi" (nashi o) "tojiru" (tojiru o)
+      (stop "使い方: kyoka.bb kiku|tsukuru|miru|nobasu|nashi|tojiru --名前 値 …（README.md）"))))
+(when (= *file* (System/getProperty "babashka.file"))
+  (try (apply run *command-line-args*) (catch clojure.lang.ExceptionInfo e (if (:stop (ex-data e)) (do (binding [*out* *err*] (println "止めました:" (ex-message e))) (System/exit 1)) (throw e)))))

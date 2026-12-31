@@ -14,6 +14,7 @@ VRChat アバター用の Unity 2022.3.22f1 Editor を lolice の中で画面付
 | `service.yaml` `novnc`（6080） | 操作できる noVNC。`vrchat-unity.b0xp.io`（本人限定 Access + cloudflared の JWT 検証）からだけ届く |
 | `networkpolicy.yaml` | ingress は上の 2 経路だけ。egress は DNS とクラスタ外の 443 だけ |
 | `ops/` | 決まった操作の口。`owner-build-id` を変えると本体コンテナの ops が公式 Unity CLI で Owner のプロジェクトを 1 回ビルドする（`cli-build-id` は旧 init 経路、いまは `none`） |
+| `hanei/` | ひとはこの反映の、常設の仕組み（BOXP-1548）。1回限りの許可がある間だけ動く。**まだつないでいない** |
 
 ## 起動と停止
 
@@ -255,3 +256,21 @@ Deployment の受け口は、外すと Pod が作り直されるので空のま�
 
 大きさと sha256 が同じ物だけを置く。受取済みなら受けず、同じ名前の別の物は上書きしない。Job に見えるのは subPath の中だけで、出る通信は全部止まる。
 試験は `tests/vrchat-unity/kit-drop-test.sh`。
+
+## ひとはこの反映（常設、`hanei/`、BOXP-1548）
+
+ひとはこの、いまある非公開の体の中身を、**同じアバター ID のまま**入れ替える時の仕組み。反映のたびに仕組みを置いて外す代わりに、置いたままにして、**1回限りの許可**（`hanei/kyoka.json`）がある間だけ動かす。担当の手順は `scripts/vrchat-unity/hanei/README.md`、決まりは vault `Projects/hitohako-3d/vrchat-standing-reflection-spec.md`（送り方は `vrchat-update-spec.md`）。
+
+**いまは、まだ本番につないでいない**（`kustomization.yaml` から参照していないので、クラスタには何も無い）。`hitohako/`（BOXP-1529）と訓練着の仕組み（#2314）が外れてから、別の PR でつなぐ。
+
+- ふだんの許可は `{"permit": "none"}`。この間は、本人の Unity を開かず、プロジェクトのファイルにも触らない。受け取りの口も、口へ通す通信の規則も無い。
+- 許可は、本人が対象と版を決めた承認（票の `## Conditions` の、いま有効な【承認】）から、道具 `kyoka.bb` が作る。期限は72時間まで。終わると、PVC の `/work/.ops/hanei/used/<番号>` に使い終わりの印が付き、git を戻しても Pod を作り直しても、二度と動かない。この置き場は公開なので、許可にアバターの ID と本人の言葉は書けない。
+- 許可を入れても替えても、`unity-editor` の Pod は作り直されない。許可の PR は、口（一時 Job `hanei-uke`。Unity は入っていない。その回の受け渡しのフォルダーしか見えず、外へは何も出ない）を一緒に足す。口は、回が終わるか期限を過ぎると自分で終わる。
+- 1回の流れ: まるごとの控えを1回 → **Unity を1回開いて**全部の着を順に組み立てて検査（だめだった着だけ、1着ずつもう1回）→ 担当が絵を見る → 変わった分だけ控えを足す → Unity を1回開いて、本人の番 → 片付け。
+- **体ごとに、本人が公式 SDK の画面で Build & Publish と、権利の確認の OK を押す。** この仕組みも道具も、どちらも押さない。1つの計画で送るのは1回だけで、送信の成否が分からない体がある間は、サーバーを読むだけになる。
+- 前からあったファイルは、段が終わるたびに控えと同じに戻す。本人の Unity が開いている間は待ち、本人が後から直した物は戻さない（控えは `/work/.ops/hanei/backup.kept/` に残す）。回を終える時は、送らなかった着を外し、送った着と場面は残す。
+- 台本を直しても、始まっている回は、始めた時の台本を使い続ける。直した台本に替えるのは、許可の `try` を上げた時だけ（`kyoka.bb nobasu`）。
+- 様子は Loki の `hanei:`・`hanei[<許可の番号>]:`・`hanei-uke:` の行と、デスクトップ右下の窓に出る。
+
+止め方: 許可をやめる（`kyoka.bb nashi` の PR。Pod は作り直さない）。始まっていた回は、送っている体が終わるのを待ってから片付けて終わる。
+試験: `tests/vrchat-unity/hanei-*`（一覧は `scripts/vrchat-unity/hanei/README.md`）。
