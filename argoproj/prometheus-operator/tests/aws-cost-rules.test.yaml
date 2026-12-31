@@ -1,8 +1,11 @@
+# 期待値は仕様（Obsidian vault Projects/aws-ai-agent-cost-readonly-role/README.md「取得の間隔と警告の決まり」）の例から書く。
+# 金額はすべて架空。
 rule_files:
   - __RULE_FILE__
 evaluation_interval: 1m
 tests:
-  - interval: 1m
+  - name: 取得の失敗と配信の欠測は記録だけ（info）
+    interval: 1m
     input_series:
       - series: 'aws_cost_snapshot_available{instance="a"}'
         values: '0x70'
@@ -22,28 +25,8 @@ tests:
         exp_alerts:
           - exp_labels: {instance: a, severity: info, reason: unavailable}
             exp_annotations: {summary: AWS cost snapshot is unavailable; treat values as unknown}
-  - interval: 1m
-    input_series:
-      # fetched at t=0 (epoch 0), so it becomes older than 36h after 36h.
-      - series: 'aws_cost_snapshot_available{instance="a"}'
-        values: '1x2400'
-      - series: 'aws_cost_fetched_timestamp_seconds{instance="a"}'
-        values: '0x2400'
-      - series: 'aws_cost_last_attempt_success{instance="a"}'
-        values: '1x2400'
-    alert_rule_test:
-      - eval_time: 30h
-        alertname: AwsCostSnapshotStale
-        exp_alerts: []
-      - eval_time: 38h
-        alertname: AwsCostSnapshotStale
-        exp_alerts:
-          - exp_labels: {instance: a, severity: info, reason: stale}
-            exp_annotations: {summary: AWS cost snapshot is older than 36h; treat values as unknown}
-      - eval_time: 38h
-        alertname: AwsCostFetchFailed
-        exp_alerts: []
-  - interval: 1m
+  - name: 配信 Pod が一度も見えないときも、まず記録だけ
+    interval: 1m
     input_series:
       - series: 'up{job="other"}'
         values: '1x30'
@@ -53,3 +36,265 @@ tests:
         exp_alerts:
           - exp_labels: {severity: info, reason: exporter_absent}
             exp_annotations: {summary: AWS cost exporter is absent}
+  - name: 更新が 5 日止まったら知らせ、増加は判定しない
+    interval: 1m
+    input_series:
+      # 最後の取得は t=0 の 95 時間前。週 2 回の取得では間隔が最大 4 日（96 時間）空くので、そこでは鳴らない。
+      - series: 'aws_cost_snapshot_available{instance="a"}'
+        values: '1x1700'
+      - series: 'aws_cost_fetched_timestamp_seconds{instance="a"}'
+        values: '-342000x1700'
+      - series: 'aws_cost_last_attempt_success{instance="a"}'
+        values: '1x1700'
+      - series: 'aws_cost_day_usd{instance="a",exported_service="Example Service",days_ago="1"}'
+        values: '0.30x1700'
+      - series: 'aws_cost_day_usd{instance="a",exported_service="Example Service",days_ago="8"}'
+        values: '0.20x1700'
+    alert_rule_test:
+      # 取得から 98 時間
+      - eval_time: 3h
+        alertname: AwsCostSnapshotStale
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: AwsCostIncreased
+        exp_alerts:
+          - exp_labels: {severity: warning, component: aws-cost, reason: service, exported_service: Example Service}
+            exp_annotations:
+              summary: 'AWS の費用が増えた: Example Service が 1 か月あたり +3.0 USD のペース'
+              description: &service_description |
+                直近 7 日の平均日額が、その前の 7 日より、30 日分で 1 USD 以上かつ 2 割以上高い（税別）。
+                増え始めた頃に反映した変更がないかを確かめる。取得は週 2 回なので、実際の増加は数日前から。
+                増えたままでも 2 週間ほどでこの警告は消える。消えても費用が戻ったとは限らない。
+                決まりと内訳の見方: vault Projects/aws-ai-agent-cost-readonly-role/README.md
+      # 121 時間: 5 日を過ぎたが、まだ 2 時間続いていない
+      - eval_time: 26h
+        alertname: AwsCostSnapshotStale
+        exp_alerts: []
+      # 123 時間
+      - eval_time: 28h
+        alertname: AwsCostSnapshotStale
+        exp_alerts:
+          - exp_labels: {severity: warning, component: aws-cost, reason: stale}
+            exp_annotations: &stale_annotations
+              summary: AWS の費用の更新が 5 日以上止まっている
+              description: |
+                最後の取得から 5 日を過ぎた。Grafana の AWS の費用は不明として扱う。費用が増えても、この間は知らせられない。
+                boxp/arch の GitHub Actions「AWS cost snapshot」の結果と、monitoring の配信 Pod（aws-cost-metrics）を確かめる。
+                手動の取得は 1 回ごとに課金されるので、原因を直して次の定期取得（週 2 回）を待つ。
+      - eval_time: 28h
+        alertname: AwsCostIncreased
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: AwsCostFetchFailed
+        exp_alerts: []
+  - name: 配信が止まったままでも 5 日で知らせ、値が消えた後も鳴り続ける
+    interval: 1m
+    input_series:
+      # 最後の取得は 95 時間前。配信は 1 時間後に止まる。
+      - series: 'aws_cost_fetched_timestamp_seconds{instance="a"}'
+        values: '-342000x60'
+      - series: 'aws_cost_snapshot_available{instance="a"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: AwsCostSnapshotStale
+        exp_alerts:
+          - exp_labels: {severity: info, reason: exporter_absent}
+            exp_annotations: {summary: AWS cost exporter is absent}
+      - eval_time: 28h
+        alertname: AwsCostSnapshotStale
+        exp_alerts:
+          - exp_labels: {severity: info, reason: exporter_absent}
+            exp_annotations: {summary: AWS cost exporter is absent}
+          - exp_labels: {severity: warning, component: aws-cost, reason: stale}
+            exp_annotations: *stale_annotations
+      # 最後の値から 6 日を過ぎ、値がどこにも残っていない
+      - eval_time: 150h
+        alertname: AwsCostSnapshotStale
+        exp_alerts:
+          - exp_labels: {severity: info, reason: exporter_absent}
+            exp_annotations: {summary: AWS cost exporter is absent}
+          - exp_labels: {severity: warning, component: aws-cost, reason: stale}
+            exp_annotations: *stale_annotations
+  - name: サービスごとの増加（仕様の例）
+    interval: 1m
+    input_series:
+      - series: 'aws_cost_fetched_timestamp_seconds{pod="a"}'
+        values: '0x300'
+      # 0.20 → 0.30: 鳴る。Pod の入れ替えで 2 系列あっても 1 件。1・7 日前が直近、8・14 日前がその前の 7 日。
+      - series: 'aws_cost_day_usd{pod="a",exported_service="Example Service",days_ago="1"}'
+        values: '0.30x300'
+      - series: 'aws_cost_day_usd{pod="b",exported_service="Example Service",days_ago="1"}'
+        values: '0.30x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="Example Service",days_ago="7"}'
+        values: '0.30x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="Example Service",days_ago="8"}'
+        values: '0.20x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="Example Service",days_ago="14"}'
+        values: '0.20x300'
+      # 0.10 → 0.13: 割合は足りるが、額が足りないので鳴らない。
+      - series: 'aws_cost_day_usd{pod="a",exported_service="small-amount",days_ago="1"}'
+        values: '0.13x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="small-amount",days_ago="8"}'
+        values: '0.10x300'
+      # 2.00 → 2.20: 額は足りるが、割合が足りないので鳴らない。
+      - series: 'aws_cost_day_usd{pod="a",exported_service="small-ratio",days_ago="1"}'
+        values: '2.20x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="small-ratio",days_ago="8"}'
+        values: '2.00x300'
+      # 0.40 → 0.25: 減っている。
+      - series: 'aws_cost_day_usd{pod="a",exported_service="decrease",days_ago="1"}'
+        values: '0.25x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="decrease",days_ago="8"}'
+        values: '0.40x300'
+      # 0 → 0.04: 新しいサービス。
+      - series: 'aws_cost_day_usd{pod="a",exported_service="new-service",days_ago="1"}'
+        values: '0.04x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="new-service",days_ago="8"}'
+        values: '0x300'
+      # 税は見ない。
+      - series: 'aws_cost_day_usd{pod="a",exported_service="Tax",days_ago="1"}'
+        values: '5x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="Tax",days_ago="8"}'
+        values: '0x300'
+      # 1 日だけ 0.50、残り 6 日は 0.10。その前の 7 日は平均 0.10（日ごとに違う値にして、14 日すべてを使うことも見る）。
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="1"}'
+        values: '0.10x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="2"}'
+        values: '0.10x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="3"}'
+        values: '0.10x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="4"}'
+        values: '0.50x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="5"}'
+        values: '0.10x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="6"}'
+        values: '0.10x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="7"}'
+        values: '0.10x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="8"}'
+        values: '0.04x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="9"}'
+        values: '0.06x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="10"}'
+        values: '0.08x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="11"}'
+        values: '0.10x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="12"}'
+        values: '0.12x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="13"}'
+        values: '0.14x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="one-day",days_ago="14"}'
+        values: '0.16x300'
+    alert_rule_test:
+      # 2 時間続くまでは鳴らない（家への通知は 9 時まで捨てられる）。
+      - eval_time: 119m
+        alertname: AwsCostIncreased
+        exp_alerts: []
+      - eval_time: 121m
+        alertname: AwsCostIncreased
+        exp_alerts:
+          - exp_labels: {severity: warning, component: aws-cost, reason: service, exported_service: Example Service}
+            exp_annotations:
+              summary: 'AWS の費用が増えた: Example Service が 1 か月あたり +3.0 USD のペース'
+              description: *service_description
+          - exp_labels: {severity: warning, component: aws-cost, reason: service, exported_service: new-service}
+            exp_annotations:
+              description: *service_description
+              summary: 'AWS の費用が増えた: new-service が 1 か月あたり +1.2 USD のペース'
+          - exp_labels: {severity: warning, component: aws-cost, reason: service, exported_service: one-day}
+            exp_annotations:
+              description: *service_description
+              summary: 'AWS の費用が増えた: one-day が 1 か月あたり +1.7 USD のペース'
+  - name: 配信が短く途切れても鳴り続け、増加が消えたら止まる
+    interval: 1m
+    input_series:
+      - series: 'aws_cost_fetched_timestamp_seconds{pod="a"}'
+        values: '0x180 _x29 0x300'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="Example Service",days_ago="1"}'
+        values: '0.30x180 _x29 0.30x90 0.30x200'
+      - series: 'aws_cost_day_usd{pod="a",exported_service="Example Service",days_ago="8"}'
+        values: '0.20x180 _x29 0.20x90 0.30x200'
+    alert_rule_test:
+      - eval_time: 205m
+        alertname: AwsCostIncreased
+        exp_alerts:
+          - exp_labels: {severity: warning, component: aws-cost, reason: service, exported_service: Example Service}
+            exp_annotations:
+              summary: 'AWS の費用が増えた: Example Service が 1 か月あたり +3.0 USD のペース'
+              description: *service_description
+      - eval_time: 215m
+        alertname: AwsCostIncreased
+        exp_alerts:
+          - exp_labels: {severity: warning, component: aws-cost, reason: service, exported_service: Example Service}
+            exp_annotations:
+              summary: 'AWS の費用が増えた: Example Service が 1 か月あたり +3.0 USD のペース'
+              description: *service_description
+      # 301 分から前の 7 日も 0.30 になる（新しい水準どうし）。
+      - eval_time: 370m
+        alertname: AwsCostIncreased
+        exp_alerts: []
+  - name: 月末予測が先月より 2 USD 以上かつ 2 割以上高い
+    interval: 1m
+    input_series:
+      - series: 'aws_cost_fetched_timestamp_seconds{pod="a"}'
+        values: '0x200'
+      - series: 'aws_cost_forecast_month_end_usd{pod="a",bound="mean"}'
+        values: '12.5x200'
+      - series: 'aws_cost_prev_month_total_usd{pod="a"}'
+        values: '10x200'
+    alert_rule_test:
+      - eval_time: 119m
+        alertname: AwsCostIncreased
+        exp_alerts: []
+      - eval_time: 121m
+        alertname: AwsCostIncreased
+        exp_alerts:
+          - exp_labels: {severity: warning, component: aws-cost, reason: month_forecast}
+            exp_annotations:
+              summary: AWS の今月の見込みが先月の合計より 2.5 USD 多い
+              description: |
+                月末の見込みが先月の合計より 2 USD 以上かつ 2 割以上高い（税込）。
+                1 週間ごとの比較では見えない、ゆっくりした増加もここで知らせる。どのサービスが増えたかを内訳で確かめる。
+                決まりと内訳の見方: vault Projects/aws-ai-agent-cost-readonly-role/README.md
+  - name: 月末予測の差が 2 USD に届かない（以前の予測の上限は見ない）
+    interval: 1m
+    input_series:
+      - series: 'aws_cost_fetched_timestamp_seconds{pod="a"}'
+        values: '0x200'
+      - series: 'aws_cost_forecast_month_end_usd{pod="a",bound="mean"}'
+        values: '6.5x200'
+      - series: 'aws_cost_forecast_month_end_usd{pod="a",bound="upper"}'
+        values: '99x200'
+      - series: 'aws_cost_prev_month_total_usd{pod="a"}'
+        values: '5x200'
+    alert_rule_test:
+      - eval_time: 180m
+        alertname: AwsCostIncreased
+        exp_alerts: []
+  - name: 月末予測の差が 2 割に届かない
+    interval: 1m
+    input_series:
+      - series: 'aws_cost_fetched_timestamp_seconds{pod="a"}'
+        values: '0x200'
+      - series: 'aws_cost_forecast_month_end_usd{pod="a",bound="mean"}'
+        values: '110x200'
+      - series: 'aws_cost_prev_month_total_usd{pod="a"}'
+        values: '100x200'
+    alert_rule_test:
+      - eval_time: 180m
+        alertname: AwsCostIncreased
+        exp_alerts: []
+  - name: 月末予測がないときは判定しない
+    interval: 1m
+    input_series:
+      - series: 'aws_cost_fetched_timestamp_seconds{pod="a"}'
+        values: '0x200'
+      - series: 'aws_cost_forecast_available{pod="a"}'
+        values: '0x200'
+      - series: 'aws_cost_prev_month_total_usd{pod="a"}'
+        values: '10x200'
+    alert_rule_test:
+      - eval_time: 180m
+        alertname: AwsCostIncreased
+        exp_alerts: []
