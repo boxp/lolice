@@ -274,6 +274,10 @@
   (spit (:ledger w) (json/generate-string (update (json/parse-string (slurp (:ledger w)) true) :series #(-> % (assoc-in [:s-henshin :plans] 2) (assoc-in [:s-kani :plans] 3))))) (make w "--mae" "boxp-9-2") (spit (:ledger w) (json/generate-string (update-in (json/parse-string (slurp (:ledger w)) true) [:series :s-kani :pending] dissoc :permit)))
   (st {:permit "boxp-9-3"}) (refuses w "どの許可のために作ったかが書いていない計画も、始まらなかった回では締めない" "前の許可" close))
 
+;; 1つの命令として流す。言葉が無い・知らない・組になっていない時は、使い方（か訳）を1行で出して、失敗で終わる
+(doseq [[what args part] [["言葉が無い" [] "使い方"] ["知らない言葉" ["nani"] "使い方"] ["知らない言葉と、余り" ["nani" "--x" "1"] "使い方"] ["値が無い名前" ["kiku" "--sets"] "組にする"]]]
+  (let [{:keys [exit out err]} (apply p/sh "bb" tool args)] (ok (str "命令として流す: " what) (and (= 1 exit) (= "" out) (str/includes? err part) (= 1 (count (str/split-lines err)))) (subs (str exit " " out err) 0 (min 160 (count (str exit " " out err)))))))
+
 ;; 本物の task_board_todos.bb があれば、返す形が代役と同じか・票に手で書き足した【承認】を「有効」と言わないかを見る
 (let [real "/opt/codex-workspace/task-board/task_board_todos.bb" w (setup "real")]
   (when (fs/exists? real)

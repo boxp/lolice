@@ -118,7 +118,7 @@ case "$j $(cat "$FAKE/$j")" in
   "update lostdirty") dirty; dry; sending $one; exit 139 ;; # 1体目を送っている途中で落ちる。前からあったファイルも変わっている
   "update wait") dry; sending $one; echo "本人の操作待ち: 窓" > "$OUT/ui.txt"; waits; result $one ok; [ -e "$OUT/stop" ] && end "later あとにする。更新した 1体"; for i in ${ids#$one}; do sending $i; result $i ok; done; end "ok 更新した 全部" ;;
   "update frozen") dirty; dry; sending $one; echo "本人の操作待ち: 窓" > "$OUT/ui.txt"; echo 1 > "$OUT/alive"; trap '' TERM; waits ;; # 送信の途中で固まった: 「動いている」の印が書き直されず、ふつうの終わりの頼みも聞かない
-  "update alive") dry; echo "本人の操作待ち: 押してください" > "$OUT/ui.txt"; for _ in $(seq 300); do echo 1 > "$OUT/alive"; touch "$FAKE/waiting.update"; [ -e "$FAKE/go.update" ] && break; sleep 0.2; done; for i in $ids; do sending $i; result $i ok; done; end "ok 更新した 全部" ;; # 本人を長く待つ間も、印を書き直し続ける
+  "update alive") dry; echo "本人の操作待ち: 押してください" > "$OUT/ui.txt"; for _ in $(seq 300); do echo 1 > "$OUT/alive"; touch "$FAKE/waiting.update"; [ -e "$FAKE/go.update" ] && break; sleep 0.2; done; for i in $ids; do echo 1 > "$OUT/alive"; sending $i; result $i ok; done; end "ok 更新した 全部" ;; # 本人を長く待つ間も、印を書き直し続ける
   "verify frozen") echo "Unity が開きました" > "$OUT/ui.txt"; echo 1 > "$OUT/alive"; trap '' TERM; waits ;;
   "verify absent") for i in $ids; do result $i unchanged; done; end "ok 読んで確かめた" ;; "verify absentwait") for i in $ids; do result $i unchanged; done; waits ;; "verify unknown") end "要確認 情報だけが変わった" ;; "verify wait") echo "Unity が開きました" > "$OUT/ui.txt"; waits ;; "verify ok") for i in $ids; do result $i ok; done; end "ok 読んで確かめた" ;;
 esac; exit 1
@@ -472,7 +472,7 @@ ok "どちらの結果の行も「要確認」で、成否が分からない体�
 echo absent > "$C/verify"; plan '4 update'; ok "次も読むだけで、もう送らない" 'done_n 4 && [ "$(calls)" = "$B3 $U3 verify:henshin verify:henshin" ] && [ "$(cut -f1 "$N/p-henshin-1/result")" = unchanged ]'; off
 }
 s_alive() {
-local HANG=2; new alive ok alive; ship; go; done_n 1; plan '2 update'; until_ '[ -e "$C/waiting.update" ]'; ok "画面のコマが動いている間は、決めた時間を過ぎて本人を待っても、止めない" 'sleep 5 && kill -0 $pid && state update && ! grep -q 固まっている "$C/log"'; touch "$C/go.update"; ok "その後に本人が押した分の結果を受け取る" 'done_n 2 && [ "$(jq -r .updated "$S/out/status.json")" = "henshin=ok seifuku=ok shifuku=ok" ]'; off
+local HANG=4; new alive ok alive; ship; go; done_n 1; plan '2 update'; until_ '[ -e "$C/waiting.update" ]'; ok "画面のコマが動いている間は、決めた時間を過ぎて本人を待っても、止めない" 'sleep 7 && kill -0 $pid && state update && ! grep -q 固まっている "$C/log"'; touch "$C/go.update"; ok "その後に本人が押した分の結果を受け取る" 'done_n 2 && [ "$(jq -r .updated "$S/out/status.json")" = "henshin=ok seifuku=ok shifuku=ok" ]'; off
 }
 s_plans() { # 計画（更新先の ID が入る）は、一式と同じく sha256 と中身を照合する
 new plans ok; put "$C/kit.tgz" kit.tgz; go; ok "一式だけでは始めない" 'until_ "grep -q 一式を受け取りました $C/log" && until_ "state kit" && sleep 0.5 && [ ! -s "$C/calls" ]'

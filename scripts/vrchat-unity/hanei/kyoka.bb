@@ -185,7 +185,7 @@
                     (println (str (:name outfit) ": " (or (get seen id) "送っていない"))) (series/close l {:series series :result f})))
                 l (map vector outfits ps)))))
     (println "台帳を閉じた")))
-(defn run [cmd & args]
+(defn run [& [cmd & args]]
   (when (odd? (count args)) (stop "引数は --名前 値 の組にする"))
   (let [vault (System/getenv "CODEX_TASK_BOARD_VAULT") given (into {} (map (fn [[k v]] [(keyword (str/replace k #"^--" "")) v]) (partition 2 args))) v (:vault given vault)
         o (merge {:vault v :ledger (str v "/Projects/hitohako-3d/vrchat-series.json") :repo (str (fs/normalize (fs/path here "../../.."))) :todos "/opt/codex-workspace/task-board/task_board_todos.bb" :run (System/getenv "CODEX_TASK_BOARD_RUN_ID")} given)]

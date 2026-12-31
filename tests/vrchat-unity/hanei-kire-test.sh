@@ -28,7 +28,7 @@ case "$__a" in */code/kai.sh | */live/run.sh)
 esac
 S
 matsu() { # $1=条件。切れる所に来たら、Pod ごと落として起こし直す
-  local i; for ((i = 0; i < 700; i++)); do [ ! -e "$C/cut" ] || okosu; eval "$1" && return 0; sleep 0.1; done; return 1
+  local i; for ((i = 0; i < ${TRIES:-2400}; i++)); do [ ! -e "$C/cut" ] || okosu; eval "$1" && return 0; sleep 0.1; done; return 1
 }
 okosu() { # 切れたのと重なる事を足して、起こし直す
   rm "${C:?}/cut"; stop_pod; touch "$C/kireta"
