@@ -250,13 +250,16 @@ mkdir -p "$S/mark/henshin" "$S/kit"; ok "片付けの途中で切れて残った
 stop_pod; go; ok "例5: Pod が作り直されても、使い終わった許可では動かない" 'until_ "[ \$(grep -c 使い終わった許可 $C/log) -ge 2 ]" && sleep 1 && [ "$(calls)" = "$B3 $U3" ] && [ ! -e "$S/kyoka.json" ]'
 nashi; mkdir -p "$H/kai/mada-1/in"; touch -d '2 days ago 23 hours ago' "$S"; sleep 1; ok "結果は、3日たつまで残す。まだ始まっていない回の置き場（受け口が先に作った物）にも触らない" '[ -s "$S/out/2.tar" ] && [ -d "$H/kai/mada-1/in" ]'
 touch -d '3 days ago 1 hour ago' "$S" "$H/kai/mada-1"; ok "3日たったら、終わった回も、始まらなかった回も、置き場ごと外す" 'until_ "[ ! -e $S ] && [ ! -e $H/kai/mada-1 ]"'; permit rest-1; ship; ok "例6: git を前の許可へ戻しても、動かない" 'sleep 1.5; [ "$(calls)" = "$B3 $U3" ] && [ ! -e "$S/kyoka.json" ]'
+permit rest-1 '.until = (now - 5 | todate)'; mkdir -p "$S/out" "$S/mark"; ok "例30: 使い終わった許可は、口を作り直しても、期限が過ぎても、「始まらなかった」とは書かない" 'until_ "[ ! -e $S/mark ]" && sleep 1 && [ -d "$S/out" ] && [ -z "$(ls -A "$S/out")" ] && ! grep -q 期限の過ぎた許可 "$C/log"'
 echo '# v2' >> "$C/src/run.sh"; publish; ok "常駐の台本が直ったら、休みの間に自分で終わる（呼び出し元が、新しい物を起こす）" 'until_ "! kill -0 $pid 2>/dev/null"'; halt
 }
 s_shape() { # 読めない・期限のおかしい許可では始めない（中身の形は、hanei-kyoka-test.bb で1つずつ見る）
 new shape ok; echo '{' > "$C/src/kyoka.json"; publish; go; ok "読めない許可では、始めない" 'until_ "grep -q 決まりに合いません $C/log" && [ ! -s "$C/calls" ] && [ ! -e "$H" ]'
 permit shape-1 '.until = (now + 72 * 3600 + 120 | todate)'; ship; ok "期限が72時間より先の許可では、始めない" 'sleep 1.2; [ ! -s "$C/calls" ] && [ ! -e "$S/kyoka.json" ]'
 permit shape-1 '.until = (now - 5 | todate)'; ok "期限の過ぎた許可では、始めない" 'until_ "grep -q 期限の過ぎた許可 $C/log" && [ ! -s "$C/calls" ] && [ ! -e "$S/kyoka.json" ]'
-permit shape-1; ok "正しい許可なら始まる" 'done_n 1 && [ "$(calls)" = "$B3" ]'; off
+sleep 0.7; ok "口がまだ無ければ、様子の置き場は作らない" '[ ! -e "$S/out" ]'; mkdir "$S/out"; ok "例31: 始まらないまま期限が来たら、口の様子にそう書く" 'until_ "state expired" && [ "$(jq -r .id "$S/out/status.json")" = shape-1 ] && grep -q 始まらないまま "$S/out/status.json" && [ ! -e "$H/used/shape-1" ]'
+mv "$C/src/kai.sh" "$C/kai"; echo 'sleep 0.3' > "$C/src/kai.sh"; permit shape-1; ok "期限が延びて始める時は、始める前に、その様子を消す（何も書かずに止まる台本でも、始まらなかった回に見えない）" 'until_ "[ -e $S/kyoka.json ]" && [ ! -e "$S/out/status.json" ]'
+mv "$C/kai" "$C/src/kai.sh"; permit shape-1 '.try = 2'; ok "正しい許可なら始まる" 'done_n 1 && [ "$(calls)" = "$B3" ]'; off
 }
 s_changedpermit() { # 例7
 new changedpermit ok; ship; go; done_n 1; alter '.outfits[0].memo = "書き直した文"'; plan '2 update'; ok "例7: 同じ番号のまま中身が替わったら、続けない。元に戻す片付けもしない（待つ）" 'until_ "grep -q 直るまで待ちます $C/log" && sleep 1 && [ "$(calls)" = "$B3" ] && [ -s "$(sc henshin)" ] && [ -e "$S/kyoka.json" ] && [ ! -e "$H/used/$ID" ]'

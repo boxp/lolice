@@ -133,6 +133,7 @@
                   "比べるページ: " (or page "（場所）") "\n"
                   "1. この見た目で決めて、VRChat へも1回入れる\n2. 見た目だけ決める（VRChat へ入れるかは、後で別に聞く）\n3. 直してほしい（どの着の、どこを）\n"
                   "1 を選ぶと: いまの非公開の" n "体の中身を、同じ ID のまま1回ずつ入れ替えます。用意ができたら知らせるので、体ごとに Build & Publish と、権利の確認の OK を1回ずつ押してください（" (* 2 n) "回、" (* 4 n) "分ほど）。新しいアバターは増えず、公開にもなりません。本物の Unity の検査に通らなければ、送らずに報告します。\n"
+                  "（承認を登録する人へ）本人の返事は、言葉を足さず・削らず、それだけを1つの【承認】に入れてください（例: 本人「1」）。説明は別の項目に分けてください。混ざると、許可を作れません。\n"
                   "（担当向け）許可の照合: " ticket " `" (mark ticket outfits sha) "` 答え=1 回=" run))))
 (defn tsukuru "承認から、許可・計画・台帳の「結果待ち」を作る" [{:keys [ticket cd sets kit ledger out mae together] :as o}]
   (series/need o :ticket :cd :sets :kit :out)
@@ -151,27 +152,33 @@
     (show (json/parse-string doc true)) (println "計画:" (str out "/plans.json"))))
 (defn miru "いまの許可と、3つのファイルが合っているか" [o]
   (let [doc (slurp (file-of o "kyoka.json"))] (check-shape o doc) (doseq [[n s] (wanted-files o doc)] (when-not (= s (slurp (file-of o n))) (stop n " が、許可と合っていない（手で直さず、道具で作り直す）"))) (show (json/parse-string doc true))))
-(defn nobasu "期限を延ばす。やり直しの番号が上がるので、直した台本にも替わる" [o]
-  (let [h (hours o) {:keys [permit basis] :as k} (read-json (file-of o "kyoka.json")) _ (when (= "none" permit) (stop "許可が無い")) a (approval o (:ticket basis) (:cd basis))]
+(defn waits "この許可の着の「結果待ち」→ [台帳の名前 計画の番号 どの許可のために作ったか]" [l {:keys [kit outfits]}]
+  (for [[s {{plan :plan k :kit id :planId made :permit} :pending}] (:series l) :when (and id (= [(:sha256 kit) send-marks] [(:sha256 k) (:state plan)]) (some #(= (last (:names plan)) (:name %)) outfits))] [s id made]))
+(defn nobasu "期限を延ばす。やり直しの番号が上がるので、直した台本にも替わる" [{:keys [ledger] :as o}]
+  (let [h (hours o) {:keys [permit basis outfits] :as k} (read-json (file-of o "kyoka.json")) _ (when (= "none" permit) (stop "許可が無い")) a (approval o (:ticket basis) (:cd basis))]
     (when-not (= (:approval basis) (short-digest (:hash a))) (stop "元の承認の行が、作った時から書き替わっている"))
+    (when-not (= (count outfits) (count (waits (series/load-ledger ledger) k))) (stop "この許可の計画の「結果待ち」が、もう台帳に無い着がある（締めた計画を、もう一度流せるようにはしない）。同じ承認から、--mae " permit " を付けて作り直す"))
     (let [doc (pretty (-> k (assoc :until (until-in h)) (update :try inc)))] (put! o doc) (show (json/parse-string doc true)))))
 (defn tomeru "すぐ止める: 期限を今にする。始まっていた回は、送っている体が終わるのを待ってから、片付けて終わる。口は残るので（1日）、結果を受け取って台帳を締められる" [o]
   (let [k (read-json (file-of o "kyoka.json")) _ (when (= "none" (:permit k)) (stop "許可が無い")) doc (pretty (assoc k :until (until-in 0)))] (put! o doc) (show (json/parse-string doc true))))
 (defn nashi "許可を無くす。まだ main に入れていない許可なら、そのために作った台帳の「結果待ち」も消す（1度も送れないので）。main に入った許可のために作った計画を使い回していた時は、もう送ったかもしれないので残す" [{:keys [ledger] :as o}]
-  (let [{:keys [permit kit outfits]} (read-json (file-of o "kyoka.json")) main? (set (map :permit (past o))) in-main (main? permit) l (series/load-ledger ledger)
-        mine (for [[s {{plan :plan k :kit id :planId made :permit} :pending}] (:series l) :when (and id (= [(:sha256 kit) send-marks] [(:sha256 k) (:state plan)]) (some #(= (last (:names plan)) (:name %)) outfits))] [s id (or (nil? made) (main? made))])
+  (let [{:keys [permit] :as k} (read-json (file-of o "kyoka.json")) main? (set (map :permit (past o))) in-main (main? permit) l (series/load-ledger ledger)
+        mine (for [[s id made] (waits l k)] [s id (or (nil? made) (main? made))])
         {ours false kept true} (group-by (comp boolean last) mine)]
     (put! o none) (println "許可なし")
     (cond (= "none" permit) nil
           in-main (println "この許可は main に入っているので、台帳は変えない。口も外れるので、結果をまだ受け取っていなければ、nashi ではなく tomeru を使う")
           :else (do (when (seq ours) (series/save! ledger (reduce (fn [l [s]] (update-in l [:series s] dissoc :pending)) l ours)) (println "台帳の「結果待ち」を消した:" (str/join " " (map second ours))))
                     (when (seq kept) (println "前の許可のために作った計画なので、「結果待ち」を残した:" (str/join " " (map second kept))))))))
-(defn tojiru "終わった回の様子（hanei.sh state）と結果（回の終わりに置かれる owari.tar）で、台帳の「結果待ち」を締める。始まらないまま期限が来た回（様子も結果も無い）は、様子だけで締める。計画を受け取っていない回では、この許可のために作った計画だけを「送っていない」で締める（使い回した計画は、前の回で送っているかもしれない）" [{:keys [ledger plans state kekka] :as o}]
+(defn tojiru "終わった回の様子（hanei.sh state）と結果（回の終わりに置かれる owari.tar）で、台帳の「結果待ち」を締める。始まらないまま期限が来た回（流す側が、様子に expired と書いた時だけ）は、様子だけで締める。計画を受け取っていない回では、この許可のために作った計画だけを「送っていない」で締める（使い回した計画は、前の回で送っているかもしれない）" [{:keys [ledger plans state kekka] :as o}]
   (series/need o :plans :state)
-  (let [{:keys [permit outfits] :as k} (read-json (file-of o "kyoka.json")) s (read-json state) {:keys [id detail unsure updated] :as st} (:status s) never (and (= permit (:permit s)) (false? (:open s)) (nil? st) (empty? (:out s))) ps (:plans (read-json plans)) seen (into {} (map #(str/split % #"=" 2)) (remove str/blank? (str/split (str updated) #" ")))]
-    (when-not never (series/need o :kekka))
-    (when-not (and (or never (= id permit)) (= (series/sha256 plans) (get-in k [:plans :sha256]))) (stop "別の回の様子か、別の計画"))
-    (when-not (or never (and (= "owari" (:state st)) (str/starts-with? (str detail) "片付けました"))) (stop "回が、まだ終わっていない: " detail))
+  (let [{:keys [permit until outfits] :as k} (read-json (file-of o "kyoka.json")) s (read-json state) {:keys [id detail unsure updated] :as st} (:status s) never (= "expired" (:state st)) ps (:plans (read-json plans)) seen (into {} (map #(str/split % #"=" 2)) (remove str/blank? (str/split (str updated) #" ")))]
+    ;; 様子が空なだけでは、始まらなかったとは言えない。許可の設定が届いていない間も、使い終わって3日たった後も、同じに見える
+    (when-not st (stop "口の様子が空なので、始まらなかったとは、まだ言えない（始まらないまま期限が過ぎたら、流す側が様子にそう書く）。少し待って、取り直す"))
+    (when-not (and (= id permit) (= (series/sha256 plans) (get-in k [:plans :sha256]))) (stop "別の回の様子か、別の計画"))
+    (if never
+      (when-not (and (= until (:until s)) (not (pos? (left-s k)))) (stop "いまの許可が、始まらないまま期限が来たとは言えない（手元の期限は " until "、口が読んだのは " (or (:until s) "読めない") "）"))
+      (do (series/need o :kekka) (when-not (and (= "owari" (:state st)) (str/starts-with? (str detail) "片付けました")) (stop "回が、まだ終わっていない: " detail))))
     (when-not (str/blank? unsure) (stop "送信の成否が分からない体がある: " unsure))
     (let [names (when-not never (let [r (p/sh "tar" "tf" kekka)] (if (zero? (:exit r)) (str/split-lines (:out r)) (stop "結果を読めない: " kekka)))) n (first (filter #(str/ends-with? % "/plans.json") names)) l (series/load-ledger ledger)]
      (when (and n (not= (get-in k [:plans :sha256]) (digest (:out (p/sh "tar" "xOf" kekka n))))) (stop "その回が受け取ったのは、別の計画"))

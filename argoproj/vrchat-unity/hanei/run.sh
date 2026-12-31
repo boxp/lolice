@@ -60,12 +60,15 @@ half() { # $1=回。途中で切れた段の残り（道具・控え・組み立
   for m in "$d"/mark/*/placed; do [ -e "$m" ] && [ ! -e "${m%/placed}/built" ] && return 0; done; return 1
 }
 strip() { find "$H/kai/${1:?}" -mindepth 1 -maxdepth 1 ! -name out -exec rm -rf {} +; } # $1=回。終わった回の置き場から、結果（out）のほかを外す
+mikaishi() { # 始まらないまま期限が来た事を、口の様子に書く。台帳の「結果待ち」を結果なしで消してよいのは、これが出た時だけ（様子が空なだけでは、まだ始まっていないだけかもしれない）
+  local d="$H/kai/$ID/out"; [ ! -d "$d" ] || [ -s "$d/status.json" ] || jq -n --arg id "$ID" '{$id, state: "expired", detail: "始まらないまま、期限が過ぎました"}' | put_file "$d/status.json"
+}
 tidy() { # $1=回。残りがあれば、その段の片付けだけをする。片付かなければ、時間をおいてやり直す
   half "$1" && [ "$EPOCHSECONDS" -ge "$NEXT" ] || return 0
   if kai "$1" kataduke; then NEXT=0; else NEXT=$((EPOCHSECONDS + RETRY)); fi
 }
 begin() {
-  local d="$H/kai/$ID"; mkdir -p "$d/in" "$d/out" && copy_code "$ID" && [ "$(cat "$d/code/kyoka.json")" = "$DOC" ] || { say "回 $ID: 始める用意ができないので、やり直します"; return; }
+  local d="$H/kai/$ID"; mkdir -p "$d/in" "$d/out" && rm -f "${d:?}/out/status.json" && copy_code "$ID" && [ "$(cat "$d/code/kyoka.json")" = "$DOC" ] || { say "回 $ID: 始める用意ができないので、やり直します"; return; }
   put_file "$d/try" <<< "$TRY" && put_file "$d/kyoka.json" < "$d/code/kyoka.json" && say "回 $ID を始めます（期限 $(date -u -d "@$UNTIL" +%FT%TZ)）" # この名前が付いた所から「始めた回」
 }
 go() {
@@ -87,7 +90,7 @@ hold() {
 }
 rest() {
   local d; case "$V" in
-    none) say "許可なし。何もしません" ;; used) say "使い終わった許可（$ID）なので、何もしません" ;; expired) say "期限の過ぎた許可（$ID）なので、何もしません" ;;
+    none) say "許可なし。何もしません" ;; used) say "使い終わった許可（$ID）なので、何もしません" ;; expired) say "期限の過ぎた許可（$ID）なので、何もしません"; mikaishi ;;
     *) say "許可の中身が決まりに合いません（$WHY）。何もしません"; return ;;
   esac
   for d in "$H"/kai/*/; do # 終わった回と、始まらなかった回の置き場は、3日たったら外す。受け口が先に作った物かもしれないので（許可の設定が後から届く）、すぐには外さない
