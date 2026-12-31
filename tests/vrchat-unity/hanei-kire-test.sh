@@ -7,6 +7,7 @@
 #   STEP=1 で全部の所。何も付けなければ15か所おき。JOBS=同時の数。KARA=番号 で、その番号から。K=番号 なら、その1か所だけを流して記録も出す
 # shellcheck disable=SC2034,SC2154,SC1090 # 借りた部品の中の変数と、文の中で使う変数を、数え違えるため
 set -u; export LC_ALL=C.UTF-8; HERE=$(cd "$(dirname "$0")" && pwd); R="${HANEI_SRC:-$(cd "$HERE/../../argoproj/vrchat-unity" && pwd)/hanei}"; T=$(mktemp -d); flows=("$@"); [ $# -gt 0 ] || flows=(okuru yameru dame fumei tsugi); KATA=${KATA:-futsu}; [ $KATA != honnin ] || JOBS=1
+for w in "${flows[@]}" "kata-$KATA"; do case $w in okuru | yameru | dame | fumei | tsugi | kata-futsu | kata-honnin | kata-nido | kata-kieru) ;; *) echo "FAIL 無い流れか、無い KATA: ${w#kata-}"; exit 1 ;; esac; done
 trap 'kill $(jobs -p) 2>/dev/null; pkill -f "$T/" 2>/dev/null; rm -rf "${T:?}"' EXIT
 . <(sed -n '/^# ---- 偽物/,/^# ---- 許可/p' "$HERE/hanei-run-test.sh")
 
@@ -66,7 +67,7 @@ nagasu() { # $1=流れ $2=切る所の番号（0 は切らない）→ 終わり
     if [ "$(cut -f1 "$N/$p/result" 2>/dev/null)" = ok ]; then grep -qx "saved $i" "$(sc $i)" && { [ $KATA = honnin ] || grep -qx "prefab $i" "$O/Assets/$(D $i)/Hitohako.prefab"; } || why+="送った $i が残っていない/"
     elif [ -e "$N/$p/sending" ] && [ ! -e "$N/$p/result" ]; then [ -e "$C/kieta" ] && grep -qx "saved $i" "$(sc $i)" && [ -f "$N/$p/mark/placed" ] || why+="送ったか分からない $i の控えを渡していない/"
     else none $i || why+="送っていない $i が残る/"; fi
-    [ ! -e "$S/out/owari.tar" ] || [ "$(res owari "send/$p/result" 2>/dev/null)" = "$(cat "$N/$p/result" 2>/dev/null)" ] || why+="$i の結果を渡していない/"
+    [ ! -e "$S/out/owari.tar" ] || { [ -e "$C/kieta" ] && ! tar -tf "$S/out/owari.tar" | grep -q '/plans\.json$'; } || [ "$(res owari "send/$p/result" 2>/dev/null)" = "$(cat "$N/$p/result" 2>/dev/null)" ] || why+="$i の結果を渡していない/" # 計画が届く前に許可が消えた回の結果には、計画も無い。台帳の道具は、それを見て締めない（仕様「終わった後」）
   done
   halt; wc -l < "$C/steps" > "$T/kazu.$nagare"; echo "$k [$(cat "$C/cutwhere" 2>/dev/null || echo 切れる所まで来なかった)] ${why:-よし}" >> "$T/kekka.$nagare"
   if [ -n "${K:-}" ]; then cat "$C/log"; elif [ -n "$why" ]; then tail -n 25 "$C/log" | sed "s/^/       $nagare $k: /" >> "$T/log.$nagare"; fi; rm -rf "${C:?}"

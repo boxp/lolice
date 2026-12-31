@@ -3,7 +3,7 @@
    仕様: Obsidian vault Projects/hitohako-3d/vrchat-standing-reflection-spec.md の2〜4節と10節。
    live = git にある許可、sess = 始めて、まだ終わっていない回、stage = 段の印、bak = 段の控え、
    cache = 次の段で使い回す控え。プロジェクトの版は、本人（か、ほかの仕組み）が直すたびに1つ増える数で表す。
-   wear = その計画の着が、プロジェクトの中でどうなっているか（none 無い・new 検査した時のまま・id 送る時に更新先の ID が入ったまま）。
+   wear = その計画の着が、プロジェクトの中でどうなっているか（none 無い・new 検査した時のまま・mid 更新の段が更新先の ID を入れたが、まだ送っていない・id 送る時に ID が入ったまま）。
    ctl = 着を元に戻すための控え（検査した時の場面）の在りか（none 無い・sess その回の置き場・plan 送った印の隣）。
    入れていない物: 時間の長さ、ファイル1つずつの扱い（写しかけ・消しかけ）、開く直前の見直しと起動の間（同時に開いた時は Unity が片方を断る）、
    本人が着の場面に手を入れた時（その着は、戻さず外さない）。1つの計画の着は1つとみなす。 *)
@@ -19,7 +19,9 @@ CONSTANTS MaxGit, MaxCrash, MaxEdit, MaxExtend,
           EndsExpired,   \* 期限が来たら、回を終える
           KeepSend,      \* 送った印を、回が終わっても消さない
           SettleLater,   \* 「前のまま」と分かった着の場面は、その段の終わりだけでなく、起き上がった時と、回の終わりにも戻す
-          HandOver       \* 成否が分からないまま終わる着の控えを、送った印の隣へ移して、次の回へ渡す
+          HandOver,      \* 成否が分からないまま終わる着の控えを、送った印の隣へ移して、次の回へ渡す
+          PodClose,      \* 段が Pod と一緒に落ちた時の「閉じた時刻」は、Pod が落ちた（いまの Pod が始まった）時にする。片付けを始めた時にはしない
+          StainLater     \* 本人が先に開いていて、戻せないまま譲った着（mid）を覚えておいて、後で外す
 Permits == {1, 2}
 None == 0
 Broken == -1
@@ -44,8 +46,12 @@ St == IF live = Broken THEN "broken" ELSE IF live = None THEN "none"
 Alive == St = "open" /\ live = sess
 Unsure == \E q \in Plans : send[q] = "sending"
 MyPlan == PlanOf(sess)
-(* 着の片付け。送信が成立していなかった（前のまま）着は、控えがあれば、検査した時の場面へ戻す *)
-Settled(q) == IF send[q] = "unchanged" /\ wear[q] = "id" /\ ctl[q] = "sess" THEN "new" ELSE wear[q]
+(* 着の片付け。送信が成立していなかった（前のまま）着は、控えがあれば、検査した時の場面へ戻す。w は、いまの着の形 *)
+Settled(q, w) == IF send[q] = "unchanged" /\ w = "id" /\ ctl[q] = "sess" THEN "new" ELSE w
+(* 段の控えから戻すと、送っていない着は、検査した時のままになる *)
+Back(q) == IF wear[q] = "mid" THEN "new" ELSE wear[q]
+(* 戻さないまま譲った着。段の控えはもう無いので、覚えていれば外す（送る時は、組み立て直す） *)
+Stained(q) == StainLater /\ wear[q] = "mid"
 (* 前の回が渡した控えを引き取る（計画を読んだ時） *)
 Taken(q) == IF ctl[q] = "plan" /\ send[q] = "sending" THEN "sess" ELSE ctl[q]
 
@@ -68,9 +74,10 @@ Extend == /\ extN < MaxExtend /\ extN' = extN + 1
           /\ UNCHANGED <<mono, live, gitN, proj, crashN, oneshot, pc, ours, kind, dirt, tool, copyVer, disk, hist>>
 Crash == /\ crashN < MaxCrash /\ pc # "down" /\ crashN' = crashN + 1
          /\ pc' = "down" /\ ours' = FALSE /\ owner' = FALSE /\ oneshot' \in BOOLEAN
-         /\ UNCHANGED <<mono, env, ver, edits, kind, dirt, tool, copyVer, disk, hist>>
-(* Unity は、同じプロジェクトを二重に開かせない *)
-OwnerOpen == /\ pc \notin {"down", "boot"} /\ ~ours /\ ~owner /\ edits < MaxEdit /\ owner' = TRUE
+         /\ closedVer' = IF PodClose /\ closedVer = -1 THEN ver ELSE closedVer
+         /\ UNCHANGED <<mono, env, ver, edits, kind, dirt, tool, copyVer, sess, used, stage, bak, cache, aside, send, hist>>
+(* Unity は、同じプロジェクトを二重に開かせない。Pod が立ち上がってすぐ（片付けの前）にも、本人は開ける *)
+OwnerOpen == /\ pc # "down" /\ ~ours /\ ~owner /\ edits < MaxEdit /\ owner' = TRUE
              /\ UNCHANGED <<mono, env, ver, edits, crashN, oneshot, pc, ours, kind, dirt, tool, copyVer, disk, hist>>
 OwnerEdit == /\ owner /\ edits < MaxEdit /\ ver' = ver + 1 /\ edits' = edits + 1
              /\ UNCHANGED <<mono, env, owner, crashN, oneshot, pc, ours, kind, dirt, tool, copyVer, disk, hist>>
@@ -96,8 +103,11 @@ BootClean == /\ pc = "boot"
                 ELSE IF owner THEN SetAside ELSE PutBack(closedVer')
              /\ cache' = -1 /\ pc' = IF oneshot THEN "blocked" ELSE "top"
              /\ IF sess = None THEN UNCHANGED mono
-                ELSE /\ ctl' = [ctl EXCEPT ![MyPlan] = Taken(MyPlan)]
-                     /\ wear' = IF SettleLater /\ ~owner THEN [wear EXCEPT ![MyPlan] = Settled(MyPlan)] ELSE wear
+                ELSE LET q == MyPlan
+                         gone == ~owner /\ bak = -1 /\ Stained(q)
+                         w == IF owner THEN wear[q] ELSE IF bak # -1 THEN Back(q) ELSE IF gone THEN "none" ELSE wear[q]
+                     IN /\ ctl' = [ctl EXCEPT ![q] = IF gone THEN "none" ELSE Taken(q)]
+                        /\ wear' = [wear EXCEPT ![q] = IF SettleLater /\ ~owner THEN Settled(q, w) ELSE w]
              /\ UNCHANGED <<env, owner, edits, crashN, oneshot, ours, kind, copyVer, sess, used, send, hist>>
 OneShotGone == /\ pc = "blocked" /\ oneshot' = FALSE /\ pc' = IF RecoverFirst THEN "top" ELSE "boot"
                /\ UNCHANGED <<mono, env, proj, crashN, ours, kind, dirt, tool, copyVer, disk, hist>>
@@ -113,10 +123,13 @@ AskedEnd == Alive /\ ~Unsure                                          \* 依頼 
 End == /\ pc = "top" /\ (MustEnd \/ AskedEnd) /\ pc' = "fin"
        /\ UNCHANGED <<mono, env, proj, crashN, oneshot, ours, kind, dirt, tool, copyVer, disk, hist>>
 Go == /\ pc = "top" /\ Alive /\ ~owner
-      /\ kind' \in IF send[MyPlan] = "sending" THEN {"verify"}
-                   ELSE IF ~Unsure /\ send[MyPlan] = "none" /\ wear[MyPlan] = "new" THEN {"build", "update"} ELSE {"build"}
+      /\ LET q == MyPlan
+             w == IF Stained(q) THEN "none" ELSE wear[q]
+         IN /\ wear' = [wear EXCEPT ![q] = w] /\ ctl' = [ctl EXCEPT ![q] = IF Stained(q) THEN "none" ELSE @]
+            /\ kind' \in IF send[q] = "sending" THEN {"verify"}
+                         ELSE IF ~Unsure /\ send[q] = "none" /\ w = "new" THEN {"build", "update"} ELSE {"build"}
       /\ copyVer' = ver /\ pc' = "copy"
-      /\ UNCHANGED <<mono, env, proj, crashN, oneshot, ours, dirt, tool, disk, hist>>
+      /\ UNCHANGED <<env, proj, crashN, oneshot, ours, dirt, tool, disk, hist>>
 (* 控え。取っている間に本人が開いた・中身が変わった時は、始めない *)
 CopyDone == /\ pc = "copy"
             /\ LET stale == cache # -1 /\ ~Detect IN
@@ -132,11 +145,12 @@ Place == /\ pc = "place" /\ tool' = TRUE /\ stage' = kind /\ pc' = "open"
 Open == /\ pc = "open"
         /\ IF owner \/ (LookAgain /\ ver # copyVer) \/ (Recheck /\ ~Alive)
            THEN /\ tool' = FALSE /\ stage' = "none" /\ bak' = -1 /\ pc' = "top"
-                /\ UNCHANGED <<ours, dirt, closedVer, opened>>
+                /\ UNCHANGED <<ours, dirt, closedVer, opened, wear>>
            ELSE /\ ours' = TRUE /\ dirt' = TRUE /\ closedVer' = -1 /\ pc' = "run"
                 /\ opened' = opened \cup {IF Alive /\ sess \notin ended THEN "good" ELSE "bad"}
+                /\ wear' = [wear EXCEPT ![MyPlan] = IF kind = "update" /\ @ = "new" THEN "mid" ELSE @]
                 /\ UNCHANGED <<tool, stage, bak>>
-        /\ UNCHANGED <<mono, env, proj, crashN, oneshot, kind, copyVer, sess, used, cache, aside, send, sent, ended>>
+        /\ UNCHANGED <<ctl, env, proj, crashN, oneshot, kind, copyVer, sess, used, cache, aside, send, sent, ended>>
 (* こちらの Unity の中。押すのは本人。許可が生きている間だけ、次の体の番を出す *)
 Send == /\ pc = "run" /\ kind = "update" /\ Alive /\ send[MyPlan] = "none"
         /\ send' = [send EXCEPT ![MyPlan] = "sending"] /\ sent' = [sent EXCEPT ![MyPlan] = @ + 1] /\ wear' = [wear EXCEPT ![MyPlan] = "id"]
@@ -150,7 +164,7 @@ Close == /\ pc = "run" /\ ours' = FALSE /\ closedVer' = ver /\ pc' = "closed"
 Restore == /\ pc = "closed" /\ PutBack(closedVer) /\ cache' = (IF owner THEN -1 ELSE bak) /\ pc' = "top"
            /\ IF kind = "build" /\ wear[MyPlan] = "none"          \* 組み立てた着は、合格した時だけ残す
               THEN \E pass \in BOOLEAN : IF pass THEN wear' = [wear EXCEPT ![MyPlan] = "new"] /\ ctl' = [ctl EXCEPT ![MyPlan] = "sess"] ELSE UNCHANGED mono
-              ELSE wear' = (IF owner THEN wear ELSE [wear EXCEPT ![MyPlan] = Settled(MyPlan)]) /\ UNCHANGED ctl
+              ELSE wear' = [wear EXCEPT ![MyPlan] = IF owner THEN Back(MyPlan) ELSE Settled(MyPlan, Back(MyPlan))] /\ UNCHANGED ctl
            /\ UNCHANGED <<env, owner, edits, crashN, oneshot, ours, kind, copyVer, sess, used, closedVer, send, hist>>
 (* 回の終わり。印を付けてから、送らなかった着を外し、控えを渡し、回の置き場を消す。本人の Unity が開いている間は、着に触らない *)
 Fin == /\ pc = "fin" /\ used' = (IF MarkUsed THEN used \cup {sess} ELSE used) /\ ended' = ended \cup {sess} /\ pc' = "fin2"
@@ -158,8 +172,8 @@ Fin == /\ pc = "fin" /\ used' = (IF MarkUsed THEN used \cup {sess} ELSE used) /\
        /\ UNCHANGED <<mono, env, proj, crashN, oneshot, ours, kind, dirt, tool, copyVer, sess, stage, bak, cache, closedVer, aside, sent, opened>>
 Clean == /\ pc = "fin2" /\ pc' = "fin3"
          /\ LET q == MyPlan
-                w == IF SettleLater THEN Settled(q) ELSE wear[q]
-                drop == send[q] \in {"none", "unchanged"} /\ w = "new" /\ ctl[q] = "sess"
+                w == IF SettleLater THEN Settled(q, wear[q]) ELSE wear[q]
+                drop == send[q] \in {"none", "unchanged"} /\ (w = "new" \/ Stained(q)) /\ ctl[q] = "sess"
             IN /\ (w # wear[q] \/ drop) => ~owner
                /\ wear' = [wear EXCEPT ![q] = IF drop THEN "none" ELSE w]
                /\ ctl' = [ctl EXCEPT ![q] = IF drop THEN "none" ELSE IF HandOver /\ send[q] = "sending" /\ @ = "sess" THEN "plan" ELSE @]

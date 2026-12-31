@@ -158,21 +158,24 @@
           in-main (println "この許可は main に入っているので、台帳は変えない。口も外れるので、結果をまだ受け取っていなければ、nashi ではなく tomeru を使う")
           :else (do (when (seq ours) (series/save! ledger (reduce (fn [l [s]] (update-in l [:series s] dissoc :pending)) l ours)) (println "台帳の「結果待ち」を消した:" (str/join " " (map second ours))))
                     (when (seq kept) (println "前の許可のために作った計画なので、「結果待ち」を残した:" (str/join " " (map second kept))))))))
-(defn tojiru "終わった回の様子（hanei.sh state）と結果（回の終わりに置かれる owari.tar）で、台帳の「結果待ち」を締める。始まらないまま期限が来た回（様子も結果も無い）は、様子だけで締める" [{:keys [ledger plans state kekka] :as o}]
+(defn tojiru "終わった回の様子（hanei.sh state）と結果（回の終わりに置かれる owari.tar）で、台帳の「結果待ち」を締める。始まらないまま期限が来た回（様子も結果も無い）は、様子だけで締める。計画を受け取っていない回では、この許可のために作った計画だけを「送っていない」で締める（使い回した計画は、前の回で送っているかもしれない）" [{:keys [ledger plans state kekka] :as o}]
   (series/need o :plans :state)
   (let [{:keys [permit outfits] :as k} (read-json (file-of o "kyoka.json")) s (read-json state) {:keys [id detail unsure updated] :as st} (:status s) never (and (= permit (:permit s)) (false? (:open s)) (nil? st) (empty? (:out s))) ps (:plans (read-json plans)) seen (into {} (map #(str/split % #"=" 2)) (remove str/blank? (str/split (str updated) #" ")))]
     (when-not never (series/need o :kekka))
     (when-not (and (or never (= id permit)) (= (series/sha256 plans) (get-in k [:plans :sha256]))) (stop "別の回の様子か、別の計画"))
     (when-not (or never (and (= "owari" (:state st)) (str/starts-with? (str detail) "片付けました"))) (stop "回が、まだ終わっていない: " detail))
     (when-not (str/blank? unsure) (stop "送信の成否が分からない体がある: " unsure))
-    (fs/with-temp-dir [t {}]
+    (let [names (when-not never (let [r (p/sh "tar" "tf" kekka)] (if (zero? (:exit r)) (str/split-lines (:out r)) (stop "結果を読めない: " kekka)))) n (first (filter #(str/ends-with? % "/plans.json") names)) l (series/load-ledger ledger)]
+     (when (and n (not= (get-in k [:plans :sha256]) (digest (:out (p/sh "tar" "xOf" kekka n))))) (stop "その回が受け取ったのは、別の計画"))
+     (when-not n (doseq [{:keys [series planId]} ps :when (not= permit (get-in l [:series (keyword series) :pending :permit]))] (stop "この回は計画を受け取っていない。" planId " は、前の許可のために作った計画なので、前の回で送ったかどうかが、ここでは分からない。もう一度許可を作り直して、その回の結果で締める")))
+     (fs/with-temp-dir [t {}]
       (series/save! ledger
         (reduce (fn [l [{:keys [id] :as outfit} {:keys [planId series name] :as p}]]
-                  (let [r (when-not never (p/sh "tar" "xOf" kekka "--wildcards" (str "*/send/" planId "/result"))) line (when (and r (zero? (:exit r))) (not-empty (:out r))) f (str t "/r")]
+                  (let [r (when n (p/sh "tar" "xOf" kekka "--wildcards" (str "*/send/" planId "/result"))) line (when (and r (zero? (:exit r))) (not-empty (:out r))) f (str t "/r")]
                     (when-not (= (get seen id) (some-> line (str/split #"\t") first)) (stop "様子と結果が合わない: " (:name outfit) "（様子 " (get seen id) "、結果 " (some-> line (str/split #"\t") first) "）"))
                     (spit f (or line (str/join "\t" ["unchanged" planId (:id p) name "送っていない"]))) ; 送信中の印も結果も無い
                     (println (str (:name outfit) ": " (or (get seen id) "送っていない"))) (series/close l {:series series :result f})))
-                (series/load-ledger ledger) (map vector outfits ps))))
+                l (map vector outfits ps)))))
     (println "台帳を閉じた")))
 (defn run [cmd & args]
   (when (odd? (count args)) (stop "引数は --名前 値 の組にする"))

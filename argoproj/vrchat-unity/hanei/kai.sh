@@ -102,9 +102,9 @@ shut() { # こちらの Unity を全部止めて、その時刻を残す（印�
 }
 late() { [ -e "$S/closed" ] && [ "$SRC/$1" -nt "$S/closed" ]; } # こちらの Unity が閉じた後に書かれたファイルか
 theirs() { late "$1" || LC_ALL=C grep -qaxF -- "$1" "$S/after.diff" 2>/dev/null; } # 本人が直した・動かした・持って来た物か（閉じた後に書かれたか、最初に見た一覧から変わっている）
-touched() { # いま見ている着に、こちらの Unity が閉じた後（置いただけで、まだ起こしていなければ、置いた後）で手が入ったか
-  local ref="$S/closed"; [ "$K/placed" -nt "$ref" ] && ref="$K/placed"
-  [ -n "$(cd "$SRC" && find "$AVATAR" "$AVATAR.meta" "$NEW_SCENE" "$NEW_SCENE.meta" -type f -newer "$ref" -print -quit 2>/dev/null)" ]
+touched() { # いま見ている着に、こちらの Unity が閉じた後（置いただけで、まだ起こしていなければ、置いた後）で手が入ったか。一式と同じ中身の物は、置いている途中で切れた時にこちらが置いた物なので、数えない
+  local ref="$S/closed" f; [ "$K/placed" -nt "$ref" ] && ref="$K/placed"
+  while IFS= read -r f; do cmp -s "$SRC/$f" "$S/kit/hitohako/${f#Assets/}" || return 0; done < <(cd "$SRC" && find "$AVATAR" "$AVATAR.meta" "$NEW_SCENE" "$NEW_SCENE.meta" -type f -newer "$ref" 2>/dev/null); return 1
 }
 
 good_plans() { # $1=計画のファイル。着の一覧と1つずつ対応し、置き場所・名前・印の場所が同じで、計画どうしが重ならない

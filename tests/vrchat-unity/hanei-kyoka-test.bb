@@ -231,7 +231,7 @@
   (spit (str d "/k/hitohako/HitohakoKani10/Hitohako.fbx") "fbx2") (sh {:dir (str d "/k")} "tar" "czf" (str d "/kit.tgz") "hitohako") (refuses w "例11: 問いを書いた後に一式を作り直したら、作らない" "照合" #(make w)))
 
 (let [w (setup "close") {:keys [d]} w _ (do (main! w) (approve! w ["CD-02" direct]) (make w)) l0 (slurp (:ledger w)) plans (:plans (json/parse-string (slurp (str d "/out/plans.json")) true)) [ph pk] (map :planId plans)
-      results (fn [m] (fs/delete-tree (str d "/r")) (fs/create-dirs (str d "/r/2/send")) (doseq [[pid v] m] (let [pl (first (filter #(= pid (:planId %)) plans))] (fs/create-dirs (str d "/r/2/send/" pid)) (spit (str d "/r/2/send/" pid "/result") (str v "\t" pid "\t" (:id pl) "\t" (last (:names pl)) "\t文\n")))) (sh {:dir (str d "/r")} "tar" "cf" (str d "/2.tar") "2"))
+      results (fn [m] (fs/delete-tree (str d "/r")) (fs/create-dirs (str d "/r/2/send")) (doseq [[pid v] m :when (string? pid)] (let [pl (first (filter #(= pid (:planId %)) plans))] (fs/create-dirs (str d "/r/2/send/" pid)) (spit (str d "/r/2/send/" pid "/result") (str v "\t" pid "\t" (:id pl) "\t" (last (:names pl)) "\t文\n")))) (when-not (:no-plans m) (spit (str d "/r/2/plans.json") (str (slurp (str d "/out/plans.json")) (:other-plans m)))) (sh {:dir (str d "/r")} "tar" "cf" (str d "/2.tar") "2"))
       state (fn [m] (spit (str d "/state.json") (json/generate-string {:permit "boxp-9-1" :status (merge {:id "boxp-9-1" :state "owari" :detail "片付けました（送った着と場面は残します）" :updated "henshin=ok kani=ok" :unsure ""} m)})))
       close #(call w "tojiru" "--plans" (str d "/out/plans.json") "--state" (str d "/state.json") "--kekka" (str d "/2.tar"))]
   (results {ph "ok" pk "ok"}) (state {:state "idle" :detail "待っています"}) (refuses w "回が終わるまで、台帳を閉じない" "終わっていない" close)
@@ -240,9 +240,23 @@
   (state {:updated "henshin=ok"}) (refuses w "様子に無い結果があれば、閉じない" "合わない" close)
   (results {ph "ok"}) (state {}) (refuses w "様子にある結果が届いていなければ、閉じない" "合わない" close)
   (results {ph "ok" pk "check"}) (state {}) (refuses w "要確認のままの結果では、閉じない" "" close)
+  (results {ph "ok" pk "ok" :other-plans " "}) (state {}) (refuses w "その回が受け取った計画が、許可の計画と違えば、閉じない" "別の計画" close)
+  (results {ph "ok" :no-plans true}) (state {:updated "henshin=ok"}) (refuses w "計画の入っていない結果では、送った体があっても閉じない" "合わない" close)
   (results {ph "ok" pk "ok"}) (state {}) (let [[pass out] (close)] (ok "2体とも入ったら、版が進んで「結果待ち」が消える" (and pass (= [[7 "ひとはこ 変身後 v7" nil] [10 "ひとはこ 簡易フォーム v10" nil]] (map (juxt (comp :revision :current) (comp :name :current) :pending) ((juxt :s-henshin :s-kani) (ledger-of w))))) out))
   (spit (:ledger w) l0) (results {ph "ok"}) (state {:updated "henshin=ok"}) (let [[pass out] (close)] (ok "送らなかった体は、前の版のままで「結果待ち」だけが消える" (and pass (= [[7 nil] [9 nil]] (map (juxt (comp :revision :current) :pending) ((juxt :s-henshin :s-kani) (ledger-of w))))) out))
-  (spit (:ledger w) l0) (results {ph "unchanged"}) (state {:updated "henshin=unchanged"}) (ok "前のままだった体も同じ" (and (first (close)) (= [[5 nil] [9 nil]] (map (juxt (comp :revision :current) :pending) ((juxt :s-henshin :s-kani) (ledger-of w)))))))
+  (spit (:ledger w) l0) (results {ph "unchanged"}) (state {:updated "henshin=unchanged"}) (ok "前のままだった体も同じ" (and (first (close)) (= [[5 nil] [9 nil]] (map (juxt (comp :revision :current) :pending) ((juxt :s-henshin :s-kani) (ledger-of w))))))
+  (spit (:ledger w) l0) (results {:no-plans true}) (state {:updated ""}) (let [[pass out] (close)] (ok "計画を受け取る前に終わった回: この許可のために作った計画なら、送っていないので「結果待ち」が消える" (and pass (= [[5 nil] [9 nil]] (map (juxt (comp :revision :current) :pending) ((juxt :s-henshin :s-kani) (ledger-of w))))) out)))
+
+;; 例23: 前の回で送った物の結果がまだ分からない計画を、使い回した許可
+(let [w (setup "again-close") {:keys [d]} w st (fn [m] (spit (str d "/state.json") (json/generate-string (merge {:permit "boxp-9-2" :until "2027-01-01T00:00:00Z" :open false :in [] :out [] :status nil} m))))
+      close (fn [& more] (apply call w "tojiru" "--plans" (str d "/out/plans.json") "--state" (str d "/state.json") more)) tar (fn [plans?] (fs/delete-tree (str d "/r")) (fs/create-dirs (str d "/r/owari/send")) (when plans? (fs/copy (str d "/out/plans.json") (str d "/r/owari/plans.json"))) (sh {:dir (str d "/r")} "tar" "cf" (str d "/owari.tar") "owari"))
+      done {:status {:id "boxp-9-2" :state "owari" :detail "片付けました（送った着と場面は残します）" :updated "" :unsure ""} :out [{:name "owari.tar" :bytes 1}]}]
+  (main! w) (approve! w ["CD-02" direct]) (make w) (main! w) (make w "--mae" "boxp-9-1") (main! w)
+  (st {}) (refuses w "例23: 使い回した計画の回が、始まらないまま期限が来ても、「送っていない」と締めない" "前の許可" close)
+  (st done) (tar false) (refuses w "…計画を受け取る前に終わっても、締めない" "前の許可" #(close "--kekka" (str d "/owari.tar")))
+  (tar true) (let [[pass out] (close "--kekka" (str d "/owari.tar"))] (ok "…計画を受け取った回の結果なら、締められる（前の回で送った印も、その中に入っている）" (and pass (= [nil nil] (map :pending ((juxt :s-henshin :s-kani) (ledger-of w))))) out))
+  (spit (:ledger w) (json/generate-string (update (json/parse-string (slurp (:ledger w)) true) :series #(-> % (assoc-in [:s-henshin :plans] 2) (assoc-in [:s-kani :plans] 3))))) (make w "--mae" "boxp-9-2") (spit (:ledger w) (json/generate-string (update-in (json/parse-string (slurp (:ledger w)) true) [:series :s-kani :pending] dissoc :permit)))
+  (st {:permit "boxp-9-3"}) (refuses w "どの許可のために作ったかが書いていない計画も、始まらなかった回では締めない" "前の許可" close))
 
 ;; 本物の task_board_todos.bb があれば、返す形が代役と同じか・票に手で書き足した【承認】を「有効」と言わないかを見る
 (let [real "/opt/codex-workspace/task-board/task_board_todos.bb" w (setup "real")]
