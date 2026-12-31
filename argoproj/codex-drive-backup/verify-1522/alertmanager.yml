@@ -1,0 +1,3 @@
+# 隔離復元の検査用。通知はどこにも送らない。
+route: {receiver: none}
+receivers: [{name: none}]
