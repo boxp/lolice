@@ -133,6 +133,7 @@ cat > "$T/bin/cp" <<'S'
 # 控えから戻せない（failcp。空きが無い時の本物の cp と同じく、写し先は空で残る）・控えから戻している途中で Pod が落ちる（cutcp。写し先は途中まで）・本人が直した物の、始める前の中身を残せない（failkept）
 # 一式を置いた直後、Unity を起こす前に: 本人が開いて直して閉じる（quickedit。中に場所がある）・本人が直した所で Pod が落ちる（cutplace）・許可が消える（offplace）。1つ目の着を写した所で Pod が落ちる（cutcopy）
 [ -e "$FAKE/failcp" ] && [[ "$*" == "-p "*/backup/* ]] && { : > "${*: -1}"; exit 1; }
+[ -e "$FAKE/fullcp" ] && [[ "$1" == */in/* ]] && { echo x >> "$FAKE/fullcp"; echo half > "${*: -1}"; exit 1; } # 届いた一式と計画を写す途中で、空きが尽きる
 [ -e "$FAKE/failkept" ] && [[ "$*" == "-p "*/backup/*/backup.kept/* ]] && { : > "${*: -1}"; exit 1; }
 [ -e "$FAKE/cutcp" ] && [[ "$*" == "-p "*/backup/* ]] && { /bin/rm "${FAKE:?}/cutcp"; head -c 3 "${*: -2:1}" > "${*: -1}"; touch "$FAKE/cut"; sleep 30; }
 /bin/cp "$@"; r=$?; l="${*: -1}"; [ -e "$FAKE/cutcopy" ] && [[ "$*" == "-R "*/kit/hitohako/* ]] && { /bin/rm "${FAKE:?}/cutcopy"; touch "$FAKE/cut"; sleep 30; }; [[ "$*" == -a*/Assets*/ProjectSettings* && "$l" == */backup/ ]] && { echo full >> "$FAKE/full"; [ ! -e "$FAKE/midcp" ] || { echo owner > "$(cat "$FAKE/midcp")"; rm "${FAKE:?}/midcp"; }; }
@@ -153,8 +154,9 @@ exec /bin/rm "$@"
 S
 cat > "$T/bin/tar" <<'S'
 #!/bin/bash
-# 回の終わりに渡す結果を、まとめられない（failtar）
+# 回の終わりに渡す結果を、まとめられない（failtar）・届いた一式を開いている途中で、空きが尽きる（fulltar）
 [ -e "$FAKE/failtar" ] && [[ "$*" == *" owari" ]] && exit 1
+[ -e "$FAKE/fulltar" ] && [[ "$1" == xzf ]] && { echo x >> "$FAKE/fulltar"; echo half > "$4/half"; exit 2; }
 exec /usr/bin/tar "$@"
 S
 cat > "$T/bin/comm" <<'S'
@@ -212,7 +214,7 @@ nashi() { echo '{"permit": "none"}' > "$C/src/kyoka.json"; publish; }
 publish() { # 本物の ConfigMap と同じく、新しい場所に全部置いて、..data を付け替え、前の場所を消す
   local v f was_at; v="..v$(date +%s%N)"; was_at=$(readlink "$C/live/..data"); mkdir "$C/live/$v"; cp "$C/src/"* "$C/live/$v/"; ln -s "$v" "$C/live/..tmp"; mv -T "$C/live/..tmp" "$C/live/..data"; for f in "$C/src/"*; do [ -L "$C/live/${f##*/}" ] || ln -s "..data/${f##*/}" "$C/live/${f##*/}"; done; [ -z "$was_at" ] || rm -rf "${C:?}/live/${was_at:?}"
 }
-go() { env PATH="$T/bin:$PATH" HOME="$A" VRCHAT_UNITY_WORK="$C/work" HANEI_REST=0.3 HANEI_RETRY=1 HANEI_START="${START:-0}" HANEI_TICK="${TICK:-0.2}" HANEI_QUIET="${QUIET:-2}" HANEI_GRACE=1 HANEI_BOOT_SECONDS="${BOOT:-3600}" HANEI_HANG_SECONDS="${HANG:-10800}" HANEI_MIN_FREE="${FREE:-0}" HANEI_POD="${POD:-}" FAKE="$C" DISPLAY= bash "$C/live/run.sh" ${1:-} >> "$C/log" 2>&1 & pid=$!; }
+go() { env PATH="$T/bin:$PATH" HOME="$A" VRCHAT_UNITY_WORK="$C/work" HANEI_REST=0.3 HANEI_RETRY=1 HANEI_START="${START:-0}" HANEI_TICK="${TICK:-0.2}" HANEI_QUIET="${QUIET:-2}" HANEI_GRACE=1 HANEI_AGAIN="${AGAIN:-1}" HANEI_BOOT_SECONDS="${BOOT:-3600}" HANEI_HANG_SECONDS="${HANG:-10800}" HANEI_MIN_FREE="${FREE:-0}" HANEI_POD="${POD:-}" FAKE="$C" DISPLAY= bash "$C/live/run.sh" ${1:-} >> "$C/log" 2>&1 & pid=$!; }
 put() { mkdir -p "$S/in"; cp "$1" "$S/in/.p" && mv "$S/in/.p" "$S/in/$2"; }
 plan() { echo "$1" > "$C/p"; put "$C/p" plan; }
 ship() { put "$C/kit.tgz" kit.tgz; put "$C/plans.json" plans.json; }
@@ -576,8 +578,8 @@ new lostnextmine ok cut2; ship; go; done_n 1; plan '2 update'; done_n 2; off; ec
 s_owaritar() { # 2節「終わった後」: 台帳を締めるための結果は、どう終わっても、回の終わりに渡す
 new owaritar ok wait; ship; go; done_n 1; plan '2 update'; until_ '[ -e "$C/waiting.update" ]'; echo $'ok\tp-henshin-1\tid\tname\ttext' > "$N/p-henshin-1/result"; stop_pod; alter '.until = (now - 1 | todate)'; go; ok "1体を送り終えた所で Pod が落ち、そのまま期限が来ても、計画ごとの結果と計画を渡す" 'until_ gone && [ "$(res owari send/p-henshin-1/result | cut -f1,2)" = "ok	p-henshin-1" ] && [ "$(res owari plans.json | sha256sum)" = "$(sha256sum < "$C/plans.json")" ] && jq -e ".results | index(\"owari.tar\")" "$S/out/status.json" > /dev/null'; halt
 new owarinone ok; go; until_ 'state kit'; nashi; ok "一式も計画も届かないまま終わった回でも、渡す物はある（送っていない、と分かる）" 'until_ gone && tar tf "$S/out/owari.tar" | grep -q . && ! tar tf "$S/out/owari.tar" | grep -q result'; halt
-new owarifail ok one; ship; go; done_n 1; plan '2 update'; done_n 2; touch "$C/failtar"; plan '3 owari'; ok "結果を渡せない間は、回を終わりにしない" 'until_ "grep -q 片付けが終わりません $C/log" && sleep 1 && [ -e "$S/kyoka.json" ] && ! grep -q 片付けました "$S/out/status.json"'; rm "${C:?}/failtar"; ok "渡せるようになったら、終わる" 'until_ gone && [ "$(res owari send/p-henshin-1/result | cut -f1)" = ok ]'; halt
-new owariplan ok one; ship; go; done_n 1; plan '2 update'; done_n 2; stop_pod; mv "$S/plans.json" "$C/p.json"; echo '{' > "$S/plans.json"; nashi; go; ok "計画を読めない間も、終わりにしない（送った体を、送っていないと書かない）" 'until_ "grep -q 片付けが終わりません $C/log" && sleep 1 && [ -e "$S/kyoka.json" ] && ! grep -q 片付けました "$S/out/status.json"'; mv "$C/p.json" "$S/plans.json"; ok "読めるようになったら、終わる" 'until_ gone && [ "$(jq -r .updated "$S/out/status.json")" = henshin=ok ]'; halt
+new owarifail ok one; ship; go; done_n 1; plan '2 update'; done_n 2; touch "$C/failtar"; plan '3 owari'; ok "結果を渡せない間は、回を終わりにしない" 'until_ "grep -q 片付けが終わりません $C/log" && sleep 1 && [ -e "$S/kyoka.json" ] && ! grep -q 片付けました "$C/log"'; rm "${C:?}/failtar"; ok "渡せるようになったら、終わる" 'until_ gone && [ "$(res owari send/p-henshin-1/result | cut -f1)" = ok ]'; halt
+new owariplan ok one; ship; go; done_n 1; plan '2 update'; done_n 2; stop_pod; mv "$S/plans.json" "$C/p.json"; echo '{' > "$S/plans.json"; nashi; go; ok "計画を読めない間も、終わりにしない（送った体を、送っていないと書かない）" 'until_ "grep -q 片付けが終わりません $C/log" && sleep 1 && [ -e "$S/kyoka.json" ] && ! grep -q 片付けました "$C/log"'; mv "$C/p.json" "$S/plans.json"; ok "読めるようになったら、終わる" 'until_ gone && [ "$(jq -r .updated "$S/out/status.json")" = henshin=ok ]'; halt
 }
 s_nolist() { # 3節の5: いまのファイルの一覧を作れない（空きが無い）時は、「何も変わっていない」とみなさない
 new nolist wait; ship; go; until_ '[ -e "$C/waiting.build" ]'; stop_pod; mkdir -p "$S/recovered/after.txt"; echo ok > "$C/build"; go; ok "いまのファイルの一覧を作れない間は、始める前と同じとみなさず、控えを残す" 'done_n 1 && [ -e "$S/backup.ok" ] && [ "$(cat "$S/backup/Assets/a b.png")" = png ] && ! grep -q 始める前と同じです "$C/log"'
@@ -595,6 +597,7 @@ ok "一式と、検査した時の場面と表紙も、「済んだ」の印よ�
 new powercode wait; ship; go; until_ '[ -e "$C/waiting.build" ]'; stop_pod; : > "$S/code/kai.sh"; nashi; go; ok "台本の写しが空で残っていても、片付いたとみなさない。いまの台本に替えて、戻してから終わる" 'until_ gone && [ "$(plain)" = "$was" ] && none henshin seifuku shifuku && [ -e "$S/out/owari.tar" ]'; halt
 }
 s_nospace() { # 印を書けない（空きが無い）時
+local b AGAIN=5; for b in cp tar; do new "full$b" ok; touch "$C/full$b"; ship; go; ok "届いた一式か計画を開けない間（空きが無い。$b）は、始めない。書きかけを残さず、その訳を様子に出し、間をあけてやり直す" 'until_ "grep -q やり直します $C/log" && sleep 1.5 && [ ! -s "$C/calls" ] && [ ! -e "$S/kit" ] && [ ! -e "$S/.plans" ] && [[ "$(jq -r .detail "$S/out/status.json")" == *空き* ]] && [ "$(wc -l < "$C/full$b")" -le 2 ]'; rm "${C:?}/full$b"; ok "…空きが戻れば、送り直さなくても、届いていた物で始める" 'done_n 1 && [ "$(calls)" = "$B3" ]'; off; done
 new nospace ok; mkdir -p "$S/stage.new"; ship; go; ok "段の印を書けない時は、開かない。道具も一式も残さない" 'done_n 1 && [ ! -s "$C/calls" ] && clean && grep -q 始めません "$C/log"'; rmdir "$S/stage.new"; plan '2 build'; ok "…書けるようになれば、組み立てられる" 'done_n 2 && [ "$(calls)" = "$B3" ]'; off
 local TICK=1 a b; new spin ok; mkdir -p "$S/last.new"; ship; go; until_ 'grep -q もう組み立てて検査してあります "$C/log"'; a=$(grep -c もう組み立てて検査してあります "$C/log"); sleep 3; b=$(grep -c もう組み立てて検査してあります "$C/log"); ok "流し終わった番号を書けない間、同じ依頼を休みなく繰り返さない（3秒で $((b - a)) 行）" '[ $((b - a)) -le 12 ]'; rmdir "$S/last.new"; ok "…書けるようになれば、次へ進む" 'done_n 1 && [ "$(calls)" = "$B3" ]'; off
 }

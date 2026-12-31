@@ -30,7 +30,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; S=${HERE%/*}; ME=${S##*/}; LIVE="${HANEI_
 . "$HERE/run.sh" # yn・decide（許可の様子と、次にする事）を使う
 SRC="$W/projects/vrchat_9-Migrated-Migrated"; TOOL="$SRC/Assets/HitohakoUpdate"; EDITOR_BIN="$HOME/.vrchat-unity/editors/2022.3.22f1/Editor/Unity"
 M="$S/mark"; N="$H/send"; B="$S/backup"; KEPT="$H/backup.kept"; SETS="$S/sets.tsv"; PLANS="$S/plans.json" # この回で組み立てた着の控えは mark/<着>/。送った印（HitohakoUpdate.cs が書く）と、戻していない控えは、回が替わっても残す
-TICK="${HANEI_TICK:-5}"; QUIET="${HANEI_QUIET:-120}"; MARK="HANEI_MARK=$ME"; STATE=; PLAN=; REAL=unknown; seen=; pseen=; O=; TAG=; ONCE=; BROKE=; OUTED=' '; ALL=(); declare -A DIR TITLE PID
+TICK="${HANEI_TICK:-5}"; QUIET="${HANEI_QUIET:-120}"; MARK="HANEI_MARK=$ME"; STATE=; PLAN=; REAL=unknown; seen=; pseen=; FULL=; AGAIN=0; O=; TAG=; ONCE=; BROKE=; OUTED=' '; ALL=(); declare -A DIR TITLE PID
 IFS=$'\t' read -r SHA PSHA TOGETHER < <(jq -r '[.kit.sha256, .plans.sha256, (.together != false | tostring)] | join("\t")' "$S/kyoka.json"); MYTRY="$(kazu "$S/try")" # 読めなければ 0。run.sh が、いまの台本に替えて起こし直す
 [ -n "$SHA" ] && [ -n "$PSHA" ] && kyoka 'k::ichiran' -r < "$S/kyoka.json" > "$SETS" && [ -s "$SETS" ] && mkdir -p "$S/in" "$S/out" "$M" || { echo "hanei[$ME]: 回の許可を読めません"; exit 1; }
 while IFS=$'\t' read -r i d t _; do ALL+=("$i"); DIR[$i]=$d; TITLE[$i]=$t; mkdir -p "$M/$i"; done < "$SETS"
@@ -119,20 +119,22 @@ load_plans() { # 照合の済んだ計画を読む
   for i in $(unsure); do p="$N/${PID[$i]}/mark"; [ ! -d "$p" ] || [ -f "$M/$i/placed" ] || { rm -rf "${M:?}/${i:?}" && mv -T "$p" "$M/$i"; }; done; return 0 # 前の回が渡した控え
 }
 hand_over() { local i p; for i in $(unsure); do p="$N/${PID[$i]:?}/mark"; [ ! -f "$M/$i/placed" ] || { rm -rf "${p:?}" && mv -T "$M/$i" "$p"; } || return 1; done; } # 送信の成否が分からないまま終わる着の控えを、送った印の隣へ移す。同じ計画の次の回が、確かめた後で、場面を戻して外せるように
+# 届いた物は、中身が許可と違えば、送り直されるまでもう見ない（seen・pseen）。写せない・開けない時（空きが無い など）は、書きかけを外し、間をあけて、同じ物でやり直す
+full() { rm -f "${S:?}/.plans"; [ -f "$S/kit/.ok" ] || rm -rf "${S:?}/kit"; FULL="届いた$1を開けないので、1分おきにやり直します（空きを見てください）"; AGAIN=$((SECONDS + ${HANEI_AGAIN:-60})); return 1; }
 take_plans() { # 許可の sha256 の計画が届いていれば、自分の写しを照合して使う
   local now; now="$(stat -c '%i %s %Y' "$S/in/plans.json" 2>/dev/null)" || return 1
   [ "$now" != "$pseen" ] || return 1
-  pseen=$now; cp "$S/in/plans.json" "$S/.plans" || return 1
-  if [ "$(sha "$S/.plans")" != "$PSHA" ]; then say "届いた計画の中身が違うので使いません"; rm -f "${S:?}/.plans"; return 1; fi
-  if ! good_plans "$S/.plans"; then say "届いた計画が、着の一覧と合わないので使いません"; rm -f "${S:?}/.plans"; return 1; fi
-  sync "$S/.plans" && mv -f "$S/.plans" "$PLANS" && rm -f "${S:?}/in/plans.json" && load_plans && say "計画を受け取りました（${#PID[@]}体）"
+  cp "$S/in/plans.json" "$S/.plans" || { full 計画; return 1; }
+  if [ "$(sha "$S/.plans")" != "$PSHA" ]; then pseen=$now; say "届いた計画の中身が違うので使いません"; rm -f "${S:?}/.plans"; return 1; fi
+  if ! good_plans "$S/.plans"; then pseen=$now; say "届いた計画が、着の一覧と合わないので使いません"; rm -f "${S:?}/.plans"; return 1; fi
+  sync "$S/.plans" && mv -f "$S/.plans" "$PLANS" && rm -f "${S:?}/in/plans.json" && load_plans && say "計画を受け取りました（${#PID[@]}体）" || full 計画
 }
 take_kit() { # 許可の sha256 の一式が届いていれば開く。自分の写しを照合して、その写しを開く
   local now; now="$(stat -c '%i %s %Y' "$S/in/kit.tgz" 2>/dev/null)" || return 1
   [ "$now" != "$seen" ] || return 1
-  seen=$now; rm -rf "${S:?}/kit"; mkdir -p "$S/kit" && cp "$S/in/kit.tgz" "$S/kit/kit.tgz" || return 1
-  if [ "$(sha "$S/kit/kit.tgz")" != "$SHA" ]; then say "届いた一式の中身が違うので使いません"; rm -rf "${S:?}/kit"; return 1; fi
-  tar xzf "$S/kit/kit.tgz" -C "$S/kit" --no-same-owner && find "$S/kit" -type f -exec sync {} + && touch "$S/kit/.ok" && rm -f "${S:?}/in/kit.tgz" "${S:?}/kit/kit.tgz" && say "一式を受け取りました"
+  rm -rf "${S:?}/kit"; mkdir -p "$S/kit" && cp "$S/in/kit.tgz" "$S/kit/kit.tgz" || { full 一式; return 1; }
+  if [ "$(sha "$S/kit/kit.tgz")" != "$SHA" ]; then seen=$now; say "届いた一式の中身が違うので使いません"; rm -rf "${S:?}/kit"; return 1; fi
+  tar xzf "$S/kit/kit.tgz" -C "$S/kit" --no-same-owner && find "$S/kit" -type f -exec sync {} + && touch "$S/kit/.ok" && rm -f "${S:?}/in/kit.tgz" "${S:?}/kit/kit.tgz" && say "一式を受け取りました" || full 一式
 }
 
 # ---- 控えと片付け
@@ -449,7 +451,7 @@ main() {
     r="$(request)"; wanted && [ "$TRY" -le "$MYTRY" ] || exit 0 # 依頼を先に読む（依頼より後に入った許可を、見落とさない）
     case "$(next_action "$(yn editor_open owner)" "$(yn kit_ready)" "$(yn test -n "$r")")" in
       yield) give_way; continue ;;
-      kit) take_plans && continue; [ -f "$S/kit/.ok" ] || { take_kit && continue; }; state kit "一式と計画が届くのを待っています（担当がクラスタの中で置きます。ご本人の操作はいりません）" ;;
+      kit) [ $SECONDS -lt "$AGAIN" ] || { FULL=; take_plans && continue; [ -f "$S/kit/.ok" ] || { take_kit && continue; }; }; state kit "${FULL:-一式と計画が届くのを待っています（担当がクラスタの中で置きます。ご本人の操作はいりません）}" ;;
       run) run_request "$r"; [ $? != 2 ] || give_way; [ "$(request)" != "$r" ] || sleep "$TICK"; continue ;; # 先に開いた本人が、もう閉じていても、同じだけ待つ。流し終わった番号を書けない時（空きが無い など）も、間をあけて繰り返す
       idle) state idle "頼まれた分は流し終わりました。次の依頼を待っています" ;;
     esac

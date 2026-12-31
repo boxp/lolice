@@ -32,11 +32,11 @@ case "${1:-}" in
     base; for ((i = 0; i < ${3:-30} * 6; i++)); do s=$(to -m 20 -f "$B/state") && jq -e "${2:?条件}" > /dev/null <<< "$s" && { jq -c .status <<< "$s"; exit 0; }; sleep 10; done; die "${3:-30}分待っても、条件に合わなかった: $(jq -c .status <<< "${s:-null}")" ;;
   get)
     to=${2:?置き場}; mkdir -p "$to"; base; s=$(to -m 20 -f "$B/state") || die "様子を読めない"; echo "$s" > "$to/state.json"
-    jq -r '.out[].name' <<< "$s" | grep -vx status.json | grep -E -- "${3:-.}" | while IFS= read -r f; do
-      to -f -m 900 -o "$to/$f.part" "$B/out/$f" || { echo "受け取れない: $f" >&2; rm -f "$to/$f.part"; continue; }
+    jq -r '.out[].name' <<< "$s" | grep -vx status.json | grep -E -- "${3:-.}" | { bad=0; while IFS= read -r f; do
+      to -f -m 900 -o "$to/$f.part" "$B/out/$f" || { echo "受け取れない: $f" >&2; rm -f "$to/$f.part"; bad=1; continue; }
       cmp -s "$to/$f.part" "$to/$f" && { rm "$to/$f.part"; continue; }
-      [ ! -f "$to/$f" ] || { mkdir -p "$to/mae" && mv "$to/$f" "$to/mae/$(date -u -r "$to/$f" +%Y%m%dT%H%M%SZ)-$f"; }; mv "$to/$f.part" "$to/$f" && ls -la "$to/$f"
-    done ;;
+      [ ! -f "$to/$f" ] || { mkdir -p "$to/mae" && mv "$to/$f" "$to/mae/$(date -u -r "$to/$f" +%Y%m%dT%H%M%SZ)-$f"; }; mv "$to/$f.part" "$to/$f" && ls -la "$to/$f" || bad=1
+    done; exit $bad; } ;; # 1つでも受け取れなければ、失敗で終わる（前に受け取った同じ名前の物と、取り違えない）
   log)
     L=$(source_of loki); E=$(date +%s); grafana -G "$GRAFANA_URL/api/datasources/proxy/uid/$L/loki/api/v1/query_range" --data-urlencode "query={namespace=\"$N\"} |~ \"hanei(\\\\[|:|-uke:)\"" --data-urlencode "start=$((E - 86400))000000000" --data-urlencode "end=${E}000000000" --data-urlencode "limit=${2:-60}" --data-urlencode direction=backward \
       | jq -r '.data.result[]?.values[] | "\(.[0] | tonumber / 1e9 | todate) \(.[1])"' | sort ;;

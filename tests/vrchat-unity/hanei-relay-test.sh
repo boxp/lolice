@@ -68,6 +68,7 @@ echo '{"state":"idle","built":"kani"}' > "$T/s/out/status.json"; echo one > "$T/
 ok "条件が合うまで待つ" 'h matsu ".status.state == \"idle\"" 1 && grep -q idle "$T/body"'
 ok "結果と様子を受け取る" 'h get "$T/got" && [ "$(cat "$T/got/1.tar" "$T/got/gate.png" | xargs)" = "one png" ] && [ "$(jq -r .status.state "$T/got/state.json")" = idle ]'
 echo two > "$T/s/out/1.tar"; echo b > "$T/s/out/2.tar"; ok "中身の変わった結果は取り直し、前の物も残す。名前で選べる" 'h get "$T/got" "^1\\.tar" && [ "$(cat "$T/got/1.tar")" = two ] && [ "$(cat "$T/got/mae/"*1.tar)" = one ] && [ ! -e "$T/got/2.tar" ]'
+chmod 000 "$T/s/out/1.tar"; ok "1つでも受け取れなければ、失敗で終わる。受け取れた物は残す" '! h get "$T/got2" && grep -q "受け取れない: 1.tar" "$T/body" && [ "$(cat "$T/got2/2.tar")" = b ] && [ ! -e "$T/got2/1.tar" ] && [ ! -e "$T/got2/1.tar.part" ]'; chmod 644 "$T/s/out/1.tar"
 ok "知らない言葉では、使い方を出して失敗で終わる" '! h nani && grep -q matsu "$T/body"'
 }
 s_asked() { app boxp-1-1 3600; start UKE_AFTER=1; p '3 owari' > /dev/null; sleep 1.5; ok "owari を頼んでも、回が終わるまでは終わらない" lives; over; ok "担当が頼んだ owari で回が終わったら、少し後に自分で終わる" ends; }
@@ -78,4 +79,4 @@ s_longer() { app boxp-1-1 1; start UKE_LATE=6; app boxp-1-1 3600; sleep 8; ok "�
 s_lost() { app boxp-9-1 3600; start UKE_LOST=6; sleep 1; ok "番号の違う許可を見ても、すぐには終わらない（設定が後から届く事がある）" lives; app boxp-1-1 3600; sleep 6; ok "その間に、自分の番号の許可が届けば続ける" 'lives && [ "$(p "1")" = 200 ]'; app boxp-9-1 3600; ok "番号の違う許可が続いたら、自分で終わる" ends; }
 
 i=0; for s in s_give s_closed s_tool s_asked s_again s_unasked s_late s_longer s_lost; do i=$((i + 1)); ( T=$TOP/$s; PORT=$((${PORT:-18540} + i)); U="http://127.0.0.1:$PORT"; pid=; held=; mkdir -p "$T"; trap 'kill $pid $held 2>/dev/null' EXIT; echo kit > "$T/kit"; echo '{"plans":[]}' > "$T/plans"; $s ) > "$TOP/$s.out" 2>&1 & done; wait
-cat "$TOP"/*.out; n=$(cat "$TOP"/*.out | grep -c '^ok '); [ ! -e "$TOP/failed" ] && [ "$n" = 52 ] && echo "all ok（$n 件）" || { echo "FAILED（ok $n 件）"; exit 1; }
+cat "$TOP"/*.out; n=$(cat "$TOP"/*.out | grep -c '^ok '); [ ! -e "$TOP/failed" ] && [ "$n" = 53 ] && echo "all ok（$n 件）" || { echo "FAILED（ok $n 件）"; exit 1; }
