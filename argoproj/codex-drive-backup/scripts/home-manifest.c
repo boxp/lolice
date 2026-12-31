@@ -1,19 +1,19 @@
 // BOXP-1539（Obsidian Projects/codex-drive-backup/spec.md §7-7c）: 木を歩き、全部の inode の「属性と中身のハッシュ」を台帳に書く。
 // 控えの前に稼働中の home で 1 回、隔離復元した側で 1 回、同じこの道具で読み、home-compare.clj で突き合わせる。
-// 台帳にもログにも名前は出さない。フォルダの中身は「名前と inode 番号の一覧」のハッシュ。
+// ログに名前は出さない。フォルダの中身は「名前と inode 番号の一覧」のハッシュ。
 // 稼働中の home を読むので、O_DIRECT で読み（メモリの読み置きを汚さない）、毎秒の量と回数に上限をかける。木には書かない。
 //
 // 使い方: home-manifest ROOT OUT PREV|- THREADS MB毎秒 回数毎秒
 //   PREV    前の台帳。属性が全部同じファイルは前のハッシュを使い、変わった物だけ読む。
 //           途中で切れた時は、5 分ごとに書く OUT.part を PREV に渡せば続きになる。
 //   HOT_SEC （環境変数、既定 300）ctime がこの秒数より新しい物は、書かれている途中とみて印 1 を付ける。
-//   DB_LIST （環境変数）読んだファイルのうち SQLite の物の場所を、NUL 区切りで書き出す先。
 // 終わり方: 0 = 全部読めた、3 = 読めない物があった、1・2 = 動かせなかった。
 // 組み立て: gcc -O2 -pthread home-manifest.c /usr/lib/x86_64-linux-gnu/libcrypto.so.3（image に OpenSSL のヘッダは無い）
 //
 // 形式（ビッグエンディアン）: 先頭 64 バイト = "HOMEMAN1"・件数 u64・作った時刻 ns i64・残り 0。続けて 1 件 64 バイト、inode の順:
 //   inode u64・大きさ u64・mtime ns i64・ctime ns i64・mode u32・uid u32・gid u32・印 u32・SHA-256 の先頭 16 バイト
 //   印: 1 = 中身を比べない（読む間に変わった、または直前まで書かれていた） 2 = 読めなかった
+// 記録の後ろに、先頭が SQLite の印のファイルの場所（ROOT からの相対、NUL 区切り）を並べる（OUT.part には無い）。
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <endian.h>
@@ -45,7 +45,10 @@ enum { OK = 0, HOT = 1, UNREADABLE = 2, CHUNK = 1 << 20 };
 
 static int64_t hot_ns = 300 * 1000000000LL;
 static dev_t dev;
+static size_t root_len;
 static FILE *dbs;
+static char *db_list;
+static size_t db_len;
 static double rate, iops, next_slot;
 static pthread_mutex_t queue_mu = PTHREAD_MUTEX_INITIALIZER, rec_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t rate_mu = PTHREAD_MUTEX_INITIALIZER, seen_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -138,31 +141,45 @@ static int open_quiet(int d, const char *name, int flags) { // atime を変え�
   return f < 0 && errno == EPERM ? openat(d, name, flags) : f;
 }
 
+static int open_file(int d, const char *name) {
+  int f = open_quiet(d, name, O_RDONLY | O_NOFOLLOW | O_DIRECT);
+  return f < 0 && errno == EINVAL ? open_quiet(d, name, O_RDONLY | O_NOFOLLOW) : f;
+}
+
+static void note_db(const char *path, const char *name, const uint8_t *head, ssize_t k) {
+  if (k < 16 || memcmp(head, "SQLite format 3", 16)) return;
+  const char *rel = path + root_len; // 空か、「/」で始まる
+  n_db++;
+  flockfile(dbs);
+  fprintf(dbs, "%s%s%s", rel + (*rel == '/'), *rel ? "/" : "", name);
+  fputc(0, dbs);
+  funlockfile(dbs);
+}
+
 static void do_file(int d, const char *path, const char *name, const struct stat *s, uint8_t *buf) {
   if (seen(s)) return;
   n_files++;
   const rec *p = in_prev(s);
-  if (p) { n_reused++; emit(s, OK, p->hash); return; }
-  if (hot(s)) { emit(s, HOT, 0); return; }
+  if (p || hot(s)) {
+    // 全部は読まない物も、SQLite かどうかは先頭で見る（SQLite の大きさは必ず 512 の倍数）
+    int f = s->st_size && s->st_size % 512 == 0 ? open_file(d, name) : -1;
+    if (f >= 0) { throttle(4096); note_db(path, name, buf, read(f, buf, 4096)); close(f); }
+    if (p) n_reused++;
+    emit(s, p ? OK : HOT, p ? p->hash : 0);
+    return;
+  }
   sha ctx;
   uint8_t hash[32];
   SHA256_Init(&ctx);
   if (s->st_size) {
-    int f = open_quiet(d, name, O_RDONLY | O_NOFOLLOW | O_DIRECT);
-    if (f < 0 && errno == EINVAL) f = open_quiet(d, name, O_RDONLY | O_NOFOLLOW);
+    int f = open_file(d, name);
     if (f < 0) { if (errno == ENOENT) n_gone++; else emit(s, UNREADABLE, 0); return; }
     off_t left = s->st_size;
     ssize_t k = 1;
     while (left > 0 && k > 0) {
       throttle(left > CHUNK ? CHUNK : left < 4096 ? 4096 : left);
       if ((k = read(f, buf, CHUNK)) <= 0) break;
-      if (dbs && left == s->st_size && k >= 16 && !memcmp(buf, "SQLite format 3", 16)) {
-        n_db++;
-        flockfile(dbs);
-        fprintf(dbs, "%s/%s", path, name);
-        fputc(0, dbs);
-        funlockfile(dbs);
-      }
+      if (left == s->st_size) note_db(path, name, buf, k);
       SHA256_Update(&ctx, buf, k);
       n_bytes += k;
       left -= k;
@@ -291,7 +308,8 @@ static void save(const char *out, int final) {
   char part[4096];
   snprintf(part, sizeof part, "%s.part", out);
   FILE *f = fopen(part, "w");
-  if (!f || fwrite(head, sizeof head, 1, f) != 1 || fwrite(c, sizeof *c, m, f) != m || fflush(f) || fsync(fileno(f)) || fclose(f) ||
+  if (!f || fwrite(head, sizeof head, 1, f) != 1 || fwrite(c, sizeof *c, m, f) != m ||
+      (final && fwrite(db_list, 1, db_len, f) != db_len) || fflush(f) || fsync(fileno(f)) || fclose(f) ||
       (final && rename(part, out))) { perror("save"); exit(1); }
   free(c);
 }
@@ -309,15 +327,15 @@ int main(int argc, char **argv) {
   rate = atof(argv[5]) * 1e6, iops = atof(argv[6]);
   if (threads < 1 || threads > 256 || rate <= 0 || iops <= 0) { fprintf(stderr, "bad THREADS or rate\n"); return 2; }
   if (stat(argv[1], &root)) { perror("root"); return 1; }
-  dev = root.st_dev;
+  dev = root.st_dev, root_len = strlen(argv[1]), dbs = must(open_memstream(&db_list, &db_len));
   if (getenv("HOT_SEC")) hot_ns = atoll(getenv("HOT_SEC")) * 1000000000LL;
-  if (getenv("DB_LIST") && !(dbs = fopen(getenv("DB_LIST"), "w"))) { perror("DB_LIST"); return 1; }
   if (strcmp(argv[3], "-")) {
     int f = open(argv[3], O_RDONLY);
     if (f < 0 || fstat(f, &s) || s.st_size < 64) { fprintf(stderr, "PREV cannot be read\n"); return 1; }
     const char *m = mmap(0, s.st_size, PROT_READ, MAP_PRIVATE, f, 0);
-    if (m == MAP_FAILED || memcmp(m, "HOMEMAN1", 8) || s.st_size % 64) { fprintf(stderr, "PREV is not a manifest\n"); return 1; }
-    prev = (const rec *)(m + 64), prev_n = s.st_size / 64 - 1;
+    if (m == MAP_FAILED || memcmp(m, "HOMEMAN1", 8)) { fprintf(stderr, "PREV is not a manifest\n"); return 1; }
+    prev = (const rec *)(m + 64), prev_n = be64toh(((const uint64_t *)m)[1]);
+    if (prev_n > (size_t)s.st_size / 64 - 1) { fprintf(stderr, "PREV is cut short\n"); return 1; }
   }
   seen_set = must(calloc(seen_cap, sizeof *seen_set));
   double start = mono(), shown = start, saved = start;
@@ -333,7 +351,7 @@ int main(int argc, char **argv) {
     if (mono() - saved > 300) { save(argv[2], 0); saved = mono(); }
   }
   for (int i = 0; i < threads; i++) pthread_join(t[i], 0);
-  if (dbs && fclose(dbs)) { perror("DB_LIST"); return 1; }
+  if (fclose(dbs)) { perror("memory"); return 1; }
   save(argv[2], 1);
   show("done", start);
   return n_err ? 3 : 0;

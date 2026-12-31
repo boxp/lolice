@@ -1,7 +1,7 @@
 #!/usr/bin/env bb
 ;; BOXP-1539（Obsidian Projects/codex-drive-backup/spec.md §7-7c 合格 6・7）: 戻した home の Git と票が、道具から読めるかを見る。
 ;; 使い方: bb home-use.clj repos <home> ／ bb home-use.clj tickets <home>
-;; 読むだけ。ログに出すのは数・場所の sha256・決まった語だけ。
+;; 読むだけ。ログに出すのは数・場所（home からの相対）の sha256・決まった語だけ。
 ;; 環境変数 KNOWN_NG: 稼働中の home でも通らない物の、場所の sha256（, 区切り）。known=1 で出し、ng に数えない。
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
@@ -45,7 +45,7 @@
   (let [kind #(if (fs/regular-file? (fs/path % ".git")) "worktree" "repo")
         listed (set (str/split (or (System/getenv "KNOWN_NG") "") #","))
         dirs (repo-dirs home)
-        problems (doall (for [d dirs :let [why (repo-problem home d) id (sha256 d) known (contains? listed id)] :when why]
+        problems (doall (for [d dirs :let [why (repo-problem home d) id (sha256 (str (fs/relativize home d))) known (contains? listed id)] :when why]
                           (do (println (str "HOME-REPO p=" id " kind=" (kind d) " why=" why " known=" (if known 1 0))) known)))
         n (frequencies (map kind dirs)) known (count (filter true? problems)) ng (- (count problems) known)]
     (finish "HOME-REPOS" (cond (empty? dirs) "no_repo" (pos? ng) "ng" :else "done")

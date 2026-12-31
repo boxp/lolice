@@ -1,15 +1,31 @@
-"""BOXP-1539（Obsidian Projects/codex-drive-backup/spec.md §7-7c 合格 5）: 渡した SQLite の全部に PRAGMA integrity_check をかける。
+"""BOXP-1539（Obsidian Projects/codex-drive-backup/spec.md §7-7c 合格 5）: SQLite の全部に PRAGMA integrity_check をかける。
 
-使い方: python3 -I home-sqlite.py <場所を NUL 区切りで並べたファイル>（home-manifest.c の DB_LIST）
+使い方: python3 -I home-sqlite.py <home> <戻した側の台帳> <控えの前の台帳>
+調べるのは、どちらかの台帳（home-manifest.c）の末尾の一覧にある物。先頭が壊れて SQLite に見えなくなった物は、戻した側の一覧に無い。
 稼働中の写しなので -wal の取り込みが要り、書込可能に開く（書くのは捨てる復元コピーだけ）。
-ログに出すのは場所の sha256・大きさ・決まった語だけ。
+ログに出すのは場所（home からの相対）の sha256・大きさ・決まった語だけ。
 環境変数 KNOWN_NG: 稼働中の home でも通らない物の、場所の sha256（, 区切り）。known=1 で出し、ng に数えない。
 SQLite を開くには sqlite3 の CLI か束縛が要り、bb・sh だけではできないので Python の標準ライブラリを使う。
 """
 import hashlib
 import os
 import sqlite3
+import stat
 import sys
+
+
+def databases(manifest):
+    with open(manifest, "rb") as f:
+        size, count = os.fstat(f.fileno()).st_size, int.from_bytes(f.read(16)[8:], "big")
+        f.seek(min(size, 64 * (count + 1)))
+        return {p for p in f.read().split(b"\0") if p}
+
+
+def is_file(path):
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def integrity(path):
@@ -26,21 +42,24 @@ def integrity(path):
 
 
 def main():
-    with open(sys.argv[1], "rb") as f:
-        paths = [p for p in f.read().split(b"\0") if p]
+    home, restored, ledger = os.fsencode(sys.argv[1]), databases(sys.argv[2]), databases(sys.argv[3])
     listed = os.environ.get("KNOWN_NG", "").split(",")
-    ok = known = 0
-    for path in paths:
+    dbs = ok = known = 0
+    for name in sorted(restored | ledger):
+        path = os.path.join(home, name)
+        if not is_file(path):
+            continue
+        dbs += 1
         result = integrity(path)
         if result == "ok":
             ok += 1
             continue
-        name = hashlib.sha256(path).hexdigest()
-        known += name in listed
-        print(f"HOME-DB p={name} size={os.path.getsize(path)} result={result} known={int(name in listed)}", flush=True)
-    ng = len(paths) - ok - known
-    code = "no_db" if not paths else "ng" if ng else "done"
-    print(f"HOME-DBS code={code} dbs={len(paths)} ok={ok} ng={ng} known={known}")
+        ident = hashlib.sha256(name).hexdigest()
+        known += ident in listed
+        print(f"HOME-DB p={ident} size={os.path.getsize(path)} result={result} known={int(ident in listed)}", flush=True)
+    ng = dbs - ok - known
+    code = "ng" if ng else "done" if restored and ledger else "no_db"
+    print(f"HOME-DBS code={code} dbs={dbs} ledger={len(ledger)} gone={len(restored | ledger) - dbs} ok={ok} ng={ng} known={known}")
     return 0 if code == "done" else 1
 
 

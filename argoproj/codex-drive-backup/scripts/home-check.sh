@@ -14,7 +14,7 @@ step scan
 # 戻した側は動かない木なので HOT_SEC=0。読めない物が 1 つでもあれば 0 以外で終わる。
 {
   gcc -O2 -pthread -o "$WORK/home-manifest" "$SCRIPTS/home-manifest.c" /usr/lib/x86_64-linux-gnu/libcrypto.so.3 &&
-    HOT_SEC=0 DB_LIST="$WORK/db.lst" "$WORK/home-manifest" "$HOME_ROOT" "$WORK/restored.man" - \
+    HOT_SEC=0 "$WORK/home-manifest" "$HOME_ROOT" "$WORK/restored.man" - \
       "${THREADS:-16}" "${RATE_MB:-55}" "${RATE_IOPS:-3000}"
   echo "$?" > "$WORK/scan.rc"
 } 2>/dev/null | sed -u 's/^/HOME-SCAN /'
@@ -24,7 +24,7 @@ step ledger
 bb "$SCRIPTS/home-compare.clj" "$LEDGER" "$WORK/restored.man" "$LEDGER_SHA256" 2>/dev/null || fail ledger
 
 step sqlite
-python3 -I "$SCRIPTS/home-sqlite.py" "$WORK/db.lst" 2>/dev/null || fail sqlite
+python3 -I "$SCRIPTS/home-sqlite.py" "$HOME_ROOT" "$WORK/restored.man" "$LEDGER" 2>/dev/null || fail sqlite
 
 step git
 bb "$SCRIPTS/home-use.clj" repos "$HOME_ROOT" 2>/dev/null || fail git

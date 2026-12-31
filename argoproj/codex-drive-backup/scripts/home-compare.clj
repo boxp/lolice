@@ -21,7 +21,8 @@
     (let [bs (fs/read-all-bytes f)]
       (when (and (>= (alength bs) 64) (Arrays/equals bs 0 8 (.getBytes "HOMEMAN1") 0 8))
         (let [b (ByteBuffer/wrap bs)]
-          (when (= (alength bs) (* 64 (inc (.getLong b 8)))) {:bs bs :b b :n (.getLong b 8) :made (.getLong b 16)}))))))
+          ;; 記録の後ろに SQLite の一覧が続く（home-sqlite.py が使う）
+          (when (<= 0 (.getLong b 8) (dec (quot (alength bs) 64))) {:bs bs :b b :n (.getLong b 8) :made (.getLong b 16)}))))))
 
 (let [[ledger-file restored-file ledger-sha] *command-line-args*
       ledger (load-manifest ledger-file)]
