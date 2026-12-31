@@ -19,10 +19,11 @@ approval:
   - service: 自前の CI runner（ARC）
     paths:
       - argoproj/actions-runner-controller/controller/application.yaml
-      # BOXP-1542: runner-scale-set-{arch,hitohako-gbc,is01-linux}/application.yaml は、chart を外して版がない間だけ、ここから外している。
-      # chart を戻す 3 段目で、ここにも戻す（戻し忘れると、この検査が「未分類」で失敗する）。
-    reason: controller と runner を同時に上げる必要があり、その間は自前 runner の CI が止まる
-    basis: BOXP-1542 で段階的に手動更新している途中（docs/project_docs/BOXP-1542/plan.md）
+      - argoproj/actions-runner-controller/runner-scale-set-arch/application.yaml
+      - argoproj/actions-runner-controller/runner-scale-set-hitohako-gbc/application.yaml
+      - argoproj/actions-runner-controller/runner-scale-set-is01-linux/application.yaml
+    reason: controller と runner を同じ版にそろえる。Renovate の PR をそのまま merge すると旧版の部品が消え残るので、撤去 → controller → 復帰の順で上げる。その間は自前 runner の CI が止まる
+    basis: BOXP-1542 で本人の承認を得て段階的に手動更新した（手順は docs/project_docs/BOXP-1542/plan.md）
   - service: Calico（クラスタの通信）
     paths:
       - argoproj/calico/application.yaml
