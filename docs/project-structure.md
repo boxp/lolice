@@ -28,7 +28,6 @@ loliceプロジェクトは、オンプレミスのKubernetesクラスタを管�
 │   ├── external-secrets-operator/ # External Secrets Operatorのマニフェスト
 │   ├── k8s/                 # Kubernetes関連のマニフェスト
 │   ├── k8s-ecr-token-updater/ # AWS ECRトークン更新用のマニフェスト
-│   ├── kubernetes-dashboard/ # Kubernetes Dashboardのマニフェスト
 │   ├── local-volume-provisioner/ # ローカルボリュームプロビジョナーのマニフェスト
 │   ├── longhorn/            # Longhornストレージのマニフェスト
 │   ├── palserver/           # PALサーバーのマニフェスト
