@@ -235,7 +235,7 @@ tests:
           - {labels: '{reason="first-backup-pending"}', value: 1798761600}
           - {labels: '{reason="no-drive-route"}', value: 1801353600}
           - {labels: '{reason="owner-decision"}', value: 1799884800}
-          - {labels: '{reason="stopped"}', value: 1799884800}
+          - {labels: '{reason="stopped"}', value: 1806451200}
       - expr: group by (namespace, persistentvolumeclaim) (pvc_backup:exemption:until_seconds{reason="first-backup-pending"})
         eval_time: 10m
         exp_samples:
