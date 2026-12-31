@@ -73,7 +73,7 @@ public class HitohakoAddGuide : UnityEngine.Object
     public static void CloseAll() { } public static HitohakoAddGuide Open(string name, string memo, string cover, int keep) { return Shown = new HitohakoAddGuide { Name = name, Memo = memo, Cover = File.ReadAllText(cover), Keep = keep }; }
     public void Now(Phase p) { P = p; } public void Hint(string s) { H = s; } public void End(string s) { How = s; P = Phase.Over; } public void Copy(string s) { World.Pictures++; }
 }
-namespace HitohakoKunren1 { public static class HitohakoChecker { public static int Check(GameObject g) { World.Checks++; File.WriteAllText(World.Folder + "/検査結果.txt", "" + World.Checks); if (World.Restless) File.AppendAllText(World.Mat, "x"); EditorSceneManager.Open.Scene.isDirty = true; return World.Bad; } } } // 本物と同じく、検査は場面に触る事がある
+namespace HitohakoKunren3 { public static class HitohakoChecker { public static int Check(GameObject g) { World.Checks++; File.WriteAllText(World.Folder + "/検査結果.txt", "" + World.Checks); if (World.Restless) File.AppendAllText(World.Mat, "x"); EditorSceneManager.Open.Scene.isDirty = true; return World.Bad; } } } // 本物と同じく、検査は場面に触る事がある
 public static partial class HitohakoStage // 抜き出した本物に足す代役: 組み立ての段・画面・シェーダー
 {
     static void TickBuild() { throw new Exception("組み立ての段は流さない"); } static void OpenPanel() { World.OpenPanel(); } static IVRCSdkAvatarBuilderApi Builder() { return VRCSdkControlPanel.window.B; } static void Warm() { } static bool Warmed(double waited) { return waited >= 1; }
@@ -83,7 +83,7 @@ public class Fallen : Exception { } // Unity か Pod が落ちた
 public class Reloaded : Exception { } // Unity が台本を読み直した（本人が Play を押した時など）
 static class World
 {
-    public const string Me = "usr_me", Title = "ひとはこ 訓練着 v1", Folder = "Assets/HitohakoKunren1", Mat = Folder + "/a.mat", At = "Assets/Scenes/HitohakoKunren1.unity", Plan = "hitohako-kunren-1-new", Color = "検査した色", Inspected = "HitohakoKunren1\n"; static readonly string Marks = Path.GetFullPath("s") + "/" + Plan;
+    public const string Me = "usr_me", Title = "ひとはこ 訓練着 v3", Folder = "Assets/HitohakoKunren3", Mat = Folder + "/a.mat", At = "Assets/Scenes/HitohakoKunren3.unity", Plan = "hitohako-kunren-3-new", Color = "検査した色", Inspected = "HitohakoKunren3\n"; static readonly string Marks = Path.GetFullPath("s") + "/" + Plan;
     public static string Row; // 着の一覧（sets.tsv）の1行
     static string Guid_(int n) { return n.ToString("x8") + "-0000-4000-8000-000000000000"; } static string Avatar(int n) { return "avtr_" + Guid_(n); }
     static readonly string[] Seven = { "ひとはこ 第26版", "ひとはこ 変身後 v2", "ひとはこ 夏制服 v9", "ひとはこ 私服 v10", "ひとはこ 簡易フォーム v6", "ひとはこ 体操服 v5", "ひとはこ 水着 v4" };
@@ -147,12 +147,12 @@ static class World
         Old = new HashSet<string>(Server.Keys); faces = Server.ToDictionary(p => p.Key, p => p.Value.Face); Flying = null; Lands = PendingListed = Hides = NoPrint = Restless = UndoLate = falling = false; StaleFor = Last = 0; Late = 300; Slow = 185000; Lost = Tried = Reserved = Puts = Agreed = down = made = 0;
         Wrongs.Clear(); Dialogs.Clear(); Log = new List<string>(); Windows = Exports = Presses = Pictures = Dry = DryBad = Checks = Bad = Edits = 0; Beat = still = 0; at = -1; then = null; acts.Clear(); Slowly = 1; End = null; Plans = null; Account = Me; NoCover = Stop = false;
         Early = AtEnd = null; NoRecord = Watch = false; Fixed = Unsaved = null; Near = 0; foreach (var d in new[] { "s", "o", "Assets" }) if (Directory.Exists(d)) Directory.Delete(d, true); foreach (var d in new[] { Folder, "Assets/Scenes", "Assets/HitohakoAdd" }) Directory.CreateDirectory(d);
-        File.WriteAllText(Mae, "Hitohako26\n" + Ledger[0] + "\n"); File.WriteAllText(Folder + "/series.json", "{\"series\":\"hitohako-kunren\",\"set\":\"kunren\",\"revision\":1}"); File.WriteAllText(Mat, Color); File.WriteAllText(Folder + ".meta", ""); File.WriteAllText(At, Inspected); File.WriteAllText(At + ".meta", ""); File.WriteAllText("cover.png", "この体の表紙");
+        File.WriteAllText(Mae, "Hitohako26\n" + Ledger[0] + "\n"); File.WriteAllText(Folder + "/series.json", "{\"series\":\"hitohako-kunren\",\"set\":\"kunren\",\"revision\":3}"); File.WriteAllText(Mat, Color); File.WriteAllText(Folder + ".meta", ""); File.WriteAllText(At, Inspected); File.WriteAllText(At + ".meta", ""); File.WriteAllText("cover.png", "この体の表紙");
     }
     public static Dictionary<string, object> Plans; // 計画の、替える所だけ（試験で、おかしい計画を作る時）
     static string Json() // 担当が台帳から作る計画と同じ形
     {
-        var p = new Dictionary<string, object> { { "planId", Plan }, { "series", "hitohako-kunren" }, { "set", "kunren" }, { "revision", 1 }, { "name", Title }, { "folder", Folder }, { "scene", At }, { "checker", "HitohakoKunren1.HitohakoChecker" }, { "state", Path.GetFullPath("s") }, { "keep", Ledger.Select((id, i) => id + "/" + Seven[i] + "/s" + i).ToArray() } }; if (Plans != null) foreach (var q in Plans) p[q.Key] = q.Value;
+        var p = new Dictionary<string, object> { { "planId", Plan }, { "series", "hitohako-kunren" }, { "set", "kunren" }, { "revision", 3 }, { "name", Title }, { "folder", Folder }, { "scene", At }, { "checker", "HitohakoKunren3.HitohakoChecker" }, { "state", Path.GetFullPath("s") }, { "keep", Ledger.Select((id, i) => id + "/" + Seven[i] + "/s" + i).ToArray() } }; if (Plans != null) foreach (var q in Plans) p[q.Key] = q.Value;
         Func<object, string> put = v => v is string[] a ? "[" + string.Join(",", a.Select(s => s.Split('/')).Select(c => "{\"id\":\"" + c[0] + "\",\"name\":\"" + c[1] + "\",\"series\":\"" + c[2] + "\"}")) + "]" : v is int ? "" + v : "\"" + v + "\""; return "{\"plans\":[{" + string.Join(",", p.Select(q => "\"" + q.Key + "\":" + put(q.Value))) + "}]}";
     }
     public static bool Mark(string n) { return File.Exists(Marks + "/" + n); } public static string Text(string n) { return File.ReadAllText(Marks + "/" + n).Trim(); } public static void Drop(string n) { File.Delete(Marks + "/" + n); } public static void Put(string n, string s) { File.WriteAllText(Marks + "/" + n, s + "\n"); }

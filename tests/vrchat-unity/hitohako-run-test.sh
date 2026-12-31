@@ -26,7 +26,7 @@ while read -r a b w; do ok "印の表: 結果=$a 送信中=$b → $w" '[ "$(uplo
 while read -r a b c w; do ok "upload の表: 成否が分からない=$a そろっている=$b 残りがある=$c → $w" '[ "$(send_plan $a $b $c)" = $w ]'; done <<< $'yes yes yes verify\nyes yes no verify\nyes no yes verify\nyes no no verify\nno yes yes upload\nno no yes stop\nno yes no none\nno no no none'
 for p in 1 '1 build' '2 upload' '30 build' '3 build kunren'; do ok "依頼として読む: $p" 'good_plan "$p"'; done
 for p in '' build 'upload 2' '2 play' '2 update' '2 upload build' '2 upload kunren' '2 upload; rm x' '1234 build' $'2 build\nx' '3 build Kunren' '3 build kunren;' '3 build  kunren' '3 kunren' '3 build kunren kunren' '3 build taiso' '3 build seifuku'; do ok "依頼として読まない: ${p:-（空）}" '! good_plan "$p"'; done
-ok "着の一覧（sets.tsv）は、12節の表の1着だけで、本人に見せる文がある" '[ "$(cut -f1-4 "$H/sets.tsv" | tr "\t" "|")" = "kunren|HitohakoKunren1|ひとはこ 訓練着 v1|Medium" ] && [ "$(awk -F"\t" "NF == 5 && \$5 != \"\"" "$H/sets.tsv" | wc -l)" = 1 ]'
+ok "着の一覧（sets.tsv）は、12節の表の1着だけで、本人に見せる文がある" '[ "$(cut -f1-4 "$H/sets.tsv" | tr "\t" "|")" = "kunren|HitohakoKunren3|ひとはこ 訓練着 v3|Medium" ] && [ "$(awk -F"\t" "NF == 5 && \$5 != \"\"" "$H/sets.tsv" | wc -l)" = 1 ]'
 ok "検査の道具が使う名前空間は、その着の物" '[ "$(grep "^using Kit = " "$H/HitohakoStage.cs")" = "using Kit = $(cut -f2 "$H/sets.tsv");" ]'
 ok "git に置く物に、アバターの ID は入っていない" '! grep -rqE "avtr_[0-9a-f]{8}" "$H"'
 ok "道具は、VRChat を読むだけ（作る・消す・更新する・送る呼び出しを持たない）" '[ "$(cat "$H"/*.cs | grep -oE "VRCApi\.[A-Za-z]+" | sort -u | xargs)" = "VRCApi.Get VRCApi.GetAvatar" ] && ! cat "$H"/*.cs | grep -qE "BuildAndUpload|CreateAvatarRecord|CreateNewAvatar|DeleteAvatar|UpdateAvatar|\.Upload\(|(SaveReleaseStatus|\.Save|\.Post|\.Put|\.Delete)\((ApiModel|onSuccess|\"avatars)|OnMainActionClicked|OnBuildAndPublishAction|NavigationSubmitEvent|ClickEvent|MouseDownEvent"'
@@ -110,7 +110,7 @@ cat > "$T/bin/pkill" <<'S'
 S
 chmod +x "$T/bin/"*
 sum() { sha256sum < "$1" | cut -c1-64; }
-D=HitohakoKunren1; q="$T/k/hitohako"; mkdir -p "$q/$D/Textures" "$q/$D/Kohako"; echo navi > "$q/$D/Kohako/KohakoNavi.fbx"; echo fbx > "$q/$D/Hitohako.fbx"; echo m > "$q/$D/Hitohako.fbx.meta"; echo png > "$q/$D/Textures/face.png"; echo guid > "$q/$D.meta"; echo follow > "$q/follow.tsv"
+D=HitohakoKunren3; q="$T/k/hitohako"; mkdir -p "$q/$D/Textures" "$q/$D/Kohako"; echo navi > "$q/$D/Kohako/KohakoNavi.fbx"; echo fbx > "$q/$D/Hitohako.fbx"; echo m > "$q/$D/Hitohako.fbx.meta"; echo png > "$q/$D/Textures/face.png"; echo guid > "$q/$D.meta"; echo follow > "$q/follow.tsv"
 OLD=('' 21 23 26 Henshin Seifuku Shifuku Kani Taiso Mizugi Henshin2 Seifuku8 Shifuku7 Kani5 Taiso5 Mizugi4 Seifuku9 Shifuku10 Kani6) # 前からある18版・21版・23版・26版と、6着の全部の版（いま VRChat にある7体の版も）
 new() { # $1=名前 $2=組み立ての段の振る舞い $3=upload の段の振る舞い
   C="$T/$1"; A="$C/home"; O="$C/work/projects/vrchat_9-Migrated-Migrated"; S="$C/work/.ops/hitohako-kunren"; M="$S/mark/kunren"; N="$S/send/p-1"; E="$A/.vrchat-unity/editors/2022.3.22f1/Editor"; sc="$O/Assets/Scenes/$D.unity"
@@ -124,7 +124,7 @@ kit() { tar -C "$C/k" -czf "$1" hitohako; }
 use_kit() { echo "$(sum "$1") $(stat -c %s "$1")" > "$C/one/kit.txt"; }
 use_plans() { echo "$(sum "$1") $(stat -c %s "$1")" > "$C/one/plans.txt"; }
 plans() { # $1=書く場所 $2=計画の番号の末尾
-  jq -n --arg state "$S/send" --arg n "$2" --arg d "$D" '{plans: [{planId: ("p-" + $n), series: "hitohako-kunren", set: "kunren", revision: 1, name: "ひとはこ 訓練着 v1", folder: ("Assets/" + $d), scene: ("Assets/Scenes/" + $d + ".unity"), checker: ($d + ".HitohakoChecker"), state: $state, keep: [range(7) | {id: ("avtr_0000000" + tostring + "-0000-4000-8000-000000000000"), name: ("前の体 " + tostring), series: ("s-" + tostring)}]}]}' > "$1"
+  jq -n --arg state "$S/send" --arg n "$2" --arg d "$D" '{plans: [{planId: ("p-" + $n), series: "hitohako-kunren", set: "kunren", revision: 3, name: "ひとはこ 訓練着 v3", folder: ("Assets/" + $d), scene: ("Assets/Scenes/" + $d + ".unity"), checker: ($d + ".HitohakoChecker"), state: $state, keep: [range(7) | {id: ("avtr_0000000" + tostring + "-0000-4000-8000-000000000000"), name: ("前の体 " + tostring), series: ("s-" + tostring)}]}]}' > "$1"
 }
 go() { env PATH="$T/bin:$PATH" HOME="$A" VRCHAT_UNITY_WORK="$C/work" HITOHAKO_START="${START:-0}" HITOHAKO_TICK=0.2 HITOHAKO_QUIET="${QUIET:-2}" HITOHAKO_GRACE=1 HITOHAKO_BOOT_SECONDS="${BOOT:-3600}" HITOHAKO_HANG_SECONDS="${HANG:-10800}" HITOHAKO_MAX_SECONDS=600 HITOHAKO_MIN_FREE="${FREE:-0}" FAKE="$C" DISPLAY= bash "$C/one/run.sh" >> "$C/log" 2>&1 & pid=$!; }
 put() { cp "$1" "$S/in/.p" && mv "$S/in/.p" "$S/in/$2"; }
@@ -333,7 +333,7 @@ local BOOT=2; new hang ok hang; ship; go; done_n 1; k=$(kept); plan '2 upload'; 
 s_plans() { # 計画（変えない7体の ID が入る）は、一式と同じく sha256 と中身を照合する
 new plans ok; put "$C/kit.tgz" kit.tgz; go; ok "一式だけでは始めない" 'until_ "grep -q 一式を受け取りました $C/log" && until_ "state kit" && sleep 0.5 && [ ! -s "$C/calls" ]'
 echo '{}' > "$C/x"; put "$C/x" plans.json; ok "sha256 が違う計画は使わない" 'until_ "grep -q 届いた計画の中身が違う $C/log" && [ ! -s "$C/calls" ]'; put "$C/plans.json" plans.json; ok "正しい計画が届いたら始める" 'done_n 1 && [ "$(calls)" = build ] && grep -q "計画を受け取りました（1体）" "$C/log"'; off
-local e n=0; for e in '.plans[0].folder = "Assets/HitohakoTaiso5"' '.plans[0].scene = "Assets/Scenes/HitohakoTaiso5.unity"' '.plans[0].checker = "X.Check"' '.plans[0].name = "ひとはこ 別の名前"' '.plans[0].set = "taiso"' '.plans[0].revision = 2' '.plans[0].state = "/tmp/x"' '.plans[0].planId = "../x"' '.plans[0].series = ""' '.plans[0].id = "avtr_00000009-0000-4000-8000-000000000000"' '.plans += .plans' '.plans = []' 'del(.plans[0].keep)' '.plans[0].keep |= .[:6]' '.plans[0].keep += [.plans[0].keep[0]]' '.plans[0].keep[1].id = .plans[0].keep[0].id' '.plans[0].keep[3].id = "avtr_1"' '.plans[0].keep[2].name = ""' '.plans[0].keep[2].name = "ひとはこ 訓練着 v1"'; do
+local e n=0; for e in '.plans[0].folder = "Assets/HitohakoTaiso5"' '.plans[0].scene = "Assets/Scenes/HitohakoTaiso5.unity"' '.plans[0].checker = "X.Check"' '.plans[0].name = "ひとはこ 別の名前"' '.plans[0].set = "taiso"' '.plans[0].revision = 1' '.plans[0].state = "/tmp/x"' '.plans[0].planId = "../x"' '.plans[0].series = ""' '.plans[0].id = "avtr_00000009-0000-4000-8000-000000000000"' '.plans += .plans' '.plans = []' 'del(.plans[0].keep)' '.plans[0].keep |= .[:6]' '.plans[0].keep += [.plans[0].keep[0]]' '.plans[0].keep[1].id = .plans[0].keep[0].id' '.plans[0].keep[3].id = "avtr_1"' '.plans[0].keep[2].name = ""' '.plans[0].keep[2].name = "ひとはこ 訓練着 v3"'; do
 n=$((n + 1)); new "badplan$n" ok; jq "$e" "$C/plans.json" > "$C/y" && mv "$C/y" "$C/plans.json"; use_plans "$C/plans.json"; ship; go; ok "新しい1体と、変えない7体の計画になっていない物は使わない: $e" 'until_ "grep -q 着の一覧と合わない $C/log" && until_ "state kit" && [ ! -s "$C/calls" ]'; off; done
 }
 

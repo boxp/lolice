@@ -1,5 +1,5 @@
 #!/bin/bash
-# BOXP-1530（反映は、本人がその票で承認した後だけ）: 「ひとはこ」の7着目（訓練着 v1。sets.tsv）を、本人の編集用プロジェクトで組み立てて検査し、非公開の新しいアバターとして1体だけ足す、一回限りの処理。
+# BOXP-1530（反映は、本人がその票で承認した後だけ）: 「ひとはこ」の7着目（訓練着 v3。sets.tsv）を、本人の編集用プロジェクトで組み立てて検査し、非公開の新しいアバターとして1体だけ足す、一回限りの処理。
 # 仕様: Obsidian vault Projects/hitohako-3d/vrchat-upload-spec.md 12節（順番と片付けは 3〜6節と11節）。使い終わったら hitohako/ ごと外す。作りは、3体を更新した時（BOXP-1519、#2294）と同じ。
 # - 段は build（組み立てて検査する）・upload（番を出す）・verify（サーバーを読むだけ）。どれも本物のプロジェクトを開くので、本人の Unity が開いていない時だけ始める。
 # - 始める前に控えを取り、終わったら、前からあったファイルを控えと同じにする。増えてよいのは、sets.tsv の Assets/<場所> と場面だけ。前からある版（いま VRChat にある7体の版も）は「前からあったファイル」に入る。
@@ -114,7 +114,7 @@ touched() { [ -n "$(cd "$SRC" && find "$AVATAR" "$AVATAR.meta" "$NEW_SCENE" "$NE
 good_plans() { # $1=計画のファイル。足すのは1体だけ（ID はまだ無い）で、着の一覧と、置き場所・名前・印の場所が同じ。変えない7体の ID が、重ならずにそろっている
   jq -e --rawfile sets "$SETS" --arg state "$N" '($sets | split("\n") | map(select(. != "") | split("\t"))) as $s | .plans as $p | ($s | length) == 1 and ($p | length) == 1 and
     ($s[0] as $w | $p[0] | .set == $w[0] and .folder == "Assets/" + $w[1] and .scene == "Assets/Scenes/" + $w[1] + ".unity" and .checker == $w[1] + ".HitohakoChecker" and .name == $w[2] and .state == $state
-      and (.series | test("^[a-z0-9][a-z0-9-]{0,63}$")) and .revision == 1 and (has("id") | not) and (.planId | test("^[a-z0-9][a-z0-9-]{0,63}$"))
+      and (.series | test("^[a-z0-9][a-z0-9-]{0,63}$")) and .revision == 3 and (has("id") | not) and (.planId | test("^[a-z0-9][a-z0-9-]{0,63}$"))
       and (.keep | length) == 7 and ([.keep[].id] | unique | length) == 7 and all(.keep[]; (.id | test("^avtr_[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")) and (.name | length) > 0 and .name != $w[2]))' "$1" > /dev/null 2>&1
 }
 load_plans() { # 照合の済んだ計画を読む

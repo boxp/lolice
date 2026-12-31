@@ -1,4 +1,4 @@
-// BOXP-1530（反映は、本人がその票で承認した後だけ）: 「ひとはこ」の7着目（訓練着 v1。sets.tsv）を、本人の編集用プロジェクトで組み立てて検査し、非公開の新しいアバターとして1体だけ足す。
+// BOXP-1530（反映は、本人がその票で承認した後だけ）: 「ひとはこ」の7着目（訓練着 v3。sets.tsv）を、本人の編集用プロジェクトで組み立てて検査し、非公開の新しいアバターとして1体だけ足す。
 // 仕様: Obsidian vault Projects/hitohako-3d/vrchat-upload-spec.md の12節（組み立てと検査は2節と11節）。run.sh が一時的にプロジェクトへ置き、終わったら消す。
 // - Build（組み立てと検査。画面なし）は、3着を更新した時（BOXP-1519、lolice #2294）に本番を通った物に、足した表情（ぐるぐる目・頬の赤み）の確かめ（TrackingChecks・Reload の3つ・Auto）を足した物。決まりは12節の「足した表情の検査」。
 // - Upload（番を出す）と Verify（読むだけ）は、ログインと画面の用意だけをして、HitohakoAdd.cs（用意・見張り・本人の番・読み直し）に渡す。案内の窓は HitohakoAddGuide.cs。
@@ -8,7 +8,7 @@
 using System; using System.Collections; using System.Collections.Generic; using System.Globalization; using System.IO; using System.Linq; using System.Reflection; using System.Security.Cryptography; using System.Text; using System.Text.RegularExpressions; using System.Threading.Tasks;
 using UnityEditor; using UnityEditor.Animations; using UnityEditor.SceneManagement; using UnityEngine; using UnityEngine.UIElements;
 using VRC.Core; using VRC.SDK3A.Editor; using VRC.SDK3.Avatars.Components; using VRC.SDK3.Dynamics.Constraint.Components; using VRC.SDK3.Dynamics.PhysBone.Components; using VRC.SDKBase.Editor; using VRC.SDKBase.Editor.Api;
-using Kit = HitohakoKunren1;
+using Kit = HitohakoKunren3;
 
 public static class HitohakoStage
 {

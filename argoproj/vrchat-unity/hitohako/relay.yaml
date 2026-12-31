@@ -6,7 +6,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: hitohako-relay-kunren1-20261230-1
+  name: hitohako-relay-kunren3-20261231-1
   namespace: vrchat-unity
   annotations:
     # 待っているあいだ、本番の Application の状態を Progressing にしない。
