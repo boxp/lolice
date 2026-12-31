@@ -20,7 +20,7 @@ template:
       lolice.io/gpu-worker: "true"
     containers:
     - name: runner
-      image: ghcr.io/boxp/arch/arc-runner:sha-3382c6a
+      image: ghcr.io/boxp/arch/arc-runner:sha-89c17cf
       command:
       - /home/runner/run.sh
       resources:
