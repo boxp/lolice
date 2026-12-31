@@ -63,11 +63,11 @@
   (let [ok "(?:よい|良い|いい|ok)"]
     (re-pattern (str/join "|" [(str listed "(?:だけ|のみ)?") "(?:今回|[1一]回)(?:限り|だけ|のみ|ずつ)?" "(?:反映|更新|送信|入れ(?:る(?:こと)?)?)まで" "(?:同一id|同じid|非公開)(?:のまま)?" "(?:反映|更新|送信)可" (str "(?:して|て)も?" ok) (str "[でが]" ok)
                                "vrchat|vrc|既存|本人|この|見た目|採用|[でに]決め(?:た|て|ます)|決定|選択|を選(?:ぶ|びます)|案|番|ずつ|各|どちら|両方|全部|すべて|全て|それぞれ|とも|入れ|反映|更新|送信|進め|する|して|(?:し)?(?:ます|ましょう)|こと|承認|よろしく|お願い|ください|下さい|です|[るてしだよはのをへもにでがと、・:.!()「」『』]"]))))
-(defn reads "文を読む → 並んでいる {着 版}（並びが無ければ {}）。知らない言葉がある・並びが2か所に分かれている・体の数が合わない時は nil" [known n s]
+(defn reads "文を読む → 並んでいる {着 版}（並びが無ければ {}）。知らない言葉がある・体の数が合わない時は nil。並びが2か所に分かれていれば、2つ目は知らない言葉になる" [known n s]
   (let [one (str "(" (str/join "|" (map #(java.util.regex.Pattern/quote %) (sort-by (comp - count) known))) ")(?:\\([^()]*(?:つき|付き|入り)\\))?[はのをが:=「」『』*_-]{0,3}(?:v|第)([0-9]+)版?」?") ; 長い名前から当てる（「私服手ぶら」を「私服」と読まない）
-        [run & more] (map first (re-seq (re-pattern (str one "(?:(?:[、・,/&+とや]|及び|および)+" one ")*")) s)) items (into {} (for [[_ o v] (re-seq (re-pattern one) (str run))] [o (parse-long v)]))
+        [run] (map first (re-seq (re-pattern (str one "(?:(?:[、・,/&+とや]|及び|および)+" one ")*")) s)) items (into {} (for [[_ o v] (re-seq (re-pattern one) (str run))] [o (parse-long v)]))
         left (-> (if run (str/replace-first s run listed) s) (str/replace #"([0-9]+)[体着]" (fn [[x k]] (if (= (parse-long k) (if run (count items) n)) listed x))) (str/replace filler ""))]
-    (when (and (empty? more) (= "" left)) items)))
+    (when (= "" left) items)))
 (defn versions "文の全体で、その着に付いている版" [t o] (set (map (comp parse-long second) (re-seq (re-pattern (str (java.util.regex.Pattern/quote (plain (label o))) "(?:\\([^()]*\\))?[はのをが:=「」『』*_-]{0,3}(?:v|第)([0-9]+)")) t))))
 (defn partly "入れる着の、一部だけの話か。縮めた呼び方（「簡易」「水着」）も、名前の2文字が続いていれば、その着とみなす" [outfits s] (< 0 (count (filter (fn [o] (some #(str/includes? s (str/join %)) (partition 2 1 (plain (label o))))) outfits)) (count outfits)))
 (defn unapproved "この承認から、この着の許可を作ってはいけない訳。作ってよければ nil。known は、台帳にある着の呼び名" [{:keys [text event ticket outfits mark questions known]}]
