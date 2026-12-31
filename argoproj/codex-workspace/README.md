@@ -127,7 +127,7 @@ lock の手動削除は、Deployment が 1 replica、旧 owner UID の Pod が�
 | いつでも | Pod の替わらない変更、手で始めた sync、急ぎの依頼は、待たずに開く |
 
 - **runner がいない時**: 5 分の間 runner から「待って」が届かなければ、門は自分で開きます。壊れた runner の直しは止まりません。
-- **新しい版が来た時**: 待っている古い版は入れず、新しい版の取得からやり直します。Argo CD は先に古い版で 5 回やり直し（門はその度に譲る）、その後に最新の版で始めるので、取得が始まるまで 5 分ほどかかります。この間、画面には `Retrying attempt #1` や sync の失敗が出ますが、異常ではありません。待ち時間は数え直しません。待っている変更が後の commit で取り消された時も、入れずにやり直します。
+- **新しい版が来た時**: 待っている古い版は入れず、新しい版の取得からやり直します。Argo CD は先に古い版で 5 回やり直し（門はその度に譲る）、その後に最新の版で始めるので、取得が始まるまで 6 分半ほどかかります。この間、画面には `Retrying attempt #1` や sync の失敗が出ますが、異常ではありません。待ち時間は数え直しません。待っている変更が後の commit で取り消された時も、入れずにやり直します。
 - **状態を見る**（runner の Pod の中）: `bb /opt/codex-workspace/task-board/task_board_runner.bb rollout-gate-status`。外からは `kubectl -n codex-workspace logs job/codex-workspace-rollout-gate`。
 - **急いで入れる**: Pod の中なら `bb /opt/codex-workspace/task-board/task_board_runner.bb rollout-gate-open --by 名前 --reason 理由`（その後 60 分の間に立つ門も、待たずに開きます。画像ができる前に打っても効きます）。外からは `kubectl -n codex-workspace exec job/codex-workspace-rollout-gate -- sh -c 'echo urgent > /gate/open'`。動いている run は切れ、新しい Pod で最初に再開します。
 - **手で延ばす**: runner を止めずに `kubectl -n codex-workspace exec job/codex-workspace-rollout-gate -- touch /gate/hold` で 5 分延びます。runner が門を開けると決めた時は止められません。
@@ -232,24 +232,25 @@ RBAC では Pod label selector を強制できないため、対象 Pod の境�
 ```sh
 SA=system:serviceaccount:codex-workspace:codex-workspace
 
-kubectl auth can-i create pods/exec -n codex-workspace --as="${SA}"
-kubectl auth can-i get pods/log -n codex-workspace --as="${SA}"
-kubectl auth can-i patch pods/ephemeralcontainers -n codex-workspace --as="${SA}"
-kubectl auth can-i update pods/ephemeralcontainers -n codex-workspace --as="${SA}"
-kubectl auth can-i create pods/attach -n codex-workspace --as="${SA}"
-kubectl auth can-i create pods/exec -n hermes-agent --as="${SA}"
-kubectl auth can-i get pods/log -n hermes-agent --as="${SA}"
-kubectl auth can-i patch pods/ephemeralcontainers -n hermes-agent --as="${SA}"
-kubectl auth can-i update pods/ephemeralcontainers -n hermes-agent --as="${SA}"
-kubectl auth can-i create pods/attach -n hermes-agent --as="${SA}"
+kubectl auth can-i create pods --subresource=exec -n codex-workspace --as="${SA}"
+kubectl auth can-i get pods --subresource=log -n codex-workspace --as="${SA}"
+kubectl auth can-i patch pods --subresource=ephemeralcontainers -n codex-workspace --as="${SA}"
+kubectl auth can-i update pods --subresource=ephemeralcontainers -n codex-workspace --as="${SA}"
+kubectl auth can-i create pods --subresource=attach -n codex-workspace --as="${SA}"
+kubectl auth can-i create pods --subresource=exec -n hermes-agent --as="${SA}"
+kubectl auth can-i get pods --subresource=log -n hermes-agent --as="${SA}"
+kubectl auth can-i patch pods --subresource=ephemeralcontainers -n hermes-agent --as="${SA}"
+kubectl auth can-i update pods --subresource=ephemeralcontainers -n hermes-agent --as="${SA}"
+kubectl auth can-i create pods --subresource=attach -n hermes-agent --as="${SA}"
 kubectl auth can-i create pods -n codex-workspace --as="${SA}"
 kubectl auth can-i create pods -n hermes-agent --as="${SA}"
 kubectl auth can-i get secrets -n codex-workspace --as="${SA}"
 kubectl auth can-i get secrets -n hermes-agent --as="${SA}"
-kubectl auth can-i create pods/exec -n default --as="${SA}"
-kubectl auth can-i patch pods/ephemeralcontainers -n default --as="${SA}"
+kubectl auth can-i create pods --subresource=exec -n default --as="${SA}"
+kubectl auth can-i patch pods --subresource=ephemeralcontainers -n default --as="${SA}"
 ```
 
+`pods/exec` の形で書くと「exec という名前の Pod」と読まれて `no` になるので、`--subresource` で書きます。
 期待値は `codex-workspace` と `hermes-agent` namespace の `pods/exec`、`pods/log`、`pods/ephemeralcontainers`、`pods/attach` が `yes`、Pod 作成、Secret 参照、その他 namespace の exec/debug/attach が `no` です。
 
 `can-i` は RBAC だけを見るので、一時コンテナの中身の制限（上記 VAP）は `kubectl debug --as="${SA}" --profile=sysadmin ...` が `codex-workspace-ephemeral-guard` で拒否されることで確かめます。
