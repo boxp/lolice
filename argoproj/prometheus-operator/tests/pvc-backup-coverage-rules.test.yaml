@@ -214,26 +214,30 @@ tests:
         exp_alerts: []
 
   # §7-1 の 2、§7-2・§7-5: 例外は 19 個だけ。どれも理由と期限を持つ。期限は §7-5 の表（UNIX 秒）。
+  # sd-webui-data の例外 mirrored は、写し先の PVC がある間だけ在る。
   - name: the exemptions are exactly the ones of the spec, each with a reason and an expiry
     interval: 5m
+    input_series:
+      - series: 'kube_persistentvolumeclaim_info{namespace="stable-diffusion",persistentvolumeclaim="sd-data-mirror",storageclass="sd-data-mirror-longhorn",volumename="pvc-mirror"}'
+        values: '1x10'
     promql_expr_test:
       - expr: count by (reason) (pvc_backup:exemption:until_seconds)
         eval_time: 10m
         exp_samples:
           - {labels: '{reason="first-backup-pending"}', value: 4}
-          - {labels: '{reason="no-drive-route"}', value: 1}
+          - {labels: '{reason="mirrored"}', value: 1}
           - {labels: '{reason="owner-decision"}', value: 13}
           - {labels: '{reason="stopped"}', value: 1}
       - expr: count(pvc_backup:exemption:until_seconds{namespace!="",persistentvolumeclaim!=""})
         eval_time: 10m
         exp_samples:
           - {labels: '{}', value: 19}
-      # 2027-01-01T00:00:00Z / 2027-01-14T00:00:00Z / 2027-01-31T00:00:00Z
+      # 上から 2027-01-01・2027-06-30・2027-01-14・2027-03-31 の 00:00:00Z
       - expr: max by (reason) (pvc_backup:exemption:until_seconds) == min by (reason) (pvc_backup:exemption:until_seconds)
         eval_time: 10m
         exp_samples:
           - {labels: '{reason="first-backup-pending"}', value: 1798761600}
-          - {labels: '{reason="no-drive-route"}', value: 1801353600}
+          - {labels: '{reason="mirrored"}', value: 1814313600}
           - {labels: '{reason="owner-decision"}', value: 1799884800}
           - {labels: '{reason="stopped"}', value: 1806451200}
       - expr: group by (namespace, persistentvolumeclaim) (pvc_backup:exemption:until_seconds{reason="first-backup-pending"})
@@ -259,7 +263,7 @@ tests:
           - {labels: '{namespace="palserver",persistentvolumeclaim="palserver-saved-claim-v2"}', value: 1}
           - {labels: '{namespace="vrchat-unity",persistentvolumeclaim="vrchat-unity-home"}', value: 1}
           - {labels: '{namespace="vrchat-unity",persistentvolumeclaim="vrchat-unity-project"}', value: 1}
-      - expr: group by (namespace, persistentvolumeclaim) (pvc_backup:exemption:until_seconds{reason=~"no-drive-route|stopped"})
+      - expr: group by (namespace, persistentvolumeclaim) (pvc_backup:exemption:until_seconds{reason=~"mirrored|stopped"})
         eval_time: 10m
         exp_samples:
           - {labels: '{namespace="ark-survival-ascended",persistentvolumeclaim="ark-server-data-claim"}', value: 1}
@@ -300,6 +304,49 @@ tests:
             exp_annotations:
               summary: PVC ark-survival-ascended/ark-server-data-claim has no recent backup
               description: "PVC ark-survival-ascended/ark-server-data-claim has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 1d 18h 0m 0s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing
+
+  # §7-5・§7-6b: sd-webui-data（golyat-4 のディスクの上。CSI の巻ではない）は、写し先の PVC sd-data-mirror がある間だけ例外になる。
+  # 写し先に backup が無ければ、写し先の方で鳴る。写し先の PVC を 40 時間目に消すと、sd-webui-data が鳴る。
+  - name: the mirrored exemption holds only while the mirror PVC exists, and the mirror itself is not exempted
+    interval: 5m
+    input_series:
+      - series: 'kube_persistentvolumeclaim_info{namespace="stable-diffusion",persistentvolumeclaim="sd-webui-data",storageclass="ssd-storage",volumename="local-pv-36d349b5"}'
+        values: '1x800'
+      - series: 'kube_persistentvolume_info{persistentvolume="local-pv-36d349b5",storageclass="ssd-storage"}'
+        values: '1x800'
+      - series: 'kube_persistentvolumeclaim_created{namespace="stable-diffusion",persistentvolumeclaim="sd-webui-data"}'
+        values: '0x800'
+      - series: 'kube_persistentvolumeclaim_info{namespace="stable-diffusion",persistentvolumeclaim="sd-data-mirror",storageclass="sd-data-mirror-longhorn",volumename="pvc-mirror"}'
+        values: '1x480 _x320'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-mirror",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-mirror"}'
+        values: '1x480 _x320'
+      - series: 'kube_persistentvolumeclaim_created{namespace="stable-diffusion",persistentvolumeclaim="sd-data-mirror"}'
+        values: '0x480 _x320'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-mirror",node="golyat-1"}'
+        values: '0x480 _x320'
+      # Longhorn の値がどこかに 1 件はある（全部消えると、PvcBackupMetricsAbsent だけになるため）。
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-other",node="golyat-1"}'
+        values: '0x800'
+    alert_rule_test:
+      - eval_time: 29h
+        alertname: PvcBackupMissing
+        exp_alerts: []
+      - eval_time: 32h
+        alertname: PvcBackupMissing
+        exp_alerts:
+          - exp_labels: {namespace: stable-diffusion, persistentvolumeclaim: sd-data-mirror, severity: warning}
+            exp_annotations:
+              summary: PVC stable-diffusion/sd-data-mirror has no recent backup
+              description: "PVC stable-diffusion/sd-data-mirror has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 1d 8h 0m 0s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing
+      - eval_time: 42h
+        alertname: PvcBackupMissing
+        exp_alerts:
+          - exp_labels: {namespace: stable-diffusion, persistentvolumeclaim: sd-webui-data, severity: warning}
+            exp_annotations:
+              summary: PVC stable-diffusion/sd-webui-data has no recent backup
+              description: "PVC stable-diffusion/sd-webui-data has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 1d 18h 0m 0s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
               runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing
 
   # §7-1 の 2、§7-5: 期限（2027-01-14 00:00 UTC = 1799884800）を過ぎた例外は効かず、鳴る。

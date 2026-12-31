@@ -27,6 +27,7 @@ kubectl -n longhorn-system get backups.longhorn.io -l backup-volume="$VOL"
 | ラベルはあるが `state` が `detached` | アプリが止まっている。日次は attached の巻だけに動く。下の「アプリを止めている間」 |
 | ラベルも attached もそろっている | 日次が動いていない。`CodexDrivePackUnavailable` が出ていないか、BackupTarget `codex-drive` が available か、`longhorn-system` の CronJob（job と同じ名前）の結果を見る |
 | `VOL` が空 | Longhorn の巻ではない。この経路では backup できない。例外を書き、本人に扱いを確かめる |
+| PVC が `sd-data-mirror` | 写しの Job が失敗している。下の「sd-webui-data の写し」 |
 
 やってはいけないこと: 既存の backup を消す、アプリを止める・再起動する。どれもこの警告の対応には要らない。
 
@@ -94,6 +95,50 @@ spec:
     purpose: <何のための backup か>
 ```
 
+## sd-webui-data の写し（sd-data-mirror）
+
+`stable-diffusion/sd-webui-data`（ComfyUI と SD.Next のデータ）は golyat-4 のディスクの上のフォルダで、Longhorn の巻ではない。そこで、取り直せない物を毎日 PVC `sd-data-mirror` へ写し、そちらを backup する。写さないのは大きいモデルだけ（spec §7-6b）。
+
+- 07:30 UTC: CronJob `sd-data-mirror` が写す。
+- 08:30 UTC: 日次 `drive-sd-data` が backup する。写しに失敗した日は巻が外れるので、backup も動かない。
+
+`KubeJobFailed`（Job の名前が `sd-data-mirror-` で始まる）か、`sd-data-mirror` の `PvcBackupMissing` が出たら、ログの `reason` を見る。失敗した Job は 1 日で消える。その後は Loki で見る。
+
+```sh
+kubectl -n stable-diffusion logs -l app=sd-data-mirror --prefix --tail=20
+# Loki: {namespace="stable-diffusion", pod=~"sd-data-mirror-.*"} |= "MIRROR"
+```
+
+| `reason` | 意味 | すること |
+|---|---|---|
+| `too-late` | 08:25 UTC までに終わらなかった | 1 日だけなら待つ。次の日は、写し終えた物を飛ばして続きから始まる。2 日続いたら、増えた量と golyat-4 の混み具合を見る |
+| `no-space` | 写し先の空きが足りない（`need` が要る量、`usable` が空き。写した後に 1 GiB 残す） | `argoproj/stable-diffusion/data-mirror.yaml` の PVC を大きくする。`tests/stable-diffusion/data-mirror-test.bb` の値も直す |
+| `source-shrunk` | 元のファイルが、前回の半分より少ない（`files` が今回、`previous` が前回） | 消したのが意図どおりかを本人に確かめる。意図どおりなら、同じファイルの CronJob の `env` に `ALLOW_FILES_DOWN_TO`（値は今回の数）を足す。1 回成功したら外す |
+| `source-empty` | 元が空 | ディスクの入れ替えや mount の失敗を疑い、golyat-4 の `/mnt/ssd` を見る。写しと世代は、そのまま残っている |
+| `io` | 読めない・書けない（`dir` が置き場、`cause` が種類） | golyat-4 のディスクのエラーと、写し先の volume の状態（`degraded`・`faulted`）を見る |
+| `unexpected` | 上のどれでもない | `cause` を見て、`data-mirror.clj` を直す |
+
+### 元が無くなった時に戻す
+
+1. Drive の世代を、別名の volume へ戻す（spec §7-7 の形。本番の巻には上書きしない）。PVC `sd-data-mirror` が無事なら、それを使ってよい。
+2. その巻を付けた Pod で `bb data-mirror.clj verify <巻の場所>` を動かし、`VERIFY state=ok` を確かめる。`reason=no-manifest` なら写しの途中の世代なので、1 つ前の世代を使う。
+3. 空の置き場へ戻す。root と、`CHOWN`・`FOWNER`・`DAC_OVERRIDE` の権限が要る。写しのファイルの持ち主は root なので、一覧を見て元の持ち主と権限に付け直す。
+
+   ```sh
+   FROM=/mirror TO=/restore  # 戻した巻と、空の置き場
+   cp -a "$FROM/data/." "$TO/"
+   bb -e '
+   (load-file "/app/data-mirror.clj")
+   (let [[from to] *command-line-args*
+         sh babashka.process/shell]
+     (doseq [{:keys [type mode uid gid path]} (vals (data-mirror/read-rows (str from "/manifest.tsv")))
+             :let [f (str to "/" path)]]
+       (sh "chown" "-h" (str uid ":" gid) "--" f)
+       (when-not (= "l" type) (sh "chmod" (format "%o" mode) "--" f))))' "$FROM" "$TO"
+   ```
+
+4. 大きいモデルは写していない。`not-copied.tsv` に名前・大きさ・sha256 があるので、配布元から取り直し、`sha256sum` で照らす。
+
 ## 例外を書く・消す
 
 `argoproj/prometheus-operator/pvc-backup-coverage-rules.yaml` の `pvc_backup:exemption:until_seconds` に 1 件足す。値は期限の UNIX 秒（`date -u -d 2027-01-14 +%s`）。
@@ -104,5 +149,6 @@ spec:
 | `owner-decision` | 本人の判断を待っている |
 | `no-drive-route` | この経路では backup できない |
 | `stopped` | アプリを止めていて、止めた後の状態は backup 済み |
+| `mirrored` | 中身を別の PVC へ毎日写し、そちらを backup している。写し先の PVC が無くなると効かない |
 
 `tests/pvc-backup-coverage-rules.test.yaml` に例外の一覧と期限の検査がある。例外を変えたら、一緒に直す。例外に入れても、backup が Error になった時の警告（`CodexDriveVolumeBackupError`）は止まらない。
