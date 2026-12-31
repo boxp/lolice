@@ -106,6 +106,9 @@ static class World
         if (EchoFor <= 0 || !Ghosts.TryGetValue(id ?? "", out var g)) return null; if (!echoes.TryGetValue(id, out var from)) { echoes[id] = Time + EchoAfter; return null; } return Time >= from && Time < from + EchoFor ? new Remote { Id = g.Id, Name = g.Name, About = g.About, FileId = "", Files = g.Files, Pending = true, Version = 0 } : null;
     }
 
+    // ---- 借りた代役（hitohako-line-test.cs）が使う名前。Beat: 画面の1コマの長さ（秒）。Sooty: 場面を開いただけで「直された」印が付く。SceneGrows: 場面を保存するたびに、Unity が行を1つ付ける。後の5つは、こちらでは起こさない
+    public const double Beat = .1; public static bool Sooty, SceneGrows; public static string Twitch; public static int Twitches, Looks; public static (int n, double at, string how) Peek; public static void Hand(string how) { }
+
     // ---- Unity の側
     public static List<string> Wrongs = new List<string>(), Dialogs = new List<string>(), Log; public static int Windows, Exports, Presses, Pictures, Dry, DryBad, Checks, Bad, Edits; public static bool Fast, Touched, Kept, Restless, UndoLate; static bool undone;
     public static bool Copy(GameObject g) { return g.name.EndsWith("_書き出し"); } public static void Violate(string s) { Wrongs.Add(s); } public static double PressedAt; public static bool NoCover;
@@ -144,15 +147,15 @@ static class World
     static string Bundle(string s) { var p = Path.GetFullPath("b" + Exports); File.WriteAllText(p, s); return p; }
 
     // ---- 出来事を、1つずつずらした時に起こす（Clock が、手続きと画面のコマの1つ1つの前に呼ぶ）
-    public static int Beat; static int at = -1, still; static Action then; static bool falling; public static void When(int n, Action f) { at = n; then = f; }
-    public static void Between(bool frame) { if (falling) throw new Fallen(); if (Presses == 0) return; still = frame ? still + 1 : 0; if (still > 6 && still % 12 != 0) return; if (Beat++ == at) then(); } // 画面のコマだけが続いて何も動かない間は、12コマに1つだけ数える
+    public static int Beats; static int at = -1, still; static Action then; static bool falling; public static void When(int n, Action f) { at = n; then = f; }
+    public static void Between(bool frame) { if (falling) throw new Fallen(); if (Presses == 0) return; still = frame ? still + 1 : 0; if (still > 6 && still % 12 != 0) return; if (Beats++ == at) then(); } // 画面のコマだけが続いて何も動かない間は、12コマに1つだけ数える
     public static async Task Fall() { falling = true; await Clock.Delay(1 << 30); } public static void FallNow() { throw new Fallen(); }
 
     public static void New()
     {
         Server = new Dictionary<string, Remote>(); Ghosts = new Dictionary<string, Remote>(); Stale = new Dictionary<string, double>(); for (var i = 0; i < 9; i++) { var id = Avatar(i + 1); Server[id] = new Remote { Id = id, FileId = "file_" + Guid_(i + 1), Name = i < 7 ? Seven[i] : "ほかの体 " + i, About = "前の説明", Release = i == 8 ? "public" : "private" }; }
-        Old = new HashSet<string>(Server.Keys); faces = Server.ToDictionary(p => p.Key, p => p.Value.Face); Flying = null; Lands = PendingListed = Hides = NoPrint = Restless = UndoLate = falling = false; StaleFor = Last = 0; Late = 300; Slow = 185000; Lost = Tried = Reserved = Puts = Agreed = down = made = 0;
-        Wrongs.Clear(); Dialogs.Clear(); Log = new List<string>(); Windows = Exports = Presses = Pictures = Dry = DryBad = Checks = Bad = Edits = 0; Beat = still = 0; at = -1; then = null; acts.Clear(); Slowly = 1; End = null; Plans = null; Account = Me; NoCover = Stop = begun = false; echoes = new Dictionary<string, double>(); past = EchoAfter = EchoFor = 0; Rest = 600;
+        Old = new HashSet<string>(Server.Keys); faces = Server.ToDictionary(p => p.Key, p => p.Value.Face); Flying = null; Lands = PendingListed = Hides = NoPrint = Restless = UndoLate = Sooty = SceneGrows = falling = false; StaleFor = Last = 0; Late = 300; Slow = 185000; Lost = Tried = Reserved = Puts = Agreed = down = made = 0;
+        Wrongs.Clear(); Dialogs.Clear(); Log = new List<string>(); Windows = Exports = Presses = Pictures = Dry = DryBad = Checks = Bad = Edits = 0; Beats = still = 0; at = -1; then = null; acts.Clear(); Slowly = 1; End = null; Plans = null; Account = Me; NoCover = Stop = begun = false; echoes = new Dictionary<string, double>(); past = EchoAfter = EchoFor = 0; Rest = 600;
         Early = AtEnd = null; NoRecord = Watch = false; Fixed = Unsaved = null; Near = 0; foreach (var d in new[] { "s", "o", "Assets" }) if (Directory.Exists(d)) Directory.Delete(d, true); foreach (var d in new[] { Folder, "Assets/Scenes", "Assets/HitohakoAdd" }) Directory.CreateDirectory(d);
         File.WriteAllText(Mae, "Hitohako26\n" + Ledger[0] + "\n"); File.WriteAllText(Folder + "/series.json", "{\"series\":\"hitohako-kunren\",\"set\":\"kunren\",\"revision\":3}"); File.WriteAllText(Mat, Color); File.WriteAllText(Folder + ".meta", ""); File.WriteAllText(At, Inspected); File.WriteAllText(At + ".meta", ""); File.WriteAllText("cover.png", "この体の表紙");
     }
@@ -173,7 +176,7 @@ static class World
     }
     public static void Session(bool read) // Unity を開き直して、終わるまで
     {
-        if (begun) past += Clock.Now + Rest; begun = true; Clock.Reset(); EditorApplication.Clear(); EditorSceneManager.Forget(); AvatarBuilder.Forget(); SessionState.D.Clear(); faults.Clear(); act = null; shown = false; next = since = stuck = 0; down = 0; noted = -9; undone = Touched = Kept = falling = false; HitohakoAddGuide.Shown = null; VRCSdkControlPanel.window = null; reading = null; later.Clear();
+        if (begun) past += Clock.Now + Rest; begun = true; Clock.Reset(); EditorApplication.Clear(); EditorSceneManager.Forget(); EditorSceneManager.Known.Clear(); AvatarBuilder.Forget(); SessionState.D.Clear(); faults.Clear(); act = null; shown = false; next = since = stuck = 0; down = 0; noted = -9; undone = Touched = Kept = falling = false; HitohakoAddGuide.Shown = null; VRCSdkControlPanel.window = null; reading = null; later.Clear();
         Wipe(typeof(HitohakoAdd)); Wipe(typeof(HitohakoStage)); VRC_SdkBuilder.ActiveBuildType = VRC_SdkBuilder.BuildType.None; APIUser.CurrentUser = new APIUser { id = Account }; if (Directory.Exists("o")) Directory.Delete("o", true); Directory.CreateDirectory("o/m/kunren"); if (!NoCover) File.Copy("cover.png", "o/m/kunren/thumb.png");
         File.WriteAllText("o/sets.tsv", Row + "\n"); File.WriteAllText("o/plans.json", Json()); foreach (var (k, v) in new[] { ("IDS", "kunren"), ("SETS", "o/sets.tsv"), ("PLANS", "o/plans.json"), ("STATE", "o/m"), ("OUT", "o") }) Environment.SetEnvironmentVariable("HITOHAKO_" + k, v);
         if (!NoRecord) File.WriteAllText("o/m/kunren/built", (Fixed ?? Record()) + "\n"); if (Early != null) { var f = Early; Early = null; APIUser.CurrentUser = null; Clock.After(40, () => { APIUser.CurrentUser = new APIUser { id = Account }; f(); }); } // ログインが切れていて、40秒後に、本人がログインし直す
@@ -371,6 +374,8 @@ static class T
         // 書き出しの試しと、検査
         foreach (var late in new[] { 100, 1500, 12000 }) Case("写しの ID が「無い」と返るまで " + late + " ミリ秒: 返るまで待ってから書き出しを試す", A(), Sent, 1, () => World.Dry == 1 && !Said("もう一度試します"), () => World.Late = late);
         Case("書き出しの試しが2回止まった: 3回目で通る。本人を呼ぶのは、その後", A(), Sent, 1, () => World.Dry == 3 && World.Log.FindIndex(l => l.StartsWith("本人の操作待ち")) > World.Log.FindLastIndex(l => l.Contains("もう一度試します")), () => World.DryBad = 2); Case("書き出しの試しが3回とも止まった: 番を出さない", A(), No, 0, () => Turns == 0 && World.Dry == 3, () => World.DryBad = 3);
+        Case("場面を開いただけで「直された」印が付く（中身は同じ）: 保存して見比べ、そのまま番を出す", A(), Sent, 1, () => Turns == 1 && World.Presses == 1, () => { World.Sooty = true; File.WriteAllText(World.At, World.Inspected + "\n"); }); // 代役の保存は、ID の行をいつも書く。初めからその形にしておく
+        Case("　開いて保存するたびに、Unity が同じ行を付ける: 1回だけ用意し直す。戻しても同じ直り方なので、そのまま使う", A(), Sent, 1, () => Turns == 2 && World.Presses == 1 && World.Reserved == 1 && File.ReadAllText(World.At).StartsWith(World.Inspected + World.Real[0].Id + "\n"), () => World.Sooty = World.SceneGrows = true);
         Case("検査に不合格がある: 番を出さない", A(), No, 0, () => Turns == 0, () => World.Bad = 1); Case("検査のたびに中身が変わる: 番を出さない", A(), No, 0, () => Turns == 0, () => World.Restless = true);
         foreach (var (what, text) in new[] { ("ID がもう入っている", World.Inspected + World.Ledger[0] + "\n"), ("アバターの名前が違う", "HitohakoTaiso5\n") }) Case("場面の" + what + ": 番を出さない", A(), No, 0, () => Turns == 0, () => File.WriteAllText(World.At, text)); Case("一式の札が、計画と違う: 番を出さない", A(), No, 0, () => Turns == 0, () => File.WriteAllText(World.Folder + "/series.json", "{\"series\":\"hitohako-taiso\",\"set\":\"taiso\",\"revision\":1}")); Case("表紙の絵が無い: 番を出さない", A(), No, 0, () => Turns == 0, () => World.NoCover = true);
         foreach (var (what, key, value) in new (string, string, object)[] { ("変えない体が無い", "keep", new string[0]), ("変えない体の ID の形が違う", "keep", new[] { "avtr_1/ひとはこ 第26版/s0" }), ("変えない体の ID が重なる", "keep", new[] { World.Ledger[0] + "/a/s0", World.Ledger[0] + "/b/s1" }), ("変えない体と同じ名前", "keep", new[] { World.Ledger[0] + "/" + World.Title + "/s0" }), ("変えない体と同じシリーズ", "keep", new[] { World.Ledger[0] + "/ひとはこ 第26版/hitohako-kunren" }), ("送る名前が着の一覧と違う", "name", "ひとはこ 体操服 v5"), ("置き場所が着の一覧と違う", "folder", "Assets/HitohakoTaiso5"), ("場面が着の一覧と違う", "scene", "Assets/Scenes/HitohakoTaiso5.unity"), ("まとまりが違う", "set", "taiso"), ("番号の形が違う", "planId", "../x"), ("版が無い", "revision", 0), ("印の置き場所が違う", "state", "s") }) Case("計画の、" + what + ": 始めない", A(), No, 0, () => Turns == 0 && World.Exports == 0, () => World.Plans = new Dictionary<string, object> { { key, value } });
@@ -382,7 +387,7 @@ static class T
     {
         int n = 0, sent = 0, k = 0; Action<string, Func<string[]>, Action, Action> all = (name, script, before, happen) =>
         {
-            World.New(); before?.Invoke(); World.Go(script()); var beats = World.Beat; var bad = World.Safe(); if (bad != null) { Ok("ずらさない時 " + name, false, bad); return; }
+            World.New(); before?.Invoke(); World.Go(script()); var beats = World.Beats; var bad = World.Safe(); if (bad != null) { Ok("ずらさない時 " + name, false, bad); return; }
             for (var i = 0; i <= beats; i++)
             {
                 if (k++ % parts != part) continue; World.New(); before?.Invoke(); World.When(i, happen); World.Go(script()); bad = World.Safe(); for (var again = 0; again < (name.StartsWith(Veil) ? 4 : 2) && bad == null; again++) { var left = Left; var puts = World.Puts; World.Go(); bad = World.Safe() ?? (left && World.Puts != puts ? "成否が分からない間に送った" : null); } n++; sent += World.Real.Length; if (bad != null) { Ok("ずらした時 " + name + "（" + i + " / " + beats + " 番目）", false, bad); return; }
