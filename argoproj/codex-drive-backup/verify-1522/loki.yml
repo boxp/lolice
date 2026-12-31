@@ -9,6 +9,9 @@ common:
   instance_addr: 127.0.0.1
   ring: {instance_addr: 127.0.0.1, kvstore: {store: inmemory}}
   storage: {filesystem: {chunks_directory: /extract/loki/chunks, rules_directory: /extract/loki/rules}}
+# いつの時間帯でも、chunk と WAL から戻した行の両方を見る。既定（2 時間 41 分）だと、それより前の時間帯では
+# WAL の分を見に行かず、控えの直前の行が抜ける（1 回目の検査で 2 時間分が合わなかった原因）。
+ingester: {query_store_max_look_back_period: -1}
 compactor: {retention_enabled: false, compaction_interval: 1000h, working_directory: /tmp/compactor}
 limits_config: {query_timeout: 300s, split_queries_by_interval: 15m, reject_old_samples: false}
 pattern_ingester: {enabled: false}

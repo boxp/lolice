@@ -43,7 +43,8 @@ if begin loki; then
     t=$LOKI_FROM_EPOCH; hours=0; past=0; zero=0
     while [ "$t" -le $((SNAPSHOT_EPOCH - 300)) ]; do loki_hour "$t"; hours=$((hours + 1)); t=$((t + 3600)); done
     for t in $LOKI_PAST_EPOCHS; do loki_hour "$t"; past=$((past + 1)); done
-    if [ "$hours" -gt 0 ] && [ "$zero" -eq 0 ]; then log "code=done hours=$hours past=$past"; else ng "empty_hours hours=$hours past=$past zero=$zero"; fi
+    wal=$(get "$LOKI/metrics" | awk '/^loki_ingester_wal_recovered_entries_total / { printf "%d", $2 }')
+    if [ "$hours" -gt 0 ] && [ "$zero" -eq 0 ]; then log "code=done hours=$hours past=$past wal_lines=${wal:-0}"; else ng "empty_hours hours=$hours past=$past zero=$zero"; fi
   else ng not_ready; fi
 fi
 
@@ -52,11 +53,17 @@ if begin prometheus; then
     max=$(cat "$OUT/prometheus.block-max")
     bt="$(((max - 1) / 1000)).$(printf %03d $(((max - 1) % 1000)))"   # block の最後の 1 ms 前。範囲は (t-2h, t] なので、ちょうど block の中だけになる
     ht=$(((SNAPSHOT_EPOCH - 120) / 600 * 600))
+    w=$((ht - max / 1000))   # block の終わりから ht まで（まだ block になっていない範囲）
+    # この 3 つの job は、2 つの収集が同じ up に書く（ServiceMonitor の endpoint が 2 つ）。ほぼ同時に書いた標本は、
+    # WAL に残ってもメモリでは捨てられることがあり、WAL を読み直すと件数が変わり得るので除く。
+    one='job!~%22apiserver%7Ckube-scheduler%7Ckube-controller-manager%22'
     b=$(value "$PROM/api/v1/query?query=sum(count_over_time(up%5B2h%5D))&time=$bt")
-    h=$(value "$PROM/api/v1/query?query=sum(count_over_time(up%5B10m%5D))&time=$ht")
+    h=$(value "$PROM/api/v1/query?query=sum(count_over_time(up%7B$one%7D%5B${w}s%5D))&time=$ht")
+    s=$(value "$PROM/api/v1/query?query=count(%7B__name__%3D~%22.%2B%22%2C$one%7D)&time=$ht")
     echo "PROM-UP part=block t=$bt samples=${b:-0}"
-    echo "PROM-UP part=wal t=$ht samples=${h:-0}"
-    if [ "${b:-0}" -gt 0 ] && [ "${h:-0}" -gt 0 ]; then log "code=done"; else ng empty_result; fi
+    echo "PROM-UP part=wal t=$ht seconds=$w samples=${h:-0}"
+    echo "PROM-SERIES t=$ht series=${s:-0}"
+    if [ "${b:-0}" -gt 0 ] && [ "${h:-0}" -gt 0 ] && [ "${s:-0}" -gt 0 ]; then log "code=done"; else ng empty_result; fi
   else ng not_ready; fi
 fi
 

@@ -5,6 +5,7 @@
 # 秘密・通信・API 権限なし。本番の volume と PVC には触れない。書くのは復元 volume のジャーナル再生と一時領域だけ。
 # merge は、復元 volume 4 つが restoreRequired=false・Restore 条件にエラーなし・detached になってから。
 # 1 回限りの Job なのでイメージは固定する（Renovate 対象外）。合格を記録したら、このファイルごと外す。
+# Job の名前の -2 は 2 回目の意味。1 回目（2026-12-31 12:08 UTC）は、検査の聞き方の誤りで loki の 2 時間分と up の 1 件が本番と合わなかった。
 apiVersion: v1
 kind: PersistentVolume
 metadata:
@@ -144,7 +145,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: drive-verify-1522
+  name: drive-verify-1522-2
   namespace: codex-drive-backup
 spec:
   backoffLimit: 0
