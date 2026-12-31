@@ -22,7 +22,7 @@ U='using System; using System.Collections.Generic; using System.Globalization; u
 { echo "$U namespace VRC.SDKBase {"; tr -d '\r' < "$C" | sed -n '/public static class VRCCopyrightAgreement/,$p' | sed 's/^ *\[PublicAPI\]//'; } > "$T/agree.cs"
 for s in 'await VRCApi.DeleteAvatar(pM.blueprintId)' 'OnSdkBuildStart?.Invoke(this, target)' '_avatarUploadCancellationTokenSource.Cancel()' 'mainActionButton.SetEnabled(true)' 'special case when the avatar gets removed during upload'; do grep -qF "$s" "$T/sdk.cs" || { echo "FAIL 抜き出しに無い: $s"; exit 1; }; done
 for s in 'private void SelectTab(PanelTab tab)' '        Builder,'; do grep -qF "$s" "$P/com.vrchat.base/Editor/VRCSDK/Dependencies/VRChat/ControlPanel/VRCSdkControlPanel.cs" || { echo "FAIL SDK の窓に無い: $s"; exit 1; }; done # 道具が名前で探す物
-sed 's/Task\.Delay(/global::Clock.Delay(/g' "$US" > "$T/update.cs"
+sed 's/Task\.Delay(/global::Clock.Delay(/g; s/DateTime\.UtcNow/global::Clock.Utc/g' "$US" > "$T/update.cs"
 awk '/^\/\/ 案内の窓。/ {skip=1} /^\/\/ ==== ここから下は Unity に触らない/ {skip=0} !skip {print}' "$LS" | sed 's/Task\.Delay(/global::Clock.Delay(/g' > "$T/line.cs"; if grep -q 'class HitohakoGuide' "$T/line.cs"; then echo "FAIL 案内の窓を除けない"; exit 1; fi
 stage=(); if [ -n "${STAGE_SRC:-}" ]; then
   { echo "$U using System.Reflection; using System.Security.Cryptography; using System.Text; using System.Text.RegularExpressions; using VRC.SDK3A.Editor;"
