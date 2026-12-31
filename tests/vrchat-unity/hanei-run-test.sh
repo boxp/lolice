@@ -56,8 +56,8 @@ no yes no idle'
 n=0; for a in yes no; do for b in yes no; do for c in yes no; do [ "$(next_action $a $b $c)" = "$(row "$t3" $a $b $c)" ] && n=$((n + 1)); done; done; done; ok "回の中の順番の8通り（合った数 $n）" '[ $n = 8 ]'
 while read -r a b w; do ok "計画ごとの印の表: 結果=$a 送信中=$b → $w" '[ "$(update_action $a $b)" = $w ]'; done <<< $'yes yes done\nyes no done\nno yes verify\nno no update'
 while read -r a b c w; do ok "更新の段の表: 成否が分からない=$a 残りが全部そろっている=$b 残りがある=$c → $w" '[ "$(send_plan $a $b $c)" = $w ]'; done <<< $'yes yes yes verify\nyes yes no verify\nyes no yes verify\nyes no no verify\nno yes yes update\nno no yes stop\nno yes no none\nno no no none'
-for p in 1 '1 build' '2 update' '30 build' '3 build seifuku taiso' '4 build mizugi' '5 build henshin seifuku shifuku kani taiso mizugi' '6 owari'; do ok "依頼として読む: $p" 'good_plan "$p"'; done
-for p in '' build 'update 2' '2 play' '2 upload' '2 update build' '2 update seifuku' '2 update; rm x' '1234 build' $'2 build\nx' '3 build Seifuku' '3 build seifuku;' '3 build  seifuku' '3 seifuku' '3 build a b c d e f g' '3 owari now' owari; do ok "依頼として読まない: ${p:-（空）}" '! good_plan "$p"'; done
+for p in 1 '1 build' '2 update' '30 build' '3 build seifuku taiso' '4 build mizugi' '5 build henshin seifuku shifuku kani taiso mizugi' '6 build a b c d e f g h i j k l' '6 owari'; do ok "依頼として読む: $p" 'good_plan "$p"'; done
+for p in '' build 'update 2' '2 play' '2 upload' '2 update build' '2 update seifuku' '2 update; rm x' '1234 build' $'2 build\nx' '3 build Seifuku' '3 build seifuku;' '3 build  seifuku' '3 seifuku' '3 build a b c d e f g h i j k l m' '3 owari now' owari; do ok "依頼として読まない: ${p:-（空）}" '! good_plan "$p"'; done
 ok "git に置く物に、アバターの ID は入っていない（許可も台本も公開されるため）" '! grep -rqE "avtr_[0-9a-f]{8}" "$R"'
 
 # ---- 偽物
@@ -87,7 +87,7 @@ temps() { local d="$p/Packages/nadena.dev.ndmf/__Generated"; mkdir -p "$d/a (Clo
 waits() { touch "$FAKE/waiting.$j"; for _ in $(seq 600); do [ -e "$FAKE/go.$j" ] && return; sleep 0.1; done; }
 save() { echo "scene $one $(date +%N)" > "$(scene $one)"; echo meta > "$(scene $one).meta"; echo "prefab $one" > "$p/Assets/$(dir $one)/Hitohako.prefab"; mkdir -p "$p/$(dir $one)Shots" "$OUT/$one/shots"; echo "png $one" > "$OUT/$one/shots/a.png"; echo "hyoushi $one" > "$OUT/$one/shots/00_hyoushi.png"; }
 fin() { echo "$1" > "$OUT/$one/end"; } # その着の結果
-send() { jq -r --arg f "Assets/$(dir "$1")" '.plans[] | select(.folder == $f) | .state + "/" + .planId' "$HITOHAKO_PLANS"; }; sending() { mkdir -p "$(send $1)"; echo t > "$(send $1)/sending"; echo "saved $1" >> "$(scene $1)"; }; result() { printf '%s\t%s\tid\tname\ttext\n' "$2" "$(basename "$(send $1)")" > "$(send $1)/result"; } # 道具（HitohakoUpdate.cs）が書く印
+send() { jq -r --arg f "Assets/$(dir "$1")" '.plans[] | select(.folder == $f) | .state + "/" + .planId' "$HITOHAKO_PLANS"; }; sending() { mkdir -p "$(send $1)"; echo t > "$(send $1)/sending"; echo "saved $1" >> "$(scene $1)"; }; result() { jq -r --arg f "Assets/$(dir "$1")" --arg v "$2" '.plans[] | select(.folder == $f) | [$v, .planId, .id, (if $v == "ok" then .names[-1] else .name end), "text"] | join("\t")' "$HITOHAKO_PLANS" > "$(send $1)/result"; } # 道具（HitohakoUpdate.cs）が書く印。結果は、判定・計画・ID・いまの名前・説明
 dry() { for i in $ids; do echo "target $i" >> "$(scene $i)"; echo dry > "$p/Assets/$(dir $i)/Hitohako.prefab"; echo dry > "$p/Assets/$(dir $i)/dry.mat"; done; } # 本人を呼ぶ前に、全部の場面へ更新先の ID が入る
 first() { echo ok > "$FAKE/$1"; echo owner > "$p/Assets/a b.png"; env -i bash -c '(exec -a /opt/unity/Editor/Unity sleep 300) & echo $! > "$1"' _ "$FAKE/owner" > /dev/null 2>&1; sleep 0.5; } # 本人が先に同じプロジェクトを開いて、直しを保存した
 if [ "$j" = build ]; then

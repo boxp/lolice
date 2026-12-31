@@ -21,7 +21,7 @@ update_action() { # その計画の 結果の印 送信中の印（yes/no）→ 
 send_plan() { # 成否が分からない計画がある 残りが全部そろっている 残りがある（yes/no）→ 更新の段ですること
   if [ "$1" = yes ]; then echo verify; elif [ "$3" != yes ]; then echo none; elif [ "$2" = yes ]; then echo update; else echo stop; fi
 }
-good_plan() { local re='^[0-9]{1,3}( (update|owari|build( [a-z][a-z0-9]{0,15}){0,6}))?$'; [[ "$1" =~ $re ]]; } # 依頼に使える言葉（relay.py と同じ）
+good_plan() { local re='^[0-9]{1,3}( (update|owari|build( [a-z][a-z0-9]{0,15}){0,12}))?$'; [[ "$1" =~ $re ]]; } # 依頼に使える言葉（relay.py と同じ）
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 set -uo pipefail

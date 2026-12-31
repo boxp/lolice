@@ -2,7 +2,7 @@
 # 常設の反映の受け口（hanei/relay.py、BOXP-1548）の試験。期待値は vault の Projects/hitohako-3d/vrchat-standing-reflection-spec.md 2節「受け口」の表から決めた。一式・計画・依頼・結果の渡し方は、一回限りの受け口（hitohako-relay-test.sh）と同じ決まり。
 # 終わった回の置き場は、Pod からは「消えたフォルダーにつながったままの場所」に見える（中にいても、数えると 0 個の名前しか無い）。ここでは、そのフォルダーを今いる場所にしているプロセスの /proc/<番号>/cwd で同じ形を作る。
 # 口へ送る担当の道具（scripts/vrchat-unity/hanei/hanei.sh）も、同じ口につないで見る（kubectl は偽物。Prometheus と Loki を読む ready と log は見ない）。
-# 使い方: bash tests/vrchat-unity/hanei-relay-test.sh（どこでも流せる。約10秒。場面ごとに別の番号の口で、同時に流す）
+# 使い方: bash tests/vrchat-unity/hanei-relay-test.sh（どこでも流せる。約15秒。場面ごとに別の番号の口で、同時に流す。待つ長さは、機械が混んでいても足りるように取ってある）
 set -u; export LC_ALL=C.UTF-8
 R="${HANEI_SRC:-$(cd "$(dirname "$0")/../../argoproj/vrchat-unity" && pwd)/hanei}"; TOP=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "${TOP:?}"' EXIT
 ok() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; { tail -n 4 "$T/log"; cat "$T/body"; } 2>/dev/null | sed "s/^/       /"; touch "$TOP/failed"; fi; }
@@ -15,9 +15,9 @@ app() { # $1=許可の番号 $2=期限まで何秒。読む設定を、いまの
 start() { # $*=環境変数
   mkdir -p "$T/s/in" "$T/s/out/dir"; (cd "$T/s/in" && exec sleep 100) & held=$!; IN=/proc/$held/cwd; for _ in $(seq 50); do [ "$(readlink "$IN")" = "$T/s/in" ] && break; sleep 0.1; done
   env UKE_IN="$IN" UKE_OUT="$T/s/out" UKE_APP="$T/app" UKE_PORT="$PORT" UKE_PERMIT=boxp-1-1 UKE_TICK=0.2 "$@" python3 -I "$R/relay.py" > "$T/log" 2>&1 & pid=$!
-  for _ in $(seq 50); do [ "$(c "$U/state" 2>/dev/null)" = 200 ] && return; kill -0 $pid 2>/dev/null || return; sleep 0.1; done
+  for _ in $(seq 150); do [ "$(c "$U/state" 2>/dev/null)" = 200 ] && return; kill -0 $pid 2>/dev/null || return; sleep 0.1; done
 }
-ends() { local i; for ((i = 0; i < 60; i++)); do kill -0 $pid 2>/dev/null || { wait $pid; return; }; sleep 0.1; done; return 9; } # 自分から正常に終わるか
+ends() { local i; for ((i = 0; i < 200; i++)); do kill -0 $pid 2>/dev/null || { wait $pid; return; }; sleep 0.1; done; return 9; } # 自分から正常に終わるか
 lives() { kill -0 $pid 2>/dev/null && [ "$(c "$U/state")" = 200 ]; }
 over() { rm -rf "${T:?}/s/in"; } # 回が終わって、置き場が外された
 c() { curl -sS --noproxy '*' --path-as-is -m 20 -o "$T/body" -w '%{http_code}' "$@"; }
@@ -36,9 +36,9 @@ echo '{"plans":{}}' > "$T/plansx"; ok "sha256 が違う計画は置かない" '[
 ok "一式の口に計画を、計画の口に一式を送っても置かない" '[ "$(c -T "$T/plans" "$U/kit")" = 422 ] && [ "$(c -T "$T/kit" "$U/plans")" = 422 ] && [ "$(inside)" = kit.tgz ]'
 ok "許可に書いた計画を置く" '[ "$(c -T "$T/plans" "$U/plans")" = 200 ] && cmp -s "$T/plans" "$T/s/in/plans.json" && [ "$(inside)" = "kit.tgz plans.json" ]'
 long="5 $(printf 'a%.0s' {1..300})"; n=0; m=0
-for w in 1 '2 build' '30 update' '5 build seifuku taiso' '6 build henshin seifuku shifuku kani taiso mizugi' '7 build dress2' '8 owari' '4 build' '' build owari '2; rm x' '2 play' '2 upload' '2 update build' '1234 build' $'2 update\nx' $'2 update\n' '2 update seifuku' '2 owari now' '2 build ../x' '2 build Dress' '2 seifuku' '2 build  taiso' '2 build taiso ' '2 build a b c d e f g' '２ build' "$long"; do
+for w in 1 '2 build' '30 update' '5 build seifuku taiso' '6 build henshin seifuku shifuku kani taiso mizugi' '7 build dress2' '8 owari' '4 build' '' build owari '2; rm x' '2 play' '2 upload' '2 update build' '1234 build' $'2 update\nx' $'2 update\n' '2 update seifuku' '2 owari now' '2 build ../x' '2 build Dress' '2 seifuku' '2 build  taiso' '2 build taiso ' '2 build a b c d e f g h i j k l' '2 build a b c d e f g h i j k l m' "9 build$(printf ' abcdefghijklmno%s' p{,,,,,,,,,,,})" '２ build' "$long"; do
   rm -f "$T/s/in/plan"; code=$(p "$w"); m=$((m + 1)); if good_plan "$w"; then [ "$code" = 200 ] && [ "$(cat "$T/s/in/plan")" = "$w" ] && n=$((n + 1)) || echo "     置かない: $w（$code）"; else [ "$code" = 400 ] && [ ! -e "$T/s/in/plan" ] && n=$((n + 1)) || echo "     置いた: $w（$code）"; fi
-done; ok "依頼に使える言葉は、流す側（kai.sh）と同じ（$n / $m）" '[ $n = $m ] && [ $m = 28 ]'
+done; ok "依頼に使える言葉は、流す側（kai.sh）と同じ（$n / $m）" '[ $n = $m ] && [ $m = 30 ]'
 p '4 build' > /dev/null; echo result > "$T/s/out/1.tar"; echo '{"state":"idle"}' > "$T/s/out/status.json"; echo secret > "$T/secret"; ln -s "$T/secret" "$T/s/out/link"; echo half > "$T/s/out/.half"
 ok "結果を取る" '[ "$(c "$U/out/1.tar")" = 200 ] && [ "$(cat "$T/body")" = result ]'
 ok "様子が見える" '[ "$(c "$U/state")" = 200 ] && [ "$(jq -c "[.in[].name,.out[].name,.status.state]" "$T/body")" = "[\"kit.tgz\",\"plan\",\"plans.json\",\"1.tar\",\"status.json\",\"idle\"]" ]'
@@ -73,9 +73,9 @@ ok "知らない言葉では、使い方を出して失敗で終わる" '! h nan
 s_asked() { app boxp-1-1 3600; start UKE_AFTER=1; p '3 owari' > /dev/null; sleep 1.5; ok "owari を頼んでも、回が終わるまでは終わらない" lives; over; ok "担当が頼んだ owari で回が終わったら、少し後に自分で終わる" ends; }
 s_again() { app boxp-1-1 3600; mkdir -p "$T/s/in"; printf '3 owari' > "$T/s/in/plan"; start UKE_AFTER=1; over; ok "口が起こし直されても、前に受け取った owari を覚えている" ends; }
 s_unasked() { app boxp-1-1 3600; start UKE_AFTER=1; echo result > "$T/s/out/1.tar"; over; sleep 2.5; ok "頼んでいないのに回が終わった時は、結果を渡すために残る" 'lives && [ "$(c "$U/out/1.tar")" = 200 ] && [ "$(cat "$T/body")" = result ]'; }
-s_late() { app boxp-1-1 1; start UKE_LATE=2; sleep 1.6; ok "期限が過ぎても、すぐには終わらない" lives; ok "期限の後、決めた時間がたつと、自分で終わる" ends; }
-s_longer() { app boxp-1-1 1; start UKE_LATE=2; app boxp-1-1 3600; sleep 4; ok "期限が延びたら、延びた期限で数える" lives; app boxp-1-1 -10; ok "決めた時間が、もう過ぎていれば終わる" ends; }
-s_lost() { app boxp-9-1 3600; start UKE_LOST=2; sleep 1; ok "番号の違う許可を見ても、すぐには終わらない（設定が後から届く事がある）" lives; app boxp-1-1 3600; sleep 1.6; ok "その間に、自分の番号の許可が届けば続ける" 'lives && [ "$(p "1")" = 200 ]'; app boxp-9-1 3600; ok "番号の違う許可が続いたら、自分で終わる" ends; }
+s_late() { app boxp-1-1 1; start UKE_LATE=6; sleep 1.6; ok "期限が過ぎても、すぐには終わらない" lives; ok "期限の後、決めた時間がたつと、自分で終わる" ends; }
+s_longer() { app boxp-1-1 1; start UKE_LATE=6; app boxp-1-1 3600; sleep 8; ok "期限が延びたら、延びた期限で数える" lives; app boxp-1-1 -10; ok "決めた時間が、もう過ぎていれば終わる" ends; }
+s_lost() { app boxp-9-1 3600; start UKE_LOST=6; sleep 1; ok "番号の違う許可を見ても、すぐには終わらない（設定が後から届く事がある）" lives; app boxp-1-1 3600; sleep 6; ok "その間に、自分の番号の許可が届けば続ける" 'lives && [ "$(p "1")" = 200 ]'; app boxp-9-1 3600; ok "番号の違う許可が続いたら、自分で終わる" ends; }
 
 i=0; for s in s_give s_closed s_tool s_asked s_again s_unasked s_late s_longer s_lost; do i=$((i + 1)); ( T=$TOP/$s; PORT=$((${PORT:-18540} + i)); U="http://127.0.0.1:$PORT"; pid=; held=; mkdir -p "$T"; trap 'kill $pid $held 2>/dev/null' EXIT; echo kit > "$T/kit"; echo '{"plans":[]}' > "$T/plans"; $s ) > "$TOP/$s.out" 2>&1 & done; wait
 cat "$TOP"/*.out; n=$(cat "$TOP"/*.out | grep -c '^ok '); [ ! -e "$TOP/failed" ] && [ "$n" = 52 ] && echo "all ok（$n 件）" || { echo "FAILED（ok $n 件）"; exit 1; }

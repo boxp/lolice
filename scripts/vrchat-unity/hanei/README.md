@@ -84,12 +84,13 @@ $K tojiru --plans $W/hanei/plans.json --state $W/hanei/out/state.json --kekka $W
 | 試験 | 中身 | 流す所 |
 |---|---|---|
 | `tests/vrchat-unity/hanei-kyoka-test.bb` | 承認の読み方・許可の形・計画・台帳・聞く文 | どこでも（3秒） |
-| `tests/vrchat-unity/hanei-relay-test.sh` | 口と `hanei.sh` | どこでも（5秒） |
+| `tests/vrchat-unity/hanei-relay-test.sh` | 口と `hanei.sh` | どこでも（15秒） |
 | `tests/vrchat-unity/hanei-manifest-test.sh` | クラスタに出る設定。許可を替えても Unity の Pod が変わらない事 | どこでも（2秒） |
 | `tests/vrchat-unity/hanei-run-test.sh` | 常駐の台本と、1回分を流す台本。Unity は偽の物 | 本番と同じイメージの中（場面を分けて流すと1分半） |
+| `tests/vrchat-unity/hanei-tooshi-test.sh` | 上の手順の1〜7を、道具・口・台本をつないで通す。Unity と本人の返事は偽の物。`KIT=` と `SETS=` で、本物の一式でも流せる | `bb` がある所（15秒） |
 | `tests/vrchat-unity/hanei-stage-test.sh` | Unity の中で動く台本。順に流す所と、更新の段（`hitohako-line-test.sh` の例と並びの全部） | 本番と同じイメージの中（全部で5分。`DEPTH=0 MORE=0 SWEEP=0` で30秒） |
 | `tests/vrchat-unity/hanei-tla/run-tlc.sh` | 順番の模型（TLA+）。守りを1つ外すと、狙った性質が破れる事も見る | Java と TLC がある所 |
 
-下の3つは CI では流れない（SDK・Unity・TLC を置けないため）。台本を直した時は、担当が流して PR に結果を書く。
+どれも CI では流れない。台本・道具・設定を直した時は、担当が流して PR に結果を書く。
 
 見ていない事: 本物の Unity で、1回の起動で何着も続けて組み立てた時の動きと時間。最初の本番で確かめて、仕様の8節を実測に直す。

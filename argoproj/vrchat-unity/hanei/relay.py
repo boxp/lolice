@@ -23,7 +23,7 @@ E = os.environ.get
 IN, OUT, APP, PERMIT = E("UKE_IN", "/in"), E("UKE_OUT", "/out"), E("UKE_APP", "/app"), os.environ["UKE_PERMIT"]
 TICK, AFTER, LATE, LOST = float(E("UKE_TICK", "5")), int(E("UKE_AFTER", "600")), int(E("UKE_LATE", "86400")), int(E("UKE_LOST", "600"))
 FIXED = {"/kit": ("kit", "kit.tgz"), "/plans": ("plans", "plans.json")}  # 送り先 → 許可の項目・置く名前
-PLAN = re.compile(rb"[0-9]{1,3}( (update|owari|build( [a-z][a-z0-9]{0,15}){0,6}))?")
+PLAN = re.compile(rb"[0-9]{1,3}( (update|owari|build( [a-z][a-z0-9]{0,15}){0,12}))?")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 last = b""  # 最後に受け取った依頼
 
@@ -115,7 +115,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def take_plan(self, size):
         global last
-        words = self.rfile.read(size) if 0 < size <= 200 else b""
+        words = self.rfile.read(size) if 0 < size <= 300 else b""  # いちばん長い依頼（12着）で213
         if len(words) != size or not PLAN.fullmatch(words):
             return "決めた言葉ではないので置きません"
         try:
@@ -176,7 +176,7 @@ try:
         if old.startswith((".fixed-", ".plan-")):
             os.unlink(f"{IN}/{old}")
     with open(f"{IN}/plan", "rb") as f:
-        last = f.read(200)
+        last = f.read(300)
 except OSError:
     pass
 server = http.server.ThreadingHTTPServer(("0.0.0.0", int(E("UKE_PORT", "80"))), Handler)
