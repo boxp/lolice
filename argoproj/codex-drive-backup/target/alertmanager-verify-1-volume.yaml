@@ -1,0 +1,19 @@
+# BOXP-1522（Obsidian Projects/codex-drive-backup/spec.md §7-7 手順 1）:
+# alertmanager-main-db-alertmanager-main-0 の初回の世代（backup-afdb336169364f34、2026-12-31T06:00:08Z）を別名 volume へ戻す。
+# 本番の volume・PVC には触れない。副本 1・usb-ssd のみ。定期ジョブは付けない。
+# Prune=false は付けない: 合格を記録した後の片付けでこのファイルを外すと Argo CD の prune で消える。
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: alertmanager-drive-verify-1
+  namespace: longhorn-system
+spec:
+  fromBackup: "s3://codex@us-east-1/?backup=backup-afdb336169364f34&volume=pvc-287649f1-0bea-4cbd-beee-5a4b5c03a403"
+  backupTargetName: codex-drive
+  size: "1073741824"
+  numberOfReplicas: 1
+  diskSelector:
+    - usb-ssd
+  frontend: blockdev
+  accessMode: rwo
+  dataEngine: v1
