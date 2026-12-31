@@ -140,7 +140,7 @@ take_kit() { # 許可の sha256 の一式が届いていれば開く。自分の
 # ---- 控えと片付け
 listing() { (cd "$1" && find Assets Packages ProjectSettings -type f -printf '%H/%P\t%s\t%T@\n' 2>/dev/null | LC_ALL=C sort); }
 now_seen() { (cd "$SRC" && find Assets Packages ProjectSettings -type f -printf '%H/%P\t%s\t%T@\t%C@\t%i\n' 2>/dev/null | LC_ALL=C sort); } # 本物の一覧に、状態の時刻と、ファイルの番号も足した物。どれも前と同じなら、中身も同じとみなす
-made() { (cd "$SRC" && { printf '%s\n' "$NEW_SCENE" "$NEW_SCENE.meta" "$AVATAR.meta"; find "$AVATAR" -type f; } | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum) 2>/dev/null | sha256sum | cut -c1-64; } # 組み立てた着の中身の控え
+made() { (cd "${1:-$SRC}" && { printf '%s\n' "$NEW_SCENE" "$NEW_SCENE.meta" "$AVATAR.meta"; find "$AVATAR" -type f; } | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum) 2>/dev/null | sha256sum | cut -c1-64; } # $1=見る場所（無ければ本物）。組み立てた着の中身の控え
 drop_backup() { rm -f "${S:?}/backup.ok" "${S:?}/backup.seen"; rm -rf "${B:?}" "${S:?}/backup.txt" "${S:?}/stage" "${S:?}/after.first" "${S:?}/after.diff"; } # 控えを捨てる（次は、まるごと取る）
 same_backup() { [ -s "$S/backup.seen" ] && listing "$B" > "$S/backup.txt" && [ -s "$S/backup.txt" ] && cmp -s "$S/backup.txt" <(listing "$SRC"); } # 控えの一覧が、本物の一覧と同じか
 renew() { # 前の段の控えを、いまの本物に合わせる。前に写した時と少しでも違う物・増えた物だけを写し、無くなった物は外す
@@ -222,9 +222,9 @@ thin() { # 横へ移した控え（*.all）から、いまの本物と同じ物�
   done; rm -f "${S:?}/.now"; rmdir "${KEPT:?}" 2>/dev/null; return 0
 }
 area() { (cd "$SRC" && find "$AVATAR" "$AVATAR.meta" "$NEW_SCENE" "$NEW_SCENE.meta" -type f -printf '%p\t%s\t%T@\n' 2>/dev/null | LC_ALL=C sort); } # いま見ている着の、いまの形
-stain() { # 控えから戻さないまま、本人の Unity に譲る前に: 更新の段でこちらが汚したままの着の、いまの形を覚える（stained）。検査した時の形とは違っていても、この形のままなら、本人の手は入っていない
-  local v='' ids='' i; [ -f "$S/backup.ok" ] && [ -f "$S/stage" ] && read -r v ids < "$S/stage"; [ "$v" = update ] || return 0
-  for i in $ids; do [ -n "${DIR[$i]:-}" ] || continue; pick "$i"; [ ! -f "$K/built" ] || touched || [ "$(made)" = "$(cat "$K/built")" ] || area | put_file "$K/stained"; done
+stain() { # 控えから戻さないまま、本人の Unity に譲る前に: こちらの Unity が汚したままの着の、いまの形を覚える（stained）。控えの中では検査した時のままなのに、本物では違う着だけ（段の前から本人の手が入っていた着は、控えの中でも違う）。この形のままなら、本人の手は入っていない
+  local i; [ -f "$S/backup.ok" ] && [ -f "$S/stage" ] || return 0
+  for i in "${ALL[@]}"; do pick "$i"; [ ! -f "$K/built" ] || touched || [ "$(made)" = "$(cat "$K/built")" ] || [ "$(made "$B")" != "$(cat "$K/built")" ] || area | put_file "$K/stained"; done
 }
 set_aside() { # 本人が Unity を使い始めた後は、控えから戻さない（その間に本人が直した物を消してしまう）。戻し終わっていない控えは残し、そうでない控えは捨てる
   local t; [ -f "$S/backup.ok" ] || { drop_backup; return 0; }
@@ -265,8 +265,8 @@ recover() { # 前の段が、本物を開いている途中で止まっていた
   editor_open owner && return 0
   for i in "${ALL[@]}"; do
     pick "$i"; if [ -f "$K/placed" ] && [ ! -f "$K/built" ]; then drop_new
-    elif [ -f "$K/stained" ] && ! sent "$i"; then # 汚れたままの着。覚えた形のままなら外し、本人の手が入っていれば残す
-      if [ "$(area)" = "$(cat "$K/stained")" ]; then drop_new && say "$i: 更新の段が途中で切れて、戻さないままになっていたので、外しました（送る時は、組み立て直す）"; else rm -f "${K:?}/stained"; fi
+    elif [ -f "$K/stained" ] && ! sent "$i"; then # 汚れたままの着。覚えた形のままなら、消さずに移して外す。本人の手が入っていれば残す
+      if [ "$(area)" = "$(cat "$K/stained")" ]; then drop_new keep && say "$i: 段が途中で止まり、戻さないままになっていたので、外しました（送る時は、組み立て直す）"; else rm -f "${K:?}/stained"; fi
     else settle; fi
   done
   return 0
@@ -344,7 +344,7 @@ stage() { # $1=build | update | verify $2…=着 → 0 最後まで流れて、�
   for ((n = 0; n < 60; n++)); do kill -0 "$pid" 2>/dev/null || editor_open ours || break; [ -f "$L/end" ] || break; sleep 1; done
   shut; pkill -f -- "-logFile $L/editor.raw" 2>/dev/null; wait "$pid" 2>/dev/null; untool
   # 3回続けて見えて譲った時は、いま閉じていても（こちらが閉じている間に、保存して閉じた）戻さない
-  if [ $first -ge 3 ] || { [ $first -gt 0 ] && editor_open owner; }; then say "$v: ご本人の Unity が先に開いたので、こちらは閉じて待ちます"; set_aside; return 2; fi
+  if [ $first -ge 3 ] || { [ $first -gt 0 ] && editor_open owner; }; then say "$v: ご本人の Unity が先に開いたので、こちらは閉じて待ちます"; stain; set_aside; return 2; fi
   tidy_log "$L/editor.raw" "$L/editor.log"; tidy_log "$L/cli.raw" "$L/cli.txt"; [ "$v" != build ] || publish "$@"
   r=0; [ -s "$L/end" ] || { r=1; lost "$v" "Unity が途中で終わった（$((SECONDS - t))秒）" > "$L/end"; }
   put_back "$L" "$v" "$@" || { r=1; BROKE=1; echo broken >> "$L/end"; } # 戻せなくても、結果の行は書く（送ったかもしれない体を隠さない）
@@ -433,7 +433,8 @@ owari() { # 回を終える → 1 まだ片付いていない（時間をおい�
   local i mada=''; state owari "この回を終えます。前からあったファイルを始める前と同じにして、送らなかった着を外します"
   recover || { state owari "戻せない物か、読めない物があるので、まだ片付きません（記録を見てください）"; return 1; }; sweep
   for i in "${ALL[@]}"; do # 送らなかった着（前のままだった着も）を外す。送った着・送ったか分からない着・本人の手が入った着は残す
-    pick "$i"; if unsettled; then mada=1; continue; fi; [ -f "$K/built" ] && ! sent "$i" && [ "$(made)" = "$(cat "$K/built")" ] || continue
+    pick "$i"; if unsettled; then mada=1; continue; fi; [ -f "$K/built" ] && [ ! -f "$K/stained" ] && ! sent "$i" || continue # 汚れたままの着は、本人の Unity が閉じた後に recover が外す
+    [ "$(made)" = "$(cat "$K/built")" ] || { say "$i: 検査した後に中身が変わっている（ご本人の手が入った）ので、残します"; continue; }
     if editor_open owner; then mada=1; else drop_new && say "$i: 送らなかったので外しました" || mada=1; fi
   done
   ! half_done && [ -z "$mada" ] || { state owari "ご本人の Unity が開いているか、戻せない物があるので、まだ片付きません"; return 1; }

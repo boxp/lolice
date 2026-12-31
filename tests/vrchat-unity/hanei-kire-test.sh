@@ -48,7 +48,7 @@ now() { jq -r ".$1" "$S/out/status.json"; }
 kakeru() { local i; for i in henshin seifuku shifuku; do [ -e "$N/p-$i-1/sending" ] || [[ " $(now built) " == *" $i "* ]] || return 0; done; return 1; } # まだ送っていないのに、外れた着がある（組み立て直す）
 hoka() { grep -v '^Assets/a b.png ' | grep -vxE 'png|owner'; } # 本人が直す1つのほか
 nagasu() { # $1=流れ $2=切る所の番号（0 は切らない）→ 終わりの形が違えば、その訳
-  local nagare=$1 k=$2 n=1 i p why='' b=ok png=png; [ $nagare != yameru ] || b=dirty; new "$nagare$k" $b; echo "$k" | tee "$C/ban" > "$C/cutat"; : > "$C/steps"; : > "$C/sends"; [ $KATA != honnin ] || touch "$C/kirei" # 本人が先に開いた時は、こちらの Unity が変えた物を戻せない（控えに残す）ので、変えない Unity で見る
+  local nagare=$1 k=$2 n=1 i p why='' b=ok png=png; [ $nagare != yameru ] && [ $KATA != honnin ] || b=dirty; new "$nagare$k" $b; echo "$k" | tee "$C/ban" > "$C/cutat"; : > "$C/steps"; : > "$C/sends"; [ $KATA != honnin ] || touch "$C/kirei" # 本人が先に開いた時は、こちらの Unity が変えた物を戻せない（控えに残す）ので、前からあったファイルは変えない Unity で見る。前に組み立てた着は汚す
   case $nagare in dame) echo fail > "$C/build.seifuku" ;; fumei | tsugi) echo cut2 > "$C/update"; echo absent > "$C/verify" ;; esac
   ship; BASH_ENV="$T/kire.sh" go; tanomu '' 'idle 1' || why+="組み立てが終わらない/"
   if [ $nagare = tsugi ]; then # 成否が分からないまま許可が消え、同じ計画の許可を出し直す
