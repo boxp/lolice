@@ -2,7 +2,7 @@
 
 ひとはこの、いまある非公開の体を、同じ ID のまま更新する時に、担当が使う道具と手順。決まりの正本は Obsidian vault の `Projects/hitohako-3d/vrchat-standing-reflection-spec.md`。本人の Unity の横で動く側は、`argoproj/vrchat-unity/README.md` の「ひとはこの反映（常設）」。
 
-- `kyoka.bb`: 本人に聞く文・許可（1回限り）・計画・台帳の締めを作る。通信しない。
+- `kyoka.bb`: 本人に聞く文・許可（1回限り）・計画・台帳の締めを作る。通信しない。`kiku`（聞く文）・`tsukuru`（作る）・`miru`（見る）・`nobasu`（延ばす）・`tomeru`（止める）・`nashi`（無くす）・`tojiru`（締める）。
 - `hanei.sh`: 許可がある間だけ置かれる口と話す（送る・頼む・様子を見る・受け取る）。引数なしで流すと、使い方が出る。
 
 ## 守ること
@@ -57,7 +57,7 @@ $H matsu '[.out[].name] | index("gate.png")' 40; $H get $W/hanei/out gate   # �
 $H matsu '.status.request == "2 update" and .status.state == "idle"' 600; $H get $W/hanei/out
 $H plan '3 owari'; $H matsu '.status.detail | startswith("片付けました")' 30; $H get $W/hanei/out   # 口は、終わって10分で自分で閉じる
 
-# 7. 台帳を締める（最後に流した update の番号の tar）
+# 7. 台帳を締める（最後に流した update の番号の tar。update を流していなければ、最後の tar）
 $K tojiru --plans $W/hanei/plans.json --state $W/hanei/out/state.json --kekka $W/hanei/out/2.tar
 ```
 
@@ -75,7 +75,9 @@ $K tojiru --plans $W/hanei/plans.json --state $W/hanei/out/state.json --kekka $W
 | 本人の番が、期限までに終わりそうにない | 期限の前に `$K nobasu` の PR を出す（元の承認がいまも有効な時だけ延びる）。過ぎたら、送っている体が終わるのを待って、片付けて終わる。やり直すには、同じ承認から `--mae` を付けて作り直す（もう入った着は除かれる） |
 | 台本が途中で止まった（`$H log` に「try を上げた許可が入るまで」） | 台本を直す PR に、`$K nobasu` の変更を一緒に入れる。`try` が上がった所で、直した台本に替わって続きから動く |
 | 1つの Unity で続けて組み立てると、おかしい | `tsukuru` に `--together false` を付けると、1着ずつ開く |
-| すぐ止めたい | `$K nashi` の PR。始まっていた回は、送っている体が終わるのを待ち、前からあったファイルを戻し、送らなかった着を外して終わる |
+| すぐ止めたい | `$K tomeru` の PR（期限を今にする。Pod は作り直さない）。始まっていた回は、送っている体が終わるのを待ち、前からあったファイルを戻し、送らなかった着を外して終わる。口は1日残るので、結果を受け取って、手順の7で台帳を締める |
+| 許可を作ったが、マージせずにやめる（一式を直す事になった など） | `$K nashi`。3つのファイルを元に戻し、台帳の「結果待ち」も消す。マージした後の許可には `tomeru` を使う（`nashi` だと口も外れて、結果を受け取れない） |
+| 始まらないまま期限が来た | 様子の `status` も `out` も空。同じ一式でやり直すなら、同じ承認から `--mae` を付けて作り直す（計画は同じ物を使う）。やめるなら、`tojiru` を `--kekka` なしで流して「結果待ち」を消す |
 
 ## 試験
 

@@ -272,5 +272,5 @@ Deployment の受け口は、外すと Pod が作り直されるので空のま�
 - 台本を直しても、始まっている回は、始めた時の台本を使い続ける。直した台本に替えるのは、許可の `try` を上げた時だけ（`kyoka.bb nobasu`）。
 - 様子は Loki の `hanei:`・`hanei[<許可の番号>]:`・`hanei-uke:` の行と、デスクトップ右下の窓に出る。
 
-止め方: 許可をやめる（`kyoka.bb nashi` の PR。Pod は作り直さない）。始まっていた回は、送っている体が終わるのを待ってから片付けて終わる。
+止め方: 許可の期限を今にする（`kyoka.bb tomeru` の PR。Pod は作り直さない）。始まっていた回は、送っている体が終わるのを待ってから片付けて終わる。口は1日残り、結果を受け取れる。
 試験: `tests/vrchat-unity/hanei-*`（一覧は `scripts/vrchat-unity/hanei/README.md`）。

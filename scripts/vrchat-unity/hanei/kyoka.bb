@@ -1,5 +1,5 @@
 #!/usr/bin/env bb
-;; BOXP-1548: 常設の反映の「許可」（argoproj/vrchat-unity/hanei/kyoka.json）を作る・延ばす・やめる道具。本人に聞く文と、終わった後の台帳の締めも、ここで作る。
+;; BOXP-1548: 常設の反映の「許可」（argoproj/vrchat-unity/hanei/kyoka.json）を作る・延ばす・止める・無くす道具。本人に聞く文と、終わった後の台帳の締めも、ここで作る。
 ;; 仕様: Obsidian vault Projects/hitohako-3d/vrchat-standing-reflection-spec.md 2節と5節。使い方は README.md。
 ;; - 許可は、票の Conditions にある、いま有効な本人の承認からだけ作る。有効かどうかは task_board_todos.bb の答えをそのまま使い、ここでは決めない。
 ;; - 承認の文を読む所は、迷ったら作らない側に倒してある。作れなかった時は、手で許可を書かずに、`kiku` の文で本人に聞き直す。
@@ -130,20 +130,29 @@
 (defn miru "いまの許可と、3つのファイルが合っているか" [o]
   (let [doc (slurp (file-of o "kyoka.json"))] (check-shape o doc) (doseq [[n s] (wanted-files o doc)] (when-not (= s (slurp (file-of o n))) (stop n " が、許可と合っていない（手で直さず、道具で作り直す）"))) (show (json/parse-string doc true))))
 (defn nobasu "期限を延ばす。やり直しの番号が上がるので、直した台本にも替わる" [o]
-  (let [h (hours o) {:keys [permit basis] :as k} (read-json (file-of o "kyoka.json")) _ (when (= "none" permit) (stop "延ばす許可が無い")) a (approval o (:ticket basis) (:cd basis))]
+  (let [h (hours o) {:keys [permit basis] :as k} (read-json (file-of o "kyoka.json")) _ (when (= "none" permit) (stop "許可が無い")) a (approval o (:ticket basis) (:cd basis))]
     (when-not (= (:approval basis) (short-digest (:hash a))) (stop "元の承認の行が、作った時から書き替わっている"))
     (let [doc (pretty (-> k (assoc :until (until-in h)) (update :try inc)))] (put! o doc) (show (json/parse-string doc true)))))
-(defn nashi "許可をやめる。始まっていた回は、片付けて終わる" [o] (put! o none) (println "許可なし"))
-(defn tojiru "終わった回の様子（hanei.sh state）と結果（最後の <番号>.tar）で、台帳の「結果待ち」を締める" [{:keys [ledger plans state kekka] :as o}]
-  (series/need o :plans :state :kekka)
-  (let [{:keys [permit outfits] :as k} (read-json (file-of o "kyoka.json")) {:keys [id detail unsure updated] :as st} (:status (read-json state)) ps (:plans (read-json plans)) seen (into {} (map #(str/split % #"=" 2)) (remove str/blank? (str/split (str updated) #" ")))]
-    (when-not (and (= id permit) (= (series/sha256 plans) (get-in k [:plans :sha256]))) (stop "別の回の様子か、別の計画"))
-    (when-not (and (= "owari" (:state st)) (str/starts-with? (str detail) "片付けました")) (stop "回が、まだ終わっていない: " detail))
+(defn tomeru "すぐ止める: 期限を今にする。始まっていた回は、送っている体が終わるのを待ってから、片付けて終わる。口は残るので（1日）、結果を受け取って台帳を締められる" [o]
+  (let [k (read-json (file-of o "kyoka.json")) _ (when (= "none" (:permit k)) (stop "許可が無い")) doc (pretty (assoc k :until (until-in 0)))] (put! o doc) (show (json/parse-string doc true))))
+(defn nashi "許可を無くす。まだ main に入れていない許可なら（1度も送れないので）、台帳の「結果待ち」も消す" [{:keys [ledger] :as o}]
+  (let [{:keys [permit kit outfits]} (read-json (file-of o "kyoka.json")) in-main (some #(= permit (:permit %)) (past o)) l (series/load-ledger ledger)
+        ours (for [[s {{plan :plan k :kit id :planId} :pending}] (:series l) :when (and id (= [(:sha256 kit) send-marks] [(:sha256 k) (:state plan)]) (some #(= (last (:names plan)) (:name %)) outfits))] [s id])]
+    (put! o none) (println "許可なし")
+    (cond (= "none" permit) nil
+          in-main (println "この許可は main に入っているので、台帳は変えない。口も外れるので、結果をまだ受け取っていなければ、nashi ではなく tomeru を使う")
+          (seq ours) (do (series/save! ledger (reduce (fn [l [s]] (update-in l [:series s] dissoc :pending)) l ours)) (println "台帳の「結果待ち」を消した:" (str/join " " (map second ours)))))))
+(defn tojiru "終わった回の様子（hanei.sh state）と結果（最後の <番号>.tar）で、台帳の「結果待ち」を締める。始まらないまま期限が来た回（様子も結果も無い）は、様子だけで締める" [{:keys [ledger plans state kekka] :as o}]
+  (series/need o :plans :state)
+  (let [{:keys [permit outfits] :as k} (read-json (file-of o "kyoka.json")) s (read-json state) {:keys [id detail unsure updated] :as st} (:status s) never (and (= permit (:permit s)) (false? (:open s)) (nil? st) (empty? (:out s))) ps (:plans (read-json plans)) seen (into {} (map #(str/split % #"=" 2)) (remove str/blank? (str/split (str updated) #" ")))]
+    (when-not never (series/need o :kekka))
+    (when-not (and (or never (= id permit)) (= (series/sha256 plans) (get-in k [:plans :sha256]))) (stop "別の回の様子か、別の計画"))
+    (when-not (or never (and (= "owari" (:state st)) (str/starts-with? (str detail) "片付けました"))) (stop "回が、まだ終わっていない: " detail))
     (when-not (str/blank? unsure) (stop "送信の成否が分からない体がある: " unsure))
     (fs/with-temp-dir [t {}]
       (series/save! ledger
         (reduce (fn [l [{:keys [id] :as outfit} {:keys [planId series name] :as p}]]
-                  (let [r (p/sh "tar" "xOf" kekka "--wildcards" (str "*/send/" planId "/result")) line (when (zero? (:exit r)) (not-empty (:out r))) f (str t "/r")]
+                  (let [r (when-not never (p/sh "tar" "xOf" kekka "--wildcards" (str "*/send/" planId "/result"))) line (when (and r (zero? (:exit r))) (not-empty (:out r))) f (str t "/r")]
                     (when-not (= (get seen id) (some-> line (str/split #"\t") first)) (stop "様子と結果が合わない: " (:name outfit) "（様子 " (get seen id) "、結果 " (some-> line (str/split #"\t") first) "）"))
                     (spit f (or line (str/join "\t" ["unchanged" planId (:id p) name "送っていない"]))) ; 送信中の印も結果も無い
                     (println (str (:name outfit) ": " (or (get seen id) "送っていない"))) (series/close l {:series series :result f})))
@@ -153,7 +162,7 @@
   (when (odd? (count args)) (stop "引数は --名前 値 の組にする"))
   (let [vault (System/getenv "CODEX_TASK_BOARD_VAULT") given (into {} (map (fn [[k v]] [(keyword (str/replace k #"^--" "")) v]) (partition 2 args))) v (:vault given vault)
         o (merge {:vault v :ledger (str v "/Projects/hitohako-3d/vrchat-series.json") :repo (str (fs/normalize (fs/path here "../../.."))) :todos "/opt/codex-workspace/task-board/task_board_todos.bb" :run (System/getenv "CODEX_TASK_BOARD_RUN_ID")} given)]
-    (case cmd "kiku" (kiku o) "tsukuru" (tsukuru o) "miru" (miru o) "nobasu" (nobasu o) "nashi" (nashi o) "tojiru" (tojiru o)
-      (stop "使い方: kyoka.bb kiku|tsukuru|miru|nobasu|nashi|tojiru --名前 値 …（README.md）"))))
+    (case cmd "kiku" (kiku o) "tsukuru" (tsukuru o) "miru" (miru o) "nobasu" (nobasu o) "tomeru" (tomeru o) "nashi" (nashi o) "tojiru" (tojiru o)
+      (stop "使い方: kyoka.bb kiku|tsukuru|miru|nobasu|tomeru|nashi|tojiru --名前 値 …（README.md）"))))
 (when (= *file* (System/getProperty "babashka.file"))
   (try (apply run *command-line-args*) (catch clojure.lang.ExceptionInfo e (if (:stop (ex-data e)) (do (binding [*out* *err*] (println "止めました:" (ex-message e))) (System/exit 1)) (throw e)))))

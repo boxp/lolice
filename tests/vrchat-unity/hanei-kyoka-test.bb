@@ -134,9 +134,27 @@
   (refuses w "72時間より先へは延ばさない" "--hours" #(call w "nobasu" "--hours" "80"))
   (approve! w ["CD-02" direct {:kind "cancelled" :in-force? nil}]) (refuses w "承認が取り消されていたら、延ばさない" "いま有効な【承認】ではない" #(call w "nobasu"))
   (approve! w ["CD-02" (str direct "。") {}]) (refuses w "承認の行が書き替わっていたら、延ばさない" "書き替わ" #(call w "nobasu"))
+  (approve! w ["CD-02" direct {:kind "cancelled" :in-force? nil}])
+  (let [b (files w) k (permit-of w) l (slurp (:ledger w)) [pass out] (call w "tomeru")]
+    (ok "止める: 期限だけが今になる。承認が取り消された後でも止められる" (and pass (= (dissoc k :until) (dissoc (permit-of w) :until)) (<= -5 (- (until-s (permit-of w)) (now-s)) 0)) out)
+    (ok "止めても、口と台帳は変わらない（結果を受け取って、締めるため）" (and (= l (slurp (:ledger w))) (= (dissoc b (str (:repo w) "/" hanei "/kyoka.json")) (dissoc (files w) (str (:repo w) "/" hanei "/kyoka.json")))))
+    (ok "止めた後の3つのファイルも、合っている" (let [[pass out] (call w "miru")] (and pass (str/includes? out "期限切れ")))))
   (approve! w ["CD-02" direct])
   (ok "none に戻す" (first (call w "nashi"))) (ok "戻すと、初めの3つのファイルと1字も違わない" (= (select-keys before (map #(str (:repo w) "/" hanei "/" %) ["kyoka.json" "kustomization.yaml" "uke/relay.yaml"])) (select-keys (files w) (map #(str (:repo w) "/" hanei "/" %) ["kyoka.json" "kustomization.yaml" "uke/relay.yaml"]))))
-  (refuses w "許可が無ければ、延ばせない" "許可が無い" #(call w "nobasu")))
+  (refuses w "許可が無ければ、延ばせない" "許可が無い" #(call w "nobasu")) (refuses w "許可が無ければ、止める物も無い" "許可が無い" #(call w "tomeru")))
+
+;; 作った許可を使わずにやめる・始まらないまま期限が来た
+(let [w (setup "stop") {:keys [d]} w waiting #(map (comp :planId :pending) ((juxt :s-henshin :s-kani) (ledger-of w))) re-kit (fn [s] (spit (str d "/k/hitohako/HitohakoKani10/Hitohako.fbx") s) (sh {:dir (str d "/k")} "tar" "czf" (str d "/kit.tgz") "hitohako"))
+      state (fn [m] (spit (str d "/state.json") (json/generate-string (merge {:permit "boxp-9-1" :until "2027-01-01T00:00:00Z" :open false :in [] :out [] :status nil} m)))) close #(call w "tojiru" "--plans" (str d "/out/plans.json") "--state" (str d "/state.json"))]
+  (main! w) (approve! w ["CD-02" direct]) (make w)
+  (let [[pass out] (call w "nashi")] (ok "main に入れていない許可をやめると、台帳の「結果待ち」も消える" (and pass (= [nil nil] (waiting)) (str/includes? out "s-kani-10-4")) out))
+  (re-kit "直した物") (let [[pass out] (make w)] (ok "直した一式で、改めて作れる。計画は新しい番号" (and pass (= ["s-henshin-7-4" "s-kani-10-5"] (waiting))) out))
+  (spit (:ledger w) (json/generate-string (assoc-in (json/parse-string (slurp (:ledger w)) true) [:series :s-kani :pending :kit :sha256] "other"))) (call w "nashi")
+  (ok "ほかの一式の「結果待ち」は消さない" (= [nil "s-kani-10-5"] (waiting)))
+  (spit (:ledger w) (json/generate-string (update-in (json/parse-string (slurp (:ledger w)) true) [:series :s-kani] dissoc :pending))) (make w) (main! w)
+  (let [b (waiting) [pass out] (call w "nashi")] (ok "main に入った許可をやめても、台帳は変えない（回が終わってから締める）" (and pass (= b (waiting)) (str/includes? out "tomeru")) out)) (sh {:dir (:repo w)} "git" "checkout" "-q" ".")
+  (doseq [[what m] {"始まる前" {:open true} "もう何か結果がある" {:out [{:name "1.tar" :bytes 1}]} "別の許可の口" {:permit "boxp-9-2"}}] (state m) (refuses w (str "始まらなかった回として締めない: " what) "" close))
+  (state {}) (let [[pass out] (close)] (ok "始まらないまま期限が来た回は、結果が無くても「結果待ち」を消せる" (and pass (= [nil nil] (waiting))) out)))
 
 (let [w (setup "again") led #(spit (:ledger w) (json/generate-string (update (json/parse-string (slurp (:ledger w)) true) :series %)))]
   (main! w) (approve! w ["CD-02" direct] ["CD-03" (str direct "（2回目）")]) (make w) (main! w)
