@@ -101,13 +101,6 @@ spec:
               value: "true"
             - name: KOHAKO_TELOP_USERNAME
               value: system:serviceaccount:codex-workspace:codex-workspace
-            # BOXP-1474: 家のコハコが自分から話しかける試行の開始時刻。ここからちょうど 72 時間で自動的に終わる（長さは BFF の定数。
-            # 再起動では延びない。この値を新しくしない）。消すとすぐ止まる。判定の中継は codex-workspace の kohako-talk-relay
-            # （audience kohako-bff-talk の token だけを通す）。
-            - name: KOHAKO_TALK_START_AT
-              value: "2026-12-28T15:00:00+09:00"
-            - name: KOHAKO_TALK_USERNAME
-              value: system:serviceaccount:codex-workspace:codex-workspace
             # BOXP-1403: VRChat の接触の信号を受ける UDP のポート（service-vrchat-osc.yaml）。口が開くのは本人が家の ?vrchat=1 で
             # 始めている間だけ（最長 60 分）。外すと始められない。
             - name: KOHAKO_VRCHAT_OSC_PORT
