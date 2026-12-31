@@ -61,6 +61,28 @@
        (= (into (set (keys backups)) drive-backups)
           (set (keep (fn [[k v]] (when (= "backup" (get-in v [:spec :task])) k)) jobs))))
 
+;; BOXP-1522（spec §7-3・§7-4）: 06:00 の日次は、巻ごとの部分マニフェストのラベルで 1 対 1 に選ぶ。
+;; 期待値は 2026-12-30 の本番の PVC → PV → volume（手で作った PV では名前が違うので volume 名で持つ）。
+(def drive-volumes {"drive-alertmanager" "pvc-287649f1-0bea-4cbd-beee-5a4b5c03a403"
+                    "drive-grok-videos" "pvc-b6b7623f-29ec-4032-b388-117b22bbcb24"
+                    "drive-loki" "pvc-f5d1cdab-ff5e-4a2f-aed3-6b994605542d"
+                    "drive-prometheus" "pvc-385be0a8-13a4-4f2e-b788-40200163f332"})
+(let [dir "argoproj/codex-drive-backup/target/"
+      listed (set (:resources (first (docs (str dir "kustomization.yaml")))))
+      vols (for [f (sort (map #(.getName %) (.listFiles (io/file root dir)))) :when (str/starts-with? f "volume-")
+                 d (docs (str dir f))] (assoc d :file f))
+      jobs-of (fn [v] (for [[k on] (get-in v [:metadata :labels]) :let [k (subs (str k) 1)]
+                            :when (and (str/starts-with? k "recurring-job.longhorn.io/") (= "enabled" on))]
+                        (subs k (count "recurring-job.longhorn.io/"))))
+      pairs (for [v vols j (jobs-of v)] [j (get-in v [:metadata :name])])]
+  (check "06:00 の日次 4 件は、それぞれ決めた巻 1 つにだけ付く" (= (sort (seq drive-volumes)) (sort pairs)))
+  (check "ラベルの job はどれも RecurringJob がある" (every? #(contains? jobs (first %)) pairs))
+  (check "巻の部分マニフェストは全部 kustomization に載っている" (every? #(listed (:file %)) vols))
+  (check "巻は全部 codex-drive へ向き、宛先以外の spec を持たない" (every? #(= {:backupTargetName "codex-drive"} (into {} (:spec %))) vols))
+  (check "巻は Argo の prune/delete で消さない"
+         (every? #(let [o (get-in % [:metadata :annotations :argocd.argoproj.io/sync-options] "")]
+                    (and (str/includes? o "Prune=false") (str/includes? o "Delete=false"))) vols)))
+
 ;; §7-3: codex-pack を作り直す Renovate の自動 merge は 14:00〜17:59 UTC だけ（06:00 の日次の途中で作り直さず、次の 02:00 にも間に合う）。
 (let [rule (->> (json/parse-string (slurp (io/file root "renovate.json")) true)
                 :packageRules

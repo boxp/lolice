@@ -33,6 +33,7 @@
    :skip #{"Hermes bootstrap unit tests" "Hermes plugin unit tests" "Nature Remo wakeup routine tests"
            "longhorn-gdrive-test pack-s3 adapter tests" "longhorn-gdrive-test R-0 bandwidth tests"
            "longhorn-gdrive-test consent page tests" "codex-drive-backup consent page tests"
+           "codex-drive-backup relay and restic script tests"
            "obsidian-git-mirror tests" "drive-broker tests"
            "lolice DORA collector tests"}}]
  :heavy
@@ -46,7 +47,7 @@
    :when {:paths ["argoproj/hermes-agent/**" "tests/hermes-agent/nature-remo-wakeup-test.bb"]}}
   {:id "longhorn の Drive 試験" :how "tests/longhorn-gdrive-test/ の pack-s3・d1・d2・d3・r0-bandwidth・consent の各 -test.bb を bb で実行"
    :when {:paths ["argoproj/longhorn*/**" "tests/longhorn-gdrive-test/**"]}}
-  {:id "codex-drive-backup の同意ページ" :how "bb tests/codex-drive-backup/consent-test.bb"
+  {:id "codex-drive-backup の同意ページと中継" :how "tests/codex-drive-backup/ の consent・drive-backup・drive-relay の各 -test.bb を bb で実行"
    :when {:paths ["argoproj/codex-drive-backup/**" "argoproj/codex-workspace/drive-backup/**" "tests/codex-drive-backup/**"]}}
   {:id "obsidian-git-mirror" :how "bash tests/obsidian-git-mirror/mirror-test.sh"
    :when {:paths ["argoproj/codex-workspace/obsidian-git-mirror/**" "tests/obsidian-git-mirror/**"]}}

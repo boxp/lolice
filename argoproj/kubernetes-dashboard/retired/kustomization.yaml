@@ -1,0 +1,5 @@
+# BOXP-459: Kubernetes Dashboard の段階撤去の 1 段目。資源を空にして、子の自動 prune で消す。
+# 管理資源が 0 件になったことを確かめた後の PR で、Application とこのディレクトリ、manifests を消す。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: []

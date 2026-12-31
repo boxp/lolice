@@ -1,3 +1,6 @@
+# BOXP-459: Kubernetes Dashboard の段階撤去（1 段目）。未使用を確認し、本人が撤去を承認した（2026-12-31）。
+# 参照先を空の retired に替え、子の自動 prune で管理資源を消す（allowEmpty: true がないと Argo CD は全削除の自動同期を拒む）。
+# CreateNamespace は外す。finalizer は付けない（親から外す時に連鎖させず、argocd-prune-guard の形 2 で外すため）。
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -5,38 +8,15 @@ metadata:
   namespace: argocd
 spec:
   project: default
-  sources:
-    - repoURL: https://kubernetes-retired.github.io/dashboard
-      targetRevision: 7.1.2
-      chart: kubernetes-dashboard
-    - repoURL: https://github.com/boxp/lolice.git
-      targetRevision: main
-      path: argoproj/kubernetes-dashboard/manifests
+  source:
+    repoURL: https://github.com/boxp/lolice.git
+    targetRevision: main
+    path: argoproj/kubernetes-dashboard/retired
   destination:
-    server: 'https://kubernetes.default.svc' 
+    server: 'https://kubernetes.default.svc'
     namespace: kube-dashboard
   syncPolicy:
     automated:
-      # prune: true
+      prune: true
       selfHeal: true
-    syncOptions:
-    - CreateNamespace=true
-    - RespectIgnoreDifferences=true
-  ignoreDifferences:
-    - kind: Secret
-      name: kubernetes-dashboard-app-csrf
-      namespace: kube-dashboard
-      jsonPointers:
-        - /data/private.key
-    - group: apps
-      kind: Deployment
-      name: kubernetes-dashboard-app-api
-      namespace: kube-dashboard
-      jqPathExpressions:
-        - .spec.template.metadata.annotations.rollme
-    - group: apps
-      kind: Deployment
-      name: kubernetes-dashboard-app-auth
-      namespace: kube-dashboard
-      jqPathExpressions:
-        - .spec.template.metadata.annotations.rollme
+      allowEmpty: true

@@ -13,5 +13,8 @@ resources:
   - volume-ark-server-data-claim.yaml
   - volume-hermes-agent-data.yaml
   - volume-etcd-snapshots.yaml
-  # 1 回だけの backup（spec §7-6）。合格を記録したら外す。
-  - once-ark-stopped.yaml
+  # BOXP-1522（spec §7-3・§7-4）: 今まで backup の無かった 4 巻。日次は 06:00 UTC、巻ごとに 1 つ。
+  - volume-alertmanager-main-db.yaml
+  - volume-grok-videos.yaml
+  - volume-loki.yaml
+  - volume-prometheus.yaml

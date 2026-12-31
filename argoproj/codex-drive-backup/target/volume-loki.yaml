@@ -1,0 +1,17 @@
+# BOXP-1522（Obsidian Projects/codex-drive-backup/spec.md §7-3・§7-4）:
+# storage-loki-0（ns monitoring、2026-12-30 05:05 UTC に作り直した巻） を、日次（Longhorn RecurringJob drive-loki、06:00 UTC・保持 3）で暗号化 Drive（codex-drive）へ backup する。それまで backup は無かった。
+# ServerSideApply で、宛先と job の名前のラベルだけを持つ部分マニフェスト。ほかの項目には触れない。
+# Prune=false,Delete=false: このファイルを外しても Application を消しても本番 volume を消さない。
+# やめるときはファイルを消さず、ラベルの行を消して宛先を default に書き換える（spec §7-4 の不合格時）。
+# PVC を作り直すと volume の名前が変わり、この設定は新しい volume に付かない。その時は PvcBackupMissing が知らせる。
+apiVersion: longhorn.io/v1beta2
+kind: Volume
+metadata:
+  name: pvc-f5d1cdab-ff5e-4a2f-aed3-6b994605542d
+  namespace: longhorn-system
+  labels:
+    recurring-job.longhorn.io/drive-loki: enabled
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  backupTargetName: codex-drive

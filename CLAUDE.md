@@ -114,6 +114,8 @@ spec:
       key: <ssm-parameter-name>
 ```
 
+Cloudflare トンネルの token（SSM の名前が `-tunnel-token` で終わるもの）を読む ExternalSecret だけは `refreshInterval: 10m` にします（10 分以下かを CI が検査）。arch でその token を変える前に、対象を `1m` に戻して同期を確かめ、新しい token での接続を確認したら `10m` へ戻してください。手順は vault `Projects/lolice-cloudflared-separation/spec.md` の「token を変える手順」（BOXP-1538）。
+
 ### ネットワークポリシー
 Pod間通信を制限するNetworkPolicyリソースを通じてセキュリティが強化されています。新しいサービスを追加する際は常にネットワークポリシーを考慮してください。
 
