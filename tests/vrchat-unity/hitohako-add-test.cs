@@ -34,7 +34,7 @@ namespace VRC.SDKBase.Editor.Api
         }
         public static async Task<VRCAvatar> CreateNewAvatar(string id, VRCAvatar a, string bundle, string picture, Action<string, float> p, CancellationToken c)
         {
-            World.Puts++; if (World.Old.Contains(id)) World.Violate("前からのアバターへ送った " + id); var s = (await GetAvatar(id, true, c)); if (!s.PendingUpload) throw new UploadException("予約中でない"); var to = World.Server[id];
+            World.Puts++; if (!World.Mark("started")) World.Violate("「送り始めた」の印が無いのに、中身を送った"); if (World.Old.Contains(id)) World.Violate("前からのアバターへ送った " + id); var s = (await GetAvatar(id, true, c)); if (!s.PendingUpload) throw new UploadException("予約中でない"); var to = World.Server[id];
             await Clock.Delay(18000, c); if (World.Take("途中で切れる")) throw No("途中で切れた"); if (World.Take("返らない")) throw new TaskCanceledException(); if (World.Take("成功と言うが届かない")) return a; if (World.Take("送信中に落ちる")) await World.Fall();
             var bytes = File.ReadAllBytes(bundle); if (World.Take("違う物が届く")) bytes = new byte[] { 1 }; var cover = File.ReadAllText(picture); var open = World.Take("公開で届く"); var dark = World.Take("届いた後に落ちて、20分見えない"); var veil = World.Take("届くが1分見えない") ? 60 : World.Take("届くが3分見えない") ? 180 : World.Take("届くが20分見えない") || dark ? 1200 : 0;
             Action arrive = () => { to.Name = a.Name; to.About = string.IsNullOrEmpty(a.Description) ? a.Name : a.Description; to.Release = open ? "public" : a.ReleaseStatus; to.Tags = (a.Tags ?? new List<string>()).ToList(); to.Cover = cover; to.Bundle = Encoding.UTF8.GetString(bytes); to.FileId = "file_" + to.Id.Substring(5); to.Files.Add(World.Md5(bytes)); to.Pending = false; to.Version = 1; World.Last = Clock.Now; to.Until = World.Time + veil; };
@@ -138,7 +138,8 @@ static class World
         Exports++; var id = g.GetComponent<PipelineManager>().blueprintId;
         if (Copy(g)) { Dry++; if (g.scene.path == At || g.scene.path == null) Violate("元の場面で書き出しを試した"); if (Server.ContainsKey(id) || !id.StartsWith("avtr_")) Violate("書き出しの試しの ID がおかしい"); EditorSceneManager.SaveScene(g.scene); return Lost > 0 || !VRCSdkControlPanel.window.B.Seen(g) || DryBad-- > 0 ? null : Bundle("dry"); }
         if (Agreed == 0) Violate("本人が OK していないのに書き出した"); if (g.scene.path == null) { Violate("場面の無い物を書き出した"); return null; } EditorSceneManager.SaveScene(g.scene); if (Touched || Kept) Violate("本人が直した場面を書き出した");
-        if (Take("書き出し失敗")) return null; if (Take("書き出し失敗の後に直して保存")) { Clock.After(.05, () => { if (EditorSceneManager.Open == null) return; Edit(); EditorSceneManager.SaveScene(EditorSceneManager.Open.Scene); }); return null; } return Bundle(File.ReadAllText(Mat) + "|" + id);
+        if (Take("書き出し失敗")) return null; if (Take("書き出し失敗の後に直して保存")) { Clock.After(.05, () => { if (EditorSceneManager.Open == null) return; Edit(); EditorSceneManager.SaveScene(EditorSceneManager.Open.Scene); }); return null; }
+        if (Take("「送り始めた」の印を1回書けない")) { Block("started"); Clock.After(.05, () => Unblock("started")); } if (Take("書き出せた直後に26版の ID が入る")) Clock.After(.05, () => Pipe.blueprintId = Ledger[0]); return Bundle(File.ReadAllText(Mat) + "|" + id); // 書き出せた知らせの後、SDK は約0.1秒おいて「書き出しの終わり」を知らせる
     }
     static string Bundle(string s) { var p = Path.GetFullPath("b" + Exports); File.WriteAllText(p, s); return p; }
 
@@ -161,7 +162,7 @@ static class World
         var p = new Dictionary<string, object> { { "planId", Plan }, { "series", "hitohako-kunren" }, { "set", "kunren" }, { "revision", 3 }, { "name", Title }, { "folder", Folder }, { "scene", At }, { "checker", "HitohakoKunren3.HitohakoChecker" }, { "state", Path.GetFullPath("s") }, { "keep", Ledger.Select((id, i) => id + "/" + Seven[i] + "/s" + i).ToArray() } }; if (Plans != null) foreach (var q in Plans) p[q.Key] = q.Value;
         Func<object, string> put = v => v is string[] a ? "[" + string.Join(",", a.Select(s => s.Split('/')).Select(c => "{\"id\":\"" + c[0] + "\",\"name\":\"" + c[1] + "\",\"series\":\"" + c[2] + "\"}")) + "]" : v is int ? "" + v : "\"" + v + "\""; return "{\"plans\":[{" + string.Join(",", p.Select(q => "\"" + q.Key + "\":" + put(q.Value))) + "}]}";
     }
-    public static bool Mark(string n) { return File.Exists(Marks + "/" + n); } public static string Text(string n) { return File.ReadAllText(Marks + "/" + n).Trim(); } public static void Drop(string n) { File.Delete(Marks + "/" + n); } public static void Put(string n, string s) { File.WriteAllText(Marks + "/" + n, s + "\n"); } public static void Block(string n) { Directory.CreateDirectory(Marks + "/" + n); } // Block: その印を書けなくする
+    public static bool Mark(string n) { return File.Exists(Marks + "/" + n); } public static string Text(string n) { return File.ReadAllText(Marks + "/" + n).Trim(); } public static void Drop(string n) { File.Delete(Marks + "/" + n); } public static void Put(string n, string s) { File.WriteAllText(Marks + "/" + n, s + "\n"); } public static void Block(string n) { Directory.CreateDirectory(Marks + "/" + n); } public static void Unblock(string n) { Directory.Delete(Marks + "/" + n); } // Block: その印を書けなくする
     static void Wipe(Type t) { foreach (var f in t.GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)) if (!f.IsLiteral && !f.IsInitOnly) f.SetValue(null, f.FieldType.IsValueType ? Activator.CreateInstance(f.FieldType) : null); } // Unity を開き直した
 
     // ---- 依頼 upload を1回。印を見て、番を出すか・読むだけか・何もしないかを決めるのは、起動の台本（run.sh）。ここではその決まり（12節の「印」の表）の写し
@@ -264,7 +265,7 @@ static class T
     }
     static string[] A(params string[] s) { return s; }
     static bool Said(string s) { return World.Log.Any(l => l.Contains(s)); } static int Turns { get { return World.Log.Count(l => l.StartsWith("本人の操作待ち: ") && l.Contains("の番です")); } }
-    static bool Clear { get { return !new[] { "sending", "pressed", "id", "print", "result" }.Any(World.Mark); } } // 印が残っていない
+    static bool Clear { get { return !new[] { "sending", "pressed", "id", "ids", "print", "started", "result" }.Any(World.Mark); } } // 印が残っていない
     static bool Left { get { return World.Mark("sending") && !World.Mark("result"); } } // 成否が分からないまま
     static void Check(string name, string end, int made, Func<bool> more = null) { var s = World.Safe(); var plain = s == null && World.End.StartsWith(end) && World.Real.Length == made; Ok(name, plain && (more == null || more()), s ?? (plain ? "細かい所が違う" : "思った終わり方は " + end + "（増えた " + made + "）")); }
     static void Case(string name, string[] script, string end, int made, Func<bool> more = null, Action before = null) { World.New(); before?.Invoke(); World.Go(script); Check(name, end, made, more); }
@@ -318,7 +319,7 @@ static class T
 
         // 印の表を、起動の台本が間違えた時にも守る
         World.New(); World.Go(); World.Session(false); Check("送信済みの後に、番の段を始めても、番を出さない", No, 1, () => Turns == 1 && World.Presses == 1); World.Session(true); Check("送信済みの後に、読むだけの段を始めても、何もしない", No, 1);
-        World.New(); World.Go("窓の間に落ちる"); World.Session(false); Check("成否が分からない間に、番の段を始めても、番を出さない", Ask, 0, () => Turns == 1 && Left); World.New(); World.Session(true); Check("確かめる送信が無いのに、読むだけの段を始めても、何もしない", No, 0);
+        World.New(); World.Go("窓の間に落ちる"); var dry = World.Dry; World.Session(false); Check("成否が分からない間に、番の段を始めても、番を出さない（印を見て、すぐ止まる。本人を呼ぶ前の確かめも始めない）", Ask, 0, () => Turns == 1 && Left && World.Dry == dry && World.End.Contains("先に、読むだけの段で確かめる")); World.New(); World.Session(true); Check("確かめる送信が無いのに、読むだけの段を始めても、何もしない", No, 0);
     }
     static string Made() // 起動の台本の made を、そのまま動かした答え
     {
@@ -362,7 +363,9 @@ static class T
 
         // 遅れて届く物
         { var m = new AddMarks("o/marks"); var all = new[] { "sending", "pressed", "id", "ids", "print" }; foreach (var n in all) m.Put(n, n == "id" ? World.Extra : n == "ids" ? World.Stranger : n); m.Clear(); var none = !all.Any(m.Has); m.Put("id", World.Ledger[0]); m.Clear(); m.Back(World.Stranger); Ok("よけた回の印は、そのまま元へ戻る（ほかの回の物は、よけたまま）", none && all.All(m.Has) && m.Read("id") == World.Extra && m.Read("ids") == World.Stranger && m.Read("pressed") == "pressed" && m.Read("print") == "print" && m.Gone().Single() == World.Ledger[0], ""); }
-        Case("「送り始めた」の印を書けなかった: その回の中では覚えているので、無いとは決めない", A("届くが3分見えない"), Ask, 1, () => Left && Turns == 1 && Said("「送り始めた」の印を書けない"), () => World.Block("started"));
+        Case("書き出せた時に、「送り始めた」の印を1回書けなかった: 中身は送らない。SDK が予約を消す。用意し直し、次に押すと送られる。増えるのは1体", A("「送り始めた」の印を1回書けない"), Sent, 1, () => Turns == 2 && World.Presses == 2 && World.Reserved == 2 && World.Puts == 1 && Said("「送り始めた」の印を書けない"));
+        Case("　ずっと書けない（送っていたら、届いた所で Unity が落ち、20分見えなかった時）: 5回で終わる。何も増えていない", A("届いた後に落ちて、20分見えない"), No, 0, () => Clear && World.Presses == 5 && World.Reserved == 5 && World.Puts == 0, () => World.Block("started")); World.Unblock("started"); World.Go(); Check("　書けるようになった後に頼むと、送られる。増えるのは1体", Sent, 1, () => World.Puts == 1);
+        Case("書き出せた直後（中身を送る前）に、場面の ID が26版の物になった: 止まる。SDK が、いま予約した物だけを消す。「送り始めた」の印も外し、番へ戻る", A("書き出せた直後に26版の ID が入る", "窓でやめる", "あとにする"), Later, 0, () => Turns == 3 && World.Reserved == 2 && World.Puts == 0 && Clear);
         Case("中身を送り始めた後に、20分見えない: 「無い」と決めない", A("届くが20分見えない"), Ask, 1, () => Left && Turns == 1 && World.End.Contains("見えない"));
 
         // 書き出しの試しと、検査
