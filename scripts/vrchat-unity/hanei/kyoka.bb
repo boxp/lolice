@@ -46,38 +46,46 @@
     (when-not (and i (empty? more) (= "approval" (:kind i)) (true? (:in-force? i))) (stop ticket " の " cd " は、いま有効な【承認】ではない"))
     (assoc i :event (some #(second (re-find #"由来:.*\sevent=(\S+)" %)) (:children i)))))
 (defn plain "全角と半角・空白・大文字と小文字の違いをなくす" [s] (-> (java.text.Normalizer/normalize (str s) java.text.Normalizer$Form/NFKC) (str/replace #"\s+" "") str/lower-case))
-;; 承認の文は、着と版の並びと、決めた言葉だけで読めた文を使う。読めない言葉が1つでもあれば、作らない側に倒す（言葉を足す時は、仕様の2節から）
-(def if-failed #"(?:(?:ただし|但し)、?)?(?:検査)?(?:が|に)?不合格(?:なら|の時は?|の場合は?|だったら)[^。、]*") ; 「検査が不合格なら送らない」は、反映を断る言葉ではない
-(def refusal "どこにあっても作らない言葉: 反映を許していない・例外・先送り" #"別承認|別途|別に承認|別に聞|別の?判断|見た目だけ|見た目のみ|採用だけ|採用のみ|承認では?ない|承認しない|(?:反映|更新|送信)は?しない|送らない|入れない|選ばない|(?:反映|更新|送信|unity|入れる)[^。]*(?:未承認|承認外|含(?:ま|め|まれ)(?:ない|ず))|保留(?!解除)|見送|まだ(?:$|先|[。、)])|まだ[^。]*(?:ない|ません)|後で|あとで|後日|次回|今度|明日|来週|ただし|但し|除[いくき]|以外|片方|前者|後者|直して|やり直")
-(def condition "どこにあっても作らない言葉: 条件" #"たら|なら|場合|次第|もし")
+;; 承認の文は、全部の文が、決めた形だけで読めた時に使う。読めない文が1つでもあれば、作らない側に倒す（形や言葉を足す時は、仕様の2節から。断り方の一覧を足して塞がない）
+(def if-failed "「検査が不合格なら送らない」。反映を断る言葉ではない。続きのある文は当たらない" #"(?<=^|[。、(])(?:(?:ただし|但し)、?)?(?:検査)?(?:が|に)?不合格(?:なら|の時は?|の場合は?|だったら)(?:(?:送ら|入れ|(?:反映|更新|送信)し)ない|送らずに?報告(?:する)?)(?=$|[。)])")
+(def aside "言い切った文に添えてよい形: ほかにしない事・本人だけがする事・送った後の始末まで。反映そのものを「なし」とする文や、送る前で終わる「…まで」は当たらない"
+  (let [of (fn [w] (str "(?:" w ")(?:(?:[・、/]|と|や|及び|および)(?:" w "))*"))]
+    (re-pattern (str/join "|" [(str (of "新規登録|新規|登録|(?:素材改善案|新しい(?:体|アバター))の追加|追加|[他別]idの?変更|公開|無断再送|再送|削除|課金") "[はも]?(?:なし|無し|不可|しない|対象外)")
+                               (str (of "build&publish|権利の?確認(?:の?ok)?|ログイン") "は本人(?:のみ|だけ)")
+                               (str "(?:unity未使用を確認し、?)?(?:" (of "(?:cd-[0-9]+の)?台帳の?(?:記入|更新)|(?:lolice#[0-9]+の)?(?:通常)?マージ|反映|組み立て|検査") "[・、と])?本人操作後の照合(?:[・、と]後?片付け)?まで")]))))
 (def whither "行き先" #"vrc|同一id|同じid|非公開")
 (def agree "結び。「更新の元に」「入れるか」のように、言葉があるだけの物は当たらない"
   (let [act "(?:反映|更新|送信)" end "(?=$|[、()」』!])" once "[1一]回(?:だけ|のみ|ずつ)?"]
-    (re-pattern (str/join "|" [(str "(?:入れる|" act "する)" end) (str once act end) (str "vrc(?:hat)?へも?" once end) (str act "(?:まで)?$") (str "(?:入れ|" act "し)て(?:(?:も?(?:よい|良い|いい|ok)|ください|下さい)(?:です)?よ?" end "|(?=$|[)」』!]))")
+    (re-pattern (str/join "|" [(str "(?:入れる|" act "する)" end) (str "(?:入れ|" act "し)ま(?:す|しょう)" end) (str once act end) (str "vrc(?:hat)?へも?" once end) (str act "(?:まで)?$") (str "(?:入れ|" act "し)て(?:(?:も?(?:よい|良い|いい|ok)|ください|下さい)(?:です)?よ?" end "|(?=$|[)」』!]))")
                                (str act "可" end) (str act "[をも]?お願い(?:します|する)?" end) (str "(?:入れる|" act "(?:する)?)(?:こと)?(?:を|まで)承認(?:する)?" end)]))))
-(def filler "着と版の並びのほかに、あってよい言葉" #"vrchat|vrc|同一id|同じid|非公開|既存|本人|この|見た目|採用|決めた|決め|選択|選ぶ|案|番|今回|限り|だけ|のみ|ずつ|各|[1一]回|どちら|両方|全部|すべて|全て|それぞれ|とも|まま|入れ|反映|更新|送信|進め|まで|する|します|して|こと|承認|可|ok|よい|良い|いい|お願い|ください|下さい|です|[るてしだよはのをへもにでがと、・:.!()「」『』]")
+(def listed "\uE000") ; 読めた並びと、合っていた体の数の代わりに置く印
+(def filler "あってよい言葉。「だけ」「まで」「まま」「いい」「決めます」は、付く言葉で意味が裏返る（採用まで・このまま・VRChat はいい・本人が決めます）ので、付いてよい言葉と一緒に決める"
+  (let [ok "(?:よい|良い|いい|ok)"]
+    (re-pattern (str/join "|" [(str listed "(?:だけ|のみ)?") "(?:今回|[1一]回)(?:限り|だけ|のみ|ずつ)?" "(?:反映|更新|送信|入れ(?:る(?:こと)?)?)まで" "(?:同一id|同じid|非公開)(?:のまま)?" "(?:反映|更新|送信)可" (str "(?:して|て)も?" ok) (str "[でが]" ok)
+                               "vrchat|vrc|既存|本人|この|見た目|採用|[でに]決め(?:た|て|ます)|決定|選択|を選(?:ぶ|びます)|案|番|ずつ|各|どちら|両方|全部|すべて|全て|それぞれ|とも|入れ|反映|更新|送信|進め|する|して|(?:し)?(?:ます|ましょう)|こと|承認|よろしく|お願い|ください|下さい|です|[るてしだよはのをへもにでがと、・:.!()「」『』]"]))))
 (defn reads "文を読む → 並んでいる {着 版}（並びが無ければ {}）。知らない言葉がある・並びが2か所に分かれている・体の数が合わない時は nil" [known n s]
-  (let [one (str "(" (str/join "|" (map #(java.util.regex.Pattern/quote %) (sort-by (comp - count) known))) ")(?:\\([^()]*\\))?[はのをが:=「」『』*_-]{0,3}(?:v|第)([0-9]+)版?」?") ; 長い名前から当てる（「私服手ぶら」を「私服」と読まない）
+  (let [one (str "(" (str/join "|" (map #(java.util.regex.Pattern/quote %) (sort-by (comp - count) known))) ")(?:\\([^()]*(?:つき|付き|入り)\\))?[はのをが:=「」『』*_-]{0,3}(?:v|第)([0-9]+)版?」?") ; 長い名前から当てる（「私服手ぶら」を「私服」と読まない）
         [run & more] (map first (re-seq (re-pattern (str one "(?:(?:[、・,/&+とや]|及び|および)+" one ")*")) s)) items (into {} (for [[_ o v] (re-seq (re-pattern one) (str run))] [o (parse-long v)]))
-        left (-> (if run (str/replace-first s run "") s) (str/replace #"([0-9]+)[体着]" (fn [[x k]] (if (= (parse-long k) (if run (count items) n)) "" x))) (str/replace filler ""))]
+        left (-> (if run (str/replace-first s run listed) s) (str/replace #"([0-9]+)[体着]" (fn [[x k]] (if (= (parse-long k) (if run (count items) n)) listed x))) (str/replace filler ""))]
     (when (and (empty? more) (= "" left)) items)))
 (defn versions "文の全体で、その着に付いている版" [t o] (set (map (comp parse-long second) (re-seq (re-pattern (str (java.util.regex.Pattern/quote (plain (label o))) "(?:\\([^()]*\\))?[はのをが:=「」『』*_-]{0,3}(?:v|第)([0-9]+)")) t))))
 (defn partly "入れる着の、一部だけの話か。縮めた呼び方（「簡易」「水着」）も、名前の2文字が続いていれば、その着とみなす" [outfits s] (< 0 (count (filter (fn [o] (some #(str/includes? s (str/join %)) (partition 2 1 (plain (label o))))) outfits)) (count outfits)))
 (defn unapproved "この承認から、この着の許可を作ってはいけない訳。作ってよければ nil。known は、台帳にある着の呼び名" [{:keys [text event ticket outfits mark questions known]}]
   (let [t (-> (plain text) (str/replace if-failed "") (str/replace #"(?:v|第)?[0-9]+版?(?:→|->|⇒|から)(?=(?:v|第)?[0-9])" "")) ; 「v5 → v7」は、後の方だけを読む
-        known (map plain (distinct (concat (map label outfits) known))) n (count outfits) ss (remove str/blank? (str/split t #"。"))
+        [head chose] (re-find #"^(?:はい、?)?(?:本人)?(?:の)?(?:選択|回答|返事|返信)?:?[「『\"]?([0-9a-z])[」』\"]?(?=[:。、.()をがで案番にだお!]|$)" t)
+        known (map plain (distinct (concat (map label outfits) known))) n (count outfits) ss (remove str/blank? (str/split (subs t (count head)) #"。")) ; 返事の番号の後から
         yes (into {} (for [[a b] (map vector (cons nil ss) ss) :when (and (re-find whither b) (re-find agree b)) :let [m (reads known n b) m (if (and (= {} m) a) (or (reads known n (str a "、" b)) m) m)] :when m] [b m])) ; 言い切った文。並びの無い文は、すぐ前の文につなぐ
-        q (distinct (filter #(and (= ticket (:ticket %)) event (str/starts-with? event (str ticket "-" (:run %) "-"))) questions)) {:keys [answer] :as asked} (first q)
-        [head chose] (re-find #"^(?:本人)?(?:の)?(?:選択|回答|返事|返信)?:?[「『\"]?([0-9a-z])[」』\"]?(?=[:。、.()をがで案番にだお!]|$)" t)]
-    (cond (empty? ss) "承認の文が空"
-          (re-find refusal t) (str "承認の文に、反映を許していないと読める言葉がある: 「" (re-find refusal t) "」")
-          (re-find condition t) (str "承認の文に、条件が付いている: 「" (re-find condition t) "」")
+        strange (first (remove #(or (reads known n %) (re-matches aside %)) ss))
+        q (distinct (filter #(and (= ticket (:ticket %)) event (str/starts-with? event (str ticket "-" (:run %) "-"))) questions)) {:keys [answer] :as asked} (first q)]
+    (cond (= "" t) "承認の文が空"
+          strange (str "承認の文に、読めない文がある: 「" strange "」（どの文も、決めた形で読めた時だけ使う）")
           (some #(partly outfits %) (remove yes ss)) (str "承認の文に、入れる着の一部だけの話がある: 「" (first (filter #(partly outfits %) (remove yes ss))) "」")
+          (and chose asked (not= chose (plain answer))) (str "問いへの答えが「" answer "」ではない")
           (every? #(and (= (version %) (get (apply merge {} (vals yes)) (plain (label %)))) (= #{(version %)} (versions t %))) outfits) nil ; 着と版の全部が、言い切った文に並んでいる
-          (empty? q) "入れる着の全部を、版まで並べて、VRChat へ入れてよいと言い切った文が無い（知らない言葉が混じった文は、言い切った文とみなさない）。この承認の元になった問い（kiku の「許可の照合」の行）も、票に見つからない"
+          (empty? q) "入れる着の全部を、版まで並べて、VRChat へ入れてよいと言い切った文が無い。この承認の元になった問い（kiku の「許可の照合」の行）も、票に見つからない"
           (or (next q) (not= mark (:mark asked))) "問いの「許可の照合」の印が、いま入れようとしている物（着・版・一式）と違う。聞き直す"
-          (not (if chose (and (= (plain answer) chose) (reads known n (subs (first ss) (count head)))) (seq yes))) (str "答えが「" answer "」だけだと読めない")
-          (or (partly outfits t) (not-every? #(contains? #{#{} #{(version %)}} (versions t %)) outfits) (some #(not= (str n) (second %)) (re-seq #"([0-9]+)[体着]" t))) "承認の文の着・版・体の数が、入れる物と違う")))
+          (not (or chose (seq yes))) (str "答えが「" answer "」だけだと読めない")
+          (or (partly outfits t) (not-every? #(contains? #{#{} #{(version %)}} (versions t %)) outfits)) "承認の文の着・版が、入れる物と違う")))
 (defn known-labels "台帳にある着の呼び名" [ledger] (distinct (keep #(second (re-matches #"ひとはこ (.+) v[0-9]+" (str %))) (mapcat (fn [{:keys [current pending]}] (cons (:name current) (get-in pending [:plan :names]))) (vals (:series ledger))))))
 (defn questions "票に書いてある問いの「許可の照合」の行" [{:keys [vault]} ticket]
   (for [[_ t m a r] (re-seq #"許可の照合: (BOXP-[0-9]+) `([0-9a-f]{12})` 答え=(\S+) 回=([0-9A-Za-z-]+)" (slurp (str vault "/Tickets/" ticket ".md")))] {:ticket t :mark m :answer a :run r}))
