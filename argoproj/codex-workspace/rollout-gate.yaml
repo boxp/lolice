@@ -7,8 +7,8 @@
 # 開けるのは task-board-runner（arch の task-board/runner/17-rollout-gate.bb）。前からある pods/exec で、
 # 待つ間は /gate/hold を触り続け、切れ目が来たら /gate/open を作る。権限は足していない。
 #   open        … 終了 0。Argo CD が Deployment を更新する。
-#   superseded  … 終了 42。もっと新しいイメージが来た。Argo CD が最新の版で最初からやり直す
-#                 （application.yaml の retry.refresh）。
+#   superseded  … 終了 42。もっと新しいイメージが来た。Argo CD は同じ版で 5 回やり直し（門はその度に譲る）、
+#                 その後、最新の版で最初から始める。
 #   hold が 5 分触られない … 終了 0（no-runner）。runner が落ちていても、直しの反映を止めない。
 #   5 時間たった            … 終了 0（gate-limit）。
 # 急いで開ける（どこからでも）:
