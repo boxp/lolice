@@ -170,17 +170,21 @@ for k in sorted(seen): print(*seen[k])
 (defn sqlite [l] (run {} "python3" "-I" (str scripts "home-sqlite.py") l))
 (let [d (tmp) a (str d "/SECRET a.db") b (str d "/w/SECRET.sqlite")]
   (mkdb a) (mkwal b)
-  (let [r (sqlite (dblist a b))] (check "sqlite: all ok (a live -wal too), one line only" (and (zero? (:exit r)) (= "HOME-DBS code=done dbs=2 ok=2 ng=0\n" (:out r))) (:all r)))
+  (let [r (sqlite (dblist a b))] (check "sqlite: all ok (a live -wal too), one line only" (and (zero? (:exit r)) (= "HOME-DBS code=done dbs=2 ok=2 ng=0 known=0\n" (:out r))) (:all r)))
   (crush a)
   (let [r (sqlite (dblist a b))]
     (check "sqlite: zeroed pages -> not ok, listed by the sha256 of the path"
-           (and (= 1 (:exit r)) (line? r "HOME-DBS code=ng dbs=2 ok=1 ng=1") (re-find (re-pattern (str "(?m)^HOME-DB p=" (sha256 (.getBytes a)) " size=" (fs/size a) " result=(ng|SQLITE_[A-Z_]+)$")) (:out r))) (:all r))
+           (and (= 1 (:exit r)) (line? r "HOME-DBS code=ng dbs=2 ok=1 ng=1 known=0") (re-find (re-pattern (str "(?m)^HOME-DB p=" (sha256 (.getBytes a)) " size=" (fs/size a) " result=(ng|SQLITE_[A-Z_]+) known=0$")) (:out r))) (:all r))
     (check "sqlite: no names or contents in the log" (not (str/includes? (:all r) "SECRET")) (:all r)))
   (fs/delete a) (mkdb a) (py "import sys\nf=open(sys.argv[1],'r+b');f.seek(4096*21-100);f.write(b'Z')" a)
-  (let [r (sqlite (dblist a b))] (check "sqlite: an index that disagrees with its table -> ng" (and (= 1 (:exit r)) (re-find #"(?m)^HOME-DB p=[0-9a-f]{64} size=\d+ result=ng$" (:out r))) (:all r)))
+  (let [r (sqlite (dblist a b))] (check "sqlite: an index that disagrees with its table -> ng" (and (= 1 (:exit r)) (re-find #"(?m)^HOME-DB p=[0-9a-f]{64} size=\d+ result=ng known=0$" (:out r))) (:all r)))
   (spit a "SQLite format 3")
-  (let [r (sqlite (dblist a))] (check "sqlite: not openable -> a fixed word, not the message" (and (= 1 (:exit r)) (re-find #"result=(SQLITE_[A-Z_]+|[A-Za-z]+Error)\n" (:out r)) (not (str/includes? (:all r) "SECRET"))) (:all r))))
-(check "sqlite: no database at all -> no_db" (let [r (sqlite (dblist))] (and (= 1 (:exit r)) (= "HOME-DBS code=no_db dbs=0 ok=0 ng=0\n" (:out r)))))
+  (let [r (sqlite (dblist a))] (check "sqlite: not openable -> a fixed word, not the message" (and (= 1 (:exit r)) (re-find #"result=(SQLITE_[A-Z_]+|[A-Za-z]+Error) known=0\n" (:out r)) (not (str/includes? (:all r) "SECRET"))) (:all r))))
+(let [a (str (tmp) "/x.db") known (sha256 (.getBytes a))]
+  (spit a "SQLite format 3")
+  (let [r (run {"KNOWN_NG" known} "python3" "-I" (str scripts "home-sqlite.py") (dblist a))]
+    (check "sqlite: a database that already fails in production is listed, not counted" (and (zero? (:exit r)) (line? r "HOME-DBS code=done dbs=1 ok=0 ng=0 known=1") (str/includes? (:out r) (str "HOME-DB p=" known))) (:all r))))
+(check "sqlite: no database at all -> no_db" (let [r (sqlite (dblist))] (and (= 1 (:exit r)) (= "HOME-DBS code=no_db dbs=0 ok=0 ng=0 known=0\n" (:out r)))))
 
 ;; --- Git と票 home-use.clj ---
 (def git-env {"GIT_AUTHOR_NAME" "t" "GIT_AUTHOR_EMAIL" "t@example.com" "GIT_COMMITTER_NAME" "t" "GIT_COMMITTER_EMAIL" "t@example.com" "GIT_CONFIG_GLOBAL" "/dev/null"})
@@ -192,20 +196,36 @@ for k in sorted(seen): print(*seen[k])
 (let [{:keys [h a]} (home)]
   (git a "worktree" "add" "-q" "-b" "x" (str a "=wt"))
   (let [r (use-check "repos" h)]
-    (check "repos: 2 repositories and 1 worktree are readable" (and (zero? (:exit r)) (= "HOME-REPOS code=done repos=2 worktrees=1 ok=3 ng=0\n" (:out r))) (:all r)))
+    (check "repos: 2 repositories and 1 worktree are readable" (and (zero? (:exit r)) (= "HOME-REPOS code=done repos=2 worktrees=1 ok=3 ng=0 known=0\n" (:out r))) (:all r)))
   (let [blob (git a "rev-parse" "HEAD~1:SECRET.txt")]
     (fs/delete (str a "/.git/objects/" (subs blob 0 2) "/" (subs blob 2)))
     (let [r (use-check "repos" h)]
       (check "repos: a missing old object -> ng why=fsck for the repository only"
-             (and (= 1 (:exit r)) (line? r "HOME-REPOS code=ng repos=2 worktrees=1 ok=2 ng=1") (line? r (str "HOME-REPO p=" (sha256 (.getBytes a)) " kind=repo why=fsck"))) (:all r))
+             (and (= 1 (:exit r)) (line? r "HOME-REPOS code=ng repos=2 worktrees=1 ok=2 ng=1 known=0") (line? r (str "HOME-REPO p=" (sha256 (.getBytes a)) " kind=repo why=fsck known=0"))) (:all r))
       (check "repos: no names in the log" (not (str/includes? (:all r) "SECRET")) (:all r)))))
 (let [{:keys [h m]} (home)]
   (spit (str m "/.git/HEAD") (str (apply str (repeat 40 "a")) "\n"))
-  (let [r (use-check "repos" h)] (check "repos: HEAD cannot be resolved -> why=head" (and (= 1 (:exit r)) (line? r (str "HOME-REPO p=" (sha256 (.getBytes m)) " kind=repo why=head"))) (:all r))))
+  (let [r (use-check "repos" h)] (check "repos: HEAD cannot be resolved -> why=head" (and (= 1 (:exit r)) (line? r (str "HOME-REPO p=" (sha256 (.getBytes m)) " kind=repo why=head known=0"))) (:all r))))
 (let [{:keys [h a]} (home)]
   (git a "worktree" "add" "-q" "-b" "x" (str a "=wt"))
   (spit (str a "/.git/worktrees/" (fs/file-name (str a "=wt")) "/index") "broken")
-  (let [r (use-check "repos" h)] (check "repos: a worktree with a broken index -> why=status" (and (= 1 (:exit r)) (line? r (str "HOME-REPO p=" (sha256 (.getBytes (str a "=wt"))) " kind=worktree why=status"))) (:all r))))
+  (let [r (use-check "repos" h)] (check "repos: a worktree with a broken index -> why=status" (and (= 1 (:exit r)) (line? r (str "HOME-REPO p=" (sha256 (.getBytes (str a "=wt"))) " kind=worktree why=status known=0"))) (:all r))))
+;; 稼働中の home でも通らない物は、場所の sha256 を KNOWN_NG で渡す。それだけなら合格、ほかに 1 つでもあれば不合格。
+(let [{:keys [h a m]} (home) wt (str a "=wt") p #(sha256 (.getBytes (str %))) known (str (p "/elsewhere") "," (p wt))
+      chk (fn [] (run {"KNOWN_NG" known} "bb" (str scripts "home-use.clj") "repos" h))]
+  (git a "worktree" "add" "-q" "-b" "x" wt)
+  (spit (str wt "/.git") "gitdir: /nonexistent-1539/.git/worktrees/x\n")
+  (let [r (chk)] (check "repos: a worktree whose repository no longer exists is why=outside; when listed in KNOWN_NG it does not fail"
+                        (and (zero? (:exit r)) (= (str "HOME-REPO p=" (p wt) " kind=worktree why=outside known=1\nHOME-REPOS code=done repos=2 worktrees=1 ok=2 ng=0 known=1\n") (:out r))) (:all r)))
+  (spit (str m "/.git/HEAD") "broken")
+  (let [r (chk)] (check "repos: one more problem outside KNOWN_NG -> ng" (and (= 1 (:exit r)) (line? r "HOME-REPOS code=ng repos=2 worktrees=1 ok=1 ng=1 known=1")) (:all r))))
+;; 浅い clone に古い commit-graph が残ると、git fsck は索引の食い違いで失敗する。物はそろっているので通す。
+(let [{:keys [h a]} (home)]
+  (git a "commit-graph" "write" "--reachable")
+  (let [old (git a "rev-parse" "HEAD~1") f (str a "/.git/objects/" (subs old 0 2) "/" (subs old 2))]
+    (spit (str a "/.git/shallow") (str (git a "rev-parse" "HEAD") "\n")) (git a "reflog" "expire" "--expire=now" "--all") (fs/delete f))
+  (check "repos: (the example is real: plain git fsck fails on the stale commit-graph)" (not (zero? (:exit (run git-env "git" "-C" a "fsck" "--connectivity-only")))))
+  (let [r (use-check "repos" h)] (check "repos: only the commit-graph is stale -> ok" (and (zero? (:exit r)) (line? r "HOME-REPOS code=done repos=2 worktrees=0 ok=2 ng=0 known=0")) (:all r))))
 ;; 作業用の写しの本体が、調べる home の外にある（別の場所へ戻した時など）。健全でも、外を調べて合格にはしない。
 (let [{:keys [h a]} (home) outside (str (tmp) "/moved") wt (str a "=wt")]
   (git a "worktree" "add" "-q" "-b" "x" wt)
@@ -213,8 +233,8 @@ for k in sorted(seen): print(*seen[k])
   (spit (str wt "/.git") (str "gitdir: " outside "/.git/worktrees/" (fs/file-name wt) "\n"))
   (let [r (use-check "repos" h)]
     (check "repos: a worktree whose repository is outside the home -> why=outside"
-           (and (= 1 (:exit r)) (line? r (str "HOME-REPO p=" (sha256 (.getBytes wt)) " kind=worktree why=outside")) (line? r "HOME-REPOS code=ng repos=2 worktrees=1 ok=2 ng=1")) (:all r))))
-(check "repos: none -> no_repo" (let [r (use-check "repos" (tmp))] (and (= 1 (:exit r)) (= "HOME-REPOS code=no_repo repos=0 worktrees=0 ok=0 ng=0\n" (:out r)))))
+           (and (= 1 (:exit r)) (line? r (str "HOME-REPO p=" (sha256 (.getBytes wt)) " kind=worktree why=outside known=0")) (line? r "HOME-REPOS code=ng repos=2 worktrees=1 ok=2 ng=1 known=0")) (:all r))))
+(check "repos: none -> no_repo" (let [r (use-check "repos" (tmp))] (and (= 1 (:exit r)) (= "HOME-REPOS code=no_repo repos=0 worktrees=0 ok=0 ng=0 known=0\n" (:out r)))))
 (def tdir "/Documents/obsidian-headless/BOXP/Tickets/")
 (defn ticket [h n id] (fs/create-dirs (str h tdir)) (spit (str h tdir "BOXP-" n ".md") (str "---\nid: " id "\ntype: task\n---\n\n# SECRET\n")))
 (let [h (tmp)]
@@ -234,7 +254,7 @@ for k in sorted(seen): print(*seen[k])
 (when (zero? (:exit built))
   (let [x (full-home) r (whole x)]
     (check "whole: everything passes" (and (zero? (:exit r)) (line? r "HOME-CHECK code=done ng=") (code? r 0 "done")
-                                           (line? r "HOME-DBS code=done dbs=1 ok=1 ng=0") (line? r "HOME-REPOS code=done repos=2 worktrees=0 ok=2 ng=0") (line? r "HOME-TICKETS code=done tickets=1 ng=0")) (:all r))
+                                           (line? r "HOME-DBS code=done dbs=1 ok=1 ng=0 known=0") (line? r "HOME-REPOS code=done repos=2 worktrees=0 ok=2 ng=0 known=0") (line? r "HOME-TICKETS code=done tickets=1 ng=0")) (:all r))
     (check "whole: only HOME- lines, no names" (and (every? #(str/starts-with? % "HOME-") (str/split-lines (:all r))) (not (re-find #"SECRET|common-licenses|/tmp" (:all r)))) (:all r)))
   (let [{:keys [h l] :as x} (full-home)]
     (crush (str h "/.codex/SECRET.db"))
@@ -247,7 +267,7 @@ for k in sorted(seen): print(*seen[k])
       (let [r (whole x)] (check "whole: an unreadable file -> ng=scan,ledger" (and (= 1 (:exit r)) (code? r 1 "unreadable") (line? r "HOME-CHECK code=ng ng=scan,ledger")) (:all r)))))
   (let [x (full-home) r (whole x "LEDGER_SHA256" "0")]
     (check "whole: wrong ledger hash -> ng=ledger, the use checks still run"
-           (and (= 1 (:exit r)) (line? r "HOME-CHECK code=ng ng=ledger") (code? r 1 "manifest") (line? r "HOME-DBS code=done dbs=1 ok=1 ng=0")) (:all r)))
+           (and (= 1 (:exit r)) (line? r "HOME-CHECK code=ng ng=ledger") (code? r 1 "manifest") (line? r "HOME-DBS code=done dbs=1 ok=1 ng=0 known=0")) (:all r)))
   (let [x (full-home) b (java.nio.ByteBuffer/wrap (fs/read-all-bytes (:l x)))]
     (doseq [i (range (.getLong b 8)) :let [o (int (+ 64 (* 64 i)))] :when (= 0x8000 (bit-and 0xf000 (.getInt b (+ o 32))))] (.putLong b (+ o 48) 0))
     (fs/write-bytes (:l x) (.array b))
