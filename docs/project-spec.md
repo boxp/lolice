@@ -135,7 +135,7 @@ metadata:
   name: argocd-api-tunnel-es
   namespace: argocd
 spec:
-  refreshInterval: 1h
+  refreshInterval: 10m
   secretStoreRef:
     name: parameterstore
     kind: ClusterSecretStore
@@ -147,6 +147,8 @@ spec:
     remoteRef:
       key: argocd-api-tunnel-token
 ```
+
+`refreshInterval` はふつう `1h` です。この例のように Cloudflare トンネルの token を読むものは `10m` にし、token を変える前だけ `1m` に戻します（`CLAUDE.md` の「External Secretsパターン」）。
 
 ### 4.4 Network Policies
 
