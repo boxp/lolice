@@ -6,7 +6,7 @@
 - `HitohakoUpdate.cs`: 編集用 Unity に置く道具。用意・見張り・読み直しだけをする。送信は始めない。本人が公式 SDK の画面で Build & Publish を押し、権利の確認の窓が出たら本人が OK を押す。
 - `HitohakoLine.cs`: 何体かを続けて更新する時の進行役と、案内の窓（決まりの8節）。用意・見張り・読み直しは `HitohakoUpdate.cs` の物を使う。組み立てからの全部を1回で流す一時の仕組みは、使い終わるたびに外す。最後の版は #2315（外した後は、それが main に入ったコミットの `argoproj/vrchat-unity/README.md` の「ひとはこ6着の検査と、同じ ID での更新」と、同じコミットの `argoproj/vrchat-unity/hitohako/`・`tests/vrchat-unity/hitohako-{run,relay,stage}-test.sh`）。また使う時は、そこから戻して、`id`・`kit.txt`・`plans.txt`・`sets.tsv` と Job の名前を新しくする。それより前の版（#2294 など）は、いまの道具とは組にできない（検査した時の控えを渡さないので、始まらない）。
   - 動かす側は、体ごとに、検査した時の控え（`Row.Built`。場面と着のファイル全部の sha256）を渡す。いまの中身と違えば、本人を呼ばずに終わる。
-  - 場面を開いてから書き出しが終わるまでに、本人が着に手を入れたら、その物は送らずに用意し直す（Unity の `ObjectChangeEvents` で見る。書き出しの後に分かった時は、書き出した物を捨てる）。誰も触っていないのに「直された」と出る着があれば、本人を呼ぶ前の確かめで止まる。
+  - 場面を開いてから書き出しが終わるまでに、本人が着に手を入れたら、その物は送らずに用意し直す（Unity の `ObjectChangeEvents` で見る。書き出しの後に分かった時は、書き出した物を捨てる）。SDK は書き出しの始めに場面を保存するので、書き出した後にもう一度用意する時は、場面のファイルも、本人を呼ぶ前の確かめが済んだ時の中身へ戻す。誰も触っていないのに「直された」と出る着があれば、本人を呼ぶ前の確かめで止まる。
   - Unity が台本を読み直した時や、思わぬ所で止まった時の結びの文は、`HitohakoLine.Cut` で作る（送信の印を見て、要確認かどうかを決める）。読み直しの後は、待たずに `HitohakoUpdate.Hold(true)` で Build & Publish を閉じる。
 
 このフォルダーは Argo CD の対象の外。本番の Unity へ置く時は、その更新の票の PR で受け渡しを足す。アバターの ID はこのリポジトリに書かない。
@@ -47,7 +47,7 @@ bb $S close --ledger $L --series hitohako-henshin --result result.txt
 |---|---|
 | `tests/vrchat-unity/hitohako-series-test.sh` | 台帳。どこでも流せる |
 | `tests/vrchat-unity/hitohako-update-test.sh` | 見張り・判定・続ける順番。公式 SDK 3.10.1 の予約・同意・削除のコードを抜き出し、通信と画面は代役。15種類の出来事を、長さ5の並び全部（759,375通り）で流す |
-| `tests/vrchat-unity/hitohako-line-test.sh` | 道具の全部（案内の窓の絵を除く）を、SDK の画面の本物のコードにつないで、仮の時計で最後まで動かす。本人の押し方と VRChat の返事33種類の並びを、2手の全部と長い並びで流す（`DEPTH=3` で3手の全部）。用意の間と番の間の2,048通りの瞬間に場面を直しても、直した物を出さない事も見る。`STAGE_SRC` に一回限りの台本を渡すと、その更新の段の本物の入口から流し、途中で Unity が台本を読み直す7種類も並びに足す |
+| `tests/vrchat-unity/hitohako-line-test.sh` | 道具の全部（案内の窓の絵を除く）を、SDK の画面の本物のコードにつないで、仮の時計で最後まで動かす。本人の押し方と VRChat の返事34種類の並びを、2手の全部と長い並びで流す（`DEPTH=3` で3手の全部）。用意の間と番の間の2,048通りの瞬間に場面を直しても、直した物を出さない事も見る。`STAGE_SRC` に一回限りの台本を渡すと、その更新の段の本物の入口から流し、途中で Unity が台本を読み直す7種類も並びに足す |
 | `tests/vrchat-unity/hitohako-update-compile.sh` | 本物の SDK と Unity の DLL に対する型の検査 |
 
 後の3つは編集用 Unity と同じイメージの中で流す（SDK を置けないので CI では流れない）。
