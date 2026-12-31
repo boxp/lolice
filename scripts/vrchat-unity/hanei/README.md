@@ -18,6 +18,7 @@
 ## 用意する物
 
 1. **一式 `kit.tgz`**: 中は `hitohako/<置く場所>/`（`series.json`・`Editor/` など。着ごと）・`hitohako/<置く場所>.meta`・`hitohako/follow.tsv`（追従の動きの試しの表）。台帳が次の更新の「前の版」として場所を覚えるので、消えない場所（`/home/boxp/verification-artifacts/<票>/`）に置く。
+   - 着によって有ったり無かったりする部品は、台本が一式を見て決める（一覧に書く所は無い）。`Naginata/` がある着は、手持ちの薙刀を付けて検査する。検査の台本に `CheckTouch` がある着は、「ふれる」（髪と飾りに触れる部品）の検査が必須になる。無い着は、前と同じに流れる（vault の `naginata-spec.md` 12節）。
 2. **着の一覧 `sets.tsv`**: 1着1行、タブで区切った8列。
 
 | 列 | 例 | |

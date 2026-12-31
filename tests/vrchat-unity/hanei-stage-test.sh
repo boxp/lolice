@@ -1,8 +1,8 @@
 #!/bin/bash
 # 常設の反映（BOXP-1548）の、Unity の中で動く台本（argoproj/vrchat-unity/hanei/Hitohako{Retsu,Stage,Update,Line}.cs）の試験。Unity は起動しない。流し方は hitohako-line-test.sh と同じ（本番と同じイメージの中）
-# 期待値: 順に流す所は vault の Projects/hitohako-3d/vrchat-standing-reflection-spec.md 4節、性能の段階は vrchat-update-spec.md 8節、自動の答え合わせは face-tracking-spec.md 6.5の表。
+# 期待値: 順に流す所は vault の Projects/hitohako-3d/vrchat-standing-reflection-spec.md 4節、性能の段階は vrchat-update-spec.md 8節、自動の答え合わせは face-tracking-spec.md 6.5の表、薙刀と、着によって有ったり無かったりする部品は naginata-spec.md 12節。
 # 1) 送る道具の2つのファイルが、scripts/vrchat-unity/hitohako-update/ の物と同じ事
-# 2) 順に流す所（HitohakoRetsu）と、答え合わせの行（RankLine・TurnLine）。Unity の部品と、着ごとの台本は代役
+# 2) 順に流す所（HitohakoRetsu）と、答え合わせの行（RankLine・PartLine・TurnLine・BladeLine）。Unity の部品と、着ごとの台本は代役
 # 3) 更新と読むだけの段。hitohako-line-test.sh の例と並びの全部を、着ごとの台本の本物の入口から流す。検査した時の控えは、kai.sh の made をそのまま動かして作る。引数と DEPTH などは、そのまま渡す（ONLY=2 で 3 を飛ばす）。root では流せない（書き出した物を消せない時の例が、成り立たない）
 set -eu; export LC_ALL=C.UTF-8; HERE="$(cd "$(dirname "$0")" && pwd)"; H="${HANEI_SRC:-$(cd "$HERE/../../argoproj/vrchat-unity/hanei" && pwd)}"
 M=/opt/unity/Editor/Data/MonoBleedingEdge; T=$(mktemp -d "$( [ -w /dev/shm ] && echo /dev/shm || echo /tmp )/hs.XXXXXX"); trap 'rm -rf "${T:?}"' EXIT
@@ -50,6 +50,20 @@ static class T
         var held = new[] { (.4f, .8f), (5.3f, 5.9f) }; var gone = new[] { (.4f, .8f), (1.5f, 2f) }; var none = new (float, float)[0];
         foreach (var (what, want, at, w) in new[] { ("8秒続けて、0.45秒で出て 5.5秒で消える", true, new[] { .45f, 5.5f }, held), ("境目ちょうど", true, new[] { .8f, 5.3f }, held), ("早く出すぎる", false, new[] { .1f, 5.5f }, held), ("遅く出る", false, new[] { .9f, 5.5f }, held), ("早く消える", false, new[] { .45f, 3f }, held), ("5秒を過ぎても消えない", false, new[] { .45f }, held), ("消えた後に、続けたままでまた出る", false, new[] { .45f, 5.5f, 5.9f }, held), ("何も出ない", false, new float[0], held),
             ("1.5秒でやめて、1.7秒で消える", true, new[] { .45f, 1.7f }, gone), ("やめても消えない", false, new[] { .45f, 5.5f }, gone), ("切のままで、何も出ない", true, new float[0], none), ("切なのに出る", false, new[] { .45f }, none) }) Is("自動: " + what, want.ToString(), TurnLine.Fine(at, w).ToString());
+        // 着によって有ったり無かったりする部品の行: 有る着は、決まった書き出しの行が1つずつ、ちょうど決まった数。無い着は、1行も無い
+        string[] full = { "合格  形が3つ", "合格  薙刀: 形が同じ", "合格  薙刀: 重さ 3（5 まで）", "合格  薙刀: 右手の握り", "合格  薙刀: 　すき間 1", "合格  薙刀: 　すき間 2", "合格  ふれる: 棒が2本", "合格  SDK の性能ランク（PC。薙刀付き。）: Medium", "すべて合格" }; string[] Swap(string a, params string[] b) { return full.SelectMany(l => l == a ? b : new[] { l }).ToArray(); } const string Odd = "薙刀の検査が、1つずつそろっていない: ";
+        foreach (var (what, has, lines, want) in new[] { ("有る着で、全部ある", true, full, ""), ("有る着で、1行足りない", true, Swap(full[2]), "薙刀の検査が 4件（5件のはず）"), ("有る着で、1行多い", true, Swap(full[2], full[2], "合格  薙刀: ほか"), "薙刀の検査が 6件（5件のはず）"), ("数は同じで、2回出るはずの行が1回だけ", true, Swap(full[5], "合格  薙刀: ほか"), Odd + "　すき間 "), ("数は同じで、1行が別の言葉", true, Swap(full[1], "合格  薙刀: ほか"), Odd + "形が同じ"), ("数は同じで、同じ行が2つ", true, Swap(full[2], full[1]), Odd + "形が同じ"), ("有る着で、1行が不合格", true, Swap(full[3], "不合格 薙刀: 右手の握り"), "薙刀の検査が 4件（5件のはず）"), ("有る着で、1行も無い", true, new[] { full[0], full[6] }, "薙刀の検査が 0件（5件のはず）"),
+            ("無い着で、1行も無い（ほかの部品の行と、文の中の「薙刀」は数えない）", false, new[] { full[0], full[6], full[7], "合格  メニューに「薙刀: 出す」がある" }, ""), ("無い着なのに、行がある", false, new[] { full[0], full[1] }, "薙刀の無い着なのに、薙刀の検査が 1件ある"), ("無い着なのに、不合格の行がある", false, new[] { "不合格 薙刀: 台本が無い" }, "薙刀の無い着なのに、薙刀の検査が 1件ある") }) Is("部品の行: " + what, want, PartLine.Wrong(lines, "薙刀", has, "形が同じ", "重さ ", "右手の", "　すき間 ", "　すき間 "));
+        // 薙刀と返すの2つの入切が作る4つの状態の間を、1回に1つずつ切り替える 8 とおりの移り方を、ちょうど1回ずつ通る。答えは、並びではなく「薙刀が切なら手ぶら。入なら、返すが切でこぶしの側・入で手首の側」から出す
+        const string Hold = "HitohakoNaginata", Flip = "HitohakoNaginataKaesu"; bool hold = false, flip = false; var trips = new HashSet<string>(); string Rule() { return !hold ? "手ぶら" : flip ? "持つ・刃は手首の側" : "持つ・刃はこぶしの側"; } var step = 0; Is("薙刀: 着た直後", Rule(), BladeLine.Empty);
+        foreach (var (name, on, want) in BladeLine.Steps)
+        {
+            step++; Is("薙刀 " + step + "手目: 2つの入切のどちらかを、いまと違う値にする", "True", ((name == Hold || name == Flip) && on == ((name == Hold ? hold : flip) ? 0 : 1)).ToString()); var from = hold + "/" + flip; if (name == Hold) hold = on == 1; else flip = on == 1; Is("薙刀 " + step + "手目: " + (name == Hold ? "薙刀" : "返す") + (on == 1 ? "を入れる" : "を切る"), Rule(), want); trips.Add(from + ">" + hold + "/" + flip);
+        }
+        Is("薙刀: 8手で、8とおりの移り方を全部通り、着た直後に戻る", "8 8 False False", BladeLine.Steps.Length + " " + trips.Count + " " + hold + " " + flip);
+        foreach (var (shown, edge, want) in new[] { (false, 1f, "手ぶら"), (false, -1f, "手ぶら"), (true, 1f, "持つ・刃はこぶしの側"), (true, .95f, "持つ・刃はこぶしの側"), (true, -1f, "持つ・刃は手首の側"), (true, -.95f, "持つ・刃は手首の側"), (true, 0f, "持つ・刃の向きが途中"), (true, .7f, "持つ・刃の向きが途中"), (true, -.7f, "持つ・刃の向きが途中"), (true, float.NaN, "持つ・刃の向きが途中") }) Is("薙刀の見え方: " + (shown ? "出ている" : "隠れている") + "・刃の向き " + edge, want, BladeLine.Seen(shown, edge));
+        // 手の合図: 右手は、持っている間はどの合図でも「握る」。左手は、持っていて、合図がグー（1）の時だけ「添える」。しまっている間は、どちらも出ない
+        foreach (var (on, right, want) in new[] { (true, true, "0,1,2,3,4,5,6,7"), (true, false, "1"), (false, true, ""), (false, false, "") }) Is("手の合図: " + (on ? "持つ" : "手ぶら") + "・" + (right ? "右手の「握る」" : "左手の「添える」") + "が出る合図", want, string.Join(",", Enumerable.Range(0, 8).Where(g => BladeLine.Grips(on, right, g))));
         Environment.Exit(bad == 0 ? 0 : 1);
     }
 }
