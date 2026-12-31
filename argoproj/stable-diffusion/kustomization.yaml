@@ -21,6 +21,7 @@ resources:
   - comfyui-networkpolicy.yaml
   - comfyui-gateway-envoy-config.yaml
   - comfyui-gateway-deployment.yaml
+  - data-mirror.yaml
 
 configMapGenerator:
   - name: sd-intake-code
@@ -29,3 +30,6 @@ configMapGenerator:
   - name: comfy-intake-code
     files:
       - comfy_intake.py
+  - name: sd-data-mirror-code
+    files:
+      - data-mirror.clj

@@ -268,3 +268,23 @@ spec:
   concurrency: 1
   labels: {}
   parameters: {}
+---
+# BOXP-1522（spec §7-6b）: sd-webui-data の写し（PVC sd-data-mirror）の日次。08:30 UTC（17:30 JST）、保持 3。
+# 写す CronJob（argoproj/stable-diffusion/data-mirror.yaml）が 07:30 に写し、08:50 まで巻を付けている間に動く。
+# 巻への紐付けと宛先は、同じファイルの StorageClass で決める。
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: drive-sd-data
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: drive-sd-data
+  task: backup
+  cron: "30 8 * * *"
+  groups: []
+  retain: 3
+  concurrency: 1
+  labels: {}
+  parameters: {}
