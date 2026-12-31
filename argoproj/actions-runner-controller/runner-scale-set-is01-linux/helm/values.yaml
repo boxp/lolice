@@ -13,7 +13,7 @@ template:
     priorityClassName: ci-runner
     containers:
     - name: runner
-      image: ghcr.io/boxp/arch/arc-runner:sha-89c17cf
+      image: ghcr.io/boxp/arch/arc-runner:sha-3382c6a
       command:
       - /home/runner/run.sh
       resources:
