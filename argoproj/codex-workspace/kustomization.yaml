@@ -25,6 +25,8 @@ resources:
   - external-secret-kohako-home-apply.yaml
   - external-secret-grok-video.yaml
   - image-prepull-daemonset.yaml
+  # BOXP-1547: ふだんの更新を作業の切れ目まで待たせる門（取得の後、Deployment の前）。
+  - rollout-gate.yaml
   - deployment.yaml
   - service.yaml
   - dashboard-service.yaml

@@ -16,5 +16,10 @@ spec:
     automated:
       prune: true
       selfHeal: true
+    # BOXP-1547: 更新の門が新しい版に譲って終わった時（rollout-gate.yaml）、最新の版でやり直す。
+    # limit を省くと 0（やり直さない）になる。5 は Argo CD の既定と同じ。
+    retry:
+      limit: 5
+      refresh: true
     syncOptions:
       - CreateNamespace=true

@@ -8,7 +8,7 @@ Projects/codex-workspace-least-privilege/spec.md, rules 6-10 and the
      satisfies restricted (seccomp RuntimeDefault, non-root, no escalation,
      all capabilities dropped, no host namespaces, no volumes).
   8  no Role/RoleBinding targets that namespace.
-  9  same Argo CD Application: DaemonSet sync-wave -1, the new Namespace a lower wave.
+  9  same Argo CD Application: DaemonSet sync-wave -2 (BOXP-1547), the new Namespace a lower wave.
   10 every other namespaced resource stays in ns codex-workspace.
 The API-server side (PSA admission, runner SA can-i) is checked by
 tests/chainsaw/codex-workspace/prepull-isolation.
@@ -141,7 +141,7 @@ class PrepullIsolation(unittest.TestCase):
         ns = self.find('Namespace', PREPULL_NS)[0]
         ds_wave = int(ds['metadata'].get('annotations', {}).get(WAVE, '0'))
         ns_wave = int(ns['metadata'].get('annotations', {}).get(WAVE, '0'))
-        self.assertEqual(ds_wave, -1)
+        self.assertEqual(ds_wave, -2)
         self.assertLess(ns_wave, ds_wave)
 
     def test_r10_everything_else_stays_in_main_namespace(self):

@@ -2,8 +2,8 @@
 
 Expected results come from the vault spec Projects/codex-workspace-restart/spec.md
 (rules R1-R6), not from the manifests:
-  R1 new images are pulled on every amd64 node by an Argo CD sync-wave -1 DaemonSet
-     before the Deployment (wave 0) replaces the running Pod.
+  R1 new images are pulled on every amd64 node by an Argo CD sync-wave -2 DaemonSet
+     before the Deployment (wave 0) replaces the running Pod (R7: the gate is wave -1).
   R2 the prepull DaemonSet replaces all of its Pods at once.
   R3 prepull Pods do nothing: no token, volumes, ports or Service label.
   R4 every tag-referenced image of the Deployment is prepulled with the same string.
@@ -88,7 +88,7 @@ class PrepullTest(unittest.TestCase):
 
     def test_r1_prepull_runs_before_the_deployment(self):
         self.assertEqual(self.ds['kind'], 'DaemonSet')
-        self.assertEqual(self.ds['metadata']['annotations'][WAVE], '-1')
+        self.assertEqual(self.ds['metadata']['annotations'][WAVE], '-2')
         dep_wave = int((load(DEPLOYMENT)['metadata'].get('annotations') or {}).get(WAVE, '0'))
         self.assertGreater(dep_wave, -1)
         # Same hard placement rule as the Deployment: every node it may land on.
