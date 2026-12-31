@@ -1,0 +1,106 @@
+# 常設の反映（BOXP-1548）の、一式・計画・依頼を codex-workspace から受け取り、結果を返す一時 Job。クラスタの外へは何も出ない。許可がある間だけ置く。
+# - 「許可ごと」と書いた2行だけを、scripts/vrchat-unity/hanei/kyoka.bb が書き換える（Job は後から直せないので、期限を延ばす時も名前が変わる）。
+# - Unity は入っていない（受け渡しだけ）。BOXP-1397 CD-07 で作り直しを止められている「一時 Unity Job」ではない。
+# - 見せるのは project の PVC の、その回の in（書ける）と out（読むだけ）だけ。プロジェクトも HOME も見えない。
+# - project は RWO なので、unity-editor と同じノードに置く。
+# - 自分で終わる（relay.py の watch）。activeDeadlineSeconds は、期限（72時間まで）＋1日＋10分。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hanei-uke-none-0 # 許可ごと
+  namespace: vrchat-unity
+  annotations:
+    # 待っているあいだ、本番の Application の状態を Progressing にしない。
+    argocd.argoproj.io/ignore-healthcheck: "true"
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 346200
+  template:
+    metadata:
+      labels:
+        app: hanei-uke
+        hanei-kyoka: none # 許可ごと
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: OnFailure
+      terminationGracePeriodSeconds: 10
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: unity-editor
+              topologyKey: kubernetes.io/hostname
+      # fsGroup は付けない（PVC の所有者を書き換えないため）。
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+        sysctls:
+          # root なしで 80 番を待ち受ける（codex-workspace の外向き規則を変えずに済む番号）。
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "80"
+      initContainers:
+        # 下の subPathExpr が指すフォルダーを、unity-editor と同じ持ち主で先に作る（無いと kubelet が別の所有者で作る）。
+        - name: folders
+          image: ghcr.io/boxp/arch/vrchat-unity
+          imagePullPolicy: IfNotPresent
+          command: ["mkdir", "-p", "/ops/hanei/kai/$(UKE_PERMIT)/in", "/ops/hanei/kai/$(UKE_PERMIT)/out"]
+          env: &permit
+            - name: UKE_PERMIT
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.labels['hanei-kyoka']
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - name: project
+              mountPath: /ops
+              subPath: .ops
+      containers:
+        - name: relay
+          image: ghcr.io/boxp/arch/vrchat-unity
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-I", "/app/relay.py"]
+          env: *permit
+          ports:
+            - name: http
+              containerPort: 80
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - name: project
+              mountPath: /in
+              subPathExpr: .ops/hanei/kai/$(UKE_PERMIT)/in
+            - name: project
+              mountPath: /out
+              subPathExpr: .ops/hanei/kai/$(UKE_PERMIT)/out
+              readOnly: true
+            - name: app
+              mountPath: /app
+              readOnly: true
+      volumes:
+        - name: project
+          persistentVolumeClaim:
+            claimName: vrchat-unity-project
+        - name: app
+          configMap:
+            name: vrchat-unity-hanei
