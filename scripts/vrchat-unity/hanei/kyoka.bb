@@ -105,7 +105,7 @@
 (defn kiku "本人に聞く文（見た目の採用と、VRChat へ入れてよいかを1回で）" [{:keys [ticket sets kit ledger page run] :as o}]
   (series/need o :ticket :sets :kit :run)
   (let [outfits (read-sets sets) facts (read-kit kit outfits) l (series/load-ledger ledger) n (count outfits) sha (series/sha256 kit)
-        from (vec (for [f facts :let [{:keys [current pending]} (series/entry l (:series f))]] (do (when (and pending (not= (:revision f) (:revision pending))) (stop "台帳に、別の版の「結果待ち」がある: " (:planId pending))) (or (:revision current) (stop "まだ更新先が無い: " (:series f))))))]
+        from (vec (for [f facts :let [{:keys [current pending]} (series/entry l (:series f))]] (do (when (and pending (not= (:revision f) (:revision pending))) (stop "台帳に、別の版の「結果待ち」がある: " (:planId pending))) (if-let [now (:revision current)] (if (> (:revision f) now) now (stop "いま入っている版（v" now "）より新しくない: " (:series f) " v" (:revision f))) (stop "まだ更新先が無い: " (:series f))))))]
     (println (str "【本人に決めてほしい事】ひとはこの" n "着ができました。見た目と、VRChat へ入れてよいかを、まとめて決めてください。\n"
                   (str/join (map #(str "・" (label %1) ": いま VRChat にある v" %2 " → **v" (version %1) "**\n") outfits from))
                   "比べるページ: " (or page "（場所）") "\n"

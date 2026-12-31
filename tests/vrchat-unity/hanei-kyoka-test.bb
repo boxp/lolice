@@ -191,7 +191,8 @@
   (ok "聞くだけでは、許可も台帳も変わらない" (= {:permit "none"} (permit-of w)))
   (let [l (slurp (:ledger w)) edit #(spit (:ledger w) (json/generate-string (update (json/parse-string l true) :series %)))]
     (edit #(assoc-in % [:s-kani :pending] {:planId "s-kani-11-1" :revision 11 :kit {:file "/x" :sha256 "other"} :plan {}})) (refuses w "別の版の「結果待ち」がある間は、聞かない" "別の版" ask)
-    (edit #(dissoc % :s-kani)) (refuses w "更新先が無い体（新しい1体）は、聞かない" "台帳に無い" ask) (spit (:ledger w) l))
+    (edit #(dissoc % :s-kani)) (refuses w "更新先が無い体（新しい1体）は、聞かない" "台帳に無い" ask)
+    (doseq [n [10 11]] (edit #(assoc-in % [:s-kani :current :revision] n)) (refuses w (str "いま入っている版より新しくない着は、聞かない（いま v" n "）") "新しくない" ask)) (spit (:ledger w) l))
   (spit t (str (slurp t) "- 2027-01-01 00:00:00 UTC [claude-opus]: " text "\n")) (approve! w ["CD-02" "1：この見た目で決めて、VRChatへも1回入れる"])
   (let [[pass out] (make w)] (ok "例: その問いへの「1」から、許可を作れる" pass out) (ok "照合の印が、許可に入る" (str/includes? text (str "`" (get-in (permit-of w) [:basis :mark]) "`"))))
   (call w "nashi") (spit (:ledger w) (json/generate-string (update (json/parse-string (slurp (:ledger w)) true) :series #(update-vals % (fn [e] (dissoc e :pending))))))
