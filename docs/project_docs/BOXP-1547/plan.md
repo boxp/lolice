@@ -91,6 +91,9 @@ Deployment の Pod の中身は変えないので、この変更だけでは Pod
 - 直し: `retry` を丸ごと外した。書かなければ、Argo CD は同じ commit で 5 回やり直し、使い切ると最新の commit で始める。
   門に譲らせる時は、runner が 5 回とも譲る（boxp/arch の PR）。
 - 試験: `test_the_sync_policy_has_only_what_the_live_crd_keeps`。
+- 結果: #2339 の反映で、連続同期は 10:34:24 UTC に止まった（毎分最大 48 回 → 0 回）。Pod は替わっていない。
+- 本番の CRD を当てた隔離環境（Argo CD v3.6.7）で、runner の本物の関数を使って確かめ直した。古い画像の門は 6 回
+  （最初の 1 回とやり直し 5 回）とも譲り、Deployment は 1 度も替わらず、389 秒後に最新の版の門が立って入る。
 
 ## 反映の順と戻し方
 
