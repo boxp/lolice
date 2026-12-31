@@ -39,7 +39,6 @@ manual:
       - argoproj/external-secrets-operator/application.yaml
       - argoproj/grafana-alloy/application.yaml
       - argoproj/grafana-alloy/helm/values.yaml
-      - argoproj/kubernetes-dashboard/application.yaml
       - argoproj/loki/application.yaml
       - argoproj/node-feature-discovery/application.yaml
       - argoproj/reloader/application.yaml
