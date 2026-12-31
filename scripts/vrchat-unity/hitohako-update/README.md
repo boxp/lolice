@@ -7,6 +7,7 @@
 - `HitohakoLine.cs`: 何体かを続けて更新する時の進行役と、案内の窓（決まりの8節）。用意・見張り・読み直しは `HitohakoUpdate.cs` の物を使う。組み立てからの全部を1回で流す一時の仕組みは、使い終わるたびに外す。最後の版は #2315（`git show c289da7b:argoproj/vrchat-unity/README.md` の「ひとはこ6着の検査と、同じ ID での更新」と、同じコミットの `argoproj/vrchat-unity/hitohako/`・`tests/vrchat-unity/hitohako-{run,relay,stage}-test.sh`）。また使う時は、そこから戻して、`id`・`kit.txt`・`plans.txt`・`sets.tsv` と Job の名前を新しくする。それより前の版（#2294 など）は、いまの道具とは組にできない（検査した時の控えを渡さないので、始まらない）。
   - 動かす側は、体ごとに、検査した時の控え（`Row.Built`。場面と着のファイル全部の sha256）を渡す。いまの中身と違えば、本人を呼ばずに終わる。
   - 場面を開いてから書き出しが終わるまでに、本人が着に手を入れたら、その物は送らずに用意し直す（Unity の `ObjectChangeEvents` で見る。書き出しの後に分かった時は、書き出した物を捨てる）。SDK は書き出しの始めに場面を保存するので、書き出した後にもう一度用意する時は、場面のファイルも、本人を呼ぶ前の確かめが済んだ時の中身へ戻す。誰も触っていないのに「直された」と出る着があれば、本人を呼ぶ前の確かめで止まる。
+  - 送信中に Unity が落ちた後など、SDK の終わりの知らせを受けていない送信は、送り始めから30分たつまで「前のまま」と決めずに読み直す（BOXP-1534。届いていて、VRChat の読み取りだけが遅れている事があるため）。だから「2. 結果を確かめる」と、読むだけの段は、すぐ開き直した時に長くて30分ほどかかる。見えたら、そこで終わる。
   - Unity が台本を読み直した時や、思わぬ所で止まった時の結びの文は、`HitohakoLine.Cut` で作る（送信の印を見て、要確認かどうかを決める）。読み直しの後は、待たずに `HitohakoUpdate.Hold(true)` で Build & Publish を閉じる。
 - 新しい1体を足す時の道具（`HitohakoAdd.cs`・`HitohakoAddGuide.cs`）は、使い終わったので、ここには置いていない。最後の版は #2314（`git show bd6fa2df:argoproj/vrchat-unity/README.md` の「ひとはこの訓練着の検査と、新しい1体の送信」と、同じコミットの `argoproj/vrchat-unity/hitohako/`・`tests/vrchat-unity/hitohako-{run,relay,stage,add}-test.sh`）。新しい体を足すには、本人の新しい許可が要る。いまある体の次の版は、足さずに、上の道具で中身を替える。
 
