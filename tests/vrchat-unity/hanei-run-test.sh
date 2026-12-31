@@ -81,13 +81,13 @@ dir() { awk -F'\t' -v i="$1" '$1 == i {print $2}' "$HITOHAKO_SETS"; }; scene() {
 echo "$j:${ids// /,} ${VGL:+gpu}${VGL:-plain}" | sed 's/gpu1/gpu/' >> "$FAKE/calls"; t=$j; [[ "$j" = build && "$ids" != *" "* ]] && t=build.$one; env | sort > "$FAKE/env.$t"; echo "$*" > "$FAKE/args.$t"; (cd "$p" && find Assets -type f | sort) > "$FAKE/files.$t"; rm -rf "${FAKE:?}/tool.$t"; cp -R "$p/Assets/HitohakoUpdate/Editor" "$FAKE/tool.$t"
 log=$(grep -oE -- '-logFile [^ ]+' <<< "$*" | cut -d' ' -f2); printf 'import ok\n[Licensing] serial number XX-1234\nmail someone@example.com\n' > "$log"
 end() { [ -n "${1:-}" ] && echo "$1" > "$OUT/end"; exit 0; }
-dirty() { echo broken > "$p/Assets/a b.png"; rm -f "${p:?}/Assets/csc.rsp"; echo broken > "$p/Assets/KohakoNavi/k.fbx"; touch -d 2001-01-01 "$p/Packages/manifest.json"; echo new > "$p/Assets/added.asset"; for v in 21 Henshin2 Seifuku9; do echo broken > "$p/Assets/Hitohako$v/Hitohako.prefab"; rm -f "${p:?}/Assets/Scenes/Hitohako$v.unity"; done
+dirty() { for f in "$p/Assets/"*.png; do echo broken > "$f"; done; rm -f "${p:?}/Assets/csc.rsp"; echo broken > "$p/Assets/KohakoNavi/k.fbx"; touch -d 2001-01-01 "$p/Packages/manifest.json"; echo new > "$p/Assets/added.asset"; for v in 21 Henshin2 Seifuku9; do echo broken > "$p/Assets/Hitohako$v/Hitohako.prefab"; rm -f "${p:?}/Assets/Scenes/Hitohako$v.unity"; done
   for i in $(cut -f1 "$HITOHAKO_SETS"); do [[ " $ids " = *" $i "* ]] || [ ! -d "$p/Assets/$(dir $i)" ] || { echo broken > "$p/Assets/$(dir $i)/Hitohako.prefab"; echo broken > "$(scene $i)"; }; done; } # この段の着ではない、前に組み立てた着も汚す
 temps() { local d="$p/Packages/nadena.dev.ndmf/__Generated"; mkdir -p "$d/a (Clone)/_assets"; for f in "$d.meta" "$d/a (Clone).meta" "$d/a (Clone)/_assets.meta" "$d/a (Clone)/_assets/assets 1.asset" "$p/Assets/prefab-id-v1_avtr_0000-aaaa_012345.prefab" "$p/Assets/prefab-id-v1_avtr_0000-aaaa_012345.prefab.meta"; do echo "${1:-temp}" > "$f"; done; } # 書き出しが失敗した時に、NDMF と SDK が残す物
 waits() { touch "$FAKE/waiting.$j"; for _ in $(seq 600); do [ -e "$FAKE/go.$j" ] && return; sleep 0.1; done; }
 save() { echo "scene $one $(date +%N)" > "$(scene $one)"; echo meta > "$(scene $one).meta"; echo "prefab $one" > "$p/Assets/$(dir $one)/Hitohako.prefab"; mkdir -p "$p/$(dir $one)Shots" "$OUT/$one/shots"; echo "png $one" > "$OUT/$one/shots/a.png"; echo "hyoushi $one" > "$OUT/$one/shots/00_hyoushi.png"; }
 fin() { echo "$1" > "$OUT/$one/end"; } # その着の結果
-send() { jq -r --arg f "Assets/$(dir "$1")" '.plans[] | select(.folder == $f) | .state + "/" + .planId' "$HITOHAKO_PLANS"; }; sending() { mkdir -p "$(send $1)"; echo t > "$(send $1)/sending"; echo "saved $1" >> "$(scene $1)"; }; result() { jq -r --arg f "Assets/$(dir "$1")" --arg v "$2" '.plans[] | select(.folder == $f) | [$v, .planId, .id, (if $v == "ok" then .names[-1] else .name end), "text"] | join("\t")' "$HITOHAKO_PLANS" > "$(send $1)/result"; } # 道具（HitohakoUpdate.cs）が書く印。結果は、判定・計画・ID・いまの名前・説明
+send() { jq -r --arg f "Assets/$(dir "$1")" '.plans[] | select(.folder == $f) | .state + "/" + .planId' "$HITOHAKO_PLANS"; }; sending() { mkdir -p "$(send $1)"; echo t > "$(send $1)/sending"; basename "$(send $1)" >> "$FAKE/sends"; echo "saved $1" >> "$(scene $1)"; }; result() { jq -r --arg f "Assets/$(dir "$1")" --arg v "$2" '.plans[] | select(.folder == $f) | [$v, .planId, .id, (if $v == "ok" then .names[-1] else .name end), "text"] | join("\t")' "$HITOHAKO_PLANS" > "$(send $1)/result"; } # 道具（HitohakoUpdate.cs）が書く印。結果は、判定・計画・ID・いまの名前・説明
 dry() { for i in $ids; do echo "target $i" >> "$(scene $i)"; echo dry > "$p/Assets/$(dir $i)/Hitohako.prefab"; echo dry > "$p/Assets/$(dir $i)/dry.mat"; done; } # 本人を呼ぶ前に、全部の場面へ更新先の ID が入る
 first() { echo ok > "$FAKE/$1"; echo owner > "$p/Assets/a b.png"; env -i bash -c '(exec -a /opt/unity/Editor/Unity sleep 300) & echo $! > "$1"' _ "$FAKE/owner" > /dev/null 2>&1; sleep 0.5; } # 本人が先に同じプロジェクトを開いて、直しを保存した
 if [ "$j" = build ]; then
@@ -120,7 +120,7 @@ case "$j $(cat "$FAKE/$j")" in
   "update frozen") dirty; dry; sending $one; echo "本人の操作待ち: 窓" > "$OUT/ui.txt"; echo 1 > "$OUT/alive"; trap '' TERM; waits ;; # 送信の途中で固まった: 「動いている」の印が書き直されず、ふつうの終わりの頼みも聞かない
   "update alive") dry; echo "本人の操作待ち: 押してください" > "$OUT/ui.txt"; for _ in $(seq 300); do echo 1 > "$OUT/alive"; touch "$FAKE/waiting.update"; [ -e "$FAKE/go.update" ] && break; sleep 0.2; done; for i in $ids; do sending $i; result $i ok; done; end "ok 更新した 全部" ;; # 本人を長く待つ間も、印を書き直し続ける
   "verify frozen") echo "Unity が開きました" > "$OUT/ui.txt"; echo 1 > "$OUT/alive"; trap '' TERM; waits ;;
-  "verify absent") for i in $ids; do result $i unchanged; done; end "ok 読んで確かめた" ;; "verify unknown") end "要確認 情報だけが変わった" ;; "verify wait") echo "Unity が開きました" > "$OUT/ui.txt"; waits ;; "verify ok") for i in $ids; do result $i ok; done; end "ok 読んで確かめた" ;;
+  "verify absent") for i in $ids; do result $i unchanged; done; end "ok 読んで確かめた" ;; "verify absentwait") for i in $ids; do result $i unchanged; done; waits ;; "verify unknown") end "要確認 情報だけが変わった" ;; "verify wait") echo "Unity が開きました" > "$OUT/ui.txt"; waits ;; "verify ok") for i in $ids; do result $i ok; done; end "ok 読んで確かめた" ;;
 esac; exit 1
 S
 cat > "$T/bin/mkdir" <<'S'
@@ -129,9 +129,12 @@ cat > "$T/bin/mkdir" <<'S'
 S
 cat > "$T/bin/cp" <<'S'
 #!/bin/bash
-# まるごとの控えの回数を数える（full）。控えを取っている間に、本人が Unity を開く（opencp。中に場所があれば、そこへ直しも保存する）・控えから戻せない（failcp）・控えの1つを写し損なう（shortcp）・写している間に、本物の1つが変わる（midcp）
+# まるごとの控えの回数を数える（full）。控えを取っている間に、本人が Unity を開く（opencp。中に場所があれば、そこへ直しも保存する）・控えの1つを写し損なう（shortcp）・写している間に、本物の1つが変わる（midcp）
+# 控えから戻せない（failcp。空きが無い時の本物の cp と同じく、写し先は空で残る）・控えから戻している途中で Pod が落ちる（cutcp。写し先は途中まで）・本人が直した物の、始める前の中身を残せない（failkept）
 # 一式を置いた直後、Unity を起こす前に: 本人が開いて直して閉じる（quickedit。中に場所がある）・本人が直した所で Pod が落ちる（cutplace）・許可が消える（offplace）
-[ -e "$FAKE/failcp" ] && [[ "$*" == "-p "*/backup/* ]] && exit 1
+[ -e "$FAKE/failcp" ] && [[ "$*" == "-p "*/backup/* ]] && { : > "${*: -1}"; exit 1; }
+[ -e "$FAKE/failkept" ] && [[ "$*" == "-p "*/backup/*/backup.kept/* ]] && { : > "${*: -1}"; exit 1; }
+[ -e "$FAKE/cutcp" ] && [[ "$*" == "-p "*/backup/* ]] && { /bin/rm "${FAKE:?}/cutcp"; head -c 3 "${*: -2:1}" > "${*: -1}"; touch "$FAKE/cut"; sleep 30; }
 /bin/cp "$@"; r=$?; l="${*: -1}"; [[ "$*" == -a*/Assets*/ProjectSettings* && "$l" == */backup/ ]] && { echo full >> "$FAKE/full"; [ ! -e "$FAKE/midcp" ] || { echo owner > "$(cat "$FAKE/midcp")"; rm "${FAKE:?}/midcp"; }; }
 [ -e "$FAKE/shortcp" ] && [[ "$l" == */backup/ ]] && { rm "${FAKE:?}/shortcp"; : > "$l/Assets/a b.png"; }
 [ -e "$FAKE/opencp" ] && [[ "$l" == */backup/ ]] && { f=$(cat "$FAKE/opencp"); rm "${FAKE:?}/opencp"; (exec -a /opt/unity/Editor/Unity sleep 300 > /dev/null 2>&1) & echo $! > "$FAKE/owner"; [ -z "$f" ] || echo owner > "$f"; sleep 0.5; }
@@ -143,9 +146,22 @@ fi; exit $r
 S
 cat > "$T/bin/rm" <<'S'
 #!/bin/bash
-# 書き出しの一時の物を消せない（failrm）
+# 書き出しの一時の物を消せない（failrm）・組み立てた着を外している途中で Pod が落ちる（cutrm。1つ目の着の中のファイルを1つ消した所で止まっている）
 [ -e "$FAKE/failrm" ] && [[ "$*" == "-f "*/prefab-id-* ]] && exit 1
+[ -e "$FAKE/cutrm" ] && [[ "$*" == "-rf /"*"/Assets/Hitohako"* ]] && { /bin/rm "${FAKE:?}/cutrm"; find "$2" -type f -print -quit | xargs -d '\n' /bin/rm; touch "$FAKE/cut"; sleep 30; }
 exec /bin/rm "$@"
+S
+cat > "$T/bin/tar" <<'S'
+#!/bin/bash
+# 回の終わりに渡す結果を、まとめられない（failtar）
+[ -e "$FAKE/failtar" ] && [[ "$*" == *" owari" ]] && exit 1
+exec /usr/bin/tar "$@"
+S
+cat > "$T/bin/sha256sum" <<'S'
+#!/bin/bash
+# 検査に通った着の控え（中身の sha256）を数えている途中で Pod が落ちる（cutsum）
+[ -e "$FAKE/cutsum" ] && [[ "$*" == Assets/Hitohako*" Assets/Scenes/Hitohako"* ]] && { /bin/rm "${FAKE:?}/cutsum"; touch "$FAKE/cut"; sleep 30; }
+exec /usr/bin/sha256sum "$@"
 S
 cat > "$T/bin/mv" <<'S'
 #!/bin/bash
@@ -154,7 +170,8 @@ cat > "$T/bin/mv" <<'S'
 S
 cat > "$T/bin/pkill" <<'S'
 #!/bin/bash
-# こちらの Unity が閉じた直後に、本人が開いて直しを保存する（after。中に場所がある）
+# こちらの Unity が閉じた直後に、本人が開いて直しを保存する（after。中に場所がある）・本人が開いたままにする（openafter）
+[ -e "$FAKE/openafter" ] && [[ "$*" == *-logFile* ]] && { /bin/rm "${FAKE:?}/openafter"; (exec -a /opt/unity/Editor/Unity sleep 300 > /dev/null 2>&1) & echo $! > "$FAKE/owner"; sleep 0.5; }
 [ -e "$FAKE/after" ] && [[ "$*" == *-logFile* ]] && f=$(cat "$FAKE/after") && [ -d "${f%/*}" ] && { sleep 0.05; echo owner > "$f"; }; exec /usr/bin/pkill "$@"
 S
 chmod +x "$T/bin/"*
@@ -182,7 +199,7 @@ nashi() { echo '{"permit": "none"}' > "$C/src/kyoka.json"; publish; }
 publish() { # 本物の ConfigMap と同じく、新しい場所に全部置いて、..data を付け替え、前の場所を消す
   local v f was_at; v="..v$(date +%s%N)"; was_at=$(readlink "$C/live/..data"); mkdir "$C/live/$v"; cp "$C/src/"* "$C/live/$v/"; ln -s "$v" "$C/live/..tmp"; mv -T "$C/live/..tmp" "$C/live/..data"; for f in "$C/src/"*; do [ -L "$C/live/${f##*/}" ] || ln -s "..data/${f##*/}" "$C/live/${f##*/}"; done; [ -z "$was_at" ] || rm -rf "${C:?}/live/${was_at:?}"
 }
-go() { env PATH="$T/bin:$PATH" HOME="$A" VRCHAT_UNITY_WORK="$C/work" HANEI_REST=0.3 HANEI_RETRY=1 HANEI_START="${START:-0}" HANEI_TICK=0.2 HANEI_QUIET="${QUIET:-2}" HANEI_GRACE=1 HANEI_BOOT_SECONDS="${BOOT:-3600}" HANEI_HANG_SECONDS="${HANG:-10800}" HANEI_MIN_FREE="${FREE:-0}" FAKE="$C" DISPLAY= bash "$C/live/run.sh" ${1:-} >> "$C/log" 2>&1 & pid=$!; }
+go() { env PATH="$T/bin:$PATH" HOME="$A" VRCHAT_UNITY_WORK="$C/work" HANEI_REST=0.3 HANEI_RETRY=1 HANEI_START="${START:-0}" HANEI_TICK="${TICK:-0.2}" HANEI_QUIET="${QUIET:-2}" HANEI_GRACE=1 HANEI_BOOT_SECONDS="${BOOT:-3600}" HANEI_HANG_SECONDS="${HANG:-10800}" HANEI_MIN_FREE="${FREE:-0}" FAKE="$C" DISPLAY= bash "$C/live/run.sh" ${1:-} >> "$C/log" 2>&1 & pid=$!; }
 put() { mkdir -p "$S/in"; cp "$1" "$S/in/.p" && mv "$S/in/.p" "$S/in/$2"; }
 plan() { echo "$1" > "$C/p"; put "$C/p" plan; }
 ship() { put "$C/kit.tgz" kit.tgz; put "$C/plans.json" plans.json; }
@@ -504,10 +521,63 @@ rm "${C:?}/failcp"; plan '3 update'; ok "控えから戻せるようになった
 }
 s_cutowner() {
 new cutowner ok; echo wait > "$C/build.seifuku"; ship; go; until_ '[ -e "$C/waiting.build" ]'; stop_pod; echo owner > "$O/Assets/a b.png"; open_owner; go
-ok "途中で切れた後に本人が先に開いていたら、本人の変更を消さない。控えは残す" 'until_ "state yield" && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ ! -e "$O/Assets/HitohakoUpdate" ] && [ "$(cat "$H/backup.kept/"*"/Assets/a b.png")" = png ] && [ "$(calls)" = "$B3" ]'; kill $owner; off
+ok "途中で切れた後に本人が先に開いていたら、本人の変更を消さない。控えは残す" 'until_ "state yield" && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ ! -e "$O/Assets/HitohakoUpdate" ] && [ "$(cat "$H/backup.kept/"*"/Assets/a b.png")" = png ] && [ "$(calls)" = "$B3" ]'
+ok "残す控えは、本物と違う物（こちらが変えた・消した物と、本人が直した物）だけ。まるごとは残さない" '[ "$(cd "$H"/backup.kept/*/ && find . -type f | sort | sed "s|^./||" | xargs -d "\n" printf "%s,")" = "Assets/Hitohako21/Hitohako.prefab,Assets/HitohakoHenshin2/Hitohako.prefab,Assets/HitohakoSeifuku9/Hitohako.prefab,Assets/KohakoNavi/k.fbx,Assets/Scenes/Hitohako21.unity,Assets/Scenes/HitohakoHenshin2.unity,Assets/Scenes/HitohakoSeifuku9.unity,Assets/a b.png,Assets/csc.rsp,Packages/manifest.json," ]'; kill $owner; off
+}
+s_settleopen() { # 「前のまま」と分かって、戻す前に切れ、起き上がった時には本人の Unity が開いている
+local k; new settleopen ok cut2; ship; go; done_n 1; plan '2 update'; done_n 2; k=$(kept seifuku); echo absentwait > "$C/verify"; plan '3 update'; until_ '[ -e "$C/waiting.verify" ]'; stop_pod; open_owner; nashi; go; ok "本人の Unity が開いている間は、「前のまま」の着の場面にも触らず、片付けを終わりにしない" 'until_ "grep -q 片付けが終わりません $C/log" && sleep 1 && [ "$(kept seifuku)" = "$k" ] && [ -e "$S/kyoka.json" ]'; kill $owner; ok "…閉じたら、戻して外して休む" 'until_ gone && none seifuku shifuku && grep -qx "saved henshin" "$(sc henshin)"'; halt
+new settleafter ok cut2; ship; go; done_n 1; plan '2 update'; done_n 2; k=$(kept seifuku); touch "$C/openafter"; echo absent > "$C/verify"; plan '3 update'; ok "読むだけの段が閉じた直後に本人が開いても、「前のまま」の着の場面に触らない" 'until_ "[ -e $C/owner ]" && until_ "state yield" && [ "$(cut -f1 "$N/p-seifuku-1/result")" = unchanged ] && [ "$(kept seifuku)" = "$k" ]'; kill "$(cat "$C/owner")"; plan '4 owari'; ok "…閉じたら、回の終わりに、戻して外す" 'until_ gone && none seifuku shifuku && grep -qx "saved henshin" "$(sc henshin)"'; halt
+}
+s_names() { # 名前が UTF-8 でないファイル（古い zip から開いた素材など）
+new names dirty; echo sjis > "$O/Assets/$(printf '\203e\203N.png')"; was=$(plain); ship; go; done_n 1; plan '2 update'; ok "UTF-8 でない名前のファイルがあっても、いつもどおり流れて、そのファイルも変わらない" 'done_n 2 && [ "$(calls)" = "$B3 $U3" ] && [ "$(fulls)" = 1 ] && [ "$(plain)" = "$was" ]'; off
+}
+s_tryfile() { # やり直しの番号の控え（try）が、空のまま残った（書く途中で落ちた・空きが無かった）
+new tryfile ok; ship; go; done_n 1; stop_pod; : > "$S/try"; go; plan '2 update'; ok "番号の控えが空でも、いまの台本に替えて続ける" 'done_n 2 && [ "$(calls)" = "$B3 $U3" ] && [ "$(cat "$S/try")" = 1 ]'
+stop_pod; : > "$S/try"; nashi; go; ok "番号の控えが空でも、回を終えられる" 'until_ gone'; halt
+}
+s_lastfile() { # 流し終わった依頼の番号の控え（last）が、空のまま残った
+new lastfile ok; ship; go; done_n 1; stop_pod; : > "$S/last"; go; plan '2 update'; ok "流し終わった番号の控えが空でも、次の依頼を受ける。もう検査した着は、開き直さない" 'done_n 2 && [ "$(calls)" = "$B3 $U3" ]'; off
+}
+s_cutadopt() {
+new cutadopt ok; touch "$C/cutsum"; ship; go; until_ '[ -e "$C/cut" ]'; stop_pod; rm "${C:?}/cut"; go; ok "検査に通った着の控えを書く途中で Pod が落ちても、その着は組み立て直して、全部そろう" 'done_n 1 && [[ "$(calls)" == "$B3 build:"* ]] && [ "$(jq -r .built "$S/out/status.json")" = "henshin seifuku shifuku" ]'
+plan '2 update'; ok "…その後は、いつもどおり送れる" 'done_n 2 && [ -e "$N/p-shifuku-1/result" ]'; off
+}
+s_cutback() { # 3節の5: 戻す時は、書きかけの物を本物の場所に残さない
+new cutback dirty; touch "$C/cutcp"; ship; go; until_ '[ -e "$C/cut" ]'; stop_pod; rm "${C:?}/cut"; go; ok "控えから戻している途中で Pod が落ちても、次に全部戻る。書きかけの物を、本人が直した物と取り違えない" 'done_n 1 && [ "$(plain)" = "$was" ] && [ ! -e "$H/backup.kept" ] && [ "$(jq -r .built "$S/out/status.json")" = "henshin seifuku shifuku" ]'; off
+new failkept dirty; echo "$O/Assets/a b.png" > "$C/after"; touch "$C/failkept"; ship; go; done_n 1; rm "${C:?}/after"; ok "本人が直した物の、始める前の中身を残せない間は、もとの控えを捨てない" '[ -e "$S/backup.ok" ] && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ "$(cat "$S/backup/Assets/a b.png")" = png ]'
+rm "${C:?}/failkept"; plan '2 build'; ok "残せるようになったら、次の依頼の前に残す。本人の直しは消えない" 'done_n 2 && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ "$(cat "$H/backup.kept/"*-owner/"Assets/a b.png")" = png ] && [ "$(calls)" = "$B3 $B3" ]'; off
+}
+s_settle() { # 2節の条件4: 送信が成立していなかった（前のまま）着は、場面を検査した時の中身へ戻し、送らなかった着と同じに外す
+local k; new settle ok cut2; ship; go; done_n 1; k=$(kept seifuku); plan '2 update'; done_n 2; echo absentwait > "$C/verify"; echo later > "$C/update"; plan '3 update'; until_ '[ -e "$C/waiting.verify" ]'; stop_pod; go; ok "「前のまま」と分かった後、場面を戻す前に Pod が落ちても、次に、検査した時の中身へ戻す" 'done_n 3 && [ "$(kept seifuku)" = "$k" ] && [ "$(calls)" = "$B3 $U3 verify:seifuku update:shifuku" ]'
+plan '4 owari'; ok "…回の終わりに、送らなかった着と同じに外れる。送った着は残る" 'until_ gone && none seifuku shifuku && grep -qx "saved henshin" "$(sc henshin)" && [ "$(plain)" = "$was" ]'; halt
+new settlemine ok cut2; ship; go; done_n 1; plan '2 update'; done_n 2; echo owner >> "$(sc seifuku)"; echo absentwait > "$C/verify"; plan '3 update'; until_ '[ -e "$C/waiting.verify" ]'; stop_pod; nashi; go; ok "…読み直しの前に本人が場面に手を入れていたら、戻さず、外さない" 'until_ gone && grep -qx owner "$(sc seifuku)" && grep -qx "saved seifuku" "$(sc seifuku)" && none shifuku'; halt
+}
+s_lostnext() { # 2節の条件4: 成否が分からないまま終わった回の着を、後の回が確かめる
+local k; new lostnext ok cut2; ship; go; done_n 1; k=$(kept seifuku); plan '2 update'; done_n 2; off; permit lostnext-2; echo unknown > "$C/verify"; go; until_ 'state kit'; ship; done_n 1; plan '2 update'; done_n 2; ok "（次の回でも、まだ分からない）" '[ "$(tail -n1 "$C/calls")" = "verify:seifuku gpu" ] && [ "$(jq -r .unsure "$S/out/status.json")" = seifuku ]'; off
+permit lostnext-3; echo absent > "$C/verify"; go; until_ 'state kit'; ship; done_n 1; plan '2 update'; ok "成否が分からないまま終わった回の着でも、後の回が「前のまま」と確かめたら、場面を、検査した時の中身へ戻す" 'done_n 2 && [ "$(kept seifuku)" = "$k" ]'
+plan '3 owari'; ok "…回の終わりに、送らなかった着と同じに外れる。送った着は残る" 'until_ gone && none seifuku shifuku && grep -qx "saved henshin" "$(sc henshin)" && [ "$(plain)" = "$was" ]'; halt
+sed -n 2p <<< "$sets" > "$C/sets.tsv"; plans "$C/plans.json" 2; echo ok > "$C/update"; permit lostnext-4; go; until_ 'state kit'; ship; done_n 1; plan '2 update'; ok "…次の計画で、同じ場所に組み立てて送れる" 'done_n 2 && [ "$(tail -n2 "$C/calls" | cut -d" " -f1 | xargs)" = "build:seifuku update:seifuku" ] && grep -qx "saved seifuku" "$(sc seifuku)"'; off
+new lostnextmine ok cut2; ship; go; done_n 1; plan '2 update'; done_n 2; off; echo owner >> "$(sc seifuku)"; permit lostnextmine-2; echo absent > "$C/verify"; go; until_ 'state kit'; ship; done_n 1; plan '2 update'; done_n 2; plan '3 owari'; ok "回と回の間に本人が場面に手を入れていたら、後の回が「前のまま」と確かめても、戻さず、外さない" 'until_ gone && [ "$(cut -f1 "$N/p-seifuku-1/result")" = unchanged ] && grep -qx owner "$(sc seifuku)" && grep -qx "saved seifuku" "$(sc seifuku)"'; halt
+}
+s_owaritar() { # 2節「終わった後」: 台帳を締めるための結果は、どう終わっても、回の終わりに渡す
+new owaritar ok wait; ship; go; done_n 1; plan '2 update'; until_ '[ -e "$C/waiting.update" ]'; echo $'ok\tp-henshin-1\tid\tname\ttext' > "$N/p-henshin-1/result"; stop_pod; alter '.until = (now - 1 | todate)'; go; ok "1体を送り終えた所で Pod が落ち、そのまま期限が来ても、計画ごとの結果と計画を渡す" 'until_ gone && [ "$(res owari send/p-henshin-1/result | cut -f1,2)" = "ok	p-henshin-1" ] && [ "$(res owari plans.json | sha256sum)" = "$(sha256sum < "$C/plans.json")" ] && jq -e ".results | index(\"owari.tar\")" "$S/out/status.json" > /dev/null'; halt
+new owarinone ok; go; until_ 'state kit'; nashi; ok "一式も計画も届かないまま終わった回でも、渡す物はある（送っていない、と分かる）" 'until_ gone && tar tf "$S/out/owari.tar" | grep -q . && ! tar tf "$S/out/owari.tar" | grep -q result'; halt
+new owarifail ok one; ship; go; done_n 1; plan '2 update'; done_n 2; touch "$C/failtar"; plan '3 owari'; ok "結果を渡せない間は、回を終わりにしない" 'until_ "grep -q 片付けが終わりません $C/log" && sleep 1 && [ -e "$S/kyoka.json" ] && ! grep -q 片付けました "$S/out/status.json"'; rm "${C:?}/failtar"; ok "渡せるようになったら、終わる" 'until_ gone && [ "$(res owari send/p-henshin-1/result | cut -f1)" = ok ]'; halt
+new owariplan ok one; ship; go; done_n 1; plan '2 update'; done_n 2; stop_pod; mv "$S/plans.json" "$C/p.json"; echo '{' > "$S/plans.json"; nashi; go; ok "計画を読めない間も、終わりにしない（送った体を、送っていないと書かない）" 'until_ "grep -q 片付けが終わりません $C/log" && sleep 1 && [ -e "$S/kyoka.json" ] && ! grep -q 片付けました "$S/out/status.json"'; mv "$C/p.json" "$S/plans.json"; ok "読めるようになったら、終わる" 'until_ gone && [ "$(jq -r .updated "$S/out/status.json")" = henshin=ok ]'; halt
+}
+s_nolist() { # 3節の5: いまのファイルの一覧を作れない（空きが無い）時は、「何も変わっていない」とみなさない
+new nolist wait; ship; go; until_ '[ -e "$C/waiting.build" ]'; stop_pod; mkdir -p "$S/recovered/after.txt"; echo ok > "$C/build"; go; ok "いまのファイルの一覧を作れない間は、始める前と同じとみなさず、控えを残す" 'done_n 1 && [ -e "$S/backup.ok" ] && [ "$(cat "$S/backup/Assets/a b.png")" = png ] && ! grep -q 始める前と同じです "$C/log"'
+rmdir "$S/recovered/after.txt"; plan '2 build'; ok "…作れるようになったら、控えから戻して、組み立てられる" 'done_n 2 && [ "$(plain)" = "$was" ] && [ "$(calls)" = "$B3 $B3" ]'; off
+}
+s_nospace() { # 印を書けない（空きが無い）時
+new nospace ok; mkdir -p "$S/stage.new"; ship; go; ok "段の印を書けない時は、開かない。道具も一式も残さない" 'done_n 1 && [ ! -s "$C/calls" ] && clean && grep -q 始めません "$C/log"'; rmdir "$S/stage.new"; plan '2 build'; ok "…書けるようになれば、組み立てられる" 'done_n 2 && [ "$(calls)" = "$B3" ]'; off
+local TICK=1 a b; new spin ok; mkdir -p "$S/last.new"; ship; go; until_ 'grep -q もう組み立てて検査してあります "$C/log"'; a=$(grep -c もう組み立てて検査してあります "$C/log"); sleep 3; b=$(grep -c もう組み立てて検査してあります "$C/log"); ok "流し終わった番号を書けない間、同じ依頼を休みなく繰り返さない（3秒で $((b - a)) 行）" '[ $((b - a)) -le 12 ]'; rmdir "$S/last.new"; ok "…書けるようになれば、次へ進む" 'done_n 1 && [ "$(calls)" = "$B3" ]'; off
+}
+s_cutout() {
+new cutout ok; ship; go; done_n 1; touch "$C/cutrm"; plan '2 owari'; until_ '[ -e "$C/cut" ]'; stop_pod; rm "${C:?}/cut"; go; ok "送らなかった着を外している途中で Pod が落ちても、起き上がった後に、残りも外して終わる" 'until_ gone && clean'; halt
 }
 
-par=(s_rest s_shape s_changedpermit s_expire s_replace s_offbuild s_try s_midcopy s_abort s_kataduke s_owari s_cache s_look s_build6 s_early1 s_onebad s_pickbuild s_there s_full s_cut s_start s_early s_update s_later s_changed s_retry s_temps s_lost s_died s_stucklost s_lostok s_lostpod s_lostoff s_waiting s_gate s_hang s_frozen s_alive s_verifyoff s_queue s_plans s_after s_afterfail s_afterlost s_afterstuck); seq=(s_sweep s_owner s_ownerleft s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
+par=(s_rest s_shape s_changedpermit s_expire s_replace s_offbuild s_try s_midcopy s_abort s_kataduke s_owari s_cache s_look s_build6 s_early1 s_onebad s_pickbuild s_there s_full s_cut s_start s_early s_update s_later s_changed s_retry s_temps s_lost s_died s_stucklost s_lostok s_lostpod s_lostoff s_waiting s_gate s_hang s_frozen s_alive s_verifyoff s_queue s_plans s_after s_afterfail s_afterlost s_afterstuck s_names s_tryfile s_lastfile s_cutadopt s_cutout s_cutback s_settle s_lostnext s_owaritar s_nolist s_nospace); seq=(s_sweep s_owner s_ownerleft s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner s_settleopen)
 [ ${#want[@]} = 0 ] || { par=(); seq=("${want[@]}"); } # 名前を渡すと、その場面だけを流す
 for f in "${par[@]}"; do while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-6}" ]; do sleep 0.2; done; $f > "$T/$f.out" 2>&1 & done; wait # 一度に6つまで
 for f in "${par[@]}"; do cat "$T/$f.out"; done; for f in "${seq[@]}"; do $f; done

@@ -8,6 +8,8 @@
 # - VRChat へ送る操作と、権利の確認は、本人だけがする。ここにも kai.sh にも、代わりに押す物も、ログインに触る物も無い。
 
 yn() { if "$@"; then echo yes; else echo no; fi; }
+put_file() { cat > "$1.new" && sync "$1.new" && mv -f "$1.new" "$1"; } # $1=控えの場所 標準入力=中身。書く途中で落ちても（空きが無くなっても・電源が切れても）、書きかけの物が残らないように、書き終えてから置く
+kazu() { local n; n="$(cat "$1" 2>/dev/null)"; [[ "$n" =~ ^[0-9]{1,3}$ ]] && echo "$((10#$n))" || echo 0; } # $1=番号の控え。無い・読めない時は 0
 yousu() { # 読めて形がよい none 使い終わりの印がある 同じ番号で中身が違う 期限より前 期限が72時間以内（yes/no）→ 許可の様子
   if [ "$1" != yes ]; then echo broken; elif [ "$2" = yes ]; then echo none; elif [ "$3" = yes ]; then echo used; elif [ "$4" = yes ]; then echo broken
   elif [ "$5" != yes ]; then echo expired; elif [ "$6" != yes ]; then echo broken; else echo open; fi
@@ -64,11 +66,11 @@ tidy() { # $1=回。残りがあれば、その段の片付けだけをする。
 }
 begin() {
   local d="$H/kai/$ID"; mkdir -p "$d/in" "$d/out" && copy_code "$ID" && [ "$(cat "$d/code/kyoka.json")" = "$DOC" ] || { say "回 $ID: 始める用意ができないので、やり直します"; return; }
-  echo "$TRY" > "$d/try" && cp "$d/code/kyoka.json" "$d/.kyoka.json" && mv "$d/.kyoka.json" "$d/kyoka.json" && say "回 $ID を始めます（期限 $(date -u -d "@$UNTIL" +%FT%TZ)）" # この名前が付いた所から「始めた回」
+  put_file "$d/try" <<< "$TRY" && cp "$d/code/kyoka.json" "$d/.kyoka.json" && mv "$d/.kyoka.json" "$d/kyoka.json" && say "回 $ID を始めます（期限 $(date -u -d "@$UNTIL" +%FT%TZ)）" # この名前が付いた所から「始めた回」
 }
 go() {
   local d="$H/kai/$ID" r
-  if [ "$TRY" -gt "$(cat "$d/try" 2>/dev/null || echo 0)" ]; then copy_code "$ID" && echo "$TRY" > "$d/try" && rm -f "${d:?}/tomari" || return; say "回 $ID: try が $TRY になったので、いまの台本に替えて続けます"; fi
+  if [ "$TRY" -gt "$(kazu "$d/try")" ]; then copy_code "$ID" && put_file "$d/try" <<< "$TRY" && rm -f "${d:?}/tomari" || return; say "回 $ID: try が $TRY になったので、いまの台本に替えて続けます"; fi
   if [ -e "$d/tomari" ]; then say "回 $ID: 台本が途中で止まりました。元に戻す所だけをして、try を上げた許可が入るまで待ちます"; tidy "$ID"; return; fi
   kai "$ID"; r=$?; case $r in 0 | 130 | 137 | 143) return ;; esac # 外から止められた時は、続きから流し直す
   : > "$d/tomari"; echo "hanei: 回 $ID: 台本の終わり方 $r"; NEXT=0

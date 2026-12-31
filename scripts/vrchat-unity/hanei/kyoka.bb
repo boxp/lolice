@@ -142,7 +142,7 @@
     (cond (= "none" permit) nil
           in-main (println "この許可は main に入っているので、台帳は変えない。口も外れるので、結果をまだ受け取っていなければ、nashi ではなく tomeru を使う")
           (seq ours) (do (series/save! ledger (reduce (fn [l [s]] (update-in l [:series s] dissoc :pending)) l ours)) (println "台帳の「結果待ち」を消した:" (str/join " " (map second ours)))))))
-(defn tojiru "終わった回の様子（hanei.sh state）と結果（最後の <番号>.tar）で、台帳の「結果待ち」を締める。始まらないまま期限が来た回（様子も結果も無い）は、様子だけで締める" [{:keys [ledger plans state kekka] :as o}]
+(defn tojiru "終わった回の様子（hanei.sh state）と結果（回の終わりに置かれる owari.tar）で、台帳の「結果待ち」を締める。始まらないまま期限が来た回（様子も結果も無い）は、様子だけで締める" [{:keys [ledger plans state kekka] :as o}]
   (series/need o :plans :state)
   (let [{:keys [permit outfits] :as k} (read-json (file-of o "kyoka.json")) s (read-json state) {:keys [id detail unsure updated] :as st} (:status s) never (and (= permit (:permit s)) (false? (:open s)) (nil? st) (empty? (:out s))) ps (:plans (read-json plans)) seen (into {} (map #(str/split % #"=" 2)) (remove str/blank? (str/split (str updated) #" ")))]
     (when-not never (series/need o :kekka))

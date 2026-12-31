@@ -57,8 +57,8 @@ $H matsu '[.out[].name] | index("gate.png")' 40; $H get $W/hanei/out gate   # �
 $H matsu '.status.request == "2 update" and .status.state == "idle"' 600; $H get $W/hanei/out
 $H plan '3 owari'; $H matsu '.status.detail | startswith("片付けました")' 30; $H get $W/hanei/out   # 口は、終わって10分で自分で閉じる
 
-# 7. 台帳を締める（最後に流した update の番号の tar。update を流していなければ、最後の tar）
-$K tojiru --plans $W/hanei/plans.json --state $W/hanei/out/state.json --kekka $W/hanei/out/2.tar
+# 7. 台帳を締める。使うのは、回の終わりに必ず置かれる owari.tar（途中で切れた回でも、体ごとの結果が全部入っている）
+$K tojiru --plans $W/hanei/plans.json --state $W/hanei/out/state.json --kekka $W/hanei/out/owari.tar
 ```
 
 - 絵や結果は vault に置かない（`$W` に置く）。
@@ -72,8 +72,12 @@ $K tojiru --plans $W/hanei/plans.json --state $W/hanei/out/state.json --kekka $W
 |---|---|
 | 着が1つ不合格 | その着だけ外れている。直して版を上げた一式を作り、本人に聞き直す（一式が変わると、前の承認からは作れない）。残りの着だけで先に進める時は、`3 owari` で終えてから、残りの着だけの一覧で許可を作り直す（承認の文に着と版が全部書いてあれば作れる。「1」のような返事だけの承認からは作れないので、聞き直す） |
 | 「要確認」（送信の成否が分からない体がある） | もう一度 `'<次の番号> update'` を頼む。サーバーを読むだけで、どの体も送らない。分かるまで、回は終われない |
+| 「要確認」のまま、回が終わった（止めた・許可を替えた） | 台帳は締められない。同じ承認から `--mae` を付けて許可を作り直す（同じ計画が使われる）。次の回の `'2 update'` が、まず読むだけで確かめる |
+| 「前のまま」（送信が成立していなかった） | その計画では、もう送れない。着は、回の終わりに外れる。`owari` で終えて台帳を締めてから、同じ承認で `--mae` を付けて作り直すと、新しい計画で組み立てから始まる |
+| `$H log` に「同じ場所に別の物があるので始めません」 | その版の着が、もうプロジェクトにある。本人の手が入った着は、回が終わっても外さずに残すため。中身は消さず、版を上げて作り直すか、消してよいかを本人に聞く |
 | 本人の番が、期限までに終わりそうにない | 期限の前に `$K nobasu` の PR を出す（元の承認がいまも有効な時だけ延びる）。過ぎたら、送っている体が終わるのを待って、片付けて終わる。やり直すには、同じ承認から `--mae` を付けて作り直す（もう入った着は除かれる） |
 | 台本が途中で止まった（`$H log` に「try を上げた許可が入るまで」） | 台本を直す PR に、`$K nobasu` の変更を一緒に入れる。`try` が上がった所で、直した台本に替わって続きから動く |
+| `$H log` に「空きが 20GB より少ないので始めません」 | 本人の置き場（PVC）の空きが足りない。何がふくらんでいるかを見る。消す物は、本人に聞いて決める（この仕組みが残す控えは、本物と違う物だけなので小さい。大きさは、その行に出る） |
 | 1つの Unity で続けて組み立てると、おかしい | `tsukuru` に `--together false` を付けると、1着ずつ開く |
 | すぐ止めたい | `$K tomeru` の PR（期限を今にする。Pod は作り直さない）。始まっていた回は、送っている体が終わるのを待ち、前からあったファイルを戻し、送らなかった着を外して終わる。口は1日残るので、結果を受け取って、手順の7で台帳を締める |
 | 許可を作ったが、マージせずにやめる（一式を直す事になった など） | `$K nashi`。3つのファイルを元に戻し、台帳の「結果待ち」も消す。マージした後の許可には `tomeru` を使う（`nashi` だと口も外れて、結果を受け取れない） |
@@ -87,6 +91,7 @@ $K tojiru --plans $W/hanei/plans.json --state $W/hanei/out/state.json --kekka $W
 | `tests/vrchat-unity/hanei-relay-test.sh` | 口と `hanei.sh` | どこでも（15秒） |
 | `tests/vrchat-unity/hanei-manifest-test.sh` | クラスタに出る設定。許可を替えても Unity の Pod が変わらない事 | どこでも（2秒） |
 | `tests/vrchat-unity/hanei-run-test.sh` | 常駐の台本と、1回分を流す台本。Unity は偽の物 | 本番と同じイメージの中（場面を分けて流すと1分半） |
+| `tests/vrchat-unity/hanei-kire-test.sh` | 台本の「物を変える命令」の直前で、1か所ずつ Pod ごと落とす。起こし直した後に、正しい形で終わる事 | 本番と同じイメージの中（15か所おきで3分。`STEP=1` で全部の所。流れ1つに10〜25分） |
 | `tests/vrchat-unity/hanei-tooshi-test.sh` | 上の手順の1〜7を、道具・口・台本をつないで通す。Unity と本人の返事は偽の物。`KIT=` と `SETS=` で、本物の一式でも流せる | `bb` がある所（15秒） |
 | `tests/vrchat-unity/hanei-stage-test.sh` | Unity の中で動く台本。順に流す所と、更新の段（`hitohako-line-test.sh` の例と並びの全部） | 本番と同じイメージの中（全部で5分。`DEPTH=0 MORE=0 SWEEP=0` で30秒） |
 | `tests/vrchat-unity/hanei-tla/run-tlc.sh` | 順番の模型（TLA+）。守りを1つ外すと、狙った性質が破れる事も見る | Java と TLC がある所 |
