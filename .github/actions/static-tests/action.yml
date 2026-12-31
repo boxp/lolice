@@ -88,6 +88,11 @@ runs:
       shell: bash
       run: bb tests/arc-runner/priority-test.bb
 
+    # BOXP-1539: 隔離復元した codex-workspace-home の中身の検査（一時フォルダの本物のファイル・SQLite・Git で動かす。gcc が要る）。
+    - name: codex-drive-backup home content check tests
+      shell: bash
+      run: bb tests/codex-drive-backup/home-check-test.bb
+
     # BOXP-1078: 本番 Drive バックアップの同意ページと復元鍵（模擬 Google・模擬 Kubernetes API 相手、実 Google・実クラスタは呼ばない）。
     - name: codex-drive-backup consent page tests
       shell: bash
