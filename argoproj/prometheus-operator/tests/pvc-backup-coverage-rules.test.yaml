@@ -213,7 +213,7 @@ tests:
         alertname: PvcBackupMetricsAbsent
         exp_alerts: []
 
-  # §7-1 の 2、§7-2・§7-5: 例外は 19 個だけ。どれも理由と期限を持つ。期限は §7-5 の表（UNIX 秒）。
+  # §7-1 の 2、§7-2・§7-5: 例外は 15 個だけ。どれも理由と期限を持つ。期限は §7-5 の表（UNIX 秒）。
   # sd-webui-data の例外 mirrored は、写し先の PVC がある間だけ在る。
   - name: the exemptions are exactly the ones of the spec, each with a reason and an expiry
     interval: 5m
@@ -224,29 +224,20 @@ tests:
       - expr: count by (reason) (pvc_backup:exemption:until_seconds)
         eval_time: 10m
         exp_samples:
-          - {labels: '{reason="first-backup-pending"}', value: 4}
           - {labels: '{reason="mirrored"}', value: 1}
           - {labels: '{reason="owner-decision"}', value: 13}
           - {labels: '{reason="stopped"}', value: 1}
       - expr: count(pvc_backup:exemption:until_seconds{namespace!="",persistentvolumeclaim!=""})
         eval_time: 10m
         exp_samples:
-          - {labels: '{}', value: 19}
-      # 上から 2027-01-01・2027-06-30・2027-01-14・2027-03-31 の 00:00:00Z
+          - {labels: '{}', value: 15}
+      # 上から 2027-06-30・2027-01-14・2027-03-31 の 00:00:00Z
       - expr: max by (reason) (pvc_backup:exemption:until_seconds) == min by (reason) (pvc_backup:exemption:until_seconds)
         eval_time: 10m
         exp_samples:
-          - {labels: '{reason="first-backup-pending"}', value: 1798761600}
           - {labels: '{reason="mirrored"}', value: 1814313600}
           - {labels: '{reason="owner-decision"}', value: 1799884800}
           - {labels: '{reason="stopped"}', value: 1806451200}
-      - expr: group by (namespace, persistentvolumeclaim) (pvc_backup:exemption:until_seconds{reason="first-backup-pending"})
-        eval_time: 10m
-        exp_samples:
-          - {labels: '{namespace="grok-video-storage",persistentvolumeclaim="videos"}', value: 1}
-          - {labels: '{namespace="monitoring",persistentvolumeclaim="alertmanager-main-db-alertmanager-main-0"}', value: 1}
-          - {labels: '{namespace="monitoring",persistentvolumeclaim="prometheus-k8s-db-prometheus-k8s-0"}', value: 1}
-          - {labels: '{namespace="monitoring",persistentvolumeclaim="storage-loki-0"}', value: 1}
       - expr: group by (namespace, persistentvolumeclaim) (pvc_backup:exemption:until_seconds{reason="owner-decision"})
         eval_time: 10m
         exp_samples:
