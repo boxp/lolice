@@ -99,11 +99,11 @@ static class World
         foreach (var r in Server.Values) if ((!r.Pending || PendingListed) && !Veiled(r)) yield return r;
         foreach (var g in Ghosts) if (!Server.ContainsKey(g.Key) && Stale[g.Key] > Clock.Now) yield return g.Value;
     }
-    static double past; static bool begun; static Dictionary<string, double> echoes; public static double EchoFor, Rest; public static double Time { get { return past + Clock.Now; } } // 回をまたいで進む時刻。頼み直すまでに Rest 秒あく
+    static double past; static bool begun; static Dictionary<string, double> echoes; public static double EchoAfter, EchoFor, Rest; public static double Time { get { return past + Clock.Now; } } // 回をまたいで進む時刻。頼み直すまでに Rest 秒あく
     public static bool Veiled(Remote r) { return r.Until > Time; } // 届いたのに、まだ見えない
-    public static Remote Echo(string id) // 消した予約が、一度「無い」と読めた後に、EchoFor 秒の間だけ、また見える（読む先が変わった時など）
+    public static Remote Echo(string id) // 消した予約が、一度「無い」と読めた EchoAfter 秒後から、EchoFor 秒の間だけ、また見える（読む先が変わった時など）
     {
-        if (EchoFor <= 0 || !Ghosts.TryGetValue(id ?? "", out var g)) return null; if (!echoes.TryGetValue(id, out var until)) { echoes[id] = Time + EchoFor; return null; } return Time < until ? new Remote { Id = g.Id, Name = g.Name, About = g.About, FileId = "", Files = g.Files, Pending = true, Version = 0 } : null;
+        if (EchoFor <= 0 || !Ghosts.TryGetValue(id ?? "", out var g)) return null; if (!echoes.TryGetValue(id, out var from)) { echoes[id] = Time + EchoAfter; return null; } return Time >= from && Time < from + EchoFor ? new Remote { Id = g.Id, Name = g.Name, About = g.About, FileId = "", Files = g.Files, Pending = true, Version = 0 } : null;
     }
 
     // ---- Unity の側
@@ -151,7 +151,7 @@ static class World
     {
         Server = new Dictionary<string, Remote>(); Ghosts = new Dictionary<string, Remote>(); Stale = new Dictionary<string, double>(); for (var i = 0; i < 9; i++) { var id = Avatar(i + 1); Server[id] = new Remote { Id = id, FileId = "file_" + Guid_(i + 1), Name = i < 7 ? Seven[i] : "ほかの体 " + i, About = "前の説明", Release = i == 8 ? "public" : "private" }; }
         Old = new HashSet<string>(Server.Keys); faces = Server.ToDictionary(p => p.Key, p => p.Value.Face); Flying = null; Lands = PendingListed = Hides = NoPrint = Restless = UndoLate = falling = false; StaleFor = Last = 0; Late = 300; Slow = 185000; Lost = Tried = Reserved = Puts = Agreed = down = made = 0;
-        Wrongs.Clear(); Dialogs.Clear(); Log = new List<string>(); Windows = Exports = Presses = Pictures = Dry = DryBad = Checks = Bad = Edits = 0; Beat = still = 0; at = -1; then = null; acts.Clear(); Slowly = 1; End = null; Plans = null; Account = Me; NoCover = Stop = begun = false; echoes = new Dictionary<string, double>(); past = EchoFor = 0; Rest = 600;
+        Wrongs.Clear(); Dialogs.Clear(); Log = new List<string>(); Windows = Exports = Presses = Pictures = Dry = DryBad = Checks = Bad = Edits = 0; Beat = still = 0; at = -1; then = null; acts.Clear(); Slowly = 1; End = null; Plans = null; Account = Me; NoCover = Stop = begun = false; echoes = new Dictionary<string, double>(); past = EchoAfter = EchoFor = 0; Rest = 600;
         Early = AtEnd = null; NoRecord = Watch = false; Fixed = Unsaved = null; Near = 0; foreach (var d in new[] { "s", "o", "Assets" }) if (Directory.Exists(d)) Directory.Delete(d, true); foreach (var d in new[] { Folder, "Assets/Scenes", "Assets/HitohakoAdd" }) Directory.CreateDirectory(d);
         File.WriteAllText(Mae, "Hitohako26\n" + Ledger[0] + "\n"); File.WriteAllText(Folder + "/series.json", "{\"series\":\"hitohako-kunren\",\"set\":\"kunren\",\"revision\":3}"); File.WriteAllText(Mat, Color); File.WriteAllText(Folder + ".meta", ""); File.WriteAllText(At, Inspected); File.WriteAllText(At + ".meta", ""); File.WriteAllText("cover.png", "この体の表紙");
     }
@@ -161,7 +161,7 @@ static class World
         var p = new Dictionary<string, object> { { "planId", Plan }, { "series", "hitohako-kunren" }, { "set", "kunren" }, { "revision", 3 }, { "name", Title }, { "folder", Folder }, { "scene", At }, { "checker", "HitohakoKunren3.HitohakoChecker" }, { "state", Path.GetFullPath("s") }, { "keep", Ledger.Select((id, i) => id + "/" + Seven[i] + "/s" + i).ToArray() } }; if (Plans != null) foreach (var q in Plans) p[q.Key] = q.Value;
         Func<object, string> put = v => v is string[] a ? "[" + string.Join(",", a.Select(s => s.Split('/')).Select(c => "{\"id\":\"" + c[0] + "\",\"name\":\"" + c[1] + "\",\"series\":\"" + c[2] + "\"}")) + "]" : v is int ? "" + v : "\"" + v + "\""; return "{\"plans\":[{" + string.Join(",", p.Select(q => "\"" + q.Key + "\":" + put(q.Value))) + "}]}";
     }
-    public static bool Mark(string n) { return File.Exists(Marks + "/" + n); } public static string Text(string n) { return File.ReadAllText(Marks + "/" + n).Trim(); } public static void Drop(string n) { File.Delete(Marks + "/" + n); } public static void Put(string n, string s) { File.WriteAllText(Marks + "/" + n, s + "\n"); }
+    public static bool Mark(string n) { return File.Exists(Marks + "/" + n); } public static string Text(string n) { return File.ReadAllText(Marks + "/" + n).Trim(); } public static void Drop(string n) { File.Delete(Marks + "/" + n); } public static void Put(string n, string s) { File.WriteAllText(Marks + "/" + n, s + "\n"); } public static void Block(string n) { Directory.CreateDirectory(Marks + "/" + n); } // Block: その印を書けなくする
     static void Wipe(Type t) { foreach (var f in t.GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)) if (!f.IsLiteral && !f.IsInitOnly) f.SetValue(null, f.FieldType.IsValueType ? Activator.CreateInstance(f.FieldType) : null); } // Unity を開き直した
 
     // ---- 依頼 upload を1回。印を見て、番を出すか・読むだけか・何もしないかを決めるのは、起動の台本（run.sh）。ここではその決まり（12節の「印」の表）の写し
@@ -284,10 +284,13 @@ static class T
         Case("送信が途中で切れて、予約だけが残った: 要確認", A("途中で切れる"), Ask, 0, () => Left); World.Go(); Check("　送り直さない", Ask, 0, () => Turns == 1);
         Case("届いたのに、VRChat の読み取りが1分遅れて、はじめは「無い」と読めた: 番へ戻らない。90秒読み直す間に見えて、ok", A("届くが1分見えない"), Sent, 1, () => Turns == 1 && World.Presses == 1);
         Case("　同じで、遅れが3分だった: 要確認で止まる", A("届くが3分見えない"), Ask, 1, () => Left && Turns == 1 && World.Presses == 1); World.Go(); Check("　次に頼むと読むだけで、ok。増えるのは1体", Sent, 1, () => Turns == 1 && World.Presses == 1);
-        Case("届いた所で Unity が落ちた。まだ見えない", A("届いた後に落ちて、20分見えない"), "落ちた", 1, () => Left); World.Go(); Check("　次に読んだ時も、まだ見えなかった: 無いと決めて、印を外す", None, 1, () => Clear && Turns == 1); World.Go(); Check("　その次に番を頼むと、見えていた: 番を出さない。印を元へ戻して、要確認", Ask, 1, () => Left && new[] { "pressed", "id", "print" }.All(World.Mark) && Turns == 1 && World.Presses == 1 && World.Dry == 1); World.Go(); Check("　次に頼むと読むだけで、ok。増えるのは1体", Sent, 1, () => Turns == 1 && World.Presses == 1 && World.End.Contains("書き出した物と同じ"));
-        World.New(); World.Rest = 200; World.Go("届いた後に落ちて、20分見えない"); World.Go(); World.Moves(World.Others[0], r => r.Name = "本人が変えた名前"); World.Go("窓でやめる", "4時間おいて押す"); Check("「無い」と決まった後に、本人がほかの体の名前を変え、次の番を × で閉じた。その後で、前に送った物が見えた: 番を出さない。印を元へ戻して、要確認", Ask, 1, () => Left && Turns == 3 && World.Presses == 2 && World.Reserved == 2 && World.Text("id") == World.Real[0].Id); World.Go(); Check("　次に頼むと読むだけで、ok。本人が変えた名前は、送信のせいと数えない", Sent, 1, () => Turns == 3 && World.Presses == 2);
+        Case("届いた所で Unity が落ちた。まだ見えない", A("届いた後に落ちて、20分見えない"), "落ちた", 1, () => Left && World.Mark("started")); World.Go(); Check("　次に読んだ時も、まだ見えなかった: 送り始めた印があるので、無いとは決めない。要確認のまま", Ask, 1, () => Left && Turns == 1 && World.End.Contains("見えない")); World.Go(); Check("　見えた後に読むと ok。増えるのは1体", Sent, 1, () => Turns == 1 && World.Presses == 1 && World.End.Contains("書き出した物と同じ"));
+        World.New(); World.Rest = 60; World.Go("届いた後に落ちて、20分見えない"); for (var n = 0; n < 4; n++) { World.Go(); Check("　何度読んでも見えない: 何度でも要確認。送り直さない（" + (n + 1) + "回目）", Ask, 1, () => Left && Turns == 1 && World.Presses == 1 && World.Puts == 1); } World.Go(); Check("　20分たって見えたら ok", Sent, 1, () => Turns == 1 && World.Puts == 1);
+        World.New(); World.EchoAfter = 9000; World.EchoFor = 3000; World.Go("窓でやめる", "あとにする"); World.Moves(World.Others[0], r => r.Name = "本人が変えた名前"); World.Go("4時間おいて押す"); Check("× で閉じて無いと決まった後に、本人がほかの体の名前を変えた。次の番を用意し直す時に、消えたはずの予約が、また見えた: 番を出さない。印を元へ戻して、要確認", Ask, 0, () => Left && Turns == 3 && World.Presses == 1 && World.Mark("id") && World.Mark("pressed") && World.End.Contains("前に「無い」と読んだ")); World.Rest = 3600; World.Go(); Check("　次に読んで無くなっていれば、また印を外す。本人が変えた名前は、送信のせいと数えない", None, 0, () => Clear);
         Case("× で閉じて消えた予約が、番の用意の時に、ID で読んでも30秒だけ見えた: 見えなくなるまで待って、番を続ける", A("窓でやめる"), Sent, 1, () => Turns == 2 && World.Reserved == 2, () => World.EchoFor = 30);
         Case("　90秒たっても見えている: 番を出さない。印を元へ戻して、要確認", A("窓でやめる"), Ask, 0, () => Left && World.Mark("id") && World.Mark("pressed") && Turns == 1, () => World.EchoFor = 300); World.Go(); Check("　次に読んで無ければ、印を外す", None, 0, () => Clear); World.Go(); Check("　その次から、また番を出せる", Sent, 1, () => Turns == 2);
+        World.New(); World.EchoAfter = 500; World.EchoFor = 600; World.Go("窓でやめる", "あとにする"); World.Go(); Check("　× で閉じて「あとにする」で終わり、次に頼んだ時の、いちばん初めの確かめで、また見えた: 番を出さない。印を元へ戻して、要確認", Ask, 0, () => Left && World.Mark("id") && World.Mark("pressed") && Turns == 2 && World.Dry == 1 && World.End.Contains("前に「無い」と読んだ")); World.Go(); Check("　次に読んで無ければ、印を外す", None, 0, () => Clear);
+        foreach (var act in new[] { "押す", "窓でやめる" }) { World.New(); World.EchoAfter = 3000; World.EchoFor = 3600; World.Go("窓でやめる", "1時間おいて押す", act); var both = act == "押す"; Check("× で閉じて消えた予約が、次に押した後に、また見えた（次は" + (both ? "送った" : "も × で閉じた") + "）: 要確認。見つけた ID を書く", both ? "要確認 送ったが、決まりと違う所がある" : Ask, both ? 1 : 0, () => Turns == 2 && World.End.Contains(World.Text("absent-1/id")) && (both ? World.Text("result").StartsWith("check\t") : Left)); }
         Case("SDK は成功と言ったが、VRChat では予約中のまま: 要確認", A("成功と言うが届かない"), Ask, 0, () => Left);
         Case("押したが、VRChat から予約の返事が来ない: 180秒で読み、要確認で止まる", A("予約の返事が無い"), Ask, 0, () => Left && World.Mark("pressed") && !World.Mark("id") && Clock.Now - World.PressedAt > 180);
         Case("権利の確認が Unity の小さな窓で出て、50分後に OK を押した: そのまま送られる", A("押してすぐ別のタブを見る"), Sent, 1, () => World.Presses == 1 && World.Windows == 1 && Turns == 1 && World.Exports == 2, () => World.Slowly = 3000); Case("　小さな窓でやめた: SDK が予約を消す。番へ戻る", A("押してすぐ別のタブを見て、窓でやめる", "あとにする"), Later, 0, () => World.Windows == 1 && Turns == 2 && Clear, () => World.Slowly = 3000);
@@ -323,12 +326,12 @@ static class T
     }
     static void Results() // 12節の「読んだ結果」の表の、全部の行。権利の確認の間に落ちた所から、印と VRChat の側を行の通りにして、読むだけの段を流す
     {
-        foreach (var pressed in new[] { false, true }) foreach (var id in new[] { false, true }) foreach (var state in id ? new[] { "無い", "消した物", "予約中", "作者が違う", "本人の物" } : new[] { "—" }) foreach (var extra in new[] { false, true })
+        foreach (var pressed in new[] { false, true }) foreach (var id in new[] { false, true }) foreach (var state in id ? new[] { "無い", "消した物", "予約中", "作者が違う", "本人の物" } : new[] { "—" }) foreach (var extra in new[] { false, true }) foreach (var started in id ? new[] { false, true } : new[] { false })
         {
             World.New(); World.Go("窓の間に落ちる"); var made = World.Made.Single(); if (!pressed) World.Drop("pressed"); if (!id) { World.Drop("id"); World.Server.Remove(made.Id); }
             if (state == "無い") World.Server.Remove(made.Id); else if (state == "消した物") made.Release = "hidden"; else if (state != "予約中" && id) { made.Pending = false; made.FileId = "file_" + made.Id.Substring(5); made.Files.Add("md5"); made.Version = 1; made.Cover = "この体の表紙"; made.Bundle = World.Color + "|" + made.Id; if (state == "作者が違う") made.Author = "usr_x"; if (state == "本人の物") File.WriteAllText(World.At, World.Inspected); } // 場面には、まだ新しい ID が無い
-            if (extra) World.Server[World.Extra] = new Remote { Id = World.Extra, Name = "控えに無い体", FileId = "file_x" }; World.Agreed = 1; World.Go();
-            var gone = id ? state == "無い" || state == "消した物" : !pressed; var want = state == "本人の物" ? extra ? Ask : Sent : gone && !extra ? None : Ask; var name = "読んだ結果の表: 押した=" + (pressed ? "ある" : "無い") + " 控え=" + (id ? "ある" : "無い") + " 読むと=" + state + " 控えに無いアバター=" + (extra ? "ある" : "無い");
+            if (extra) World.Server[World.Extra] = new Remote { Id = World.Extra, Name = "控えに無い体", FileId = "file_x" }; World.Agreed = 1; if (started) World.Put("started", "x"); World.Go();
+            var gone = id ? state == "無い" || state == "消した物" : !pressed; var want = state == "本人の物" ? extra ? Ask : Sent : gone && !extra && !started ? None : Ask; var name = "読んだ結果の表: 押した=" + (pressed ? "ある" : "無い") + " 控え=" + (id ? "ある" : "無い") + " 読むと=" + state + " 控えに無いアバター=" + (extra ? "ある" : "無い") + " 送り始めた=" + (started ? "ある" : "無い");
             Ok(name + " → " + want, World.End.StartsWith(want) && Turns == 1 && (want == None ? Clear : state == "本人の物" ? World.Text("result").StartsWith(extra ? "check\t" : "ok\t") && File.ReadAllText(World.At) == World.Inspected + made.Id + "\n" : Left) && World.Wrongs.Count == 0, World.Wrongs.FirstOrDefault() ?? "");
         }
     }
@@ -357,13 +360,10 @@ static class T
         Case("届いた物の md5 が読めない: ほかの事だけで決めて、そう書く", A(), Sent, 1, () => World.End.Contains("md5 は比べられなかった"), () => World.NoPrint = true); Case("届いた後に、4回続けて VRChat を読めない: 間をあけて読み直す", A("届いた後に4回つながらない"), Sent, 1); Case("届いた後に、ずっと VRChat を読めない: 要確認", A("届いた後にずっとつながらない"), Ask, 1, () => Left); World.Go(); Check("　次に頼むと読むだけで、送信済みと分かる", Sent, 1, () => Turns == 1);
         Case("読むだけの段で、別の人がログインしている", A("届いた後に落ちる"), "落ちた", 1); World.Account = "usr_x"; World.Go(); Check("　無いとは決めない。要確認のまま", Ask, 1, () => Left); World.Account = World.Me; World.Go(); Check("　本人に戻ると、送信済みと分かる", Sent, 1);
 
-        // 「無い」と決めた ID が、次に押した後で見つかった（読み取りの遅れが、番の用意より長い時。2体になるのは防げないが、だまって ok にはしない）
-        foreach (var (what, act) in new[] { ("もう1体送った", "押す"), ("次は × で閉じた", "窓でやめる") })
-        {
-            World.New(); World.Rest = 200; World.Go("届いた後に落ちて、20分見えない"); var first = World.Real.Single().Id; World.Go(); var none = World.End.StartsWith(None) && Clear; World.Go("1時間おいて押す", act); var both = act == "押す";
-            Ok("「無い」と決めた物が、次に押した後で見つかった（" + what + "）: 要確認。見つけた ID を書く", none && Turns == 2 && World.Wrongs.Count == 0 && World.End.StartsWith(both ? "要確認 送ったが、決まりと違う所がある" : Ask) && World.End.Contains(first) && World.Real.Length == (both ? 2 : 1) && (both ? World.Text("result").StartsWith("check\t") : Left), World.Safe() ?? "");
-        }
-        Case("中身を送り始めた後に、20分見えない: その回では「無い」と決めない", A("届くが20分見えない"), Ask, 1, () => Left && Turns == 1 && World.End.Contains("見えない"));
+        // 遅れて届く物
+        { var m = new AddMarks("o/marks"); var all = new[] { "sending", "pressed", "id", "ids", "print" }; foreach (var n in all) m.Put(n, n == "id" ? World.Extra : n == "ids" ? World.Stranger : n); m.Clear(); var none = !all.Any(m.Has); m.Put("id", World.Ledger[0]); m.Clear(); m.Back(World.Stranger); Ok("よけた回の印は、そのまま元へ戻る（ほかの回の物は、よけたまま）", none && all.All(m.Has) && m.Read("id") == World.Extra && m.Read("ids") == World.Stranger && m.Read("pressed") == "pressed" && m.Read("print") == "print" && m.Gone().Single() == World.Ledger[0], ""); }
+        Case("「送り始めた」の印を書けなかった: その回の中では覚えているので、無いとは決めない", A("届くが3分見えない"), Ask, 1, () => Left && Turns == 1 && Said("「送り始めた」の印を書けない"), () => World.Block("started"));
+        Case("中身を送り始めた後に、20分見えない: 「無い」と決めない", A("届くが20分見えない"), Ask, 1, () => Left && Turns == 1 && World.End.Contains("見えない"));
 
         // 書き出しの試しと、検査
         foreach (var late in new[] { 100, 1500, 12000 }) Case("写しの ID が「無い」と返るまで " + late + " ミリ秒: 返るまで待ってから書き出しを試す", A(), Sent, 1, () => World.Dry == 1 && !Said("もう一度試します"), () => World.Late = late);
@@ -374,7 +374,7 @@ static class T
     }
 
     // 時をずらした物。押した後の、手続きと画面のコマの1つ1つの前で、1つだけ事を起こす。どこで起きても、守る事を守って終わる。その後で2回、頼み直す
-    const string Veil = "届くが20分見えない"; // 「無い」と決めた後で見つかる所まで行くので、4回頼み直す
+    const string Veil = "届くが20分見えない"; // 見えるようになる所まで行くので、4回頼み直す
     static void Shift(int part, int parts)
     {
         int n = 0, sent = 0, k = 0; Action<string, Func<string[]>, Action, Action> all = (name, script, before, happen) =>
@@ -405,7 +405,7 @@ static class T
         for (var k = part; k < total + more * parts && bad == null; k += parts)
         {
             var s = new List<string>(); if (k < total) for (int i = 0, v = k; i < depth; i++, v /= Acts.Length) s.Add(Acts[v % Acts.Length]); else for (var i = 0; i < 7; i++) s.Add(rest.Next(5) < 2 ? Acts[rest.Next(Acts.Length)] : Back[rest.Next(Back.Length)]);
-            World.New(); World.UndoLate = k % 2 == 0; World.PendingListed = k / 2 % 2 == 0; World.Hides = k / 4 % 2 == 0; World.StaleFor = k % 3 * 40; World.EchoFor = new[] { 0, 30, 0, 300, 0 }[k % 5]; World.Go(s.ToArray()); bad = World.Safe(); n++;
+            World.New(); World.UndoLate = k % 2 == 0; World.PendingListed = k / 2 % 2 == 0; World.Hides = k / 4 % 2 == 0; World.StaleFor = k % 3 * 40; World.EchoFor = new[] { 0, 30, 0, 300, 0 }[k % 5]; World.EchoAfter = k / 5 % 3 * 100; World.Go(s.ToArray()); bad = World.Safe(); n++;
             for (var again = 0; again < 4 && bad == null; again++) { var left = Left; var puts = World.Puts; var tried = World.Tried; World.Go(); bad = World.Safe() ?? (left && (World.Puts != puts || World.Tried != tried) ? "成否が分からない間に、予約か送信をした" : null); }
             sent += World.Real.Length; if (bad != null) Ok("並び " + string.Join(" → ", s), false, bad);
         }

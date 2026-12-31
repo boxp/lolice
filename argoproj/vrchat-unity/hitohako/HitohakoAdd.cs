@@ -202,7 +202,7 @@ public static class HitohakoAdd
         b.OnSdkBuildStart += (s, go) => { if (trying) return; if (guard == null) throw new Exception("本人の番でないので、書き出しません"); guard.BuildStart(() => Refuse(go)); Show(g => g.Now(HitohakoAddGuide.Phase.Building)); };
         b.OnSdkBuildSuccess += (s, path) => { if (trying || guard == null) return; guard.Built(); try { marks.Write("print", Stamp(path)); } catch (Exception) { Say("書き出した物の控えを書けないので、届いた物とは比べられません"); } };
         b.OnSdkBuildFinish += (s, m) => { if (!trying && guard != null) guard.BuildFinish(); };
-        b.OnSdkUploadStart += (s, e) => { if (guard == null) return; guard.UploadStart(); Say("新しいアバターを送り始めました"); Show(g => g.Now(HitohakoAddGuide.Phase.Sending)); };
+        b.OnSdkUploadStart += (s, e) => { if (guard == null) return; guard.UploadStart(); try { marks.Write("started", DateTime.UtcNow.ToString("o")); } catch (Exception) { Say("「送り始めた」の印を書けないので、この回の間だけ覚えておきます"); } Say("新しいアバターを送り始めました"); Show(g => g.Now(HitohakoAddGuide.Phase.Sending)); };
         b.OnSdkBuildError += Failed; b.OnSdkUploadError += Failed; b.OnSdkUploadFinish += (s, m) => { if (guard != null) guard.Finish(); };
     }
     static void Failed(object s, string why) { if (trying || guard == null) return; guard.Failed(); Say("SDK が途中で止まりました（" + Clean(why) + "）"); }
@@ -244,7 +244,7 @@ public static class HitohakoAdd
         {
             await Task.Delay(AddRules.Waits[n] * 1000); var u = APIUser.CurrentUser; if (u == null || u.id != was.me) throw new Exception("VRChat のログインが、用意した時と違う");
             var id = marks.Has("id") ? marks.Read("id") : ""; var now = id == "" ? null : await Again(() => Remote(id, true)); var also = new List<AddRemote>(); if (marks.Has("ids")) foreach (var o in marks.Read("ids").Split('\n').Distinct().Where(o => o != id)) also.Add(await Again(() => Remote(o, false))); foreach (var o in gone) also.Add(await Again(() => Remote(o, false))); var list = await Again(Mine);
-            Func<IList<AddRemote>, AddResult> judge = all => AddRules.Judge(plan, was, old, gone, marks.Has("pressed"), guard != null && guard.Started, id, marks.Has("print") ? marks.Read("print").Split('\t')[0] : "", now, also, list, all); var r = judge(null);
+            Func<IList<AddRemote>, AddResult> judge = all => AddRules.Judge(plan, was, old, gone, marks.Has("pressed"), marks.Has("started") || guard != null && guard.Started, id, marks.Has("print") ? marks.Read("print").Split('\t')[0] : "", now, also, list, all); var r = judge(null);
             if (r.Verdict != AddVerdict.Unsure) { var keep = new List<AddRemote>(); foreach (var k in was.keep) keep.Add(await Again(() => Remote(k.id, false))); r = judge(keep); }
             if (r.Good || n + 1 == AddRules.Waits.Length) return r; if (n == 0) Say("まだ言い切れません。遅れて届く事があるので、90秒ほど読み直します");
         }
@@ -302,7 +302,7 @@ public class AddMarks // 送信の印。1つの計画に1つの場所
     public bool Has(string n) { return File.Exists(At(n)); } public string Read(string n) { return File.ReadAllText(At(n)).Trim(); } public void Drop(string n) { File.Delete(At(n)); }
     public void Put(string n, string text) { if (Has(n)) throw new IOException("印がもうある: " + n); Write(n, text); }
     public void Write(string n, string text) { using (var f = new FileStream(At(n + ".tmp"), FileMode.Create)) { var b = Encoding.UTF8.GetBytes(text + "\n"); f.Write(b, 0, b.Length); f.Flush(true); } if (Has(n)) File.Delete(At(n)); File.Move(At(n + ".tmp"), At(n)); } // 書き切ってから名前を付ける（途中で落ちた物を印と数えない）
-    public void Clear() { var n = 1; while (Directory.Exists(At("absent-" + n))) n++; Directory.CreateDirectory(At("absent-" + n)); foreach (var m in new[] { "pressed", "id", "ids", "print", "sending" }) if (Has(m)) File.Move(At(m), Path.Combine(At("absent-" + n), m)); } // 無いと言い切れた1回の印を、よける。「送信中」は最後（途中で落ちても、次は読む所から）
+    public void Clear() { var n = 1; while (Directory.Exists(At("absent-" + n))) n++; Directory.CreateDirectory(At("absent-" + n)); foreach (var m in new[] { "pressed", "id", "ids", "print", "sending" }) if (Has(m)) File.Move(At(m), Path.Combine(At("absent-" + n), m)); } // 無いと言い切れた1回の印を、よける（「送り始めた」がある回は、ここへ来ない）。「送信中」は最後（途中で落ちても、次は読む所から）
     public void Back(string id) { var d = Directory.GetDirectories(dir, "absent-*").First(x => Ids(x).Contains(id)); Put("sending", DateTime.UtcNow.ToString("o")); foreach (var m in new[] { "pressed", "id", "ids", "print" }) if (File.Exists(Path.Combine(d, m))) File.Move(Path.Combine(d, m), At(m)); } // よけた印を、元へ戻す。「送信中」は最初（同じ理由）。前からの体の控え（before.*）は戻さず、いちばん新しい用意の物と比べる: その回の分は、「無い」と決めた時に比べ終わっている。古い控えだと、後で本人が変えた物を、送信のせいと数えてしまう
     static IEnumerable<string> Ids(string d) { return new[] { "id", "ids" }.Select(n => Path.Combine(d, n)).Where(File.Exists).SelectMany(File.ReadAllLines).Where(l => l != ""); }
     public HashSet<string> Gone() { return new HashSet<string>(Directory.GetDirectories(dir, "absent-*").SelectMany(Ids)); } // 前に「無い」と決めた ID。一覧に残っている事も、遅れて見つかる事もあるので、いつも ID で読み直す
@@ -340,12 +340,12 @@ public static class AddRules
         }
         return list.Values.Any(r => r[4] == p.name && !Hidden(r)) ? "「" + p.name + "」という名前のアバターが、もうある" : null;
     }
-    // 読んだ値だけで決める（仕様12節の「読んだ結果」の表と「遅れて届く物」）。started: この回で、SDK が中身を送り始めた。also: 新しい ID の控えのほかに、場面へ割り込んだ ID と、前に「無い」と決めた ID。keep が null の時は、変えない体をまだ読んでいない
+    // 読んだ値だけで決める（仕様12節の「読んだ結果」の表と「遅れて届く物」）。started: SDK が中身を送り始めた（印なので、Unity を開き直した後の回でも分かる）。also: 新しい ID の控えのほかに、場面へ割り込んだ ID と、前に「無い」と決めた ID。keep が null の時は、変えない体をまだ読んでいない
     public static AddResult Judge(AddPlan p, AddBefore was, IDictionary<string, string[]> old, ICollection<string> gone, bool pressed, bool started, string id, string print, AddRemote now, IList<AddRemote> also, IDictionary<string, string[]> list, IList<AddRemote> keep)
     {
         var extra = list.Values.Where(r => !Hidden(r) && r[0] != id && !old.ContainsKey(r[0]) && !gone.Contains(r[0])).ToArray(); Func<string, AddResult> unsure = s => new AddResult { Verdict = AddVerdict.Unsure, Id = id, Text = s + "。印は残した。もう一度送らない" }; // gone は、一覧ではなく、ID で読み直した物（also）で見る
         var other = also.FirstOrDefault(o => !Lost(o)); if (other != null && (id == "" || Lost(now))) return unsure("新しい ID の控えのほかに、" + other.id + " が VRChat にある" + (other.pending ? "（予約だけ）" : ""));
-        if (started && Lost(now)) return unsure("中身を送り始めたのに、" + id + " が VRChat に見えない（遅れているのかもしれない）"); // 送り始めた後は、SDK は予約を消さない
+        if (started && Lost(now)) return unsure("中身を送り始めたのに、" + id + " が VRChat に見えない（遅れているのかもしれない）"); // 送り始めた後は、SDK は予約を消さない。だから、どの回でも「無い」とは決めない
         if (id == "" && pressed) return unsure("本人が押した後、新しい ID を受け取れていない。空の予約が残ったかもしれない（中身は送られていない）" + (extra.Length == 0 ? "" : "。控えに無いアバターが " + extra.Length + "体ある"));
         if (id == "" || Lost(now)) { if (extra.Length != 0) return unsure("新しいアバターは無いが、控えに無いアバターが " + extra.Length + "体ある"); } else if (now.pending) return unsure(id + " の予約だけが残っている（中身は届いていない）"); else if (now.author != was.me) return unsure(id + " の作者が、ログインしている人と違う");
         // ここまで来れば、送信済みか、無いかの、どちらか。前からのアバターが同じかを見る
