@@ -107,6 +107,7 @@ runs:
         bb tests/codex-drive-backup/etcd-files-test.bb
         bb tests/codex-drive-backup/s7-checks-test.bb
         bb tests/codex-drive-backup/s7-diag-test.bb
+        bb tests/codex-drive-backup/verify-apps-test.bb
 
     # BOXP-1522: 中継と restic の Job のスクリプト（模擬 rclone・restic 相手、実 Drive は呼ばない）。
     - name: codex-drive-backup relay and restic script tests

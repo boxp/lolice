@@ -1,0 +1,17 @@
+# 隔離復元の検査用。127.0.0.1 だけで待ち受け、期限切れの削除・通知・利用統計の送信はしない。
+# schema_config は本番（argoproj/loki）と同じにする。違うと索引を読めない。
+auth_enabled: false
+analytics: {reporting_enabled: false}
+server: {http_listen_address: 127.0.0.1, http_listen_port: 3100, grpc_listen_address: 127.0.0.1, grpc_listen_port: 9095, log_level: warn}
+common:
+  path_prefix: /extract/loki
+  replication_factor: 1
+  instance_addr: 127.0.0.1
+  ring: {instance_addr: 127.0.0.1, kvstore: {store: inmemory}}
+  storage: {filesystem: {chunks_directory: /extract/loki/chunks, rules_directory: /extract/loki/rules}}
+compactor: {retention_enabled: false, compaction_interval: 1000h, working_directory: /tmp/compactor}
+limits_config: {query_timeout: 300s, split_queries_by_interval: 15m, reject_old_samples: false}
+pattern_ingester: {enabled: false}
+query_range: {cache_results: false}
+schema_config:
+  configs: [{from: "2024-01-01", index: {period: 24h, prefix: index_}, object_store: filesystem, schema: v13, store: tsdb}]

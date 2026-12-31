@@ -1,0 +1,272 @@
+# BOXP-1522（Obsidian Projects/codex-drive-backup/spec.md §7-7 手順 2）: 隔離復元した 4 巻を 1 つの Pod で検査する。
+# (1) extract: 巻ごとに fsck を通し、マウントせずに debugfs でアプリに読ませる分だけを Pod の一時領域へ取り出す。
+# (2) alertmanager・loki・prometheus: 本番と同じ版を、取り出した中身で起動する（sidecar、127.0.0.1 だけ）。
+# (3) check: 起動したアプリに数を聞いて出す。本番の同じ時刻の数との比較は担当がする。
+# 秘密・通信・API 権限なし。本番の volume と PVC には触れない。書くのは復元 volume のジャーナル再生と一時領域だけ。
+# merge は、復元 volume 4 つが restoreRequired=false・Restore 条件にエラーなし・detached になってから。
+# 1 回限りの Job なのでイメージは固定する（Renovate 対象外）。合格を記録したら、このファイルごと外す。
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: alertmanager-drive-verify-1
+spec:
+  capacity:
+    storage: "1073741824"
+  volumeMode: Block
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: longhorn-static
+  claimRef:
+    namespace: codex-drive-backup
+    name: alertmanager-drive-verify-1
+  csi:
+    driver: driver.longhorn.io
+    volumeHandle: alertmanager-drive-verify-1
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: alertmanager-drive-verify-1
+  namespace: codex-drive-backup
+spec:
+  volumeName: alertmanager-drive-verify-1
+  volumeMode: Block
+  storageClassName: longhorn-static
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: "1073741824"
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: grok-videos-drive-verify-1
+spec:
+  capacity:
+    storage: "5368709120"
+  volumeMode: Block
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: longhorn-static
+  claimRef:
+    namespace: codex-drive-backup
+    name: grok-videos-drive-verify-1
+  csi:
+    driver: driver.longhorn.io
+    volumeHandle: grok-videos-drive-verify-1
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grok-videos-drive-verify-1
+  namespace: codex-drive-backup
+spec:
+  volumeName: grok-videos-drive-verify-1
+  volumeMode: Block
+  storageClassName: longhorn-static
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: "5368709120"
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: loki-drive-verify-1
+spec:
+  capacity:
+    storage: "107374182400"
+  volumeMode: Block
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: longhorn-static
+  claimRef:
+    namespace: codex-drive-backup
+    name: loki-drive-verify-1
+  csi:
+    driver: driver.longhorn.io
+    volumeHandle: loki-drive-verify-1
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: loki-drive-verify-1
+  namespace: codex-drive-backup
+spec:
+  volumeName: loki-drive-verify-1
+  volumeMode: Block
+  storageClassName: longhorn-static
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: "107374182400"
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: prometheus-drive-verify-1
+spec:
+  capacity:
+    storage: "214748364800"
+  volumeMode: Block
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: longhorn-static
+  claimRef:
+    namespace: codex-drive-backup
+    name: prometheus-drive-verify-1
+  csi:
+    driver: driver.longhorn.io
+    volumeHandle: prometheus-drive-verify-1
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-drive-verify-1
+  namespace: codex-drive-backup
+spec:
+  volumeName: prometheus-drive-verify-1
+  volumeMode: Block
+  storageClassName: longhorn-static
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: "214748364800"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: drive-verify-1522
+  namespace: codex-drive-backup
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  template:
+    metadata:
+      labels:
+        app: drive-verify-1522
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      priorityClassName: drive-backup-low
+      # Prometheus の WAL の読み直しに数 GiB 使う。メモリの少ない golyat-2 と、CPU 要求が埋まっている golyat-1 は避ける。
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [golyat-3, golyat-4]
+      initContainers:
+        - name: extract
+          # e2fsprogs 1.47.0（e2fsck・debugfs）を含み、Longhorn の各ノードに既にあるイメージ（動いている instance-manager と同じ digest）。
+          image: docker.io/longhornio/longhorn-instance-manager:v1.13.1@sha256:1f256889ea26ffa322b27aabe0bcec85d68d4f886b9b1b724784b9009f65e857
+          command: ["sh", "/scripts/verify-apps-extract.sh"]
+          securityContext: &locked
+            runAsUser: 0
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 2Gi}
+          volumeDevices:
+            - {name: alertmanager, devicePath: /dev/verify-alertmanager}
+            - {name: grok-videos, devicePath: /dev/verify-grok-videos}
+            - {name: loki, devicePath: /dev/verify-loki}
+            - {name: prometheus, devicePath: /dev/verify-prometheus}
+          volumeMounts: &mounts
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+            - {name: extract, mountPath: /extract}
+            - {name: tmp, mountPath: /tmp}
+        - name: alertmanager
+          restartPolicy: Always
+          image: quay.io/prometheus/alertmanager:v0.34.1@sha256:84967b9b7ba45e38a9278d3e594305f43d4993c310df3905b51138b816c365f3
+          args:
+            - --config.file=/scripts/alertmanager.yml
+            - --storage.path=/extract/alertmanager/alertmanager-db
+            - --data.retention=120h
+            - --cluster.listen-address=
+            - --web.listen-address=127.0.0.1:9093
+          securityContext: *locked
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {memory: 128Mi}
+          volumeMounts: *mounts
+        - name: loki
+          restartPolicy: Always
+          image: docker.io/grafana/loki:3.6.11@sha256:44148ad243c07957113baea950ee5ba9b0c8eff8d7e38ff3cc1c0af705790945
+          args: ["-config.file=/scripts/loki.yml", "-target=all"]
+          securityContext: *locked
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 2Gi}
+          volumeMounts: *mounts
+        - name: prometheus
+          restartPolicy: Always
+          image: quay.io/prometheus/prometheus:v3.14.0@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0
+          args:
+            - --config.file=/scripts/prometheus.yml
+            - --storage.tsdb.path=/extract/prometheus
+            - --storage.tsdb.retention.time=10y
+            - --web.listen-address=127.0.0.1:9090
+          securityContext: *locked
+          resources:
+            requests: {cpu: 100m, memory: 1Gi}
+            limits: {memory: 5Gi}
+          volumeMounts: *mounts
+      containers:
+        - name: check
+          image: quay.io/prometheus/prometheus:v3.14.0@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0
+          command: ["sh", "/scripts/verify-apps-check.sh"]
+          env:
+            # 4 巻の控えのうち、いちばん早い時刻（2026-12-31T06:00:08Z）。
+            - {name: SNAPSHOT_EPOCH, value: "1798696808"}
+            # loki の巻は 2026-12-30 05:05 UTC に作り直した。最初の丸 1 時間は 06:00〜07:00。
+            - {name: LOKI_FROM_EPOCH, value: "1798614000"}
+            # 2026-12-31 03:11 UTC に戻した過去ログ（BOXP-1288）から抜き取る 9 日。どれも 12:00 UTC までの 1 時間。
+            # 10/13・10/22・11/5・11/13・11/30・12/10・12/20・12/25・12/29。
+            - {name: LOKI_PAST_EPOCHS, value: "1791892800 1792670400 1793880000 1794571200 1796040000 1796904000 1797768000 1798200000 1798545600"}
+          securityContext: *locked
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts: *mounts
+      volumes:
+        - name: alertmanager
+          persistentVolumeClaim: {claimName: alertmanager-drive-verify-1}
+        - name: grok-videos
+          persistentVolumeClaim: {claimName: grok-videos-drive-verify-1}
+        - name: loki
+          persistentVolumeClaim: {claimName: loki-drive-verify-1}
+        - name: prometheus
+          persistentVolumeClaim: {claimName: prometheus-drive-verify-1}
+        - name: scripts
+          configMap: {name: codex-drive-verify-fsck-script}
+        - name: extract
+          emptyDir: {sizeLimit: 20Gi}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: drive-verify-1522
+  namespace: codex-drive-backup
+spec:
+  selector: app == 'drive-verify-1522'
+  types:
+    - Ingress
+    - Egress
