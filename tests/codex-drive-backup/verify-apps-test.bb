@@ -81,9 +81,14 @@
       (assoc r :log (slurp (str d "/log"))))))
 (defn vec1 [n] (str "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[1798614000.5,\"" n "\"]}]}}"))
 (def none "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[]}}")
+;; spec §7-7: 1 つの up に 2 つの収集が書く job は、WAL の 2 つの数から除く。
+(def one-writer "job!~%22apiserver%7Ckube-scheduler%7Ckube-controller-manager%22")
 (def good [["9093/-/ready$" "OK"] ["9093/metrics$" "alertmanager_silences{state=\"active\"} 2"] ["3100/ready$" "ready"] ["3100/.*time=1798614000$" (vec1 11)]
            ["3100/.*time=1792670400$" (vec1 86366)] ["3100/.*time=1798545600$" (vec1 69637)]
-           ["3100/.*time=" (vec1 22)] ["9090/-/ready$" "ok"] ["9090/.*2h.*time=1798610399.999$" (vec1 49109)] ["9090/.*10m.*time=1798624200$" (vec1 4090)]])
+           ["3100/.*time=" (vec1 22)] ["9090/-/ready$" "ok"] ["9090/.*query=sum\\(count_over_time\\(up%5B2h%5D\\)\\)&time=1798610399.999$" (vec1 49109)]
+           [(str "9090/.*query=sum\\(count_over_time\\(up%7B" one-writer "%7D%5B13800s%5D\\)\\)&time=1798624200$") (vec1 31350)]
+           [(str "9090/.*query=count\\(%7B__name__%3D~%22.%2B%22%2C" one-writer "%7D\\)&time=1798624200$") (vec1 176804)]
+           ["3100/metrics$" "loki_ingester_wal_recovered_entries_total 1.234567e+06"]])
 (defn codes [r] (into {} (map (juxt :vol :code)) (rows r "CHECK")))
 (let [r (ask good)]
   (check "check: all good -> exit 0" (and (= 0 (:exit r)) (= #{"done"} (set (vals (codes r))))) (:out r))
@@ -92,8 +97,10 @@
   (check "check: then the restored old logs, one hour of each sampled day"
          (= [["2026-10-22T12:00:00Z" "86366"] ["2026-12-29T12:00:00Z" "69637"]] (drop 3 (map (juxt :t :lines) (rows r "LOKI-HOUR")))) (:out r))
   (check "check: the loki line says how many hours of each kind" (= ["3" "2"] ((juxt :hours :past) (first (filter #(= "loki" (:vol %)) (rows r "CHECK"))))) (:out r))
-  (check "check: block count is asked 1 ms before its end, the WAL count at a 10 minute mark before the snapshot"
-         (= [["block" "1798610399.999" "49109"] ["wal" "1798624200" "4090"]] (map (juxt :part :t :samples) (rows r "PROM-UP"))) (:out r))
+  (check "check: block count is asked 1 ms before its end; the WAL count covers the block end to a 10 minute mark before the snapshot, without the jobs that have two writers"
+         (= [["block" "1798610399.999" nil "49109"] ["wal" "1798624200" "13800" "31350"]] (map (juxt :part :t :seconds :samples) (rows r "PROM-UP"))) (:out r))
+  (check "check: all series alive at that mark are counted" (= [["1798624200" "176804"]] (map (juxt :t :series) (rows r "PROM-SERIES"))) (:out r))
+  (check "check: the loki line says how many lines came back from the WAL" (= "1234567" (:wal_lines (first (filter #(= "loki" (:vol %)) (rows r "CHECK"))))) (:out r))
   (check "check: silences are counted from the metric" (= "2" (:silences (first (filter #(= "alertmanager" (:vol %)) (rows r "CHECK"))))) (:out r))
   (check "check: only the apps in the same pod are asked" (every? #(str/starts-with? % "http://127.0.0.1:") (str/split-lines (:log r))) (:log r)))
 (let [r (ask (remove #(= "9093/-/ready$" (first %)) good))]
@@ -103,6 +110,9 @@
   (check "check: an hour without any line -> empty_hours, exit 1" (and (= 1 (:exit r)) (= "empty_hours" ((codes r) "loki"))) (:out r)))
 (let [r (ask (map (fn [[re b]] [re (if (= re "3100/.*time=1792670400$") none b)]) good))]
   (check "check: an old day without any line -> empty_hours, exit 1" (and (= 1 (:exit r)) (= "empty_hours" ((codes r) "loki"))) (:out r)))
+(doseq [[what re] [["WAL up" #"13800s"] ["series" #"__name__"] ["block up" #"2h"]]]
+  (let [r (ask (map (fn [[k b]] [k (if (re-find re k) none b)]) good))]
+    (check (str "check: no " what " at all -> empty_result, exit 1") (and (= 1 (:exit r)) (= "empty_result" ((codes r) "prometheus"))) (:out r))))
 (let [r (ask good {:env {"LOKI_PAST_EPOCHS" ""}})]
   (check "check: refuses to run without the days of the old logs" (and (not= 0 (:exit r)) (= "" (:log r))) (:out r)))
 (let [r (ask good {:missing "prometheus"})]
@@ -119,7 +129,7 @@
   (let [docs (->> (p/shell {:out :string} "kustomize" "build" app) :out (#(str/split % #"\n---\n")) (map yaml/parse-string))
         one (fn [k n] (first (filter #(and (= k (:kind %)) (= n (get-in % [:metadata :name]))) docs)))
         gib {"alertmanager" 1 "grok-videos" 5 "loki" 100 "prometheus" 200}
-        job (one "Job" "drive-verify-1522") ps (get-in job [:spec :template :spec])
+        job (one "Job" "drive-verify-1522-2") ps (get-in job [:spec :template :spec])
         cs (concat (:initContainers ps) (:containers ps))
         np (one "NetworkPolicy" "drive-verify-1522")
         off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules (json/parse-string (slurp "renovate.json") true)))))]
@@ -139,6 +149,8 @@
     (check "manifest: the three apps are sidecars started after extract" (= [["extract" nil] ["alertmanager" "Always"] ["loki" "Always"] ["prometheus" "Always"]] (map (juxt :name :restartPolicy) (:initContainers ps))))
     (check "manifest: the apps listen on 127.0.0.1 only" (and (some #{"--web.listen-address=127.0.0.1:9093"} (:args (nth cs 1))) (some #{"--web.listen-address=127.0.0.1:9090"} (:args (nth cs 3)))
                                                              (= ["127.0.0.1" "127.0.0.1"] ((juxt :http_listen_address :grpc_listen_address) (:server (yaml/parse-string (slurp (str app "/verify-1522/loki.yml"))))))))
+    ;; spec §7-7: 控えの時にまだ chunk へ書き出していなかった行も数える。既定(2 時間 41 分)だと、それより前の時間帯では WAL の分を見に行かない。
+    (check "manifest: loki looks at the lines from the WAL for any time range" (= -1 (get-in (yaml/parse-string (slurp (str app "/verify-1522/loki.yml"))) [:ingester :query_store_max_look_back_period])))
     (check "manifest: NetworkPolicy denies all traffic of the Job pod" (= ["app == 'drive-verify-1522'" ["Ingress" "Egress"] nil nil "drive-verify-1522"]
                                                                           [(get-in np [:spec :selector]) (get-in np [:spec :types]) (get-in np [:spec :ingress]) (get-in np [:spec :egress]) (get-in job [:spec :template :metadata :labels :app])]))
     (check "manifest: no production volume is named" (not (re-find #"pvc-[0-9a-f]{8}-" (slurp (str app "/verify-1522-check.yaml")))))
