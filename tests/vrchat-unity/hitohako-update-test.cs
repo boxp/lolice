@@ -125,6 +125,13 @@ static class T
         // 見張りが無い時に、同じ事で本当に消えるか（この試験が危険を再現できている事の確かめ）
         W.New(); W.Go.Pm.blueprintId = ""; W.B = new AvatarBuilder(W.Go) { How = Up.BuildFails }; W.During = () => W.Go.Pm.blueprintId = W.Goal; var t = W.B.BuildAndUpload(W.Go, new VRCAvatar()); W.Later(); Ok("（対照）見張りが無いと、更新先が消える", t.IsFaulted && W.Deleted.Contains(W.Goal));
     }
+    static void Told() // 送信の終わりを、SDK が知らせたか（決まり7。知らせた時だけ、90秒で決めてよい）
+    {
+        W.New(); W.Prepare(); Ok("終わりの知らせ: 送る前は無い", !W.G.Told); W.Yes = false; W.Press(); Ok("終わりの知らせ: 窓でやめても無い（送っていない）", !W.G.Told); W.Yes = true; W.Press(Up.LostReply); Ok("終わりの知らせ: 送信が失敗と終わったら、有る", W.G.Told); var near = W.Guard(W.P, W.M, W.Go.Pm, W.G); Ok("終わりの知らせ: 見張りを付け直しても、有るまま", near.Told);
+        W.Restart(); var e = W.Press(); W.G.BuildFinish(); W.G.Finish(); Ok("終わりの知らせ: 落ちた後に開き直したら無い。押して断られた時の「終わり」は、送信の終わりと数えない", e != null && !W.G.Told && W.Puts.Count == 1, e);
+        var at = new DateTime(2026, 12, 31, 1, 0, 0, DateTimeKind.Utc); Ok("送り始めた時: 印の時刻", UpdateRules.Since(at.AddMinutes(-7).ToString("o") + "\t控え\t9", at) == at.AddMinutes(-7) && UpdateRules.Since(at.AddMinutes(-7).ToString("o"), at) == at.AddMinutes(-7));
+        foreach (var bad in new[] { null, "", "x\t控え", at.AddMinutes(5).ToString("o") }) Ok("送り始めた時: 読めない・先の時刻なら、いま送り始めたと見る（" + bad + "）", UpdateRules.Since(bad, at) == at);
+    }
     static void Files() // 本物のファイルで
     {
         W.New(); var d = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hu-" + Guid.NewGuid()); var m = new FileMarks(d); var line = UpdateRules.Line(W.P, "ひとはこ", new UpdateResult("ok", "文")); Ok("結果の1行: 判定・計画・ID・読んだ名前・文", line == "ok\ts-27-1\t" + W.Goal + "\tひとはこ\t文", line);
@@ -187,5 +194,5 @@ static class T
         }
         Ok("どの順でも: 更新先とほかのアバターは消えない・増えない・1つの計画で1回まで・分からない間は送らない（長さ " + depth + "、" + n + "通り、うち送れた物 " + sent + "）", bad == null, bad); // 1つ以上送れたかは、全部の組を合わせて sh で見る（最初に断られた組は、その計画をもう使えないので 0 で正しい）
     }
-    static int Main(string[] a) { var part = int.Parse(a[0]); if (part == 0) { Examples(); Tables(); Files(); Lines(); } Every(int.Parse(Environment.GetEnvironmentVariable("DEPTH") ?? "5"), part, int.Parse(a[1])); Console.WriteLine(failed ? "FAILED" : "all ok " + count + "件"); return failed ? 1 : 0; }
+    static int Main(string[] a) { var part = int.Parse(a[0]); if (part == 0) { Examples(); Tables(); Told(); Files(); Lines(); } Every(int.Parse(Environment.GetEnvironmentVariable("DEPTH") ?? "5"), part, int.Parse(a[1])); Console.WriteLine(failed ? "FAILED" : "all ok " + count + "件"); return failed ? 1 : 0; }
 }
