@@ -81,7 +81,6 @@ lolice/
 │   ├── longhorn/            # Longhorn ストレージ設定
 │   ├── calico/              # Calico ネットワーク設定
 │   ├── descheduler/         # Descheduler 設定
-│   ├── kubernetes-dashboard/ # Kubernetes Dashboard 設定
 │   ├── external-secrets-operator/ # External Secrets Operator 設定
 │   ├── reloader/            # Reloader 設定
 │   └── ...
@@ -101,7 +100,6 @@ lolice プロジェクトでは、各サービスやアプリケーションが 
 - **prometheus-operator**: モニタリングシステム
 - **longhorn**: 分散ストレージシステム
 - **calico**: ネットワークポリシーとルーティング
-- **kubernetes-dashboard**: クラスター可視化と管理
 - その他のアプリケーション
 
 ### 4.2 Kustomize による設定管理
@@ -135,7 +133,7 @@ metadata:
   name: argocd-api-tunnel-es
   namespace: argocd
 spec:
-  refreshInterval: 1h
+  refreshInterval: 10m
   secretStoreRef:
     name: parameterstore
     kind: ClusterSecretStore
@@ -147,6 +145,8 @@ spec:
     remoteRef:
       key: argocd-api-tunnel-token
 ```
+
+`refreshInterval` はふつう `1h` です。この例のように Cloudflare トンネルの token を読むものは `10m` にし、token を変える前だけ `1m` に戻します（`CLAUDE.md` の「External Secretsパターン」）。
 
 ### 4.4 Network Policies
 
