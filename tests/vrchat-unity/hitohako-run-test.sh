@@ -10,6 +10,7 @@ trap 'kill $(jobs -p) 2>/dev/null; pkill -f "$T/" 2>/dev/null; rm -rf "${T:?}"' 
 holds() { eval "$1"; } # 条件の中の return が ok() まで抜けると、合格も不合格も出ずに消えるので、1段はさむ
 ok() { if holds "$2"; then echo "ok   $1"; else echo "FAIL $1"; [ -n "${C:-}" ] && { tail -n 5 "$C/log"; tr '\n' ',' < "$C/calls"; echo; } 2>/dev/null | sed "s/^/       /"; touch "$T/failed"; fi; }
 C=; . "$H/run.sh" || exit 1
+title() { awk -F"\t" -v i="$1" "\$1 == i { print \$3 }" "$H/sets.tsv"; } # 着の名前（版が替わっても、この試験を直さなくてよいように、一覧から引く。一覧が仕様の表と同じ事は、下で見る）
 
 # ---- 4節の表（上から最初に当てはまる行。- はどちらでも）。32通りを全部流す。続けて、計画ごとの印の表、更新の段を頼まれた時の表、依頼の言葉
 table='no - - - - leave
@@ -275,7 +276,7 @@ new retrynew ok early; ship; go; done_n 1; plan '2 update'; done_n 2; echo ok > 
 }
 s_lost() {
 new lost ok cut2; ship; go; done_n 1; k=$(kept shifuku); plan '2 update'; done_n 2; ok "2体目の途中で切れたら、1体目は済み、2体目は場面に入った ID を消さない、3体目は検査した時のまま" '[ -e "$N/p-henshin-1/result" ] && grep -q "saved seifuku" "$(sc seifuku)" && [ -e "$N/p-seifuku-1/sending" ] && [ ! -e "$N/p-seifuku-1/result" ] && [ ! -e "$N/p-shifuku-1/sending" ] && [ "$(kept shifuku)" = "$k" ] && [ "$(plain)" = "$was" ] && [ "$(jq -r .unsure "$S/out/status.json")" = seifuku ]'
-ok "その時の結果の行は「要確認」で、成否が分からない2体目だけを書く（記録にも、結果の中の end にも）" 'l=$(grep -o "update の結果.*" "$C/log") && [[ "$l" == "update の結果（henshin seifuku shifuku）: 要確認 Unity が途中で終わった"*"ひとはこ 夏制服 v11"* ]] && [[ "$l" != *変身後* ]] && [[ "$l" != *私服* ]] && [ "$(tar -xOf "$S"/out/*-2.tar --wildcards "*/update/end")" = "${l#*: }" ]'
+ok "その時の結果の行は「要確認」で、成否が分からない2体目だけを書く（記録にも、結果の中の end にも）" 'l=$(grep -o "update の結果.*" "$C/log") && [[ "$l" == "update の結果（henshin seifuku shifuku）: 要確認 Unity が途中で終わった"*"体がある: $(title seifuku)。印は残した"* ]] && [[ "$l" != *変身後* ]] && [[ "$l" != *私服* ]] && [ "$(tar -xOf "$S"/out/*-2.tar --wildcards "*/update/end")" = "${l#*: }" ]'
 h=$(kept henshin); echo unknown > "$C/verify"; plan '3 update'; ok "その次は、2体目を読むだけ。分からなければ印を残し、3体目も送らない" 'done_n 3 && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku verify:seifuku" ] && [ ! -e "$N/p-seifuku-1/result" ] && [ ! -e "$N/p-shifuku-1/sending" ]'
 plan '4 update'; ok "分からない間は、何度頼まれても読むだけ" 'done_n 4 && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku verify:seifuku verify:seifuku" ] && [ ! -e "$N/p-shifuku-1/sending" ]'
 echo absent > "$C/verify"; plan '5 update'; done_n 5; ok "前のままと分かったら、2体目の場面を検査した時の中身へ戻す。1体目は変わらない" '[ "$(cut -f1 "$N/p-seifuku-1/result")" = unchanged ] && ! grep -q saved "$(sc seifuku)" && [ "$(kept henshin)" = "$h" ]'; echo ok > "$C/update"; plan '6 update'; ok "分かった後だけ、残りの3体目を送る" 'done_n 6 && [ "$(tail -n1 "$C/calls")" = "update:shifuku gpu" ] && grep -qx "saved shifuku" "$(sc shifuku)"'; off
@@ -323,7 +324,7 @@ local BOOT=2; new hang ok hang; ship; go; done_n 1; k=$(kept henshin seifuku shi
 s_frozen() { # Unity が固まった（道具の中の時計も止まるので、外から見る）
 local HANG=3; new frozen ok frozen; ship; go; done_n 1; plan '2 update'; ok "送信の途中で Unity が固まったら、決めた時間で止める。送信中の印は残し、ほかは元に戻す" 'done_n 2 && grep -q "update: Unity が固まっている" "$C/log" && [ -e "$N/p-henshin-1/sending" ] && [ ! -e "$N/p-henshin-1/result" ] && [ "$(jq -r .unsure "$S/out/status.json")" = henshin ] && [ "$(plain)" = "$was" ] && no_tool'
 echo frozen > "$C/verify"; plan '3 update'; ok "読むだけの段で固まっても、同じように止める。印は残る" 'done_n 3 && grep -q "verify: Unity が固まっている" "$C/log" && [ "$(jq -r .unsure "$S/out/status.json")" = henshin ] && [ "$(plain)" = "$was" ] && no_tool'
-ok "どちらの結果の行も「要確認」で、成否が分からない体を書く" '[ "$(grep -cE "(update|verify) の結果（.*）: 要確認 Unity が途中で終わった.*ひとはこ 変身後 v4" "$C/log")" = 2 ]'
+ok "どちらの結果の行も「要確認」で、成否が分からない体を書く" '[ "$(grep -cE "(update|verify) の結果（.*）: 要確認 Unity が途中で終わった.*体がある: $(title henshin)。印は残した" "$C/log")" = 2 ]'
 echo absent > "$C/verify"; plan '4 update'; ok "次も読むだけで、もう送らない" 'done_n 4 && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku verify:henshin verify:henshin" ] && [ "$(cut -f1 "$N/p-henshin-1/result")" = unchanged ]'; off
 }
 s_alive() {
