@@ -53,7 +53,7 @@ say() { [ "$SAID" = "$*" ] || echo "hanei: $*"; SAID="$*"; } # 同じ事は、�
 kai() { HANEI_LIVE="$LIVE" HANEI_BORN="$BORN" /bin/bash "$H/kai/$1/code/kai.sh" "${@:2}"; } # $1=回 $2=する事（無ければ流す）
 copy_code() { # $1=回。いまの台本の写しを取る。置き場が途中で付け替わっても1つの版でそろうように、付け替わる先の本当の場所から写す
   local d="$H/kai/$1" src; src="$(readlink -f "$LIVE/kai.sh")"; src=${src%/*}
-  rm -rf "${d:?}/.code"; mkdir -p "$d/.code" && cp -L "$src"/* "$d/.code/" && rm -rf "${d:?}/code" && mv "$d/.code" "$d/code"
+  rm -rf "${d:?}/.code"; mkdir -p "$d/.code" && cp -L "$src"/* "$d/.code/" && sync "$d/.code/"* && rm -rf "${d:?}/code" && mv "$d/.code" "$d/code"
 }
 half() { # $1=回。途中で切れた段の残り（道具・控え・組み立て途中の着）があるか
   local d="$H/kai/$1" m; if [ -e "$d/stage" ] || [ -e "$d/backup.ok" ]; then return 0; fi
@@ -66,7 +66,7 @@ tidy() { # $1=回。残りがあれば、その段の片付けだけをする。
 }
 begin() {
   local d="$H/kai/$ID"; mkdir -p "$d/in" "$d/out" && copy_code "$ID" && [ "$(cat "$d/code/kyoka.json")" = "$DOC" ] || { say "回 $ID: 始める用意ができないので、やり直します"; return; }
-  put_file "$d/try" <<< "$TRY" && cp "$d/code/kyoka.json" "$d/.kyoka.json" && mv "$d/.kyoka.json" "$d/kyoka.json" && say "回 $ID を始めます（期限 $(date -u -d "@$UNTIL" +%FT%TZ)）" # この名前が付いた所から「始めた回」
+  put_file "$d/try" <<< "$TRY" && put_file "$d/kyoka.json" < "$d/code/kyoka.json" && say "回 $ID を始めます（期限 $(date -u -d "@$UNTIL" +%FT%TZ)）" # この名前が付いた所から「始めた回」
 }
 go() {
   local d="$H/kai/$ID" r
@@ -78,7 +78,7 @@ go() {
 end() {
   local d="$H/kai/$OWN"; mkdir -p "$H/used" && { [ -e "$H/used/$OWN" ] || date -u +%FT%TZ > "$H/used/$OWN"; } || { say "回 $OWN: 使い終わりの印を付けられないので、やり直します"; return; }
   [ "$EPOCHSECONDS" -ge "$NEXT" ] || return 0
-  if kai "$OWN" owari; then NEXT=0; rm -f "${d:?}/kyoka.json"; strip "$OWN"; say "回 $OWN を終えました（結果は3日残します）"; return; fi # kyoka.json が無くなった所で「終わった回」。途中で切れた分は、rest が外す
+  if kai "$OWN" owari && [ -s "$d/out/owari.tar" ]; then NEXT=0; rm -f "${d:?}/kyoka.json"; strip "$OWN"; say "回 $OWN を終えました（結果は3日残します）"; return; fi # owari.tar は、片付けた最後に必ず置かれる（台本の写しが欠けていて、何もせずに終わったのを、終わったとみなさない）。kyoka.json が無くなった所で「終わった回」。途中で切れた分は、rest が外す
   NEXT=$((EPOCHSECONDS + RETRY)); say "回 $OWN: 片付けが終わりません。控えと印を残し、時間をおいて、その時の台本でやり直します。終わるまで、次の許可では始めません"; copy_code "$OWN"
 }
 hold() {

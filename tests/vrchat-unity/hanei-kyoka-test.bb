@@ -46,16 +46,30 @@
 (def run-id "20270101T000000Z-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
 (def asked {:ticket "BOXP-9" :mark "ba9876543210" :answer "1" :run run-id})
 (defn why [text & {:keys [event questions targets] :or {event (str "BOXP-9-" run-id "-blocked") questions [asked] targets outfits}}]
-  ((resolve 'kyoka/unapproved) {:text text :event event :ticket "BOXP-9" :outfits targets :mark "ba9876543210" :questions questions}))
-(doseq [t ["変身後 v7 と簡易フォーム v10 を採用し、VRChat へも1回入れる" "変身後v7・簡易フォームv10のみ、既存の2体を同一IDのまま各1回更新。新規登録・公開・無断再送なし。Build & Publishと権利確認は本人のみ" "変身後第7版と簡易フォーム第10版をVRChatへ反映" "変身後ｖ７、簡易フォームｖ１０をＶＲＣｈａｔへ入れてよい" "変身後は v5 → v7、簡易フォームは v9→v10 に更新してよい" "変身後（薙刀つき）v7と簡易フォーム（薙刀つき）v10をVRChatへ1回。検査が不合格なら送らない"]]
+  ((resolve 'kyoka/unapproved) {:text text :event event :ticket "BOXP-9" :outfits targets :mark "ba9876543210" :questions questions :known ["夏制服" "私服"]}))
+(doseq [t ["変身後 v7 と簡易フォーム v10 を採用し、VRChat へも1回入れる" "変身後v7・簡易フォームv10のみ、既存の2体を同一IDのまま各1回更新。新規登録・公開・無断再送なし。Build & Publishと権利確認は本人のみ" "変身後第7版と簡易フォーム第10版をVRChatへ反映" "変身後ｖ７、簡易フォームｖ１０をＶＲＣｈａｔへ入れてよい" "VRChat の変身後は v5 → v7、簡易フォームは v9→v10 に更新してよい" "変身後v7・簡易フォームv10のみ、既存の本人非公開2体を同一IDのまま各1回更新。通常マージと反映・組み立て・検査、本人操作後の照合と後片付けまで。権利確認は本人のみ。新規登録・無断再送なし" "変身後 v7 と簡易フォーム v10 を採用。今回限り、非公開の2体を同じIDのまま更新することを承認"
+           "変身後 v7・簡易フォーム v10 で決めた。VRChat へ入れて" "変身後 v7・簡易フォーム v10 を VRChat へ入れてもいいよ" "変身後 v7・簡易フォーム v10 の VRChat への反映をお願いします" "変身後 v7・簡易フォーム v10 を、非公開のまま更新可" "変身後 v7・簡易フォーム v10 を VRChat へ入れる。公開は不可" "変身後（薙刀つき）v7と簡易フォーム（薙刀つき）v10をVRChatへ1回。検査が不合格なら送らない"
+           "変身後 v7 を採用し、VRChat へも1回入れる。簡易フォーム v10 を採用し、VRChat へも1回入れる" "変身後 v7 と簡易フォーム v10 を採用。どちらも VRChat へ1回ずつ入れてよい" "変身後 v7 と簡易フォーム v10 を採用。今回だけ VRChat へ入れてよい。ただし、検査が不合格なら送らない" "夏制服 v12・変身後 v7・簡易フォーム v10 を、同じIDの3体へ各1回更新"]]
   (ok (str "承認の文に、着と版が全部ある: " t) (nil? (why t :questions [])) (why t :questions [])))
 (doseq [[t w] {"変身後と簡易フォームを採用し、VRChat へも入れる" "版が無い" "変身後 v7 と簡易フォームを VRChat へ入れる" "1着だけ版が無い" "変身後と簡易フォーム v10 を VRChat へ入れる" "変身後の版が無い" "変身後 v6 と簡易フォーム v10 を VRChat へ入れる" "版が違う" "変身後 v70 と簡易フォーム v10 を VRChat へ入れる" "版が違う（70）"
                "変身後 v7 を VRChat へ入れる" "書いていない着がある" "変身後 v7 と簡易フォーム v10 の見た目を採用" "反映の言葉が無い" "" "空" "変身後 v7 と簡易フォーム v10 を採用。VRChat への反映は別承認" "別承認" "変身後 v7 と簡易フォーム v10 を採用。VRChat へ入れるのは別途本人承認" "別途" "変身後 v7 と簡易フォーム v10 は見た目だけ採用。VRChat は後で" "見た目だけ"
-               "変身後 v7 と簡易フォーム v10 を採用。VRChat へはまだ入れない" "まだ" "変身後 v7 と簡易フォーム v10 の VRChat への反映は保留" "保留" "変身後 v7 と簡易フォーム v10 の VRChat 更新は見送り" "見送り" "変身後 v7 と簡易フォーム v10 を採用。今回の選択は VRChat 送信の承認ではない" "承認ではない" "変身後 v7 と簡易フォーム v10 を採用。VRChat へは入れない" "入れない"}]
+               "変身後 v7 と簡易フォーム v10 を採用。VRChat へはまだ入れない" "まだ" "変身後 v7 と簡易フォーム v10 の VRChat への反映は保留" "保留" "変身後 v7 と簡易フォーム v10 の VRChat 更新は見送り" "見送り" "変身後 v7 と簡易フォーム v10 を採用。今回の選択は VRChat 送信の承認ではない" "承認ではない" "変身後 v7 と簡易フォーム v10 を採用。VRChat へは入れない" "入れない"
+               ;; 名前・版・「反映」の言葉はそろっているが、言い切っていない（本物の承認の文で、作れてしまった形）
+               "反映について確認：変身後 v7 と簡易フォーム v10" "確認だけ" "変身後 v7 と簡易フォーム v10 を採用。反映を待たず完了。次の一括更新の元に使う" "使い道だけ" "変身後 v7 と簡易フォーム v10 を採用。一括更新の元に使う。VRChat 送信の承認は含まない" "承認は含まない" "変身後 v7 と簡易フォーム v10 を採用し、VRChat へ入れる。送信の承認は含まず" "承認は含まず" "変身後 v7 と簡易フォーム v10 を採用。ページへ採用を反映。VRChat 送信は別判断" "別判断" "変身後 v7 と簡易フォーム v10 を VRChat へ入れる。送信は別判断" "別判断"
+               "変身後 v7 と簡易フォーム v10 を VRChat へ入れるか検討" "検討" "変身後 v7 と簡易フォーム v10 を VRChat へ入れてよいか聞く" "聞く" "変身後 v7 と簡易フォーム v10 を VRChat へ入れてよい？" "問い" "変身後 v7 と簡易フォーム v10 を VRChat へ入れる準備をしてよい" "準備だけ" "変身後 v7 と簡易フォーム v10 の VRChat への反映方法を調べてよい" "調べるだけ" "変身後 v7 と簡易フォーム v10 の VRChat 更新は、次の票の後に聞く" "後に聞く" "変身後 v7 と簡易フォーム v10 の VRChat への反映を承認するかは明日決める" "明日決める"
+               "変身後 v7 と簡易フォーム v10 を VRChat の一括更新の対象にする" "対象にするだけ" "変身後 v7 と簡易フォーム v10。VRChat への上書き・送信・公開は不可" "不可" "変身後 v7 と簡易フォーム v10 を採用。VRChat への送信、公開は禁止" "禁止" "変身後 v7 と簡易フォーム v10 の VRChat 更新なし" "なし" "変身後 v7 と簡易フォーム v10 を VRChat へ入れる、という話ではない" "打ち消し" "変身後 v7 と簡易フォーム v10 を採用。VRChat への反映は未承認" "未承認" "変身後 v7 と簡易フォーム v10 を採用。VRChat へ入れるのはまだ" "まだ" "腕も直ったら、変身後 v7 と簡易フォーム v10 を VRChat へ入れる" "条件が付いている"
+               "変身後は v5 → v7、簡易フォームは v9→v10 に更新してよい" "どこを更新するかが無い" "変身後 v7 と簡易フォーム v10 の採用を、制作のページへ反映" "行き先が違う" "変身後7D v1 と簡易フォーム v10 を VRChat へ1回入れる" "版の読み違い（7D）" "変身後7 と簡易フォーム10 を VRChat へ1回入れる" "版の形が違う"
+               ;; 着と版は全部あるが、言い切った文が、一部の着の話
+               "変身後 v7 を採用し、VRChat へも1回入れる。簡易フォーム v10 も採用する" "片方だけ言い切った" "変身後 v7 と簡易フォーム v10 を採用。変身後だけ VRChat へ1回入れる" "片方だけ" "変身後 v7 と簡易フォーム v10 を採用。片方だけ VRChat へ1回入れる" "片方だけ（名前なし）" "変身後 v7 と簡易フォーム v10 を採用。1体のみ VRChat へ1回入れる" "1体のみ（名前なし）"
+               "簡易フォーム v10 を除き、変身後 v7 を VRChat へ入れる" "除く" "変身後 v7・簡易フォーム v10 のうち、簡易以外を VRChat へ入れる" "以外" "変身後 v7 と簡易フォーム v10 を VRChat へ入れる。ただし簡易は明日" "ただし" "変身後 v7 と簡易フォーム v10 を VRChat へ入れる。簡易は次回" "次回"
+               ;; 知らない言葉が混じる・縮めた呼び方・ほかの着の話
+               "変身後 v7 と簡易フォーム v10 を VRChat へ入れる。簡易は来月" "縮めた呼び方で、片方の話" "変身後 v7 と簡易フォーム v10 を採用。簡易を VRChat へ1回入れる" "縮めた呼び方" "変身後 v7 と簡易フォーム v10 を採用。夏制服 v12 を VRChat へ1回入れる" "ほかの着の話" "簡易フォーム v10 は見た目を採用し、変身後 v7 は VRChat へ1回入れる" "1つの文の中で、片方だけ言い切った" "変身後 v7・簡易フォーム v10 のうち、変身後 v7 を VRChat へ1回入れる" "のうち"
+               "変身後 v7 と簡易フォーム v10 を試しに VRChat へ入れる" "知らない言葉" "変身後 v7 と簡易フォーム v10 を VRChat へ2回入れる" "2回" "変身後 v7 と簡易フォーム v10 を同じIDの3体へ各1回更新" "体の数が合わない" "変身後 v7 と簡易フォーム v10 を VRChat へ入れる承認をお願いします" "承認のお願い" "変身後 v7 と簡易フォーム v10 を VRChat へ入れた" "済んだ話" "変身後 v7 と簡易フォーム v10 を VRChat へ1回入れる。変身後 v8 も作る" "別の版も出てくる" "変身後 v7 と簡易フォーム v10 を VRChat へ1回入れる。腕の直しが終わったら" "条件が付いている（別の文）"}]
   (ok (str "承認の文からは作らない（" w "）: " t) (some? (why t :questions []))))
-(doseq [t ["1" "1：この見た目で決めて、VRChatへも1回入れる。" "１。両方採用し反映" "本人「1」：この見た目で決めて VRChat へも1回入れる" "本人1：採用と反映" "本人選択1。変身後v7・簡易フォームv10を各1回更新" "この見た目で決めて、VRChat へも1回入れる"]]
+(doseq [t ["1" "1：この見た目で決めて、VRChatへも1回入れる。" "１。両方採用し反映" "本人「1」：この見た目で決めて VRChat へも1回入れる" "本人1：採用と反映" "本人選択1。変身後v7・簡易フォームv10を各1回更新" "この見た目で決めて、VRChat へも1回入れる" "1。今回だけ" "1でお願いします" "1番で" "1がいい" "1！" "1（この見た目で決めて、VRChat へも1回入れる）" "1です。2体とも1回ずつ更新" "本人選択1。変身後v7・簡易フォームv10を各1回更新。新規登録・公開なし。権利確認は本人のみ"]]
   (ok (str "問いへの返事で作れる: " t) (nil? (why t)) (why t)))
-(doseq [[t w] {"2：見た目だけ決める" "見た目だけ" "2" "番号が違う" "3：簡易フォームの柄を直して" "直し" "10：この案" "番号が違う（10）" "1：ただし簡易フォームは直してほしい" "片方の着だけが出てくる" "1：変身後v7だけ入れる" "片方の着だけ" "1：変身後v6・簡易フォームv10を入れる" "版が違う" "1：見た目を採用。VRChat への反映は別承認" "別承認" "進めて" "番号も文も無い"}]
+(doseq [[t w] {"2：見た目だけ決める" "見た目だけ" "2" "番号が違う" "3：簡易フォームの柄を直して" "直し" "10：この案" "番号が違う（10）" "1：ただし簡易フォームは直してほしい" "片方の着だけが出てくる" "1：変身後v7だけ入れる" "片方の着だけ" "1：変身後v6・簡易フォームv10を入れる" "版が違う" "1：見た目を採用。VRChat への反映は別承認" "別承認" "進めて" "番号も文も無い" "1：見た目を採用。VRChat 送信の承認は含まない" "承認は含まない" "1：採用。VRChat 送信は別判断" "別判断" "1：見た目を採用。VRChat はまだ" "まだ"
+               "2を選択。VRChat へも1回入れるのはまだ先" "番号が違う（2を）" "2を選ぶ。VRChat へも1回入れる、は後日" "番号が違う（2を）" "「VRChat へも1回入れる」は選ばない" "選ばない" "この見た目で決める。VRChat へも1回入れるなら明日" "条件が付いている" "VRChat へも1回入れるかを相談したい" "相談" "1。腕も直ったら入れる" "条件が付いている" "1、簡易は次回" "次回" "1。簡易は後日" "後日" "1。ただし簡易は明日" "ただし" "1。簡易以外" "以外" "1。簡易は除く" "除く" "1。片方だけ" "片方だけ" "片方だけ VRChat へも1回入れる" "片方だけ（番号なし）" "1：1体のみ" "1体のみ" "1、簡易は来月" "縮めた呼び方" "1。簡易は来月" "縮めた呼び方（別の文）" "1と3" "2つ選んだ" "1、3" "2つ選んだ" "1かな" "迷い" "1？" "問い" "1（簡易は来月）" "縮めた呼び方（かっこ）" "1、変身後v7・簡易フォームv10を各1回更新。簡易は来月" "縮めた呼び方（全部言った後）" "1。1体のみ" "体の数が合わない（別の文）"}]
   (ok (str "問いへの返事からは作らない（" w "）: " t) (some? (why t))))
 (ok "問いを書いた回と、承認の event が違えば作らない" (some? (why "1" :event "BOXP-9-20270102T000000Z-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee-blocked")))
 (ok "event の無い承認からは、返事の道では作らない" (some? (why "1" :event nil)))
@@ -156,8 +170,26 @@
   (doseq [[what m] {"始まる前" {:open true} "もう何か結果がある" {:out [{:name "1.tar" :bytes 1}]} "別の許可の口" {:permit "boxp-9-2"}}] (state m) (refuses w (str "始まらなかった回として締めない: " what) "" close))
   (state {}) (let [[pass out] (close)] (ok "始まらないまま期限が来た回は、結果が無くても「結果待ち」を消せる" (and pass (= [nil nil] (waiting))) out)))
 
+;; 例18: 前の回で成否が分からないまま終わった計画を使い回した許可を、main に入れずにやめる
+(let [w (setup "keep") waiting #(map (comp :planId :pending) ((juxt :s-henshin :s-kani) (ledger-of w))) led #(spit (:ledger w) (json/generate-string (update (json/parse-string (slurp (:ledger w)) true) :series %))) b ["s-henshin-7-3" "s-kani-10-4"]]
+  (main! w) (approve! w ["CD-02" direct]) (make w) (make w)
+  (let [[pass out] (call w "nashi")] (ok "main に入れないまま2回作ってからやめても、「結果待ち」は残らない" (and pass (= [nil nil] (waiting))) out))
+  (led #(-> % (assoc-in [:s-henshin :plans] 2) (assoc-in [:s-kani :plans] 3))) (make w) (main! w)
+  (let [[pass out] (make w "--mae" "boxp-9-1") k (permit-of w)] (ok "前の回が、成否が分からないまま終わっていたら、同じ計画で作り直す" (and pass (= "boxp-9-2" (:permit k)) (= b (waiting))) out))
+  (let [[pass out] (call w "nashi")] (ok "例18: それを main に入れずにやめても、前の回の「結果待ち」は残る" (and pass (= b (waiting)) (= {:permit "none"} (permit-of w))) out))
+  (let [[pass out] (make w "--mae" "boxp-9-1")] (ok "…次に作り直すと、また同じ計画を使う" (and pass (= b (waiting) (map :planId (:plans (json/parse-string (slurp (str (:d w) "/out/plans.json")) true))))) out))
+  (call w "nashi") (led #(update % :s-henshin dissoc :pending)) (make w "--mae" "boxp-9-1")
+  (let [[pass out] (call w "nashi")] (ok "この許可のために作った分だけが消える" (and pass (= [nil "s-kani-10-4"] (waiting))) out))
+  (make w "--mae" "boxp-9-1") (led #(update-in % [:s-henshin :pending] dissoc :permit)) (let [b (waiting)] (call w "nashi") (ok "どの許可のために作ったかが書いていない「結果待ち」は、残す" (= b (waiting)))))
+
+(let [w (setup "some") led #(spit (:ledger w) (json/generate-string (update (json/parse-string (slurp (:ledger w)) true) :series %)))] ; 承認には3着、入れるのはその中の2着（1着は、もう入ったか、不合格だった）
+  (main! w) (approve! w ["CD-02" "夏制服 v12・変身後 v7・簡易フォーム v10 を VRChat へ各1回更新"])
+  (refuses w "承認に、台帳にも一覧にも無い着が並んでいたら、読めないので作らない" "言い切った文が無い" #(make w))
+  (led #(assoc % :s-seifuku {:set "seifuku" :current {:id (id-of "s") :name "ひとはこ 夏制服 v11" :revision 11} :plans 1}))
+  (let [[pass out] (make w)] (ok "承認に並んだ着の一部だけでも作れる（ほかの着の名前は、台帳で分かる）" (and pass (= outfits (:outfits (permit-of w)))) out)))
+
 (let [w (setup "again") led #(spit (:ledger w) (json/generate-string (update (json/parse-string (slurp (:ledger w)) true) :series %)))]
-  (main! w) (approve! w ["CD-02" direct] ["CD-03" (str direct "（2回目）")]) (make w) (main! w)
+  (main! w) (approve! w ["CD-02" direct] ["CD-03" "変身後 v7・簡易フォーム v10 を VRChat へ1回入れる"]) (make w) (main! w)
   (refuses w "前の許可がまだ期限の中なら、終わったと確かめるまで次を作らない" "--mae boxp-9-1" #(make w)) (refuses w "確かめた番号が違えば作らない" "--mae boxp-9-1" #(make w "--mae" "boxp-9-0"))
   (refuses w "ほかの承認からでも同じ" "--mae boxp-9-1" #(call w "tsukuru" "--ticket" "BOXP-9" "--cd" "CD-03" "--sets" (str (:d w) "/sets.tsv") "--kit" (str (:d w) "/kit.tgz") "--out" (str (:d w) "/out")))
   (led #(-> % (update-in [:s-henshin :current] merge {:revision 7 :name "ひとはこ 変身後 v7" :kit (get-in % [:s-henshin :pending :kit])}) (update :s-henshin dissoc :pending)))
