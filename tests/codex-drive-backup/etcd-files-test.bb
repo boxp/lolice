@@ -223,7 +223,7 @@ esac
   (check (str "cleanup: removed " kind "/" n) (nil? (doc-of docs kind n))))
 ;; §6-4e-2: hermes の検査の間は verify-fsck の ConfigMap がまた生成される。etcd の片付けとして守るのは、そこに etcd-files.sh が入っていないこと。
 (check "cleanup: no generated check ConfigMap carries etcd-files.sh"
-       (not-any? #(and (contains? (:data %) :etcd-files.sh) (not (fs/exists? "argoproj/codex-drive-backup/verify-1522-check.yaml")))
+       (not-any? #(contains? (:data %) :etcd-files.sh)
                  (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-fsck-script")) docs)))
 (check "cleanup: codex-pack Deployment and its script ConfigMap are still there"
        (and (some? (doc-of docs "Deployment" "codex-pack"))

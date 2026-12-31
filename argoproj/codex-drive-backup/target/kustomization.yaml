@@ -18,8 +18,3 @@ resources:
   - volume-grok-videos.yaml
   - volume-loki.yaml
   - volume-prometheus.yaml
-  # 隔離復元（spec §7-7 手順 1）: 4 巻の世代を別名の volume へ戻す。合格を記録したら外す。
-  - alertmanager-verify-1-volume.yaml
-  - grok-videos-verify-1-volume.yaml
-  - loki-verify-1-volume.yaml
-  - prometheus-verify-1-volume.yaml
