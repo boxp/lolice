@@ -27,12 +27,12 @@ while read -r a b w; do ok "計画ごとの印の表: 結果=$a 送信中=$b →
 while read -r a b c w; do ok "更新の段の表: 成否が分からない=$a 残りが全部そろっている=$b 残りがある=$c → $w" '[ "$(send_plan $a $b $c)" = $w ]'; done <<< $'yes yes yes verify\nyes yes no verify\nyes no yes verify\nyes no no verify\nno yes yes update\nno no yes stop\nno yes no none\nno no no none'
 for p in 1 '1 build' '2 update' '30 build' '3 build seifuku taiso' '4 build mizugi' '5 build henshin seifuku shifuku kani taiso mizugi'; do ok "依頼として読む: $p" 'good_plan "$p"'; done
 for p in '' build 'update 2' '2 play' '2 upload' '2 update build' '2 update seifuku' '2 update; rm x' '1234 build' $'2 build\nx' '3 build Seifuku' '3 build seifuku;' '3 build  seifuku' '3 seifuku' '3 build henshin henshin henshin henshin henshin henshin henshin'; do ok "依頼として読まない: ${p:-（空）}" '! good_plan "$p"'; done
-ok "着の一覧（sets.tsv）は8節の「表情を足した6着」の表と同じ着・名前で、置く場所は前の版と重ならず、この版で変えた所の文がある" '[ "$(cut -f1-4 "$H/sets.tsv" | tr "\t" "|")" = "henshin|HitohakoHenshin4|ひとはこ 変身後 v4|VeryPoor
-seifuku|HitohakoSeifuku11|ひとはこ 夏制服 v11|Medium
-shifuku|HitohakoShifuku13|ひとはこ 私服 v13|Medium
-kani|HitohakoKani8|ひとはこ 簡易フォーム v8|Medium
-taiso|HitohakoTaiso7|ひとはこ 体操服 v7|Medium
-mizugi|HitohakoMizugi6|ひとはこ スクール水着 v6|Medium" ] && [ "$(awk -F"\t" "NF == 5 && \$5 != \"\"" "$H/sets.tsv" | wc -l)" = 6 ]'
+ok "着の一覧（sets.tsv）は8節の「表情を足した6着」の表と同じ着・名前で、置く場所は前の版と重ならず、この版で変えた所の文がある" '[ "$(cut -f1-4 "$H/sets.tsv" | tr "\t" "|")" = "henshin|HitohakoHenshin5|ひとはこ 変身後 v5|VeryPoor
+seifuku|HitohakoSeifuku12|ひとはこ 夏制服 v12|Medium
+shifuku|HitohakoShifuku14|ひとはこ 私服 v14|Medium
+kani|HitohakoKani9|ひとはこ 簡易フォーム v9|Medium
+taiso|HitohakoTaiso8|ひとはこ 体操服 v8|Medium
+mizugi|HitohakoMizugi7|ひとはこ スクール水着 v7|Medium" ] && [ "$(awk -F"\t" "NF == 5 && \$5 != \"\"" "$H/sets.tsv" | wc -l)" = 6 ]'
 tool="$(cd "$(dirname "$0")/../.." && pwd)/scripts/vrchat-unity/hitohako-update"; for f in HitohakoUpdate.cs HitohakoLine.cs; do ok "一時の仕組みの $f は、置いておく道具と同じ" 'cmp -s "$H/$f" "$tool/$f"'; done
 ok "git に置く物に、アバターの ID は入っていない" '! grep -rqE "avtr_[0-9a-f]{8}" "$H" "$tool"'
 ok "右下の記録の窓は、案内の窓の下のボタンに重ならない（画面 1600×900。1行 23px・題と枠 25px は、本番のイメージの画面で測った値）" 'r=$(grep -oE "geometry 96x[0-9]+-10-10" "$H/run.sh" | grep -oE "[0-9]+-10-10" | cut -d- -f1); g=$(grep -oE "w.position = new Rect\(745, 30, 800, [0-9]+\)" "$H/HitohakoLine.cs" | grep -oE "[0-9]+\)" | tr -d ")"); [ "$((900 - 10 - 25 - 4 - r * 23))" -ge "$((30 + 25 + g))" ] && [ "$(grep -oE "tail -n [0-9]+ -F" "$H/run.sh" | sort -u)" = "tail -n $r -F" ]'
@@ -67,7 +67,7 @@ case "$j $m" in
   "build ghost") env -i bash -c '(exec -a /opt/unity/Editor/Unity sleep 0.3) &' > /dev/null 2>&1; sleep 2; save; end ok ;; # 起こした物から離れて、一瞬だけ残る手伝い
   "build busy") first; exit 1 ;; "update busy") first; waits ;; # 画面なしはすぐ終わる。画面ありは「もう開いています」の窓のまま止まる
   "build brief" | "update brief") trap 'kill "$(cat "$FAKE/owner")"; exit 1' TERM; first; waits ;; # こちらが閉じ始めた時に、本人の方も閉じる
-  "build ok") save; end ok ;; "build dirty") dirty; save; end ok ;; "build fail") dirty; save; end "failed: x" ;; "build crash") dirty; save; exit 139 ;; "build wait") dirty; save; waits; end ok ;; "build nothumb") save; rm "$HITOHAKO_OUT/shots/00_hyoushi.png"; end ok ;;
+  "build ok") save; end ok ;; "build dirty") dirty; save; end ok ;; "build fail") dirty; save; end "failed: x" ;; "build crash") dirty; save; exit 139 ;; "build wait") dirty; save; echo "動き始めた" > "$HITOHAKO_OUT/ui.txt"; waits; end ok ;; "build nothumb") save; rm "$HITOHAKO_OUT/shots/00_hyoushi.png"; end ok ;;
   "update ok") dirty; dry; for i in $ids; do sending $i; result $i ok; done; end "ok 更新した 全部" ;;
   "update temps") dry; temps; echo new > "$p/Assets/added.asset"; [ ! -e "$FAKE/failrm" ] || sleep 1.1; end "failed: 書き出しの試しが止まった" ;;
   "update one") dry; sending $one; result $one ok; end "later あとにする。更新した 1体" ;; # 本人が、1体目の後に「閉じて、あとにする」
