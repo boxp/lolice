@@ -58,10 +58,11 @@ spec:
               1 週間ごとの比較では見えない、ゆっくりした増加もここで知らせる。どのサービスが増えたかを内訳で確かめる。
               決まりと内訳の見方: vault Projects/aws-ai-agent-cost-readonly-role/README.md
         # 最後に見えた取得時刻から 5 日。配信が止まって値が消えても、6 日前までの値と absent で鳴り続ける。
+        # absent は、Prometheus に 5 日前の記録があるときだけ見る（作り直した直後を「5 日以上」と言わないため）。
         - alert: AwsCostSnapshotStale
           expr: |
             time() - max(last_over_time(aws_cost_fetched_timestamp_seconds[6d])) > 5 * 86400
-            or absent_over_time(aws_cost_fetched_timestamp_seconds[6d])
+            or (absent_over_time(aws_cost_fetched_timestamp_seconds[6d]) and on() count(up offset 5d))
           for: 2h
           labels: {severity: warning, component: aws-cost, reason: stale}
           annotations:

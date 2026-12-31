@@ -90,7 +90,9 @@ tests:
   - name: 配信が止まったままでも 5 日で知らせ、値が消えた後も鳴り続ける
     interval: 1m
     input_series:
-      # 最後の取得は 95 時間前。配信は 1 時間後に止まる。
+      # 最後の取得は 95 時間前。配信は 1 時間後に止まる。Prometheus は動き続ける。
+      - series: 'up{job="other"}'
+        values: '1x9100'
       - series: 'aws_cost_fetched_timestamp_seconds{instance="a"}'
         values: '-342000x60'
       - series: 'aws_cost_snapshot_available{instance="a"}'
@@ -110,6 +112,31 @@ tests:
             exp_annotations: *stale_annotations
       # 最後の値から 6 日を過ぎ、値がどこにも残っていない
       - eval_time: 150h
+        alertname: AwsCostSnapshotStale
+        exp_alerts:
+          - exp_labels: {severity: info, reason: exporter_absent}
+            exp_annotations: {summary: AWS cost exporter is absent}
+          - exp_labels: {severity: warning, component: aws-cost, reason: stale}
+            exp_annotations: *stale_annotations
+  - name: 監視を作り直して過去の値がないときは、作り直しから 5 日たつまで知らせない
+    interval: 1m
+    input_series:
+      # Prometheus は t=0 に動き始める。配信は一度も見えない。
+      - series: 'up{job="other"}'
+        values: '1x7500'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: AwsCostSnapshotStale
+        exp_alerts:
+          - exp_labels: {severity: info, reason: exporter_absent}
+            exp_annotations: {summary: AWS cost exporter is absent}
+      - eval_time: 121h
+        alertname: AwsCostSnapshotStale
+        exp_alerts:
+          - exp_labels: {severity: info, reason: exporter_absent}
+            exp_annotations: {summary: AWS cost exporter is absent}
+      # 5 日を過ぎ、2 時間続いた
+      - eval_time: 123h
         alertname: AwsCostSnapshotStale
         exp_alerts:
           - exp_labels: {severity: info, reason: exporter_absent}
