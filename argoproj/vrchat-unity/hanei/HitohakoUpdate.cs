@@ -138,10 +138,11 @@ public static class HitohakoUpdate
         if (!APIUser.IsLoggedIn || APIUser.CurrentUser == null) throw new Exception("VRChat のログインが切れています");
         var was = JsonUtility.FromJson<UpdateRemote>(File.ReadAllText(Path.Combine(Dir, "before.json"))); var old = File.ReadAllLines(Path.Combine(Dir, "before.list")).ToDictionary(l => l.Split('\t')[0]);
         var sent = marks.Has("sending"); var print = sent ? marks.Read("sending").Split('\t').ElementAtOrDefault(1) : null; UpdateRemote now; UpdateResult r;
+        var told = guard != null && guard.Told; var since = UpdateRules.Since(sent ? marks.Read("sending") : null, DateTime.UtcNow); // 終わりの知らせを受けていない送信（途中で Unity が落ちたなど）は、届いていて、読み取りだけが遅れているかもしれない。送り始めから30分たつまで、「前のまま」と決めない
         for (var n = 0; ; n++)
         {
-            now = await Remote(); r = UpdateRules.Judge(plan, was, now, old, await Mine(), APIUser.CurrentUser.id, sent, marks.Has("success"), print, line); if (r.Verdict == "ok" || !sent || n >= 6) break;
-            if (n == 0) Say("まだ新しくなっていないように見えます。遅れて届く事があるので、90秒まで読み直します"); await Task.Delay(15000);
+            now = await Remote(); r = UpdateRules.Judge(plan, was, now, old, await Mine(), APIUser.CurrentUser.id, sent, marks.Has("success"), print, line); if (r.Verdict == "ok" || !sent || n >= 6 && (r.Verdict != "unchanged" || told || DateTime.UtcNow - since >= UpdateRules.Settle)) break;
+            if (n == 0) Say("まだ新しくなっていないように見えます。遅れて届く事があるので、90秒まで読み直します"); if (n == 6) Say("送信の途中で Unity が止まったので、まだ「前のまま」と決めません。送り始めから30分たつまで（あと約" + Math.Ceiling((UpdateRules.Settle - (DateTime.UtcNow - since)).TotalMinutes) + "分）、読み直します"); await Task.Delay(n < 6 ? 15000 : 60000);
         }
         stop = UpdateRules.Reading(guard, Asking()) ?? (marks.Has("sending") != sent ? "読んでいる間に送信が始まりました。もう一度選んでください" : null); if (stop != null) throw new Exception(stop); // 読んでいる間に本人が押した分を、古い値で決めない
         var text = UpdateRules.Line(plan, now.name, r);
@@ -308,6 +309,11 @@ public static class UpdateRules
         if (!Regex.IsMatch(p.folder ?? "", "^Assets/[A-Za-z0-9_-]+$") || !Regex.IsMatch(p.scene ?? "", @"^Assets/[A-Za-z0-9_/-]+\.unity$") || !(p.state ?? "").StartsWith("/", StringComparison.Ordinal)) return "計画の置き場所が違う";
         return null;
     }
+    public static readonly TimeSpan Settle = TimeSpan.FromMinutes(30); // 終わりの知らせを受けていない送信を、「前のまま」と決めてよくなるまで
+    public static DateTime Since(string mark, DateTime now) // 「送信中」の印から、送り始めた時刻。読めない・先の時刻なら now（長く待つ側に倒す）
+    {
+        return DateTime.TryParse((mark ?? "").Split('\t')[0], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var t) && t.ToUniversalTime() <= now ? t.ToUniversalTime() : now;
+    }
     // 担当へ渡す1行: 判定・計画・ID・VRChat で読んだ名前・文
     public static string Line(UpdatePlan p, string name, UpdateResult r) { return string.Join("\t", new[] { r.Verdict, p.planId, p.id, name ?? "", r.Text }.Select(s => Regex.Replace(s, @"[\t\r\n]", " "))); }
     // 用意も結果の確かめも、送信の途中と、SDK の窓が出ている間（asking）はしない
@@ -366,9 +372,10 @@ public class UpdateGuard
     public bool Busy { get; private set; } // 書き出しか送信の途中
     public string Stopped { get; private set; } // この見張りが止めた理由。その時は、SDK から終わりの知らせが来ない
     public int Ends { get; private set; } // SDK が「終わり」と知らせた回数
+    public bool Told { get; private set; } // この Unity で始めた送信の終わり（成功か失敗）を、SDK が知らせた
     public bool Lost { get { return broken; } } // 場面の ID が一度でも外れた。この用意は使えない
     public bool Keep { get { return Busy || (m.Has("sending") && !m.Has("result")); } } // 送信中か、成否が分からない間は、見張りを外さない
-    public UpdateGuard(UpdatePlan p, IUpdateMarks m, Func<string> read, Action<string> write, UpdateGuard before, Action<string> say) { this.p = p; this.m = m; this.read = read; this.write = write; this.say = say; if (before != null && before.p.planId == p.planId) { broken = before.broken; reserved = before.reserved; Busy = before.Busy; built = before.built; Stopped = before.Stopped; Ends = before.Ends; } }
+    public UpdateGuard(UpdatePlan p, IUpdateMarks m, Func<string> read, Action<string> write, UpdateGuard before, Action<string> say) { this.p = p; this.m = m; this.read = read; this.write = write; this.say = say; if (before != null && before.p.planId == p.planId) { broken = before.broken; reserved = before.reserved; Busy = before.Busy; built = before.built; Stopped = before.Stopped; Ends = before.Ends; Told = before.Told; } }
     public static bool Live(object builder) // SDK の画面が、アバターを読み終えているか（読むだけ）
     {
         for (var t = builder.GetType(); t != null; t = t.BaseType) { var ui = t.GetProperty("UiEnabled", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly); if (ui != null) return (bool)ui.GetValue(builder); } throw new Exception("SDK の画面の様子を読む所が見つからない");
@@ -397,5 +404,5 @@ public class UpdateGuard
     public void Failed(string why = "") { Tick(); built = false; say("SDK が途中で止まりました" + (string.IsNullOrEmpty(why) ? "" : "（" + why + "）") + "。" + (m.Has("sending") ? "「2. 結果を確かめる」を選んでください" : "まだ送っていません")); }
     public void Success(string id) { if (id == p.id && m.Has("sending") && !m.Has("success")) { m.Put("success", id); say("SDK が成功と知らせました。「2. 結果を確かめる」を選んでください"); } }
     public void BuildFinish() { if (!built) Finish(); }
-    public void Finish() { Busy = false; built = false; Ends++; }
+    public void Finish() { Told |= Busy && m.Has("sending"); Busy = false; built = false; Ends++; }
 }
