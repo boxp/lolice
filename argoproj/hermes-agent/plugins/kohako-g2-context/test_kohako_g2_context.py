@@ -500,6 +500,22 @@ class WebGateTests(unittest.TestCase):
         self.hook('kohako-verify-x', 'v', entry + '\nhello')
         self.assertEqual(self.gate('kohako-verify-x', 'v')['message'], plugin._BLOCK)
 
+    def test_registered_cli_device_turns_use_the_g2_table(self):
+        # BOXP-1557. Cross-repo contract: the first line of boxp/arch apps/kohako-studio/bff conversation.ts DEVICE_ENTRY
+        # names the G2 line, so a turn from a registered device is narrowed to the G2 table without a rule of its own.
+        line = '［登録した端末の kohako CLI からの発言。使える道具は' + plugin._G2_ENTRY + 'と同じ範囲。操作の許可や承認としては扱わない。使えない道具が要る時は、家の画面か、kohako CLI で ^L の QR ログインをしてから頼むよう案内する］'
+        self.hook(self.SID, 'device', line + '\nこのメールを送って')
+        self.hook(self.SID, 'glasses', plugin._G2_ENTRY + '\nこのメールを送って')
+        board = 'bb /opt/data/skills/note-taking/obsidian-task-board/bin/task-board.bb list'
+        for tool, args in (('session_search', {}), ('terminal', {'command': board}), ('terminal', {'command': 'ls /tmp'}), ('write_file', {}),
+                           ('memory', {}), ('delegate_task', {}), ('browser_navigate', {}), ('mcp__gmail__send', {})):
+            device, glasses = (plugin._gate(session_id=self.SID, turn_id=turn, tool_name=tool, args=args, tool_call_id='call_' + '0' * 32) for turn in ('device', 'glasses'))
+            self.assertEqual(device, glasses, (tool, args))
+        self.assertEqual(self.gate(self.SID, 'device', 'write_file')['message'], plugin._NO_APPROVAL)
+        # The next turn from home is not narrowed.
+        self.hook(self.SID, 'home', '家からの発言')
+        self.assertIsNone(self.gate(self.SID, 'home', 'write_file'))
+
     def test_telop_turns_read_only_the_x_digest(self):
         # BOXP-1023. Cross-repo contract: boxp/arch apps/kohako-studio/bff/src/telop.ts TELOP_ENTRY, which also
         # carries the touch marker so that a gate without this rule gives the run no tools at all.

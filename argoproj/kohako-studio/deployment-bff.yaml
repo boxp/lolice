@@ -159,6 +159,26 @@ spec:
                   name: kohako-phone-relay-access
                   key: aud
                   optional: true
+            # BOXP-1557: kohako CLI の「登録した端末」の入口（external-secret-cli-device-access.yaml）。
+            # 3 つがそろった時だけ開く。無い間は登録も入口も閉じたまま。
+            - name: KOHAKO_CLI_DEVICE_ACCESS_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: kohako-cli-device-access
+                  key: client-id
+                  optional: true
+            - name: KOHAKO_CLI_DEVICE_ACCESS_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: kohako-cli-device-access
+                  key: client-secret
+                  optional: true
+            - name: KOHAKO_CLI_DEVICE_ACCESS_AUD
+              valueFrom:
+                secretKeyRef:
+                  name: kohako-cli-device-access
+                  key: aud
+                  optional: true
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
