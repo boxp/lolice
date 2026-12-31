@@ -6,15 +6,9 @@ metadata:
 spec:
   project: default
   sources:
-    - repoURL: https://github.com/boxp/lolice
-      targetRevision: main
-      ref: lolice
-    - repoURL: ghcr.io/actions/actions-runner-controller-charts
-      targetRevision: 0.9.3
-      chart: gha-runner-scale-set
-      helm:
-        valueFiles:
-          - $lolice/argoproj/actions-runner-controller/runner-scale-set-arch/helm/values.yaml
+    # BOXP-1542: ARC を 0.15.1 へ上げる間だけ、runner set の chart を外している（1/3 段目。3 段目で戻す）。
+    # 旧版の controller に、listener・EphemeralRunnerSet・GitHub 側の登録の後始末を終わらせるため。
+    # 手順と戻し方: docs/project_docs/BOXP-1542/plan.md
     - path: argoproj/actions-runner-controller/runner-scale-set-arch
       repoURL: https://github.com/boxp/lolice
       targetRevision: main
@@ -28,3 +22,5 @@ spec:
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true
+      # 既定の foreground で外すと、実行中の job の Pod もすぐ消える。background なら job の終わりを待つ。
+      - PrunePropagationPolicy=background
