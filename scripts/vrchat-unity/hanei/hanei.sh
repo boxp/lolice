@@ -1,6 +1,6 @@
 #!/bin/bash
 # 常設の反映（BOXP-1548）の、担当の側の道具。codex-workspace から、受け口（argoproj/vrchat-unity/hanei/uke/）とだけ話す。仕様: Obsidian vault Projects/hitohako-3d/vrchat-standing-reflection-spec.md。手順は README.md
-#   hanei.sh ready                     読むだけ。本人の Unity が開かれていないか・画面につながっていないか（許可の PR をマージする直前と、番を出す直前に）
+#   hanei.sh ready                     読むだけ。本人の Unity が開かれていないか・画面に触っていないか（許可の PR をマージする直前と、番を出す直前に）
 #   hanei.sh send <一式> <計画>         送る。許可に書いた物と違えば、置かれずに失敗で終わる
 #   hanei.sh plan '<番号 言葉 着…>'    依頼。例 '2 build kani'（その着をもう一度）・'2 update'（番を出す）・'3 owari'（回を終える）。番号は、前より大きい数
 #   hanei.sh state                     様子（JSON）
@@ -21,9 +21,10 @@ source_of() { grafana "$GRAFANA_URL/api/datasources" | jq -r --arg t "$1" '[.[] 
 prom() { grafana -G "$GRAFANA_URL/api/datasources/proxy/uid/$P/api/v1/query" --data-urlencode "query=$1" | jq -r '.data.result[0].value[1] // "読めない"' | cut -c1-7; }
 case "${1:-}" in
   ready)
-    P=$(source_of prometheus); u="namespace=\"$N\",pod=~\"unity-editor.*\",container=\"unity\""
-    echo "スレッド: $(prom "sum(container_threads{$u})")（約104〜113 なら、本人の Unity は開かれていない。開いていると約260）"
-    echo "画面を見ている数: $(prom "max(max_over_time(cloudflared_tunnel_concurrent_requests_per_tunnel{namespace=\"$N\"}[5m]))")（0 なら誰もいない。1 は、画面だけ開いたままの事もある）"
+    P=$(source_of prometheus); u="namespace=\"$N\",pod=~\"unity-editor.*\",container=\"unity\""; r="sum(rate(process_network_receive_bytes_total{namespace=\"$N\"}[2m]))"
+    echo "スレッド: $(prom "sum(container_threads{$u})")（約104〜120 なら、本人の Unity は開かれていない。開いていると230〜300）"
+    echo "画面につながっている数: $(prom "max(max_over_time(cloudflared_tunnel_concurrent_requests_per_tunnel{namespace=\"$N\"}[5m]))")（0 なら誰もいない。開いたままのタブも数える）"
+    echo "この30分の通信の波: $(prom "max_over_time(($r)[30m:1m]) / min_over_time(($r)[30m:1m])")（多い時÷少ない時。1.3 より小さければ、開いたままのタブだけで、誰も触っていない。触ると1.5から上）"
     kubectl get pods,jobs -n $N -o wide | cut -c1-150 ;;
   send) [ $# = 3 ] && [ -f "$2" ] && [ -f "$3" ] || die "hanei.sh send <一式> <計画>"; base; put kit -T "$2"; put plans -T "$3" ;;
   plan) base; put plan -X PUT --data-raw "${2:-}" ;;

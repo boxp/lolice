@@ -4,7 +4,7 @@
 # - 許可は、git の kyoka.json 1枚。本人が対象と版を言って承認した時に、道具 scripts/vrchat-unity/hanei/kyoka.bb が作る、1回限りの物。手で書かない。
 # - 許可が open の間だけ、回（$H/kai/<番号>/）を作り、始めた時の写し（code/kai.sh）を流す。終わりは、使い終わりの印（$H/used/<番号>）を付けてから片付ける。印のある許可は、git を戻しても、Pod を作り直しても動かない。
 # - ops/run.sh の最後から、繰り返し呼ばれる。この ConfigMap は名前が変わらないので、直しても Pod は作り直されない。自分の中身が変わったら終わる（呼び出し元が、新しい物を起こす）。
-# - run.sh kataduke … 前の回が途中で切れていたら、その段の片付けだけをして終わる（ほかの一回限りの仕組みより先に呼ぶ）。
+# - run.sh kataduke … 前の回が途中で切れていたら、その段の片付けだけをして終わる（ほかの一回限りの仕組みより先に呼ぶ）。片付かなければ 1 で終わる。
 # - VRChat へ送る操作と、権利の確認は、本人だけがする。ここにも kai.sh にも、代わりに押す物も、ログインに触る物も無い。
 
 yn() { if "$@"; then echo yes; else echo no; fi; }
@@ -100,7 +100,7 @@ rest() {
 }
 
 if [ "${1:-}" = kataduke ]; then
-  for d in "$H"/kai/*/kyoka.json; do [ -f "$d" ] || continue; d=${d%/kyoka.json}; ! half "${d##*/}" || kai "${d##*/}" kataduke; done; exit 0
+  r=0; for d in "$H"/kai/*/kyoka.json; do [ -f "$d" ] || continue; d=${d%/kyoka.json}; kai "${d##*/}" kataduke || r=1; done; exit $r
 fi
 while :; do
   decide; case "$D" in begin | go | end | hold | rest) "$D" ;; esac
