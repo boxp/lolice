@@ -108,22 +108,26 @@ for k in sorted(seen): print(*seen[k])
   (doseq [f ["stat" "open" "dir/x" "keep"]] (fs/create-dirs (fs/parent (str d "/" f))) (spit (str d "/" f) "1"))
   (spit c "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <errno.h>\n#include <string.h>\n#include <sys/stat.h>
 int fstatat(int d, const char *p, struct stat *s, int f) { if (!strcmp(p, \"stat\")) return errno = ENOENT, -1; return ((int (*)(int, const char *, struct stat *, int))dlsym(RTLD_NEXT, \"fstatat\"))(d, p, s, f); }
-int openat(int d, const char *p, int f, ...) { if (!strcmp(p, \"open\") || strstr(p, \"/dir\")) return errno = ENOENT, -1; return ((int (*)(int, const char *, int, ...))dlsym(RTLD_NEXT, \"openat\"))(d, p, f); }\n")
+int openat(int d, const char *p, int f, ...) { if (!strcmp(p, \"open\") || strstr(p, \"/dir\")) return errno = ENOENT, -1; if (!strcmp(p, \"eio.db\")) return errno = EIO, -1; return ((int (*)(int, const char *, int, ...))dlsym(RTLD_NEXT, \"openat\"))(d, p, f); }\n")
   (sh "gcc" "-shared" "-fPIC" "-o" lib c)
   (let [r (manifest d m "-" "LD_PRELOAD" lib) flags (when (fs/exists? m) (frequencies (map :fl (read-man m)))) r2 (manifest d (str m "2") "-" "LD_PRELOAD" lib "HOT_SEC" "1")]
     (check "manifest: listed but \"no such file\" in a tree that does not change -> marked 2" (and (= 3 (:exit r)) (= {0 2 2 3} flags) (re-find #" gone=0 err=3 " (:out r))) (:all r) flags)
-    (check "manifest: the same in a live tree -> only counted" (and (zero? (:exit r2)) (re-find #" err=0 " (:out r2)) (re-find #" gone=[23] " (:out r2))) (:all r2))))
+    (check "manifest: the same in a live tree -> only counted" (and (zero? (:exit r2)) (re-find #" err=0 " (:out r2)) (re-find #" gone=[23] " (:out r2))) (:all r2)))
+  ;; 前の台帳のハッシュを使い回すはずの物の先頭が読めない（装置の読み取り誤りの役）
+  (let [d (tmp) m (str (tmp) "/m") _ (spit (str d "/eio.db") (apply str (repeat 512 "x"))) r (manifest d m "-") r2 (manifest d (str m "2") m "LD_PRELOAD" lib) of (fn [f] (map :fl (filter #(= 512 (:size %)) (read-man f))))]
+    (check "manifest: a file whose hash would be reused but whose head cannot be read is marked 2" (and (zero? (:exit r)) (= [0] (of m)) (= 3 (:exit r2)) (= [2] (of (str m "2"))) (re-find #" reused=0 .* err=1 " (:out r2))) (:all r2))))
 
 ;; 台帳の末尾には、先頭が SQLite の印のファイルを、ROOT からの相対で並べる。全部は読まない物（前の台帳のハッシュを使い回す物・書かれている途中の物）も入れる。
 (defn py [code & args] (apply sh "python3" "-c" code args))
 (defn mkdb [f & [rows]] (fs/create-dirs (fs/parent f))
   (py "import sqlite3,sys\nc=sqlite3.connect(sys.argv[1]);c.execute('create table SECRET_t(a)');c.executemany('insert into SECRET_t values(?)',[('SECRET'+str(i)*50,) for i in range(int(sys.argv[2]))]);c.execute('create index SECRET_i on SECRET_t(a)');c.commit()" (str f) (str (or rows 2000))))
-(let [d (tmp) m (str (tmp) "/m") m2 (str m "2") m3 (str m "3") want ["b/deep/日本語 の.sqlite" "top"]]
-  (doseq [f want] (mkdb (str d "/" f) 1))
+(let [d (tmp) m (str (tmp) "/m") m2 (str m "2") m3 (str m "3") want ["b/deep/日本語 の.sqlite" "b/hard" "top"]]
+  (doseq [f ["b/deep/日本語 の.sqlite" "top"]] (mkdb (str d "/" f) 1))
+  (sh "ln" (str d "/top") (str d "/b/hard")) ; 記録は 1 件、一覧には両方の名前
   (spit (str d "/b/not.db") (apply str (repeat 64 "not a database. "))) ; 名前だけ DB。大きさは 512 の倍数
   (spit (str d "/b/text") (str "SQLite format 3" (apply str (repeat 497 " ")))) (spit (str d "/b/short") "SQLite")
   (let [r (manifest d m "-") r2 (manifest d m2 m) r3 (manifest (str d "/") m3 "-" "HOT_SEC" "300")]
-    (check "manifest: the ledger ends with the SQLite files, relative to ROOT" (and (zero? (:exit r)) (= want (man-dbs m)) (re-find #" db=2" (:out r))) (:all r) (man-dbs m))
+    (check "manifest: the ledger ends with the SQLite files, relative to ROOT" (and (zero? (:exit r)) (= want (man-dbs m)) (re-find #" files=5 .* db=3" (:out r))) (:all r) (man-dbs m))
     (check "manifest: databases whose hash is taken from the previous ledger are listed too" (and (re-find #" hashed=0 .* reused=5 " (:out r2)) (= want (man-dbs m2))) (:all r2) (man-dbs m2))
     (check "manifest: databases that are being written are listed too" (and (re-find #" hashed=0 .* hot=8 " (:out r3)) (= want (man-dbs m3))) (:all r3) (man-dbs m3))
     (check "manifest: no names in the log" (not (re-find #"sqlite|top" (str (:all r) (:all r2) (:all r3)))))))

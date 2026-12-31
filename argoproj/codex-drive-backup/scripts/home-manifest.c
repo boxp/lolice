@@ -158,14 +158,23 @@ static void note_db(const char *path, const char *name, const uint8_t *head, ssi
   funlockfile(dbs);
 }
 
+// 全部は読まない物も、SQLite かどうかは先頭で見る（SQLite の大きさは必ず 512 の倍数）。読めなければ 0
+static int peek(int d, const char *path, const char *name, const struct stat *s, uint8_t *buf) {
+  if (!s->st_size || s->st_size % 512) return 1;
+  throttle(4096);
+  int f = open_file(d, name);
+  ssize_t k = f < 0 ? -1 : read(f, buf, 4096);
+  note_db(path, name, buf, k);
+  if (f >= 0) close(f);
+  return k >= 0;
+}
+
 static void do_file(int d, const char *path, const char *name, const struct stat *s, uint8_t *buf) {
-  if (seen(s)) return;
+  if (seen(s)) { peek(d, path, name, s, buf); return; } // 2 つ目からの名前も、SQLite の一覧には入れる
   n_files++;
   const rec *p = in_prev(s);
   if (p || hot(s)) {
-    // 全部は読まない物も、SQLite かどうかは先頭で見る（SQLite の大きさは必ず 512 の倍数）
-    int f = s->st_size && s->st_size % 512 == 0 ? open_file(d, name) : -1;
-    if (f >= 0) { throttle(4096); note_db(path, name, buf, read(f, buf, 4096)); close(f); }
+    if (!peek(d, path, name, s, buf)) { if (!vanished()) emit(s, UNREADABLE, 0); return; }
     if (p) n_reused++;
     emit(s, p ? OK : HOT, p ? p->hash : 0);
     return;
