@@ -1,6 +1,6 @@
 #!/bin/bash
 # 常設の反映の台本（hanei/run.sh と kai.sh、BOXP-1548）の試験。期待値は vault の Projects/hitohako-3d/vrchat-standing-reflection-spec.md（許可・控え・組み立て・例）の表と例から決めた。
-# 送る段と戻し方は、いままでと同じ決まり（vrchat-update-spec.md 8節・vrchat-upload-spec.md 3〜6節）で、場面も hitohako-run-test.sh から引き継いだ。
+# 送る段と戻し方は、いままでと同じ決まり（vrchat-update-spec.md 8節・vrchat-upload-spec.md 3〜6節）で、場面も、一回限りの仕組みの試験（#2315 の hitohako-run-test.sh。#2338 で外した）から引き継いだ。
 # 公式 CLI・VirtualGL・画面は偽物に置き換える。許可の置き場は、本物の ConfigMap と同じ形（..data の付け替え）で作る。
 # 本人の Unity 役のプロセスを残さない場面は同時に流す。残す場面は、ほかの場面から見えてしまうので、後で1つずつ流す。
 # 使い方: bash tests/vrchat-unity/hanei-run-test.sh [場面の名前…]（本番と同じイメージの中でも流せる）
