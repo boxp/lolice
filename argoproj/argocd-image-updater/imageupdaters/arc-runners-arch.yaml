@@ -23,4 +23,6 @@ spec:
     gitConfig:
       repository: "https://github.com/boxp/lolice.git"
       branch: "main"
-      writeBackTarget: "helmvalues:./argoproj/actions-runner-controller/runner-scale-set-arch/helm/values.yaml"
+      # 先頭の / は repo の直下から数える印。./ にすると App の path から数えるので、chart を外した間に
+      # 別の場所へ values.yaml を作ってしまう（BOXP-1542）。
+      writeBackTarget: "helmvalues:/argoproj/actions-runner-controller/runner-scale-set-arch/helm/values.yaml"
