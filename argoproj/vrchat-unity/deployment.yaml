@@ -56,7 +56,8 @@ spec:
         # 反映の直前に、Editor が開かれておらず画面につながっていないことを確かめた。更新は終わったので外した。この値は変えない（作り直さない）。
         # 20261231-hitohako-kunren3: 同じ理由で、ひとはこの訓練着の検査と、非公開の新しい1体の送信（hitohako/、BOXP-1530。本人の承認の後に反映する）を始めるために作り直す。
         # 反映の直前に、Editor が開かれておらず画面につながっていないことを確かめた。送信は終わったので外した。この値は変えない（作り直さない）。
-        lolice.io/recreate: "BOXP-1530-20261231-hitohako-kunren3"
+        # 20261231-hanei: 常設の反映の仕組み（hanei/、BOXP-1548）の置き場所を足す。作り直しはこの1回だけで、この後は、反映のたびの作り直しは要らない。
+        lolice.io/recreate: "BOXP-1548-hanei"
       labels:
         app: unity-editor
     spec:
@@ -234,6 +235,9 @@ spec:
             - name: oneshot
               mountPath: /etc/vrchat-unity/oneshot
               readOnly: true
+            - name: hanei
+              mountPath: /etc/vrchat-unity/hanei
+              readOnly: true
       volumes:
         - name: home
           persistentVolumeClaim:
@@ -255,4 +259,9 @@ spec:
         - name: oneshot
           configMap:
             name: vrchat-unity-oneshot
+            optional: true
+        # ひとはこの反映の、常設の仕組み（BOXP-1548、hanei/）。名前に hash が無いので、許可や台本を直しても Pod は作り直されない。
+        - name: hanei
+          configMap:
+            name: vrchat-unity-hanei
             optional: true
