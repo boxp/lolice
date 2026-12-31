@@ -73,11 +73,12 @@ for k in sorted(seen): print(*seen[k])
                                            (filter #(#{0x8000 0x4000} (bit-and 0xf000 (:mode %))) (read-man m3)))) (:all r3)))
   (if (= "root" (System/getProperty "user.name"))
     (println "skip unreadable (root)")
-    (do (fs/set-posix-file-permissions (str d "/a/page") "---------")
-        (let [m4 (str (tmp) "/m4") r4 (manifest d m4 "-") ino (parse-long (str/trim (sh "python3" "-c" "import os,sys;print(os.lstat(sys.argv[1]).st_ino)" (str d "/a/page"))))]
-          (check "manifest: an unreadable file is marked 2 and the tool fails"
-                 (and (= 3 (:exit r4)) (= [2] (mapv :fl (filter #(= ino (:ino %)) (read-man m4)))) (re-find #" err=1 " (:out r4))) (:all r4)))
-        (fs/set-posix-file-permissions (str d "/a/page") "rw-r--r--")
+    (do (doseq [[what f] {"an unreadable file" "/a/page" "an unreadable empty file" "/a/empty"}]
+          (fs/set-posix-file-permissions (str d f) "---------")
+          (let [m4 (str (tmp) "/m4") r4 (manifest d m4 "-") ino (parse-long (str/trim (sh "python3" "-c" "import os,sys;print(os.lstat(sys.argv[1]).st_ino)" (str d f))))]
+            (check (str "manifest: " what " is marked 2 and the tool fails")
+                   (and (= 3 (:exit r4)) (= [2] (mapv :fl (filter #(= ino (:ino %)) (read-man m4)))) (re-find #" err=1 " (:out r4))) (:all r4)))
+          (fs/set-posix-file-permissions (str d f) "rw-r--r--"))
         ;; 名前は見えるのに中へ届かない物。inode が壊れた時も同じ形になる。「消えた」に数えると見逃すので、印 2 を付けて残す。
         (let [inos (set (map parse-long (str/split-lines (sh "python3" "-c" "import os,sys;[print(e.inode()) for e in os.scandir(sys.argv[1])]" (str d "/b")))))
               _ (fs/set-posix-file-permissions (str d "/b") "r--r--r--")
@@ -101,6 +102,17 @@ for k in sorted(seen): print(*seen[k])
     (sh "bash" "-c" "cd \"$0\" && chmod 700 a z closed" d)
     (check "manifest: a directory that cannot be opened is marked 2; a file reachable by another name keeps its hash"
            (and (= 3 (:exit r)) (= {:one [[0 (h "1")]] :two [[0 (h "2")]] :closed [2]} got)) (:all r) got)))
+
+;; 名前は見えるのに「無い」と返る物（壊れたフォルダの索引など）。動かない木（HOT_SEC=0）では読めない物、稼働中の木では歩く間に消えた物。
+(let [d (tmp) lib (str (tmp) "/lib.so") c (str lib ".c") m (str (tmp) "/m")]
+  (doseq [f ["stat" "open" "dir/x" "keep"]] (fs/create-dirs (fs/parent (str d "/" f))) (spit (str d "/" f) "1"))
+  (spit c "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <errno.h>\n#include <string.h>\n#include <sys/stat.h>
+int fstatat(int d, const char *p, struct stat *s, int f) { if (!strcmp(p, \"stat\")) return errno = ENOENT, -1; return ((int (*)(int, const char *, struct stat *, int))dlsym(RTLD_NEXT, \"fstatat\"))(d, p, s, f); }
+int openat(int d, const char *p, int f, ...) { if (!strcmp(p, \"open\") || strstr(p, \"/dir\")) return errno = ENOENT, -1; return ((int (*)(int, const char *, int, ...))dlsym(RTLD_NEXT, \"openat\"))(d, p, f); }\n")
+  (sh "gcc" "-shared" "-fPIC" "-o" lib c)
+  (let [r (manifest d m "-" "LD_PRELOAD" lib) flags (when (fs/exists? m) (frequencies (map :fl (read-man m)))) r2 (manifest d (str m "2") "-" "LD_PRELOAD" lib "HOT_SEC" "1")]
+    (check "manifest: listed but \"no such file\" in a tree that does not change -> marked 2" (and (= 3 (:exit r)) (= {0 2 2 3} flags) (re-find #" gone=0 err=3 " (:out r))) (:all r) flags)
+    (check "manifest: the same in a live tree -> only counted" (and (zero? (:exit r2)) (re-find #" err=0 " (:out r2)) (re-find #" gone=[23] " (:out r2))) (:all r2))))
 
 ;; 台帳の末尾には、先頭が SQLite の印のファイルを、ROOT からの相対で並べる。全部は読まない物（前の台帳のハッシュを使い回す物・書かれている途中の物）も入れる。
 (defn py [code & args] (apply sh "python3" "-c" code args))
@@ -191,6 +203,10 @@ for k in sorted(seen): print(*seen[k])
   (let [r (sqlite {} d [a b] [a b])] (check "sqlite: all ok (a live -wal too), one line only" (and (zero? (:exit r)) (= "HOME-DBS code=done dbs=2 ledger=2 gone=0 ok=2 ng=0 known=0\n" (:out r))) (:all r)))
   (let [r (sqlite {} d [a b] [a "SECRET gone.db"])]
     (check "sqlite: a database that is gone since the ledger is only counted" (and (zero? (:exit r)) (= "HOME-DBS code=done dbs=2 ledger=2 gone=1 ok=2 ng=0 known=0\n" (:out r))) (:all r)))
+  (let [r (sqlite {} d [a b] ["SECRET gone.db"])]
+    (check "sqlite: none of the databases in the ledger is left -> no_db" (and (= 1 (:exit r)) (= "HOME-DBS code=no_db dbs=2 ledger=1 gone=1 ok=2 ng=0 known=0\n" (:out r))) (:all r)))
+  (let [r (sqlite {} d [a "lost.db"] [a b])]
+    (check "sqlite: found by the scan but not there any more -> ng" (and (= 1 (:exit r)) (line? r (str "HOME-DB p=" (id "lost.db") " size=-1 result=missing known=0")) (line? r "HOME-DBS code=ng dbs=3 ledger=2 gone=0 ok=2 ng=1 known=0")) (:all r)))
   (let [r (sqlite {} d [a b] [])] (check "sqlite: no list in the ledger -> no_db" (and (= 1 (:exit r)) (= "HOME-DBS code=no_db dbs=2 ledger=0 gone=0 ok=2 ng=0 known=0\n" (:out r))) (:all r)))
   (let [r (sqlite {} d [] [a b])] (check "sqlite: no database found on the restored side -> no_db" (and (= 1 (:exit r)) (= "HOME-DBS code=no_db dbs=2 ledger=2 gone=0 ok=2 ng=0 known=0\n" (:out r))) (:all r)))
   (mkdb (at c)) (crush (at c))
@@ -214,7 +230,7 @@ for k in sorted(seen): print(*seen[k])
   (spit (str d "/SECRET.txt") "two\n") (git d "commit" "-qam" "two") d)
 (defn id [h d] (sha256 (.getBytes (subs (str d) (inc (count h)))))) ; 場所の sha256（home からの相対）
 (defn use-check [what root] (run {} "bb" (str scripts "home-use.clj") what root))
-(defn home [] (let [h (tmp)] {:h h :a (repo (str h "/ghq/github.com/boxp/SECRETrepo")) :m (repo (str h "/.obsidian-git-mirror/vault"))}))
+(defn home [] (let [h (tmp)] {:h h :a (repo (str h "/ghq/github.com/boxp/SECRETrepo")) :m (let [m (str h "/.obsidian-git-mirror/repo.git")] (git (repo (str (tmp) "/SECRETvault")) "clone" "-q" "--bare" "." m) m)})) ; 写しは bare
 (let [{:keys [h a]} (home)]
   (git a "worktree" "add" "-q" "-b" "x" (str a "=wt"))
   (let [r (use-check "repos" h)]
@@ -226,12 +242,19 @@ for k in sorted(seen): print(*seen[k])
              (and (= 1 (:exit r)) (line? r "HOME-REPOS code=ng repos=2 worktrees=1 ok=2 ng=1 known=0") (line? r (str "HOME-REPO p=" (id h a) " kind=repo why=fsck known=0"))) (:all r))
       (check "repos: no names in the log" (not (str/includes? (:all r) "SECRET")) (:all r)))))
 (let [{:keys [h m]} (home)]
-  (spit (str m "/.git/HEAD") (str (apply str (repeat 40 "a")) "\n"))
+  (spit (str m "/HEAD") (str (apply str (repeat 40 "a")) "\n"))
   (let [r (use-check "repos" h)] (check "repos: HEAD cannot be resolved -> why=head" (and (= 1 (:exit r)) (line? r (str "HOME-REPO p=" (id h m) " kind=repo why=head known=0"))) (:all r))))
 (let [{:keys [h a]} (home)]
   (git a "worktree" "add" "-q" "-b" "x" (str a "=wt"))
   (spit (str a "/.git/worktrees/" (fs/file-name (str a "=wt")) "/index") "broken")
   (let [r (use-check "repos" h)] (check "repos: a worktree with a broken index -> why=status" (and (= 1 (:exit r)) (line? r (str "HOME-REPO p=" (id h (str a "=wt")) " kind=worktree why=status known=0"))) (:all r))))
+;; .git が無いフォルダも、vault の写しが無い時も、黙って飛ばさない。
+(let [{:keys [h a m]} (home) none (str h "/ghq/github.com/nowhere/SECRETdir") bad (fn [d] (str "HOME-REPO p=" (id h d) " kind=none why=nogit known=0"))]
+  (fs/create-dirs none) (spit (str none "/x.js") "1") (git a "worktree" "add" "-q" "-b" "x" (str a "=wt")) (fs/delete (str a "=wt/.git")) (fs/create-sym-link (str a "=wt/.git") "/nonexistent-1539")
+  (let [r (use-check "repos" h)]
+    (check "repos: folders without .git (or with a dangling link) are why=nogit" (and (= 1 (:exit r)) (line? r (bad none)) (line? r (bad (str a "=wt"))) (line? r "HOME-REPOS code=ng repos=2 worktrees=0 ok=2 ng=2 known=0")) (:all r)))
+  (fs/delete-tree none) (fs/delete-tree (str a "=wt")) (fs/delete-tree m)
+  (let [r (use-check "repos" h)] (check "repos: no mirror of the vault -> why=nogit" (and (= 1 (:exit r)) (= (str (bad m) "\nHOME-REPOS code=ng repos=1 worktrees=0 ok=1 ng=1 known=0\n") (:out r))) (:all r))))
 ;; 稼働中の home でも通らない物は、場所の sha256 を KNOWN_NG で渡す。それだけなら合格、ほかに 1 つでもあれば不合格。
 (let [{:keys [h a m]} (home) wt (str a "=wt") p #(id h %) known (str (sha256 (.getBytes "elsewhere")) "," (p wt))
       chk (fn [] (run {"KNOWN_NG" known} "bb" (str scripts "home-use.clj") "repos" h))]
@@ -239,7 +262,7 @@ for k in sorted(seen): print(*seen[k])
   (spit (str wt "/.git") "gitdir: /nonexistent-1539/.git/worktrees/x\n")
   (let [r (chk)] (check "repos: a worktree whose repository no longer exists is why=outside; when listed in KNOWN_NG it does not fail"
                         (and (zero? (:exit r)) (= (str "HOME-REPO p=" (p wt) " kind=worktree why=outside known=1\nHOME-REPOS code=done repos=2 worktrees=1 ok=2 ng=0 known=1\n") (:out r))) (:all r)))
-  (spit (str m "/.git/HEAD") "broken")
+  (spit (str m "/HEAD") "broken")
   (let [r (chk)] (check "repos: one more problem outside KNOWN_NG -> ng" (and (= 1 (:exit r)) (line? r "HOME-REPOS code=ng repos=2 worktrees=1 ok=1 ng=1 known=1")) (:all r))))
 ;; 浅い clone に古い commit-graph が残ると、git fsck は索引の食い違いで失敗する。物はそろっているので通す。
 (let [{:keys [h a]} (home)]
@@ -256,7 +279,7 @@ for k in sorted(seen): print(*seen[k])
   (let [r (use-check "repos" h)]
     (check "repos: a worktree whose repository is outside the home -> why=outside"
            (and (= 1 (:exit r)) (line? r (str "HOME-REPO p=" (id h wt) " kind=worktree why=outside known=0")) (line? r "HOME-REPOS code=ng repos=2 worktrees=1 ok=2 ng=1 known=0")) (:all r))))
-(check "repos: none -> no_repo" (let [r (use-check "repos" (tmp))] (and (= 1 (:exit r)) (= "HOME-REPOS code=no_repo repos=0 worktrees=0 ok=0 ng=0 known=0\n" (:out r)))))
+(let [{:keys [h]} (home) _ (fs/delete-tree (str h "/ghq")) r (use-check "repos" h)] (check "repos: nothing under ghq -> no_repo" (and (= 1 (:exit r)) (= "HOME-REPOS code=no_repo repos=1 worktrees=0 ok=1 ng=0 known=0\n" (:out r))) (:all r)))
 (def tdir "/Documents/obsidian-headless/BOXP/Tickets/")
 (defn ticket [h n id] (fs/create-dirs (str h tdir)) (spit (str h tdir "BOXP-" n ".md") (str "---\nid: " id "\ntype: task\n---\n\n# SECRET\n")))
 (let [h (tmp)]

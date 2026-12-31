@@ -7,6 +7,7 @@
 //   PREV    前の台帳。属性が全部同じファイルは前のハッシュを使い、変わった物だけ読む。
 //           途中で切れた時は、5 分ごとに書く OUT.part を PREV に渡せば続きになる。
 //   HOT_SEC （環境変数、既定 300）ctime がこの秒数より新しい物は、書かれている途中とみて印 1 を付ける。
+//           0 は「動かない木」。名前が見えるのに開けない物は、歩く間に消えたのではなく、読めない物とする。
 // 終わり方: 0 = 全部読めた、3 = 読めない物があった、1・2 = 動かせなかった。
 // 組み立て: gcc -O2 -pthread home-manifest.c /usr/lib/x86_64-linux-gnu/libcrypto.so.3（image に OpenSSL のヘッダは無い）
 //
@@ -134,6 +135,7 @@ static const rec *in_prev(const struct stat *s) {
 static int same(const struct stat *a, const struct stat *b) {
   return a->st_ino == b->st_ino && a->st_size == b->st_size && ns(a->st_mtim) == ns(b->st_mtim) && ns(a->st_ctim) == ns(b->st_ctim);
 }
+static int vanished(void) { return errno == ENOENT && hot_ns && ++n_gone; } // 歩く間に消えた
 static int hot(const struct stat *s) { return now(CLOCK_REALTIME) - ns(s->st_ctim) < hot_ns; }
 
 static int open_quiet(int d, const char *name, int flags) { // atime を変えない開き方から順に試す
@@ -171,24 +173,22 @@ static void do_file(int d, const char *path, const char *name, const struct stat
   sha ctx;
   uint8_t hash[32];
   SHA256_Init(&ctx);
-  if (s->st_size) {
-    int f = open_file(d, name);
-    if (f < 0) { if (errno == ENOENT) n_gone++; else emit(s, UNREADABLE, 0); return; }
-    off_t left = s->st_size;
-    ssize_t k = 1;
-    while (left > 0 && k > 0) {
-      throttle(left > CHUNK ? CHUNK : left < 4096 ? 4096 : left);
-      if ((k = read(f, buf, CHUNK)) <= 0) break;
-      if (left == s->st_size) note_db(path, name, buf, k);
-      SHA256_Update(&ctx, buf, k);
-      n_bytes += k;
-      left -= k;
-    }
-    struct stat after;
-    int changed = fstat(f, &after) || !same(s, &after);
-    close(f);
-    if (changed || left) { emit(s, k < 0 && !changed ? UNREADABLE : HOT, 0); return; }
+  int f = open_file(d, name); // 空のファイルも、開けることは確かめる
+  if (f < 0) { if (!vanished()) emit(s, UNREADABLE, 0); return; }
+  off_t left = s->st_size;
+  ssize_t k = 1;
+  while (left > 0 && k > 0) {
+    throttle(left > CHUNK ? CHUNK : left < 4096 ? 4096 : left);
+    if ((k = read(f, buf, CHUNK)) <= 0) break;
+    if (left == s->st_size) note_db(path, name, buf, k);
+    SHA256_Update(&ctx, buf, k);
+    n_bytes += k;
+    left -= k;
   }
+  struct stat after;
+  int changed = fstat(f, &after) || !same(s, &after);
+  close(f);
+  if (changed || left) { emit(s, k < 0 && !changed ? UNREADABLE : HOT, 0); return; }
   SHA256_Final(hash, &ctx);
   n_hashed++;
   emit(s, OK, hash);
@@ -213,7 +213,7 @@ static int by_name(const void *a, const void *b) { return strcmp(((const entry *
 static void do_dir(const char *path, const struct stat *listed, uint8_t *buf) {
   struct stat before, after;
   int d = open_quiet(AT_FDCWD, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-  if (d < 0) { if (errno == ENOENT) n_gone++; else emit(listed, UNREADABLE, 0); return; }
+  if (d < 0) { if (!vanished()) emit(listed, UNREADABLE, 0); return; }
   DIR *D = must(fdopendir(d));
   fstat(d, &before);
   entry *e = 0;
@@ -242,7 +242,7 @@ static void do_dir(const char *path, const struct stat *listed, uint8_t *buf) {
   for (size_t i = 0; i < n; free(e[i++].name)) {
     struct stat s;
     if (fstatat(d, e[i].name, &s, AT_SYMLINK_NOFOLLOW)) {
-      if (errno == ENOENT) { n_gone++; continue; }
+      if (vanished()) continue;
       // 名前は見えるのに属性も読めない（inode が壊れている、など）。落とすと「消えた」に見えるので、番号と種類だけで残す。
       s = (struct stat){.st_ino = e[i].ino, .st_mode = DTTOIF(e[i].type)};
       emit(&s, UNREADABLE, 0);

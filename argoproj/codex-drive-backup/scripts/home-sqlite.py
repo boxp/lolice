@@ -29,6 +29,8 @@ def is_file(path):
 
 
 def integrity(path):
+    if not is_file(path):
+        return "missing"  # 開くと空の DB が作られ、ok になってしまう
     try:
         conn = sqlite3.connect(path, timeout=10)
         try:
@@ -44,22 +46,22 @@ def integrity(path):
 def main():
     home, restored, ledger = os.fsencode(sys.argv[1]), databases(sys.argv[2]), databases(sys.argv[3])
     listed = os.environ.get("KNOWN_NG", "").split(",")
-    dbs = ok = known = 0
-    for name in sorted(restored | ledger):
+    gone = {name for name in ledger - restored if not is_file(os.path.join(home, name))}
+    names = sorted((restored | ledger) - gone)
+    ok = known = 0
+    for name in names:
         path = os.path.join(home, name)
-        if not is_file(path):
-            continue
-        dbs += 1
         result = integrity(path)
         if result == "ok":
             ok += 1
             continue
         ident = hashlib.sha256(name).hexdigest()
         known += ident in listed
-        print(f"HOME-DB p={ident} size={os.path.getsize(path)} result={result} known={int(ident in listed)}", flush=True)
-    ng = dbs - ok - known
-    code = "ng" if ng else "done" if restored and ledger else "no_db"
-    print(f"HOME-DBS code={code} dbs={dbs} ledger={len(ledger)} gone={len(restored | ledger) - dbs} ok={ok} ng={ng} known={known}")
+        size = -1 if result == "missing" else os.path.getsize(path)
+        print(f"HOME-DB p={ident} size={size} result={result} known={int(ident in listed)}", flush=True)
+    ng = len(names) - ok - known
+    code = "ng" if ng else "done" if restored and ledger - gone else "no_db"
+    print(f"HOME-DBS code={code} dbs={len(names)} ledger={len(ledger)} gone={len(gone)} ok={ok} ng={ng} known={known}")
     return 0 if code == "done" else 1
 
 

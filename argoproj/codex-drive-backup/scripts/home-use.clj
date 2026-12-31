@@ -11,12 +11,14 @@
   (println (apply str label " code=" code (map (fn [[k v]] (str " " (name k) "=" v)) counts)))
   (System/exit (if (= code "done") 0 1)))
 
-;; --- Git: ghq の下（<host>/<owner>/<repo>）と vault の写し。中へは降りない ---
-(defn repo-dirs [home]
-  (let [children (fn [d] (when (fs/directory? d) (filter #(fs/directory? % {:nofollow-links true}) (fs/list-dir d))))
-        ghq (->> (children (fs/path home "ghq")) (mapcat children) (mapcat children))
-        mirror (fs/path home ".obsidian-git-mirror")]
-    (sort (map str (filter #(fs/exists? (fs/path % ".git")) (concat ghq [mirror] (children mirror)))))))
+;; --- Git: ghq の下（<host>/<owner>/<repo>）の全部と、vault の写し（bare）。中へは降りない ---
+(defn checkouts [home]
+  (let [children (fn [d] (when (fs/directory? d) (filter #(fs/directory? % {:nofollow-links true}) (fs/list-dir d))))]
+    (sort (map str (->> (children (fs/path home "ghq")) (mapcat children) (mapcat children))))))
+
+(defn kind [dir]
+  (let [git (fs/path dir ".git")]
+    (cond (fs/regular-file? git) "worktree" (or (fs/exists? git) (fs/exists? (fs/path dir "HEAD"))) "repo" :else "none")))
 
 (defn git-ok? [dir & args]
   (zero? (:exit (apply p/shell {:continue true :out :discard :err :discard
@@ -33,22 +35,23 @@
 
 (defn repo-problem [home dir]
   (cond
+    (= "none" (kind dir)) "nogit"
     (outside? home dir) "outside"
     (not (git-ok? dir "rev-parse" "--verify" "-q" "HEAD^{commit}")) "head"
     ;; 作業用の写し（worktree）は .git がファイル。中身の置き場は本体と同じなので、索引と作業ツリーが読めるかを見る。
-    (fs/regular-file? (fs/path dir ".git")) (when-not (git-ok? dir "status" "--porcelain" "--untracked-files=no") "status")
+    (= "worktree" (kind dir)) (when-not (git-ok? dir "status" "--porcelain" "--untracked-files=no") "status")
     ;; blob の中身は、台帳との照合（home-compare.clj）が .git の下の全ファイルをハッシュで比べている。ここは履歴がつながるかだけ。
     ;; commit-graph は作り直せる索引なので見ない（浅い clone に古い物が残ると、物がそろっていても失敗する）。
     (not (git-ok? dir "-c" "core.commitGraph=false" "fsck" "--connectivity-only" "--no-dangling" "--no-progress")) "fsck"))
 
 (defn repos [home]
-  (let [kind #(if (fs/regular-file? (fs/path % ".git")) "worktree" "repo")
-        listed (set (str/split (or (System/getenv "KNOWN_NG") "") #","))
-        dirs (repo-dirs home)
+  (let [listed (set (str/split (or (System/getenv "KNOWN_NG") "") #","))
+        ghq (checkouts home)
+        dirs (concat ghq [(str (fs/path home ".obsidian-git-mirror/repo.git"))])
         problems (doall (for [d dirs :let [why (repo-problem home d) id (sha256 (str (fs/relativize home d))) known (contains? listed id)] :when why]
                           (do (println (str "HOME-REPO p=" id " kind=" (kind d) " why=" why " known=" (if known 1 0))) known)))
         n (frequencies (map kind dirs)) known (count (filter true? problems)) ng (- (count problems) known)]
-    (finish "HOME-REPOS" (cond (empty? dirs) "no_repo" (pos? ng) "ng" :else "done")
+    (finish "HOME-REPOS" (cond (empty? ghq) "no_repo" (pos? ng) "ng" :else "done")
             [[:repos (get n "repo" 0)] [:worktrees (get n "worktree" 0)] [:ok (- (count dirs) (count problems))] [:ng ng] [:known known]])))
 
 ;; --- 票: 先頭の id がファイル名と同じか ---
