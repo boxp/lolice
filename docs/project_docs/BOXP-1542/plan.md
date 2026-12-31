@@ -3,6 +3,33 @@
 ARC（actions-runner-controller）は、controller と 3 つの runner set（arch・hitohako-gbc・is01-linux）でできている。
 版がそろっていないと動かないので、Renovate の #1945（runner set）と #1946（controller）は別々に merge できない。
 
+## 結果（2026-12-31、時刻は UTC）
+
+更新は終わった。3 つの runner set が 0.15.1 で動き、どれも job が成功した。旧版の部品は残っていない。
+BOXP-1545（runner の image の更新）が反映まで終わったことを 07:28 に確かめてから始めた。
+
+| 段 | PR（merge commit） | merge | 確認が合格 | 結果 |
+| --- | --- | --- | --- | --- |
+| 準備 | #2329（`8fd9a58a`） | 07:29:05 | 07:34:00 | 0.9.3 のまま、arch の自前 runner で初めて job が成功した |
+| 1 段目 | #2325（`d45b9fc9`） | 07:34:07 | 07:38:41 | 3 つの set が 18 秒で片付いた。CR も 0 になった |
+| 2 段目 | #2326（`2c7337ee`） | 07:39:09 | 07:42:38 | controller が 0.15.1 で Ready、再起動 0、ERROR 0。CRD 4 つも新しい版 |
+| 3 段目 | #2327（`9130f137`） | 07:42:58 | 07:47:24 | 3 つの listener が 0.15.1 で待ち受けに戻った。#1945 と #1946 は Renovate が閉じた |
+
+- **自前 CI が止まった時間**: arch は約 7 分半（07:38:20〜07:45:48）、hitohako-gbc と is01-linux は約 8 分 40 秒（07:38:20〜07:47:00）。この間に待たされた job はない。
+- **復帰の確認**: 3 つの repo で小さな job が、作成から 9〜10 秒で始まって成功した。is01-linux は main の本来の CI（検査 2 本）も成功した。
+- **続きの job の遅れ**: `needs` でつないだ job を 2 つの repo で 2 回ずつ試し、hitohako-gbc の 2 回が約 50 秒遅れた（前の job の完了から 60 秒と 62 秒。遅れない is01-linux は 10 秒）。
+  controller の log に `Skipping scale up until listener publishes a fresh desired state after finished runner cleanup` が出る。上流 #4704 と同じで、次の問い合わせ（約 50 秒ごと）で自然に動き出す。
+- **controller の ERROR**: 3 段目で hitohako-gbc の listener を作る時に、`already exists` が 1 回だけ出た。やり直しで直り、10 秒後に listener が Ready になった。
+
+次に上げる時のために:
+
+- 1 段に 3 分半〜4 分半かかる。大半は、Argo CD が新しい commit に気づくまでの待ち。
+- Argo CD は大きい CRD の比較に 39 秒かかる。2 段目は反映の後も、App が約 1 分半 `OutOfSync` と表示された。待てば `Synced` になる。
+- ARC の CR を読む権限がなくても、Prometheus の `apiserver_resource_objects` で残りの数がわかる。値は 1 分ほど遅れる。
+- **予行で見落としたこと**: 1 段目で chart を外すと、argocd-image-updater が余分な `values.yaml` を 3 つ作り、2 分ごとに main へ commit した（07:38:52〜07:45:26 に 12 回）。
+  どの App も読まないファイルなので、動作への影響はない。chart を戻すと止まった。隔離したクラスタに image-updater を入れていなかったので気づけなかった。
+  ファイルは消し、書き戻し先の書き方を直した（「1 段目」を見る）。
+
 ## 承認された範囲
 
 本人の判断は 2 回に分けて出ている（どちらも 2026-12-31）。
@@ -82,6 +109,11 @@ runner set の chart を `sources` から外す。Secret（ExternalSecret）と 
 chart を外すと版がなくなるので、3 つの `application.yaml` を `.github/renovate-automerge-policy.yaml` からも外す。
 残すと検査（`renovate-automerge-guard`）が失敗する。3 段目で戻す。
 
+chart を外している間は、argocd-image-updater の書き戻し先がずれないことも確かめる。
+ImageUpdater の `writeBackTarget` は、先頭が `/` なら repo の直下から数える。`./` だと App の path から数えるので、
+chart を外すと起点が runner set のディレクトリに変わり、その下に余分な `values.yaml` を作って 2 分ごとに commit し続ける。
+2026-12-31 に実際に起きた（「結果」を見る）。いまは 3 つとも先頭を `/` にしてある。
+
 次へ進む条件:
 
 - 3 つの App がその commit で Synced / Healthy になり、`AutoscalingRunnerSet` を持っていない。
@@ -123,7 +155,8 @@ arch の本来の job（`build-worker-image.yml`）は、S3 にある node の i
 
 revert の PR も、行きと同じように積み重ねる。`git revert -m 1 <merge commit>` を逆順に重ね、段ごとに PR を開く。
 CI を並行で通してから、順に merge commit で取り込む。
-3 段目まで入った main から 1 段目の revert を直接作ると、衝突する。積み重ねれば衝突せず、どの段も 1 つ前とまったく同じ中身に戻る（手元の git で確認）。
+3 段目まで入った main から 1 段目の revert を直接作ると、設定ファイルが衝突する。積み重ねれば衝突せず、設定は更新の前と同じ中身に戻る（後片付けの後の main で、手元の git で確認）。
+この計画書だけは、1 段目の revert で「消す」と「書き足した」が衝突する。消さずに、今のものを残す。
 
 1 つ戻すごとに、次を確かめてから先へ進む。
 
@@ -133,8 +166,9 @@ CI を並行で通してから、順に merge commit で取り込む。
 
 ## 確かめていないこと
 
-- 本物の GitHub での登録の削除・再登録と job の割り当て。隔離環境の GitHub は、ARC のクライアントのコードから作った代役。本番の smoke job で確かめる。
-- 本番の Argo CD は Git を約 3 分ごとに見る。隔離環境は 20 秒にした。各段の時間は本番の方が長い。
+- 本番での巻き戻し。使わずに済んだので、隔離したクラスタと手元の git で確かめたところまで。
+- chart を外した間に、直した書き戻し先で余分な commit が出ないこと。image-updater v1.5.1 のコードを読んで確かめただけ。次に chart を外す時に見る。
+- arch と hitohako-gbc の本来の job。arch の `build-worker-image.yml` は S3 の image を書き換え、hitohako-gbc の `ci.yml` は試遊ページへ送るので、確認のためには走らせていない。
 
 ## Lean / TLA+
 
