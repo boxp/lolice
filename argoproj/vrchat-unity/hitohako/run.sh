@@ -57,6 +57,10 @@ has() { [ -n "${PID[$1]:-}" ] && [ -e "$N/${PID[$1]}/$2" ]; } # その着の計�
 verdict() { has "$1" result && cut -f1 "$N/${PID[$1]}/result"; } # ok（更新できた）か unchanged（前のまま）
 action() { update_action "$(yn has "$1" result)" "$(yn has "$1" sending)"; }
 unsure() { local i out=(); for i in "${ALL[@]}"; do [ "$(action "$i")" = verify ] && out+=("$i"); done; echo "${out[*]}"; } # 送信の成否が分からない着
+lost() { # $1=段 $2=何があったか。道具が結びの文を書けずに終わった時（Unity ごと落ちた・こちらで止めた）の、結びの文。成否が分からない着があれば、道具が書く文（HitohakoLine.Cut）と同じ形で、どれかを書く
+  local i who=; [ "$1" = build ] || for i in $(unsure); do who+="${who:+、}${TITLE[$i]}"; done
+  echo "${who:+要確認 }$2${who:+。送信の成否が分からない体がある: $who。印は残した。もう一度送らない}"
+}
 stray() { local d; for d in "$N"/*/; do d=${d%/}; [ -e "$d/sending" ] && [ ! -e "$d/result" ] && [[ " ${PID[*]} " != *" ${d##*/} "* ]] && echo "${d##*/}"; done; } # いまの計画に無い、成否が分からないままの計画（台帳の道具は作らせないが、あれば何もしない）
 results() { local i out=(); for i in "${ALL[@]}"; do has "$i" result && out+=("$i=$(verdict "$i")"); done; echo "${out[*]}"; }
 
@@ -270,8 +274,9 @@ stage() { # $1=build | update | verify $2…=着 → 0 結果が ok / 1 それ�
   # 3回続けて見えて譲った時は、いま閉じていても（こちらが閉じている間に、保存して閉じた）戻さない
   if [ $first -ge 3 ] || { [ $first -gt 0 ] && editor_open owner; }; then say "$v: ご本人の Unity が先に開いたので、こちらは閉じて待ちます"; set_aside; return 2; fi
   tidy_log "$L/editor.raw" "$L/editor.log"; tidy_log "$L/cli.raw" "$L/cli.txt"
+  [ -s "$L/end" ] || lost "$v" "Unity が途中で終わった（$((SECONDS - t))秒）" > "$L/end"
   put_back "$L" "$v" "$@" || { echo broken >> "$L/end"; return 1; }
-  n="$(head -n1 "$L/end" 2>/dev/null)"; say "$v の結果（$*）: ${n:-Unity が途中で終わった（$((SECONDS - t))秒）}"; [[ "$n" == ok* ]]
+  n="$(head -n1 "$L/end")"; say "$v の結果（$*）: $n"; [[ "$n" == ok* ]]
 }
 do_build() { # いま見ている着を組み立てて検査する。済んでいても、一式か検査の道具（by。表紙もこれが撮る）が前と違えば、外して組み立て直す
   local f r pic="$O/build/shots/00_hyoushi.png"

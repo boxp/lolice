@@ -27,9 +27,15 @@ public static class HitohakoLine
             try { await HitohakoUpdate.Try(async () => { look("検査をやり直すと", "変わる"); if (odd != null) return; await dry(r.Plan); look("書き出しを試している間に", "変わった"); }); } catch (Exception e) { return "failed: " + r.Name + " を送れない（" + HitohakoUpdate.Clean(e.Message) + "）。何も送っていない"; }
             if (odd != null) return "failed: " + odd + "。何も送っていない"; before[r] = Prints(r); // Try は、終わりに場面へ更新先の ID を入れる。ここからは、その場面が元
         }
-        foreach (var r in left) // 本人の番の前にも同じ検査をする。その時に控えが変わらない事を、先に見ておく
+        foreach (var r in left) // 本人の番の前にも同じ検査をする。その時に控えが変わらない事と、誰も触っていないのに「直された」と出ない事を、先に見ておく（何体か送った後で止まらないように）
         {
-            now = r; HitohakoUpdate.Use(r.Plan, r.Cover, ids, null); try { await HitohakoUpdate.Try(null); } catch (Exception e) { return "failed: " + r.Name + " を送れない（" + HitohakoUpdate.Clean(e.Message) + "）。何も送っていない"; } if (!Prints(r).SequenceEqual(before[r])) return "failed: 検査をやり直すと、" + r.Name + " の場面か形・材質が変わる。何も送っていない";
+            now = r; HitohakoUpdate.Use(r.Plan, r.Cover, ids, null); string odd = null;
+            for (var n = 0; n == 0 || odd != null; n++)
+            {
+                if (n == 3) return "failed: " + r.Name + " は、場面を開くだけで「" + odd + "」と出る。何も送っていない"; if (n > 0) say("もう一度開いて確かめます: " + r.Name + "（" + odd + "）");
+                try { await HitohakoUpdate.Try(null); } catch (Exception e) { return "failed: " + r.Name + " を送れない（" + HitohakoUpdate.Clean(e.Message) + "）。何も送っていない"; } await Task.Delay(3000); odd = HitohakoUpdate.Edited;
+            }
+            if (!Prints(r).SequenceEqual(before[r])) return "failed: 検査をやり直すと、" + r.Name + " の場面か形・材質が変わる。何も送っていない";
         }
         guide = HitohakoGuide.Open(rows, r => Marks(r).Has("result")); HitohakoUpdate.Moved = Moved; var tries = 0;
         Func<int, Task> ready = async i =>
@@ -80,6 +86,7 @@ public static class HitohakoLine
 
     static async Task<UpdateLine.Step> Wait(Func<bool> off, Action<string> say, string picture) // 本人の番。1回目だけ、画面の写しを取る（担当が、押す所が見えているかを確かめてから知らせる）
     {
+        Func<string, UpdateLine.Step> redo = no => { say((HitohakoUpdate.Exported ? "送る" : "書き出しの") + "前に止めました: " + no + "。用意し直します"); Show(g => g.Last = no); return UpdateLine.Step.Retry; }; if (HitohakoUpdate.Edited != null) return redo(HitohakoUpdate.Edited); // 用意の間に、場面が直された。本人は呼ばない
         var marks = Marks(now); var from = HitohakoUpdate.Guard; var ends = from == null ? 0 : from.Ends; HitohakoUpdate.Turn(true); Show(g => g.Now(HitohakoGuide.Phase.Yours)); say("本人の操作待ち: 「" + now.Name + "」の番です。VRChat SDK の窓で Build & Publish を押してください");
         double start = Clock, pressed = -1, began = -1, over = -1, tick = 0; var asked = false; var step = UpdateLine.Step.Wait; string why = null;
         while (step == UpdateLine.Step.Wait)
@@ -87,7 +94,7 @@ public static class HitohakoLine
             await Task.Delay(200); var seen = new UpdateLine.Seen();
             try
             {
-                var g = HitohakoUpdate.Guard; seen.Watched = g != null; seen.Sending = marks.Has("sending"); if (g != null) { seen.Busy = g.Busy; seen.Stopped = g.Stopped; seen.Spoiled = g.Lost ? "場面の ID が外れている" : HitohakoUpdate.Edited ? "用意した後に、場面が直されている" : over >= 0 && Clock - over > UpdateLine.Stay ? HitohakoUpdate.Covered() : null; seen.Ended = g.Ends != ends; } seen.Asking = HitohakoUpdate.Asking(); seen.Panel = VRCSdkControlPanel.window != null; seen.Quit = off() || guide == null || guide.Later;
+                var g = HitohakoUpdate.Guard; seen.Watched = g != null; seen.Sending = marks.Has("sending"); if (g != null) { seen.Busy = g.Busy; seen.Stopped = g.Stopped; seen.Spoiled = g.Lost ? "場面の ID が外れている" : HitohakoUpdate.Edited ?? (over >= 0 && Clock - over > UpdateLine.Stay ? HitohakoUpdate.Covered() : null); seen.Ended = g.Ends != ends; } seen.Asking = HitohakoUpdate.Asking(); seen.Panel = VRCSdkControlPanel.window != null; seen.Quit = off() || guide == null || guide.Later;
                 seen.Pressed = HitohakoUpdate.Pressed; if (seen.Pressed && pressed < 0) { pressed = Clock; say("本人が Build & Publish を押しました: " + now.Name); } if (seen.Asking || seen.Busy) pressed = pressed < 0 ? pressed : Clock; if (!seen.Busy) began = -1; else if (began < 0) began = Clock;
                 seen.Idle = pressed < 0 ? 0 : Clock - pressed; seen.Long = began < 0 ? 0 : Clock - began; if (seen.Asking && !asked) { asked = true; say("本人の操作待ち: 「" + now.Name + "」の権利の確認です。読んで、よければ OK を押してください"); }
             }
@@ -96,8 +103,7 @@ public static class HitohakoLine
             Show(g => g.Now(seen.Asking ? HitohakoGuide.Phase.Asking : HitohakoUpdate.Pressed ? HitohakoGuide.Phase.Pressed : HitohakoGuide.Phase.Yours)); if (Clock < tick) continue; tick = Clock + 1;
             if (!HitohakoUpdate.Pressed && !seen.Asking) { var no = HitohakoUpdate.Fill(); Show(g => g.Hint(no ?? HitohakoUpdate.Hidden())); over = HitohakoUpdate.Covered() == null ? -1 : over < 0 ? Clock : over; } if (picture != null && Clock > start + 4) { Show(g => g.Copy(picture)); picture = null; }
         }
-        HitohakoUpdate.Turn(false); if (step == UpdateLine.Step.Retry && why != null) { say("書き出しの前に止めました: " + why + "。用意し直します"); Show(g => g.Last = why); } else Show(g => g.Last = step == UpdateLine.Step.Again ? "送らずに戻りました（権利の確認を閉じたか、書き出しに失敗しました）" : null);
-        return step;
+        HitohakoUpdate.Turn(false); if (step == UpdateLine.Step.Retry && why != null) return redo(why); Show(g => g.Last = step == UpdateLine.Step.Again ? "送らずに戻りました（権利の確認を閉じたか、書き出しに失敗しました）" : null); return step;
     }
     static double Clock { get { return EditorApplication.timeSinceStartup; } }
 }

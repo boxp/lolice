@@ -73,6 +73,7 @@ case "$j $m" in
   "update early") dirty; dry; end "failed: 送る前に止まった" ;; "update later") dry; end "later あとにする。更新した 0体" ;; "update hang") dirty; dry; waits ;;
   "update gate") dry; echo "本人の操作待ち: 押してください" > "$HITOHAKO_OUT/ui.txt"; echo mado > "$HITOHAKO_OUT/gate.png"; echo sdk > "$HITOHAKO_OUT/gate.png.sdk.png"; waits; end "later あとにする。更新した 0体" ;;
   "update same2") dry; n=0; for i in $ids; do n=$((n + 1)); sending $i; [ $n = 2 ] && { result $i unchanged; end "failed: 2体目は更新されていない（前のまま）"; }; result $i ok; done ;; # 2体目が断られて、前のまま。道具はそこで全部止める
+  "update crash") dirty; dry; exit 139 ;; # 番を待つ間に落ちる（まだ何も送っていない）
   "update cut2") dry; n=0; for i in $ids; do n=$((n + 1)); sending $i; [ $n = 2 ] && exit 139; result $i ok; done ;; # 2体目の途中で落ちる
   "update wait") dry; sending $one; echo "本人の操作待ち: 窓" > "$HITOHAKO_OUT/ui.txt"; waits; result $one ok; [ -e "$HITOHAKO_OUT/stop" ] && end "later あとにする。更新した 1体"; for i in ${ids#$one}; do sending $i; result $i ok; done; end "ok 更新した 全部" ;;
   "update frozen") dirty; dry; sending $one; echo "本人の操作待ち: 窓" > "$HITOHAKO_OUT/ui.txt"; echo 1 > "$HITOHAKO_OUT/alive"; trap '' TERM; waits ;; # 送信の途中で固まった: 「動いている」の印が書き直されず、ふつうの終わりの頼みも聞かない
@@ -274,9 +275,14 @@ new retrynew ok early; ship; go; done_n 1; plan '2 update'; done_n 2; echo ok > 
 }
 s_lost() {
 new lost ok cut2; ship; go; done_n 1; k=$(kept shifuku); plan '2 update'; done_n 2; ok "2体目の途中で切れたら、1体目は済み、2体目は場面に入った ID を消さない、3体目は検査した時のまま" '[ -e "$N/p-henshin-1/result" ] && grep -q "saved seifuku" "$(sc seifuku)" && [ -e "$N/p-seifuku-1/sending" ] && [ ! -e "$N/p-seifuku-1/result" ] && [ ! -e "$N/p-shifuku-1/sending" ] && [ "$(kept shifuku)" = "$k" ] && [ "$(plain)" = "$was" ] && [ "$(jq -r .unsure "$S/out/status.json")" = seifuku ]'
+ok "その時の結果の行は「要確認」で、成否が分からない2体目だけを書く（記録にも、結果の中の end にも）" 'l=$(grep -o "update の結果.*" "$C/log") && [[ "$l" == "update の結果（henshin seifuku shifuku）: 要確認 Unity が途中で終わった"*"ひとはこ 夏制服 v11"* ]] && [[ "$l" != *変身後* ]] && [[ "$l" != *私服* ]] && [ "$(tar -xOf "$S"/out/*-2.tar --wildcards "*/update/end")" = "${l#*: }" ]'
 h=$(kept henshin); echo unknown > "$C/verify"; plan '3 update'; ok "その次は、2体目を読むだけ。分からなければ印を残し、3体目も送らない" 'done_n 3 && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku verify:seifuku" ] && [ ! -e "$N/p-seifuku-1/result" ] && [ ! -e "$N/p-shifuku-1/sending" ]'
 plan '4 update'; ok "分からない間は、何度頼まれても読むだけ" 'done_n 4 && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku verify:seifuku verify:seifuku" ] && [ ! -e "$N/p-shifuku-1/sending" ]'
 echo absent > "$C/verify"; plan '5 update'; done_n 5; ok "前のままと分かったら、2体目の場面を検査した時の中身へ戻す。1体目は変わらない" '[ "$(cut -f1 "$N/p-seifuku-1/result")" = unchanged ] && ! grep -q saved "$(sc seifuku)" && [ "$(kept henshin)" = "$h" ]'; echo ok > "$C/update"; plan '6 update'; ok "分かった後だけ、残りの3体目を送る" 'done_n 6 && [ "$(tail -n1 "$C/calls")" = "update:shifuku gpu" ] && grep -qx "saved shifuku" "$(sc shifuku)"'; off
+}
+s_died() {
+new died ok crash; ship; go; done_n 1; plan '2 update'; done_n 2; ok "番を待つ間に Unity が落ちた: まだ何も送っていないので「要確認」とは書かない。前からあったファイルは戻す" 'l=$(grep -o "update の結果.*" "$C/log") && [[ "$l" == "update の結果（henshin seifuku shifuku）: Unity が途中で終わった"* ]] && [[ "$l" != *要確認* ]] && [ "$(jq -r .unsure "$S/out/status.json")" = "" ] && [ "$(plain)" = "$was" ] && no_tool'
+echo ok > "$C/update"; plan '3 update'; ok "次に頼むと、同じ体から送る" 'done_n 3 && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku update:henshin,seifuku,shifuku" ] && [ "$(jq -r .updated "$S/out/status.json")" = "henshin=ok seifuku=ok shifuku=ok" ]'; off
 }
 s_lostok() {
 new lostok ok cut2; ship; go; done_n 1; plan '2 update'; done_n 2; plan '3 update'; ok "2体目が届いていたと分かったら、場面の ID はそのまま残す" 'done_n 3 && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku verify:seifuku" ] && [ "$(cut -f1 "$N/p-seifuku-1/result")" = ok ] && grep -q "saved seifuku" "$(sc seifuku)"'; off
@@ -317,6 +323,7 @@ local BOOT=2; new hang ok hang; ship; go; done_n 1; k=$(kept henshin seifuku shi
 s_frozen() { # Unity が固まった（道具の中の時計も止まるので、外から見る）
 local HANG=3; new frozen ok frozen; ship; go; done_n 1; plan '2 update'; ok "送信の途中で Unity が固まったら、決めた時間で止める。送信中の印は残し、ほかは元に戻す" 'done_n 2 && grep -q "update: Unity が固まっている" "$C/log" && [ -e "$N/p-henshin-1/sending" ] && [ ! -e "$N/p-henshin-1/result" ] && [ "$(jq -r .unsure "$S/out/status.json")" = henshin ] && [ "$(plain)" = "$was" ] && no_tool'
 echo frozen > "$C/verify"; plan '3 update'; ok "読むだけの段で固まっても、同じように止める。印は残る" 'done_n 3 && grep -q "verify: Unity が固まっている" "$C/log" && [ "$(jq -r .unsure "$S/out/status.json")" = henshin ] && [ "$(plain)" = "$was" ] && no_tool'
+ok "どちらの結果の行も「要確認」で、成否が分からない体を書く" '[ "$(grep -cE "(update|verify) の結果（.*）: 要確認 Unity が途中で終わった.*ひとはこ 変身後 v4" "$C/log")" = 2 ]'
 echo absent > "$C/verify"; plan '4 update'; ok "次も読むだけで、もう送らない" 'done_n 4 && [ "$(calls)" = "$B3 update:henshin,seifuku,shifuku verify:henshin verify:henshin" ] && [ "$(cut -f1 "$N/p-henshin-1/result")" = unchanged ]'; off
 }
 s_alive() {
@@ -384,7 +391,7 @@ new cutowner ok; echo wait > "$C/build.seifuku"; ship; go; until_ '[ -e "$C/wait
 ok "途中で切れた後に本人が先に開いていたら、本人の変更を消さない。控えは残す" 'until_ "state yield" && [ "$(cat "$O/Assets/a b.png")" = owner ] && [ ! -e "$O/Assets/HitohakoUpdate" ] && [ "$(cat "$S/backup.kept/"*"/Assets/a b.png")" = png ] && [ "$(calls)" = "build:henshin build:seifuku" ]'; kill $owner; off; ok "外されても、その控えは残す" '[ "$(ls "$S")" = backup.kept ]'
 }
 
-par=(s_build6 s_onebad s_pickbuild s_there s_full s_cut s_running s_swap s_retool s_swapup s_none s_start s_late s_early s_update s_rest s_changed s_retry s_temps s_retrynew s_lost s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_gate s_sets s_hang s_frozen s_alive s_verifyoff s_queue s_plans s_after s_afternew s_afterfail s_afterlost s_afterstuck); seq=(s_sweep s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
+par=(s_build6 s_onebad s_pickbuild s_there s_full s_cut s_running s_swap s_retool s_swapup s_none s_start s_late s_early s_update s_rest s_changed s_retry s_temps s_retrynew s_lost s_died s_lostok s_lostmine s_lostpod s_lostoff s_stray s_waiting s_gate s_sets s_hang s_frozen s_alive s_verifyoff s_queue s_plans s_after s_afternew s_afterfail s_afterlost s_afterstuck); seq=(s_sweep s_owner s_edge s_during s_busy s_brief s_worker s_stuck s_cutowner)
 [ ${#want[@]} = 0 ] || { par=(); seq=("${want[@]}"); } # 名前を渡すと、その場面だけを流す
 for f in "${par[@]}"; do while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-6}" ]; do sleep 0.2; done; $f > "$T/$f.out" 2>&1 & done; wait # 一度に6つまで
 for f in "${par[@]}"; do cat "$T/$f.out"; done; for f in "${seq[@]}"; do $f; done
