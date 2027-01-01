@@ -568,11 +568,16 @@
       (is (= :cancelled (go "cancelled" {1 []} {}))))))
 
 (deftest ci-jobs-must-be-complete
-  (let [go (fn [js] (with-redefs [dm/raw-jobs (constantly js)]
-                      (try (count (:jobs (dm/read-ci (gh-run 1 "completed")))) (catch clojure.lang.ExceptionInfo _ :unread))))
-        j {:name "test" :conclusion "success" :labels [] :created_at "2026-12-01T00:00:00Z" :started_at "2026-12-01T00:00:10Z"}]
-    (testing "成功したのに job がない・終了時刻のない job があるなら未読"
-      (is (= [:unread :unread 1] (map go [[] [j] [(assoc j :completed_at "2026-12-01T01:00:00Z")]]))))))
+  (let [ended (.getEpochSecond (java.time.Instant/parse "2026-12-01T01:00:00Z"))
+        j {:name "test" :conclusion "success" :labels [] :created_at "2026-12-01T00:00:00Z" :started_at "2026-12-01T00:00:10Z"}
+        ;; 31 日の決まりがあるので、時計はいつも止める（本物の時計のままだと、試験の日付から 31 日で落ちる。BOXP-1536）
+        go (fn [at] (for [js [[] [j] [(assoc j :completed_at "2026-12-01T01:00:00Z")]]]
+                      (with-redefs [dm/now (constantly at) dm/raw-jobs (constantly js)]
+                        (try (count (:jobs (dm/read-ci (gh-run 1 "completed")))) (catch clojure.lang.ExceptionInfo _ :unread)))))]
+    (testing "成功したのに job がない・終了時刻のない job があるなら、31 日までは未読"
+      (is (= [:unread :unread 1] (go (+ ended 60)) (go (+ ended (* 31 D))))))
+    (testing "終了から 31 日を過ぎたら、あるもので固定する"
+      (is (= [0 0 1] (go (+ ended (* 31 D) 1)))))))
 
 (deftest exposition-has-no-private-text
   (let [text (dl/render-rows [{:n "ci_runs" :labels [["app" "hitohako-gbc"] ["event" "pr"]] :v 3}])]

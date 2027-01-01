@@ -1,7 +1,7 @@
 #!/bin/bash
 # 1回分の反映を流す台本（BOXP-1548）。常駐の run.sh が、許可が open の間だけ、始めた時の写し（$S/code/）から起こす。許可の着を本人の編集用プロジェクトで組み立てて検査し、対応する既存の非公開の体を、同じ ID のまま更新する。
 # 仕様: Obsidian vault Projects/hitohako-3d/vrchat-standing-reflection-spec.md（許可・控え・組み立て）と、vrchat-update-spec.md 8節（送り方と片付け。vrchat-upload-spec.md 3〜6節と11節）。作りは、一回限りの hitohako/run.sh（BOXP-1529、#2315）から。
-# - 段は build（組み立てて検査する。まだの着を、Unity を1回開いて順に。だめだった着だけ、1着ずつもう1回）・update（更新する）・verify（サーバーを読むだけ）。どれも本物のプロジェクトを開くので、本人の Unity が開いていない時だけ始める。
+# - 段は build（組み立てて検査する。まだの着を、1着ずつ Unity を開いて順に。許可に together: true がある時だけ、1回で順に開き、だめだった着だけ1着ずつもう1回）・update（更新する）・verify（サーバーを読むだけ）。どれも本物のプロジェクトを開くので、本人の Unity が開いていない時だけ始める。
 # - 始める前に控えを取り、終わったら、前からあったファイルを控えと同じにする。控えは回の間で使い回し、変わった分だけ写す。増えてよいのは、許可の着の Assets/<場所> と場面だけ。前からある版も、この回で先に組み立てた着も「前からあったファイル」に入る。
 #   更新の段で控えと違ってよいのは、送った着の場面だけ（更新先の ID が入る）。
 # - 送信を始めるのは本人（公式 SDK の画面の Build & Publish）。権利の確認の窓も本人。この処理も道具も、どちらも押さない。新しいアバターは作らない。
@@ -31,7 +31,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; S=${HERE%/*}; ME=${S##*/}; LIVE="${HANEI_
 SRC="$W/projects/vrchat_9-Migrated-Migrated"; TOOL="$SRC/Assets/HitohakoUpdate"; EDITOR_BIN="$HOME/.vrchat-unity/editors/2022.3.22f1/Editor/Unity"
 M="$S/mark"; N="$H/send"; B="$S/backup"; KEPT="$H/backup.kept"; SETS="$S/sets.tsv"; PLANS="$S/plans.json" # この回で組み立てた着の控えは mark/<着>/。送った印（HitohakoUpdate.cs が書く）と、戻していない控えは、回が替わっても残す
 TICK="${HANEI_TICK:-5}"; QUIET="${HANEI_QUIET:-120}"; MARK="HANEI_MARK=$ME"; STATE=; PLAN=; REAL=unknown; seen=; pseen=; FULL=; AGAIN=0; O=; TAG=; ONCE=; BROKE=; OUTED=' '; ALL=(); declare -A DIR TITLE PID
-IFS=$'\t' read -r SHA PSHA TOGETHER < <(jq -r '[.kit.sha256, .plans.sha256, (.together != false | tostring)] | join("\t")' "$S/kyoka.json"); MYTRY="$(kazu "$S/try")" # 読めなければ 0。run.sh が、いまの台本に替えて起こし直す
+IFS=$'\t' read -r SHA PSHA TOGETHER < <(jq -r '[.kit.sha256, .plans.sha256, (.together == true | tostring)] | join("\t")' "$S/kyoka.json"); MYTRY="$(kazu "$S/try")" # まとめて開くのは、許可に書いた時だけ（次の着の絵から、前の着が使っていない質感が抜ける。仕様の4節の7）。MYTRY は、読めなければ 0。run.sh が、いまの台本に替えて起こし直す
 [ -n "$SHA" ] && [ -n "$PSHA" ] && kyoka 'k::ichiran' -r < "$S/kyoka.json" > "$SETS" && [ -s "$SETS" ] && mkdir -p "$S/in" "$S/out" "$M" || { echo "hanei[$ME]: 回の許可を読めません"; exit 1; }
 while IFS=$'\t' read -r i d t _; do ALL+=("$i"); DIR[$i]=$d; TITLE[$i]=$t; mkdir -p "$M/$i"; done < "$SETS"
 
@@ -376,7 +376,7 @@ do_build() { # $1=依頼の番号 $2…=残りの着。1回に、まとめて1�
   local n=$1 i r name todo=() left=() out=() alone=1; shift
   for i in "$@"; do pick "$i"; ready && todo+=("$i"); done; [ ${#todo[@]} -gt 0 ] || { fin "$n"; return 0; }
   put_file "$S/now" <<< "$n build ${todo[*]}"
-  if [ ${#todo[@]} -gt 1 ] && [ "$TOGETHER" = true ] && [ ! -e "$S/together-$n" ]; then alone=; TAG=$n; ONCE="$S/together-$n" # まとめて開くのは、1つの依頼に1回だけ
+  if [ ${#todo[@]} -gt 1 ] && [ "$TOGETHER" = true ] && [ ! -e "$S/together-$n" ]; then alone=; TAG=$n; ONCE="$S/together-$n" # まとめて開くのは、許可に書いた時の、1つの依頼に1回だけ
   else left=("${todo[@]:1}"); todo=("${todo[0]}"); TAG="$n-${todo[0]}-hitori"; fi
   O="$S/res/$TAG"; rm -rf "${O:?}"; mkdir -p "$O"
   state build "$(for i in "${todo[@]}"; do printf '「%s」' "${TITLE[$i]}"; done)を組み立てて検査しています（ほかの場面は変えません）。終わるまで Unity を開かないでください"

@@ -40,14 +40,14 @@ ID=$(jq -r .permit "$R/kyoka.json"); S="$H/kai/$ID"; M="$S/mark"; merge; cp "$R/
 ok "手順3: 許可が届くと、作り直しなしで回を始めて、一式を待つ" 'until_ "state kit" && [ ! -s "$C/calls" ]' must
 env UKE_IN="$S/in" UKE_OUT="$S/out" UKE_APP="$C/live" UKE_PORT="$PORT" UKE_PERMIT="$ID" UKE_TICK=0.2 UKE_AFTER=3 python3 -I "$R/relay.py" > "$T/uke.log" 2>&1 & uke=$!; until_ 'h state'
 ok "手順4: 道具が書いた許可の一式と計画を、口が受け取る" 'h send "$C/kit.tgz" "$C/hanei/plans.json"' must
-ok "頼まなくても、全部の着の組み立てと検査が、1回の起動で終わる" 'h matsu ".status.state == \"idle\"" 5 && [ "$(calls)" = "build:${ids// /,}" ] && [ "$(jq -r .built <<< "$(cat "$T/say")")" = "$ids" ]'
-ok "着ごとの絵と記録を受け取れる" 'h get "$C/out" && for i in $ids; do tar xOf "$C/out/1-$i.tar" "$(tar tf "$C/out/1-$i.tar" | grep "shots/a.png$")" | grep -qx "png $i" || exit 1; done'
-ok "手順5: 本人の番を出す" 'h plan "2 update" && h matsu ".status.request == \"2 update\" and .status.state == \"idle\"" 5 && [ "$(calls)" = "build:${ids// /,} update:${ids// /,}" ] && h get "$C/out" && [ -s "$C/out/2.tar" ]'
+built="build:${ids// / build:}"; ok "頼まなくても、全部の着の組み立てと検査が、1着ずつの起動で終わる" 'h matsu ".status.state == \"idle\"" 5 && [ "$(calls)" = "$built" ] && [ "$(jq -r .built <<< "$(cat "$T/say")")" = "$ids" ]'
+ok "着ごとの絵と記録を受け取れる" 'h get "$C/out" && for i in $ids; do tar xOf "$C/out/1-$i-hitori.tar" "$(tar tf "$C/out/1-$i-hitori.tar" | grep "shots/a.png$")" | grep -qx "png $i" || exit 1; done'
+ok "手順5: 本人の番を出す" 'h plan "2 update" && h matsu ".status.request == \"2 update\" and .status.state == \"idle\"" 5 && [ "$(calls)" = "$built update:${ids// /,}" ] && h get "$C/out" && [ -s "$C/out/2.tar" ]'
 ok "回が終わる前は、台帳を締められない" '! k tojiru --plans "$C/hanei/plans.json" --state "$C/out/state.json" --kekka "$C/out/2.tar" && grep -q まだ終わっていない "$T/say" && [ "$(versions | grep -c 結果待ち)" = "$N6" ]'
 ok "手順6: 回を終える。様子で終わりが分かり、結果（owari.tar）を受け取れる" 'h plan "3 owari" && h matsu ".status.detail | startswith(\"片付けました\")" 2 && h get "$C/out" && [ -s "$C/out/owari.tar" ]'
 ok "送った着と場面だけが残り、前からあったファイルは始める前と同じ" 'until_ gone && no_tool && [ "$(plain)" = "$was" ] && for i in $ids; do grep -qx "saved $i" "$(sc "$i")" || exit 1; done'
 ok "手順7: 受け取った様子と結果で、台帳を締められる。全部の着が、入れた版になる" 'k tojiru --plans "$C/hanei/plans.json" --state "$C/out/state.json" --kekka "$C/out/owari.tar" && [ "$(versions)" = "$(cut -f3 <<< "$sets" | sort)" ]'
 ok "口は、渡し終わる時間を置いて、自分で終わる" 'until_ "! kill -0 $uke 2>/dev/null" && wait $uke'
 ok "同じ返事から、もう1枚は作れない（全部入っている）" '! k tsukuru $things --cd CD-01 --mae "$ID" --out "$C/hanei2" && grep -q もう全部入っている "$T/say" && [ "$(jq -r .permit "$R/kyoka.json")" = "$ID" ]'
-ok "使い終わった許可が残っていても、何もしない" 'until_ "grep -q 使い終わった許可 $C/log" && [ "$(calls)" = "build:${ids// /,} update:${ids// /,}" ]'
+ok "使い終わった許可が残っていても、何もしない" 'until_ "grep -q 使い終わった許可 $C/log" && [ "$(calls)" = "$built update:${ids// /,}" ]'
 halt; [ ! -e "$T/failed" ] && [ $n = 16 ] && echo "all ok（$n 件、${N6}着）" || { echo "FAILED（ok $n 件）"; exit 1; }
