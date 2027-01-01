@@ -132,11 +132,12 @@
                   (str/join (map #(str "・" (label %1) ": いま VRChat にある v" %2 " → **v" (version %1) "**\n") outfits from))
                   "比べるページ: " (or page "（場所）") "\n"
                   "1. この見た目で決めて、VRChat へも1回入れる\n2. 見た目だけ決める（VRChat へ入れるかは、後で別に聞く）\n3. 直してほしい（どの着の、どこを）\n"
-                  "1 を選ぶと: いまの非公開の" n "体の中身を、同じ ID のまま1回ずつ入れ替えます。用意ができたら知らせるので、体ごとに Build & Publish と、権利の確認の OK を1回ずつ押してください（" (* 2 n) "回、" (* 4 n) "分ほど）。新しいアバターは増えず、公開にもなりません。本物の Unity の検査に通らなければ、送らずに報告します。\n"
+                  "1 を選ぶと: いまの非公開の" n "体の中身を、同じ ID のまま1回ずつ入れ替えます。用意ができたら知らせるので、体ごとに Build & Publish と、権利の確認の OK を1回ずつ押してください（" (* 2 n) "回、" (inc (* 2 n)) "分ほど）。新しいアバターは増えず、公開にもなりません。本物の Unity の検査に通らなければ、送らずに報告します。\n"
                   "（承認を登録する人へ）本人の返事は、言葉を足さず・削らず、それだけを1つの【承認】に入れてください（例: 本人「1」）。説明は別の項目に分けてください。混ざると、許可を作れません。\n"
                   "（担当向け）許可の照合: " ticket " `" (mark ticket outfits sha) "` 答え=1 回=" run))))
 (defn tsukuru "承認から、許可・計画・台帳の「結果待ち」を作る" [{:keys [ticket cd sets kit ledger out mae together] :as o}]
   (series/need o :ticket :cd :sets :kit :out)
+  (when (= "true" together) (stop "まとめて開く方式は、いまは使えない（次の着の絵と表紙から、前の着が使っていない質感が抜ける。仕様の4節の7）。--together を付けずに作る"))
   (let [h (hours o) _ (check-place o) outfits (read-sets sets) facts (read-kit kit outfits) kit {:file (str (fs/absolutize kit)) :sha256 (series/sha256 kit) :bytes (fs/size kit)} m (mark ticket outfits (:sha256 kit))
         a (approval o ticket cd) no (unapproved {:text (:text a) :event (:event a) :ticket ticket :outfits outfits :mark m :questions (questions o ticket) :known (known-labels (series/load-ledger ledger))}) _ (when no (stop no))
         ks (past o) live (first ks) before (or (when (and live (not= "none" (:permit live)) (pos? (left-s live))) live) (first (filter #(= [ticket cd] [(get-in % [:basis :ticket]) (get-in % [:basis :cd])]) ks)))

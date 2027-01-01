@@ -155,7 +155,8 @@
     (ok "見直しても正しい" (first (call w "miru")) (second (call w "miru")))
     (ok "git に置く物に、アバターの ID も、本人の言葉も、返信の番号も入らない" (not-any? #(re-find #"avtr_|採用し|reply_id|event=" (slurp (str %))) (filter fs/regular-file? (map #(str (:repo w) "/" hanei "/" %) ["kyoka.json" "kustomization.yaml" "uke/relay.yaml"]))))
     (let [b (dissoc (permit-of w) :until) l (slurp (:ledger w))] (make w) (ok "マージの前に作り直しても、番号も計画も台帳も同じ" (and (= b (dissoc (permit-of w) :until)) (= l (slurp (:ledger w))))))
-    (make w "--together" "false") (ok "1着ずつ開く許可も作れる" (false? (:together (permit-of w)))) (make w))
+    (make w "--together" "false") (ok "1着ずつ開く許可も作れる" (false? (:together (permit-of w)))) (make w)
+    (refuses w "まとめて開く許可は作らない（次の着の絵と表紙から、質感が抜ける。仕様の4節の7）" "まとめて開く方式は、いまは使えない" #(make w "--together" "true")))
   (let [f (str (:repo w) "/" hanei "/kyoka.json") b (slurp f)]
     (spit f (str/replace b "boxp-9-1" "boxp-9-7")) (ok "手で番号を変えると、口と合わないのが分かる" (not (first (call w "miru"))))
     (spit f (str/replace b "VeryPoor" "Good")) (ok "手で形を壊すと分かる" (not (first (call w "miru")))) (spit f b)
@@ -242,7 +243,7 @@
 (let [w (setup "ask") {:keys [d vault]} w ask #(call w "kiku" "--ticket" "BOXP-9" "--sets" (str d "/sets.tsv") "--kit" (str d "/kit.tgz") "--run" run-id "--page" "https://example.invalid/x")
       [pass text] (do (main! w) (approve! w) (ask)) t (str vault "/Tickets/BOXP-9.md")]
   (ok "聞く文ができる" pass text)
-  (doseq [part ["変身後: いま VRChat にある v5 → **v7**" "簡易フォーム: いま VRChat にある v9 → **v10**" "1. この見た目で決めて、VRChat へも1回入れる" "2. 見た目だけ決める" "3. 直してほしい" "同じ ID のまま" "公開にもなりません" "https://example.invalid/x" "言葉を足さず・削らず、それだけを1つの【承認】に入れてください（例: 本人「1」）" (str "許可の照合: BOXP-9 `") (str "答え=1 回=" run-id)]] (ok (str "聞く文に入る: " part) (str/includes? text part) text))
+  (doseq [part ["変身後: いま VRChat にある v5 → **v7**" "簡易フォーム: いま VRChat にある v9 → **v10**" "1. この見た目で決めて、VRChat へも1回入れる" "2. 見た目だけ決める" "3. 直してほしい" "OK を1回ずつ押してください（4回、5分ほど）" "同じ ID のまま" "公開にもなりません" "https://example.invalid/x" "言葉を足さず・削らず、それだけを1つの【承認】に入れてください（例: 本人「1」）" (str "許可の照合: BOXP-9 `") (str "答え=1 回=" run-id)]] (ok (str "聞く文に入る: " part) (str/includes? text part) text))
   (ok "聞くだけでは、許可も台帳も変わらない" (= {:permit "none"} (permit-of w)))
   (let [l (slurp (:ledger w)) edit #(spit (:ledger w) (json/generate-string (update (json/parse-string l true) :series %)))]
     (edit #(assoc-in % [:s-kani :pending] {:planId "s-kani-11-1" :revision 11 :kit {:file "/x" :sha256 "other"} :plan {}})) (refuses w "別の版の「結果待ち」がある間は、聞かない" "別の版" ask)

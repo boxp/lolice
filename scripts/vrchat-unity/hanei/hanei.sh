@@ -4,7 +4,7 @@
 #   hanei.sh send <一式> <計画>         送る。許可に書いた物と違えば、置かれずに失敗で終わる
 #   hanei.sh plan '<番号 言葉 着…>'    依頼。例 '2 build kani'（その着をもう一度）・'2 update'（番を出す）・'3 owari'（回を終える）。番号は、前より大きい数
 #   hanei.sh state                     様子（JSON）
-#   hanei.sh matsu '<jq の条件>' [分]  様子が条件に合うまで待つ。例 '.status.state == "idle"'
+#   hanei.sh matsu '<jq の条件>' [分]  様子が条件に合うまで待つ。例 '.status.state == "idle"'。分は整数（省くと30）
 #   hanei.sh get <置き場> [正規表現]   結果と様子を受け取る（毎回取り直す。中身が変わった時は、前の物を mae/ に残す。vault には置かない）
 #   hanei.sh log [件数]                Loki の、この仕組みの行（1日分）
 # 番を出しても、送られるのは、本人が公式の画面で Build & Publish と権利の確認の OK を押した分だけ。成否が分からない体がある間は、頼んでも読むだけになる。
@@ -30,6 +30,7 @@ case "${1:-}" in
   plan) base; put plan -X PUT --data-raw "${2:-}" ;;
   state) base; to -m 20 -f "$B/state" ;;
   matsu)
+    [[ "${3:-30}" =~ ^[1-9][0-9]*$ ]] || die "分は、1から上の整数で渡す（渡された物: $3）"
     base; for ((i = 0; i < ${3:-30} * 6; i++)); do s=$(to -m 20 -f "$B/state") && jq -e "${2:?条件}" > /dev/null <<< "$s" && { jq -c .status <<< "$s"; exit 0; }; sleep 10; done; die "${3:-30}分待っても、条件に合わなかった: $(jq -c .status <<< "${s:-null}")" ;;
   get)
     to=${2:?置き場}; mkdir -p "$to"; base; s=$(to -m 20 -f "$B/state") || die "様子を読めない"; echo "$s" > "$to/state.json"

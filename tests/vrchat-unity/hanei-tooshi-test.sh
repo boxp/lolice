@@ -2,7 +2,7 @@
 # 常設の反映（BOXP-1548）を、担当の手順書（scripts/vrchat-unity/hanei/README.md の1〜7）の順に、道具（kyoka.bb・hanei.sh）・口（relay.py）・台本（run.sh・kai.sh）を本当につないで通す試験。
 # ほかの試験は部品ごとなので、つなぎ目（道具が書いた許可と計画を台本が使えるか・口が渡す様子と結果で台帳を締められるか）は、ここで見る。期待値は手順書と、vault の Projects/hitohako-3d/vrchat-standing-reflection-spec.md 2節から決めた。
 # 偽物: Unity（hanei-run-test.sh の物を借りる）・本人の返事・票を読む道具・kubectl。台帳と git は、その場で作る使い捨て。通信は、この機械の中の口だけ。
-# 使い方: bash tests/vrchat-unity/hanei-tooshi-test.sh（bb・python3・jq・git がある所。約15秒。ほかの試験の「本人の Unity 役」が見える所では待ってしまうので、同時に流さない）
+# 使い方: bash tests/vrchat-unity/hanei-tooshi-test.sh（bb・python3・jq・git がある所。約20秒、混んでいると1分ほど。ほかの試験の「本人の Unity 役」が見える所では待ったり、その着を外したりするので、同時に流さない。別の票のコンテナの中の物も、ここから見える）
 #   本物の一式で見る時は KIT=<kit.tgz> SETS=<sets.tsv> を付ける（読むだけ）
 # shellcheck disable=SC2034,SC2154,SC1090 # 借りた部品の中の変数と、ok に渡す文の中で使う変数を、数え違えるため
 set -u; export LC_ALL=C.UTF-8; HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd); T=$(mktemp -d); PORT="${PORT:-18690}"
@@ -40,9 +40,9 @@ ID=$(jq -r .permit "$R/kyoka.json"); S="$H/kai/$ID"; M="$S/mark"; merge; cp "$R/
 ok "手順3: 許可が届くと、作り直しなしで回を始めて、一式を待つ" 'until_ "state kit" && [ ! -s "$C/calls" ]' must
 env UKE_IN="$S/in" UKE_OUT="$S/out" UKE_APP="$C/live" UKE_PORT="$PORT" UKE_PERMIT="$ID" UKE_TICK=0.2 UKE_AFTER=3 python3 -I "$R/relay.py" > "$T/uke.log" 2>&1 & uke=$!; until_ 'h state'
 ok "手順4: 道具が書いた許可の一式と計画を、口が受け取る" 'h send "$C/kit.tgz" "$C/hanei/plans.json"' must
-built="build:${ids// / build:}"; ok "頼まなくても、全部の着の組み立てと検査が、1着ずつの起動で終わる" 'h matsu ".status.state == \"idle\"" 5 && [ "$(calls)" = "$built" ] && [ "$(jq -r .built <<< "$(cat "$T/say")")" = "$ids" ]'
+built="build:${ids// / build:}"; ok "頼まなくても、全部の着の組み立てと検査が、1着ずつの起動で終わる" 'h matsu ".status.state == \"idle\"" 40 && [ "$(calls)" = "$built" ] && [ "$(jq -r .built <<< "$(cat "$T/say")")" = "$ids" ]'
 ok "着ごとの絵と記録を受け取れる" 'h get "$C/out" && for i in $ids; do tar xOf "$C/out/1-$i-hitori.tar" "$(tar tf "$C/out/1-$i-hitori.tar" | grep "shots/a.png$")" | grep -qx "png $i" || exit 1; done'
-ok "手順5: 本人の番を出す" 'h plan "2 update" && h matsu ".status.request == \"2 update\" and .status.state == \"idle\"" 5 && [ "$(calls)" = "$built update:${ids// /,}" ] && h get "$C/out" && [ -s "$C/out/2.tar" ]'
+ok "手順5: 本人の番を出す" 'h plan "2 update" && h matsu ".status.request == \"2 update\" and .status.state == \"idle\"" 40 && [ "$(calls)" = "$built update:${ids// /,}" ] && h get "$C/out" && [ -s "$C/out/2.tar" ]'
 ok "回が終わる前は、台帳を締められない" '! k tojiru --plans "$C/hanei/plans.json" --state "$C/out/state.json" --kekka "$C/out/2.tar" && grep -q まだ終わっていない "$T/say" && [ "$(versions | grep -c 結果待ち)" = "$N6" ]'
 ok "手順6: 回を終える。様子で終わりが分かり、結果（owari.tar）を受け取れる" 'h plan "3 owari" && h matsu ".status.detail | startswith(\"片付けました\")" 2 && h get "$C/out" && [ -s "$C/out/owari.tar" ]'
 ok "送った着と場面だけが残り、前からあったファイルは始める前と同じ" 'until_ gone && no_tool && [ "$(plain)" = "$was" ] && for i in $ids; do grep -qx "saved $i" "$(sc "$i")" || exit 1; done'
