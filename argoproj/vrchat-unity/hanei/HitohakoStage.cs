@@ -2,6 +2,7 @@
 // 仕様: Obsidian vault Projects/hitohako-3d/vrchat-standing-reflection-spec.md の4節と、vrchat-update-spec.md の8節（組み立てと検査は vrchat-upload-spec.md の2節と11節）。
 // - kai.sh が、着ごとに写しを作って（すぐ下の using の行と、入れ物の名前だけを替えて HitohakoStage_<置く場所>.cs に）一時的にプロジェクトへ置き、終わったら消す。起こすのは HitohakoRetsu.cs。
 // - 組み立てと検査（Build。画面なし）の中身は、6体に表情を足した時（BOXP-1529、lolice #2315）の物のまま。着ごとに違う数（追従の検査の数・三つ編みの角度・足した表情の数）は、着の一覧（sets.tsv）から読む。
+// - 着によって有ったり無かったりする部品（手持ちの薙刀・ふれる。naginata-spec の12節、BOXP-1536）は、一式を見て、有る着だけに付けて、その検査を全部必須にする。無い着では、前と同じに動く。
 //   新しい種類の検査を足す時は、ここに書き足す。
 // - Update（更新）と Verify（読むだけ）は、ログインと画面の用意だけをして、HitohakoLine.cs（進行役と案内の窓）に渡す。用意・見張り・読み直しは HitohakoUpdate.cs。どちらも scripts/vrchat-unity/hitohako-update/ の物の写し。
 // - 送信を始めるのも、権利の確認で OK を押すのも本人。この道具は、どちらも押さない。
@@ -18,6 +19,8 @@ public static class HitohakoStage
     static readonly string Mine = typeof(Kit.HitohakoBuilder).Namespace, K = "hanei." + Mine + "."; const string Dry = "Assets/HitohakoUpdate/DryRun.unity";
     static readonly string[] SwayChecks = { "合格  揺れの二重設定がない", "合格  胸元は控えめに付いて行くだけ" }; // 揺れの項目
     static readonly string[] KohakoChecks = { "合格  ちびコハコの肩の場所", "合格  ちびコハコは上の胸の骨に付く", "合格  ちびコハコの切り替えは", "合格  ちびコハコの動きは", "合格  ちびコハコの揺れ1つと制約", "合格  メニューの一番上に「ちびコハコ」が並ぶ", "合格  ちびコハコのメニューに「よぶ」があり", "合格  SDK の性能ランク（PC。ちびコハコ付き。" }; // 肩のちびコハコの項目。最後が性能の段階
+    static readonly string[] BladeChecks = { "薙刀のまとまりが1つ", "フォーム: {0}（", "はじめは手ぶら", "設定は 2 つ。はじめは切・保存しない・ほかの人にも届く", "右手の骨に付く", "手からの場所と向きが表と同じ", "刃先は親指の側、刃はこぶしの側", "形が表と同じ", "材質は1つ", "動きの入れ方", "出す・しまう・返すが表と同じ", "右手の「握る」と左手の「添える」が表と同じ", "右手の握り: ", "　皮と柄の間 ", "左手の添え: ", "　皮と柄の間 ", "メニューの一番上に「薙刀」「薙刀の刃を返す」", "メニューの一番上は ", "同期する量 ", "三角形 " }; // 薙刀の行の書き出し（20 件の全部。「皮と柄の間」は、右手と左手で1回ずつ出る）。{0} は、その着のフォームの名前
+    static readonly string[] TouchChecks = { "前腕の当たりが左右1本ずつ", "前腕に触れて動く列は ", "胸そのものは、手にも前腕にも反応しない", "曲がる向きの上限が、表のとおり", "ほかの人の手への反応は、前の版と同じ", "人型の骨は揺らさず" }, RibbonChecks = { "リボンのたれと輪の皮が", "リボンは、触れない間は体に付いたまま" }; // 「ふれる」の行の書き出し。後の2つは、リボンの揺れがある着だけ
     const BindingFlags Any = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     static double t0, beat; static int phase; static bool over, told; static Task task; static EditorWindow panel; static readonly List<Material> warm = new List<Material>();
 
@@ -121,12 +124,15 @@ public static class HitohakoStage
         else if (phase == 2) { if (Since < 15) return; task = Inspect(); Next(); } // パネルが Builder を作り終えるまで少し待つ
         else Finished();
     }
+    static MethodInfo Own(string n) { return typeof(Kit.HitohakoChecker).GetMethod(n, Any); } // 一式の検査の台本の、着によって有ったり無かったりする手続き
+    static bool Armed { get { return Directory.Exists(Root + "/" + Blade); } } // 手持ちの薙刀がある着
+    static X Maybe<X>(object item, string field) { var f = item.GetType().GetField(field); return f == null ? default(X) : (X)f.GetValue(item); } // 一式の表の、新しい一式にだけある欄
     static void Assemble()
     {
-        if (File.Exists(Scene)) throw new Exception("新しい場面がもうある"); Say("描画=" + SystemInfo.graphicsDeviceName);
-        var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single); var made = Kit.HitohakoBuilder.Build(); Kit.HitohakoFaceTracking.Add(made); Kit.HitohakoChecker.AddKohako(made); Only();
+        if (File.Exists(Scene)) throw new Exception("新しい場面がもうある"); if (Armed != (Own("AddNaginata") != null)) throw new Exception("薙刀の部品と台本が、片方しか無い"); Say("描画=" + SystemInfo.graphicsDeviceName);
+        var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single); var made = Kit.HitohakoBuilder.Build(); Kit.HitohakoFaceTracking.Add(made); Kit.HitohakoChecker.AddKohako(made); if (Armed) Own("AddNaginata").Invoke(null, new object[] { made }); Only();
         if (!EditorSceneManager.SaveScene(scene, Scene)) throw new Exception("新しい場面を保存できない");
-        var go = Fresh().gameObject; Say("組み立てて顔の追従と肩のちびコハコを付け、新しい場面に保存しました"); Judge(go); Shots(go); Faces(go); Looks(go);
+        var go = Fresh().gameObject; Say("組み立てて顔の追従と肩のちびコハコ" + (Armed ? "と薙刀" : "") + "を付け、新しい場面に保存しました"); Judge(go); Shots(go); Faces(go); Looks(go);
         if (!File.Exists(Out("shots/" + Cover + ".png"))) throw new Exception("表紙の絵を撮れない");
     }
     static void Judge(GameObject go) // 配布物の検査。1つでも不合格なら止まる
@@ -135,8 +141,13 @@ public static class HitohakoStage
         var fails = lines.Where(l => l.StartsWith("不合格 ", StringComparison.Ordinal) && !Regex.IsMatch(l, "^不合格 [0-9]+ 件$")).ToArray(); if (bad != 0) throw new Exception("配布物の検査に不合格 " + bad + "件: " + string.Join(" / ", fails)); if (fails.Length != 0) throw new Exception("検査の結果を読めない");
         int good = lines.Count(l => l.StartsWith("合格 ", StringComparison.Ordinal)), track = lines.Count(l => l.StartsWith("合格  顔の追従", StringComparison.Ordinal)); if (track != cur.Tracking) throw new Exception("顔の追従の検査が " + track + "件（" + cur.Tracking + "件のはず）");
         foreach (var want in SwayChecks.Concat(KohakoChecks)) if (lines.Count(l => l.StartsWith(want, StringComparison.Ordinal)) != 1) throw new Exception("揺れかちびコハコの検査が無い: " + want);
-        var rank = lines.Single(l => l.StartsWith(KohakoChecks.Last(), StringComparison.Ordinal)); if (!RankLine.Fine(rank, cur.Rank)) throw new Exception("性能の段階が決まり（" + cur.Rank + "）より下: " + rank);
-        Say("配布物の検査: 合格 " + good + "件（うち顔の追従 " + track + "件、ちびコハコ " + KohakoChecks.Length + "件）、不合格 0件。" + rank.Substring("合格  ".Length));
+        var odd = new[] { PartLine.Wrong(lines, "薙刀", Armed, Armed ? BladeChecks.Select(w => string.Format(w, Nagi().Form.label)).ToArray() : new string[0]), Touched(lines) }.FirstOrDefault(s => s != ""); if (odd != null) throw new Exception(odd);
+        var rank = lines.Single(l => l.StartsWith(KohakoChecks.Last(), StringComparison.Ordinal)); if (rank.Contains("薙刀付き。") != Armed) throw new Exception("性能の行と、薙刀の有り無しが合わない: " + rank); if (!RankLine.Fine(rank, cur.Rank)) throw new Exception("性能の段階が決まり（" + cur.Rank + "）より下: " + rank);
+        Say("配布物の検査: 合格 " + good + "件（うち顔の追従 " + track + "件、ちびコハコ " + KohakoChecks.Length + "件" + string.Concat(new[] { "薙刀", "ふれる" }.Select(p => (p, lines.Count(l => l.StartsWith("合格  " + p + ": ", StringComparison.Ordinal)))).Where(p => p.Item2 > 0).Select(p => "、" + p.Item1 + " " + p.Item2 + "件")) + "）、不合格 0件。" + rank.Substring("合格  ".Length));
+    }
+    static string Touched(IEnumerable<string> lines) // 「ふれる」の行がそろっているか。合わなければ、その訳
+    {
+        var heads = TouchChecks.Concat(Kit.HitohakoData.Load().physbones.Any(p => p.name == "ribon") ? RibbonChecks : new string[0]).ToArray(); return PartLine.Wrong(lines, "ふれる", Own("CheckTouch") != null, heads);
     }
     static void Shots(GameObject go) // 配布物の「3. 確認画像」。プロジェクトの下にできるので、結果の置き場へ移す
     {
@@ -169,7 +180,7 @@ public static class HitohakoStage
     const string Cover = "00_hyoushi"; // 表紙（VRChat の一覧に出る絵）。kai.sh がこの名前で取り出す
     // 着の一覧の Braid は、下の写しだけで、左右の耳の下の骨（braid1）を前へ起こす角度（度）。編集中は揺れが動かず、三つ編みの途中が服の下に入って房の先だけが写るので、VRChat で揺れが落ち着いた時の向きにする。下で撮る絵は全部この向き（組み立てた形のままの重なりは、配布物の検査が撮る立ち姿・頭・座りの絵で見る）。場面と送る物は変えない（8節の表）
 
-    // 表紙・肩のちびコハコ（4方向）・明るい所と夕方と暗い所（光る材質がある着は、光を消した物と並べる）。向きと大きさは手元の絵（26版の確認ページ）と同じ。どれも写しに対して行い、材質のファイルは変えない。表紙が撮れなければ不合格。ほかは、撮れない時も知らせるだけで止めない
+    // 表紙・肩のちびコハコ（4方向）・明るい所と夕方と暗い所（光る材質がある着は、光を消した物と並べる）・薙刀がある着は持った姿。向きと大きさは手元の絵（26版の確認ページ）と同じ。どれも写しに対して行い、材質のファイルは変えない。表紙が撮れなければ不合格。ほかは、撮れない時も知らせるだけで止めない
     static void Looks(GameObject src)
     {
         var data = Kit.HitohakoData.Load(); var go = UnityEngine.Object.Instantiate(src); src.SetActive(false); var light = new GameObject("_light").AddComponent<Light>(); light.type = LightType.Directional; var cam = new GameObject("_cam").AddComponent<Camera>(); cam.clearFlags = CameraClearFlags.SolidColor; cam.nearClipPlane = .05f; cam.fieldOfView = 8; cam.allowMSAA = true; var dark = new List<Material>();
@@ -192,18 +203,47 @@ public static class HitohakoStage
             var idle = AssetDatabase.LoadAssetAtPath<AnimationClip>(Root + "/Kohako/Generated/Animations/Navi_Motion_Float.anim"); if (idle != null) idle.SampleAnimation(navi.gameObject, 1); // 浮いている時の姿
             Snap(Cover, 24, .10f, 1.36f, .86f, 1200, 900, 1, .6f, new Color(.90f, .88f, .95f)); // 腰から上・左の斜め前・肩のちびコハコ入り
             var paper = new Color(.97f, .97f, .98f); foreach (var (yaw, x) in new[] { (0, .12f), (38, .04f), (90, -.04f), (180, -.12f) }) Snap("08_kohako_" + yaw.ToString("000"), yaw, x, 1.38f, .86f, 720, 720, 1, .6f, paper);
-            var cloth = go.GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(r => r.sharedMaterials.Any(Shining)).ToArray();
+            var cloth = go.GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(r => r.sharedMaterials.Any(Shining)).ToArray(); var paint = cloth.Select(r => r.sharedMaterials).ToArray();
             foreach (var on in cloth.Length == 0 ? new[] { true } : new[] { true, false }) // 光る材質が無い着は、同じ明るさの絵を1通りだけ
             {
                 if (!on) foreach (var r in cloth) r.sharedMaterials = r.sharedMaterials.Select(m => { if (!Shining(m)) return m; var copy = new Material(m); copy.SetFloat("_UseEmission", 0); dark.Add(copy); return copy; }).ToArray();
                 foreach (var (name, power, around, back) in new[] { ("akarui", 1f, .6f, new Color(.93f, .95f, .96f)), ("yugata", .45f, .27f, new Color(.35f, .38f, .43f)), ("kurai", .1f, .06f, new Color(.08f, .09f, .11f)) }) foreach (var yaw in new[] { 0, 180 }) Snap("09_hikari_" + name + "_" + yaw.ToString("000") + (cloth.Length == 0 ? "" : on ? "_on" : "_off"), yaw, 0, 1.055f, .92f, 600, 700, power, around, back);
             }
-            Say("表紙と、ちびコハコと、明るさを変えた絵 " + n + "枚");
+            if (Armed)
+            {
+                for (var i = 0; i < cloth.Length; i++) cloth[i].sharedMaterials = paint[i];
+                Hold(go); var hand = bone["handR"]; float Side(int yaw) { return Vector3.Dot(hand.position, Quaternion.LookRotation(Quaternion.Euler(0, -yaw, 0) * Vector3.back) * Vector3.right); } // 手が、その向きの絵の真ん中に来るずらし方
+                Snap("10_naginata_tachi_mae", 0, 0, .86f, 1.9f, 700, 1000, 1, .6f, paper); Snap("10_naginata_tachi_yoko", -90, .42f, .86f, 2.35f, 1000, 1000, 1, .6f, paper); foreach (var yaw in new[] { 0, -90 }) Snap("10_naginata_tachi_te_" + (yaw == 0 ? "mae" : "yoko"), yaw, Side(yaw), hand.position.y, .32f, 720, 720, 1, .6f, paper);
+                var arm = Uprights[cur.Id]; foreach (var p in arm) Turn(p.Key, p.Value); foreach (var c in data.constraints) if (arm.TryGetValue(c.source, out var q)) Turn(c.bone, Quaternion.Slerp(Quaternion.identity, q, c.weight)); // 立てて持つ
+                foreach (var yaw in new[] { 0, -40 }) Snap("10_naginata_tate_" + (yaw == 0 ? "mae" : "naname"), yaw, 0, 1.135f, 2.62f, 800, 1200, 1, .6f, paper); foreach (var yaw in new[] { 0, -90 }) Snap("10_naginata_tate_te_" + (yaw == 0 ? "mae" : "yoko"), yaw, Side(yaw), hand.position.y, .32f, 720, 720, 1, .6f, paper);
+                hand.GetComponentsInChildren<MeshFilter>(true).Single(m => m.name == Blade).transform.localRotation = new Quaternion(0, 1, 0, 0); Snap("10_naginata_kaesu_mae", 0, 0, 1.135f, 2.62f, 800, 1200, 1, .6f, paper); // 刃を返す（柄を軸に半回転）
+            }
+            Say("表紙と、ちびコハコと、明るさを変えた絵" + (Armed ? "と、薙刀を持った絵" : "") + " " + n + "枚");
         }
         catch (Exception e) { Say("表紙と、ちびコハコと、明るさを変えた絵は途中で止まりました（" + n + "枚まで。" + Why(e) + "）"); }
         finally { foreach (var l in lights) if (l != null) l.enabled = true; RenderSettings.ambientMode = mode; RenderSettings.ambientLight = ambient; src.SetActive(true); foreach (var o in new UnityEngine.Object[] { go, light.gameObject, cam.gameObject }.Concat(dark)) UnityEngine.Object.DestroyImmediate(o); }
     }
     static bool Shining(Material m) { return m != null && m.HasProperty("_UseEmission") && m.GetFloat("_UseEmission") > .5f; }
+    // 薙刀を立てて持つ時の、右の肩と腕の向き（BOXP-1532 の比較ページの「立てて持つ」と同じ姿勢。立ち姿の体の軸での回し方）
+    static readonly Dictionary<string, Dictionary<string, Quaternion>> Uprights = new Dictionary<string, Dictionary<string, Quaternion>> {
+        { "henshin", new Dictionary<string, Quaternion> { { "shoulderR", new Quaternion(0, -.090574f, -.079960f, .992675f) }, { "upperArmR", new Quaternion(-.180539f, .117113f, -.487325f, .846289f) }, { "lowerArmR", new Quaternion(-.037730f, -.386881f, -.015845f, .921221f) }, { "handR", new Quaternion(-.189650f, -.251201f, .336639f, .887471f) } } },
+        { "kani", new Dictionary<string, Quaternion> { { "shoulderR", new Quaternion(0, -.075740f, -.079802f, .993929f) }, { "upperArmR", new Quaternion(-.160018f, .106483f, -.495866f, .846860f) }, { "lowerArmR", new Quaternion(-.038252f, -.395946f, -.016511f, .917328f) }, { "handR", new Quaternion(-.189581f, -.250806f, .346029f, .883979f) } } } };
+    // 絵を撮る写しに、薙刀を持たせる。編集中は、Modular Avatar も手の合図の動きも働かないので、書き出しの時と同じ所（右手の骨の下）へこちらで移し、右手の指には、付けた時にできた「握る」の動きの値を入れる。骨へ直すのは、体のファイルをもう1つ置いて行う（この写しの腕の向きを変えないため）
+    static void Hold(GameObject go)
+    {
+        var an = go.GetComponent<Animator>(); var te = go.transform.Find("HitohakoNaginata/Te"); foreach (var c in te.GetComponents<MonoBehaviour>()) UnityEngine.Object.DestroyImmediate(c);
+        te.SetParent(an.GetBoneTransform(HumanBodyBones.RightHand), false); te.localPosition = Vector3.zero; te.localRotation = Quaternion.identity; te.Find("Oku/" + Blade).gameObject.SetActive(true);
+        var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(Root + "/Naginata/Generated/" + cur.Id + "/Hand_Nigiru.anim"); var body = UnityEngine.Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>(AssetDatabase.GetAssetPath(an.avatar)));
+        try
+        {
+            using (var poser = new HumanPoseHandler(an.avatar, body.transform))
+            {
+                var pose = new HumanPose(); poser.GetHumanPose(ref pose); foreach (var b in AnimationUtility.GetCurveBindings(clip)) pose.muscles[Array.IndexOf(HumanTrait.MuscleName, b.propertyName.Replace("RightHand.", "Right ").Replace('.', ' '))] = AnimationUtility.GetEditorCurve(clip, b).Evaluate(0); poser.SetHumanPose(ref pose);
+            }
+            var bent = body.GetComponentsInChildren<Transform>(true).GroupBy(t => t.name).ToDictionary(g => g.Key, g => g.First()); for (var b = HumanBodyBones.RightThumbProximal; b <= HumanBodyBones.RightLittleDistal; b++) { var finger = an.GetBoneTransform(b); finger.localRotation = bent[finger.name].localRotation; }
+        }
+        finally { UnityEngine.Object.DestroyImmediate(body); }
+    }
 
     // 書き出した物の制御表へ値を入れて動かし、形の強さを手元の模擬と比べる。知らせるだけで、違っても止めない
     static void Follow(GameObject prefab)
@@ -269,9 +309,11 @@ public static class HitohakoStage
         finally { UnityEngine.Object.DestroyImmediate(go); }
     }
 
-    static Animator Started(GameObject go) // 書き出した物の写しに、その中の FX の制御表を付けて動かし始める
+    static VRCAvatarDescriptor.CustomAnimLayer Layer(GameObject go, VRCAvatarDescriptor.AnimLayerType type) { return go.GetComponent<VRCAvatarDescriptor>().baseAnimationLayers.First(l => l.type == type); }
+    static Animator Started(GameObject go) { return Started(go, Layer(go, VRCAvatarDescriptor.AnimLayerType.FX).animatorController); } // 書き出した物の写しに、その中の FX の制御表を付けて動かし始める
+    static Animator Started(GameObject go, RuntimeAnimatorController table)
     {
-        var an = go.GetComponent<Animator>(); an.cullingMode = AnimatorCullingMode.AlwaysAnimate; an.runtimeAnimatorController = go.GetComponent<VRCAvatarDescriptor>().baseAnimationLayers.First(l => l.type == VRCAvatarDescriptor.AnimLayerType.FX).animatorController; an.Rebind(); an.Update(0); return an;
+        var an = go.GetComponent<Animator>(); an.cullingMode = AnimatorCullingMode.AlwaysAnimate; an.runtimeAnimatorController = table; an.Rebind(); an.Update(0); return an;
     }
     static bool Put(Animator an, string name, float v) // 制御表へ値を1つ入れる。その名前が無ければ false
     {
@@ -298,8 +340,8 @@ public static class HitohakoStage
             var data = Kit.HitohakoData.Load(); var bones = prefab.GetComponentsInChildren<VRCPhysBone>(true);
             foreach (var c in data.physbones)
             {
-                var p = bones.Where(q => q.rootTransform != null && q.rootTransform.name == c.root).ToArray(); var touch = VRC.Dynamics.VRCPhysBoneBase.AdvancedBool.False;
-                T(p.Length == 1 && Near(p[0].pull, c.pull) && Near(p[0].spring, c.spring) && Near(p[0].stiffness, c.stiffness) && Near(p[0].gravity, c.gravity) && Near(p[0].gravityFalloff, c.falloff) && Near(p[0].immobile, c.immobile) && Near(p[0].maxAngleX, c.maxAngle) && Near(p[0].radius, c.radius) && p[0].colliders.Count(q => q != null) == c.colliders.Length && (p[0].allowGrabbing == touch) == c.noTouch && (p[0].allowCollision == touch) == c.noTouch, "揺れの値 " + c.name);
+                var p = bones.Where(q => q.rootTransform != null && q.rootTransform.name == c.root).ToArray(); var touch = VRC.Dynamics.VRCPhysBoneBase.AdvancedBool.False; var polar = Maybe<float[]>(c, "polar"); var bend = polar != null && polar.Length == 3 ? polar[1] : c.maxAngle; // own: 自分の手だけに触れる（つかめない）。polar: 曲がる上限が、向きごとに違う
+                T(p.Length == 1 && Near(p[0].pull, c.pull) && Near(p[0].spring, c.spring) && Near(p[0].stiffness, c.stiffness) && Near(p[0].gravity, c.gravity) && Near(p[0].gravityFalloff, c.falloff) && Near(p[0].immobile, c.immobile) && Near(p[0].maxAngleX, bend) && Near(p[0].radius, c.radius) && p[0].colliders.Count(q => q != null) == c.colliders.Length && (p[0].allowGrabbing == touch) == (c.noTouch || Maybe<bool>(c, "own")) && (p[0].allowCollision == touch) == c.noTouch, "揺れの値 " + c.name);
             }
             T(bones.Length == data.physbones.Length + 1 && bones.Count(q => q.rootTransform != null && q.transform.IsChildOf(prefab.transform.Find(Navi))) == 1, "揺れの部品は、ひとはこ " + data.physbones.Length + " とちびコハコ 1（全部で " + bones.Length + "）");
             var all = prefab.GetComponentsInChildren<SkinnedMeshRenderer>(true).SelectMany(r => r.sharedMaterials).Where(m => m != null).Distinct().ToArray(); var glow = data.materials.SingleOrDefault(m => m.floats.Any(f => f.k == "_UseEmission" && f.v > .5f)); var lit = all.Where(Shining).ToArray(); var names = string.Join("、", lit.Select(m => m.name));
@@ -349,6 +391,86 @@ public static class HitohakoStage
         finally { UnityEngine.Object.DestroyImmediate(go); }
     }
 
+    // ---- 書き出した物の「ふれる」（naginata-spec の12節）: 一式の検査を、書き出した物の写しで、もう一度流す。編集中の体で合っていても、書き出しで外れたら、VRChat では触れないため。返すのは、合わない訳（空なら合格）
+    static string Touch(GameObject prefab)
+    {
+        var check = Own("CheckTouch"); if (check == null) return ""; var lines = new List<string>(); var go = UnityEngine.Object.Instantiate(prefab);
+        try
+        {
+            var navi = go.transform.Find(Navi); var data = Kit.HitohakoData.Load(); var sway = go.GetComponentsInChildren<VRCPhysBone>(true).Where(p => !p.transform.IsChildOf(navi)).ToArray(); var names = sway.Select(p => p.name).ToArray(); var want = data.physbones.Select(p => "PB_" + p.name).ToArray(); var odd = want.Except(names).Concat(names.Except(want)).ToArray();
+            if (names.Length != want.Length || odd.Length != 0) lines.Add("不合格 ふれる: 揺れの部品が " + names.Length + "個（" + want.Length + "個のはず" + (odd.Length == 0 ? "" : "。合わない名前 " + string.Join("、", odd)) + "）"); // 一式の検査は、書き出しで部品が消えても気付かない
+            check.Invoke(null, new object[] { go, data, sway, go.GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(s => !s.transform.IsChildOf(navi)).ToArray(), (Action<bool, string>)((ok, s) => lines.Add((ok ? "合格  " : "不合格 ") + s)) });
+        }
+        catch (Exception e) { lines.Add("不合格 ふれる: 途中で止まった " + Why(e)); }
+        finally { UnityEngine.Object.DestroyImmediate(go); }
+        var bad = lines.Where(l => l.StartsWith("不合格 ", StringComparison.Ordinal)).ToArray(); File.WriteAllLines(Out("fureru.txt"), lines); Say("書き出した物の「ふれる」: " + lines.Count + "件のうち、不合格 " + bad.Length + "件"); return bad.Length != 0 ? string.Join(" / ", bad) : Touched(lines);
+    }
+
+    // ---- 書き出した物の、手持ちの薙刀（naginata-spec の12節の表）。指の場所のほかは、1つでも違えば止める。返すのは、合わない訳（空なら合格）
+    const string Blade = "Naginata", SdkHands = "404d228aeae421f4590305bc4cdaba16"; // 薙刀の形の部品の名前（右手の骨の下の Te/Oku の中）・SDK の手の合図の動き（vrc_AvatarV3HandsLayer）の番号
+    [Serializable] class NagiMesh { public float[] edge = null; }
+    [Serializable] class NagiParam { public string name = null, label = null; }
+    [Serializable] class NagiHand { public string layer = null, state = null, clip = null; }
+    [Serializable] class NagiPoint { public string h = null; public float[] p = null; }
+    [Serializable] class NagiForm { public string key = null, label = null; public float[] pos = null, rot = null; public NagiPoint[] joints = null; }
+    [Serializable] class NagiFile { public int triangles = 0; public NagiMesh mesh = null; public NagiParam[] @params = null; public NagiHand[] hands = null; public NagiForm[] forms = null; public NagiForm Form { get { return forms.Single(f => f.key == cur.Id); } } } // 一式の薙刀の表（Data/naginata.json）のうち、ここで使う所
+    static NagiFile Nagi() { return JsonUtility.FromJson<NagiFile>(File.ReadAllText(Root + "/Naginata/Data/naginata.json")); }
+    static Vector3 V(float[] a) { return new Vector3(a[0], a[1], a[2]); }
+    static long Triangles(Mesh m) { return m == null ? 0 : Enumerable.Range(0, m.subMeshCount).Sum(i => (long)m.GetIndexCount(i)) / 3; }
+    static string Naginata(GameObject prefab)
+    {
+        var text = new StringBuilder(); var off = new List<string>(); var count = 0; void T(bool ok, string s) { count++; if (!ok) off.Add(s); text.AppendLine((ok ? "同じ" : "違う") + "\t" + s); } var made = new List<GameObject>(); GameObject Copy() { var o = UnityEngine.Object.Instantiate(prefab); made.Add(o); return o; }
+        try
+        {
+            var d = Nagi(); var form = d.Form; var go = Copy(); var hand = go.GetComponent<Animator>().GetBoneTransform(HumanBodyBones.RightHand); var all = go.GetComponentsInChildren<MeshFilter>(true).Where(m => m.name == Blade).ToArray(); if (hand == null || all.Length != 1 || !all[0].transform.IsChildOf(hand)) throw new Exception("薙刀が、右手の骨の下に1つだけ、になっていない（" + all.Length + "）");
+            // 制御表を付ける前の立ち姿で見る: 場所・向き・隠れている所・形・材質・マスク
+            var item = all[0].transform; var back = Quaternion.Inverse(go.transform.rotation); var rest = back * hand.rotation; var gap = (back * (item.position - hand.position) - V(form.pos)).magnitude * 1000; var tilt = Quaternion.Angle(back * item.rotation, new Quaternion(form.rot[0], form.rot[1], form.rot[2], form.rot[3]));
+            T(gap < 1 && tilt < 1 && (item.lossyScale - Vector3.one).magnitude < .01f, "手からの場所と向きと大きさが表と同じ（差 " + gap.ToString("0.00", CultureInfo.InvariantCulture) + "mm・" + tilt.ToString("0.00", CultureInfo.InvariantCulture) + "度・大きさ " + item.lossyScale.x.ToString("0.###", CultureInfo.InvariantCulture) + "）");
+            var above = new List<string>(); for (var t = item.parent; t != hand; t = t.parent) if (!t.gameObject.activeSelf) above.Add(t.name); T(!item.gameObject.activeSelf && above.Count == 0, "着た直後は手ぶら（隠れているのは薙刀だけ" + (above.Count == 0 ? "" : "ではない: " + string.Join("、", above)) + "）");
+            var skin = item.GetComponent<MeshRenderer>(); var paint = skin == null ? new Material[0] : skin.sharedMaterials; T(Triangles(all[0].sharedMesh) == d.triangles && skin != null && skin.enabled && paint.Length == 1 && paint[0] != null && paint[0].shader != null && paint[0].GetTexture("_MainTex") != null, "三角形 " + Triangles(all[0].sharedMesh) + "・材質 " + paint.Length + "（色の絵が入っている）");
+            // 設定とメニュー
+            var desc = go.GetComponent<VRCAvatarDescriptor>(); var sync = desc.expressionParameters.parameters; var menu = desc.expressionsMenu.controls; T(d.@params.Select(p => p.name).OrderBy(x => x).SequenceEqual(BladeLine.Steps.Select(s => s.name).Distinct().OrderBy(x => x)), "切り替える設定は、表の2つ（" + string.Join("、", d.@params.Select(p => p.name)) + "）");
+            foreach (var p in d.@params)
+            {
+                var mine = sync.Where(q => q.name == p.name).ToArray(); T(mine.Length == 1 && mine[0].valueType == VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionParameters.ValueType.Bool && mine[0].defaultValue == 0 && !mine[0].saved && mine[0].networkSynced, "設定「" + p.label + "」は1つだけで、はじめは切・保存しない・ほかの人にも届く（" + mine.Length + "）");
+                var show = menu.Count(c => c.name == p.label && c.parameter != null && c.parameter.name == p.name && c.value == 1 && c.type == VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionsMenu.Control.ControlType.Toggle); T(show == 1, "メニューの一番上に「" + p.label + "」が1つある（" + show + "）");
+            }
+            T(menu.Count <= 8 && desc.expressionParameters.CalcTotalCost() <= 256, "メニューの一番上は " + menu.Count + " 個（8 個まで）、同期する量は " + desc.expressionParameters.CalcTotalCost() + "（256 まで）");
+            // 動きの入れ方
+            var fx = Layer(go, VRCAvatarDescriptor.AnimLayerType.FX); T(!fx.isDefault && fx.animatorController != null && fx.mask == null, "FX の動きに、動かす物を絞るマスクが無い（あると、VRChat では刃の向きが変わらない）");
+            var te = Layer(go, VRCAvatarDescriptor.AnimLayerType.Gesture); T(!te.isDefault && te.animatorController != null && te.mask != null && Enumerable.Range(0, (int)AvatarMaskBodyPart.LastBodyPart).Select(i => (AvatarMaskBodyPart)i).All(p => te.mask.GetHumanoidBodyPartActive(p) == (p == AvatarMaskBodyPart.LeftFingers || p == AvatarMaskBodyPart.RightFingers)), "手の合図の動きが入っていて、動かすのは指だけ");
+            // 出す・しまう・刃を返す（8手）。刃の向きは、手の骨から見て測る（制御表を付けると、腕の姿勢が変わるため）
+            var an = Started(go); string See() { return BladeLine.Seen(item.gameObject.activeSelf, (rest * (Quaternion.Inverse(hand.rotation) * (item.rotation * V(d.mesh.edge)))).x); } void Run(params Animator[] who) { for (var i = 0; i < 30; i++) foreach (var a in who) a.Update(1 / 60f); }
+            Run(an); T(See() == BladeLine.Empty, "0手目 何もしない: " + See()); var n = 0;
+            foreach (var (name, on, want) in BladeLine.Steps) { var known = Put(an, name, on); Run(an); var got = See(); T(known && got == want, ++n + "手目 「" + d.@params.Single(p => p.name == name).label + "」を" + (on == 1 ? "入れる" : "切る") + ": " + got + (got == want ? "" : "（決まりは " + want + "）") + (known ? "" : "（設定が無い）")); }
+            // 手の合図: 薙刀を しまう → 持つ → しまう の順に、合図 0〜7 を両手に入れる。足した「握る」「添える」のほかは、SDK の元の動きと同じ段にいる（しまっている間も、持っていて添えない左手も、いつもの合図のまま）
+            var ours = Started(Copy(), te.animatorController); var plain = Started(Copy(), AssetDatabase.LoadAssetAtPath<RuntimeAnimatorController>(AssetDatabase.GUIDToAssetPath(SdkHands))); int At(Animator a, string layer) { return Enumerable.Range(0, a.layerCount).Single(i => a.GetLayerName(i).Contains(layer)); } int Now(Animator a, string layer) { return a.GetCurrentAnimatorStateInfo(At(a, layer)).shortNameHash; }
+            foreach (var hold in new[] { 0, 1, 0 })
+                for (var g = 0; g < 8; g++)
+                {
+                    foreach (var a in new[] { ours, plain }) foreach (var side in new[] { "Left", "Right" }) if (!Put(a, "Gesture" + side, g) || !Put(a, "Gesture" + side + "Weight", g == 0 ? 0 : 1)) throw new Exception("手の合図の設定が無い"); if (!Put(ours, BladeLine.Steps[0].name, hold)) throw new Exception("手の合図の動きに、薙刀の設定が無い"); var seen = d.hands.Select(h => new HashSet<int>()).ToArray(); for (var i = 0; i < 30; i++) { foreach (var a in new[] { ours, plain }) a.Update(1 / 60f); if (i >= 18) for (var k = 0; k < seen.Length; k++) seen[k].Add(Now(ours, d.hands[k].layer)); } // 段の移り変わりは 0.1 秒。0.3 秒より後は動かないはず（条件が抜けると、2つの段を行ったり来たりする）
+                    for (var k = 0; k < seen.Length; k++)
+                    {
+                        var h = d.hands[k]; bool grip = Now(ours, h.layer) == Animator.StringToHash(h.state), same = grip || Now(ours, h.layer) == Now(plain, h.layer), still = seen[k].Count == 1; var want = BladeLine.Grips(hold == 1, h.clip == "R", g);
+                        T(grip == want && same && still, (hold == 1 ? "持って" : "しまって") + "、手の合図 " + g + ": " + (h.clip == "R" ? "右手は「握る」" : "左手は「添える」") + (grip ? "になる" : "にならない") + (grip != want ? "（決まりと逆）" : same ? "" : "が、いつもの合図とも違う") + (still ? "" : "（行ったり来たりして、落ち着かない）"));
+                    }
+                }
+            // 指の場所（知らせるだけ）: 両手がグーで薙刀を持った時の、表の場所との差
+            foreach (var side in new[] { "Left", "Right" }) Put(ours, "Gesture" + side, 1); Put(ours, BladeLine.Steps[0].name, 1); Run(ours); var far = new List<string>();
+            foreach (var h in d.hands)
+            {
+                var side = h.clip == "R" ? "Right" : "Left"; var palm = ours.GetBoneTransform(side == "Right" ? HumanBodyBones.RightHand : HumanBodyBones.LeftHand); var still = back * Rest(prefab, palm.name).rotation; float worst = 0; var where = "";
+                foreach (var j in form.joints.Where(j => j.h.StartsWith(side, StringComparison.Ordinal) && !j.h.EndsWith("Tip", StringComparison.Ordinal))) { var t = ours.GetBoneTransform((HumanBodyBones)Enum.Parse(typeof(HumanBodyBones), j.h)); var away = t == null ? 999 : (still * (Quaternion.Inverse(palm.rotation) * (t.position - palm.position)) - V(j.p)).magnitude * 1000; if (away > worst) { worst = away; where = j.h; } }
+                far.Add((side == "Right" ? "右手" : "左手") + " " + worst.ToString("0.0", CultureInfo.InvariantCulture) + "mm（" + where + "）");
+            }
+            text.AppendLine("参考\t握った時の指の節と、表の場所との差のいちばん大きい所: " + string.Join("、", far)); Say("薙刀を握った時の指の節と、表の場所との差のいちばん大きい所（知らせるだけ）: " + string.Join("、", far));
+        }
+        catch (Exception e) { off.Add("途中で止まった " + Why(e)); text.AppendLine("途中で止まった " + Why(e)); }
+        finally { foreach (var o in made) UnityEngine.Object.DestroyImmediate(o); }
+        File.WriteAllText(Out("naginata.txt"), text.ToString()); Say("薙刀の場所・出し入れ・刃の向き・手の合図: " + count + "項目のうち、決まりと違う物 " + off.Count + "項目"); return string.Join(" / ", off.Take(5));
+    }
+    static Transform Rest(GameObject prefab, string bone) { return prefab.GetComponentsInChildren<Transform>(true).First(t => t.name == bone && !t.IsChildOf(prefab.transform.Find(Navi))); } // 書き出した物そのまま（立ち姿）の骨。ちびコハコにも、同じ名前の骨がある
+
     static async Task Inspect()
     {
         var saved = Sha(Scene); var builder = Builder(); var errors = Issues(builder, Fresh().gameObject); if (errors != 0) { End("failed: SDK の画面に誤りが " + errors + "件ある"); return; }
@@ -373,7 +495,7 @@ public static class HitohakoStage
         try
         {
             var go = bundle.LoadAsset<GameObject>(bundle.GetAllAssetNames().First(a => a.EndsWith(".prefab", StringComparison.Ordinal))); var skins = go.GetComponentsInChildren<SkinnedMeshRenderer>(true); var human = go.GetComponent<Animator>().avatar; var d = go.GetComponent<VRCAvatarDescriptor>();
-            var lost = go.GetComponentsInChildren<Component>(true).Count(c => c == null) + skins.Sum(s => s.bones.Count(b => b == null) + s.sharedMaterials.Count(m => m == null || m.shader == null)); var triangles = skins.Sum(s => Enumerable.Range(0, s.sharedMesh.subMeshCount).Sum(i => (long)s.sharedMesh.GetIndexCount(i))) / 3;
+            var lost = go.GetComponentsInChildren<Component>(true).Count(c => c == null) + skins.Sum(s => s.bones.Count(b => b == null) + s.sharedMaterials.Count(m => m == null || m.shader == null)); var triangles = skins.Sum(s => Triangles(s.sharedMesh)) + go.GetComponentsInChildren<MeshFilter>(true).Sum(m => Triangles(m.sharedMesh));
             var fx = d.baseAnimationLayers.First(l => l.type == VRCAvatarDescriptor.AnimLayerType.FX).animatorController; var sync = d.expressionParameters; var own = Kit.HitohakoData.Load(); var table = own.ft;
             Func<string, bool, bool, bool> off = (n, save, send) => sync != null && sync.parameters.Count(p => p.name == n) == 1 && sync.parameters.Any(p => p.name == n && p.valueType == VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionParameters.ValueType.Bool && p.defaultValue == 0 && p.saved == save && p.networkSynced == send); // はじめは切の入切が、1つだけある
             var parts = new[] { ("人型", human != null && human.isValid && human.isHuman), ("口の形", d.VisemeSkinnedMesh != null && d.VisemeBlendShapes.Length == 15 && d.VisemeBlendShapes.All(s => d.VisemeSkinnedMesh.sharedMesh.GetBlendShapeIndex(s) >= 0)), ("表情の切り替え", fx != null), ("メニュー", d.expressionsMenu != null && sync != null), ("壊れた部品なし", lost == 0),
@@ -381,6 +503,7 @@ public static class HitohakoStage
                 ("ぐるぐる目と頬の赤みの形", own.extras.Length == cur.Extras && own.extras.All(e => d.VisemeSkinnedMesh.sharedMesh.GetBlendShapeIndex(e.shape) >= 0)), ("ぐるぐる目と頬の赤みの入切（はじめは切・保存しない）", own.extras.All(e => off(e.param, false, true) && off(e.auto, false, true))), ("合図の顔で自動の入切（はじめは切・同期しない）", off(own.auto.param, true, false)) };
             var missing = parts.Where(p => !p.Item2).Select(p => p.Item1).ToArray(); if (missing.Length != 0) throw new Exception("書き出した物に足りない: " + string.Join("、", missing));
             Say("書き出した物を開き直した: 形 " + skins.Length + "、三角形 " + triangles + "、揺れ " + go.GetComponentsInChildren<VRCPhysBone>(true).Length + "、" + string.Join("・", parts.Select(p => p.Item1)) + "。同期 " + sync.CalcTotalCost() + " / 256、動き " + fx.animationClips.Length); Follow(go); Auto(go); Kohako(go);
+            var odd = new[] { ("ふれる", Touch(go)), ("薙刀", Armed ? Naginata(go) : "") }.Where(p => p.Item2 != "").Select(p => p.Item1 + ": " + p.Item2).ToArray(); if (odd.Length != 0) throw new Exception("書き出した物が決まりと違う: " + string.Join(" / ", odd));
         }
         finally { bundle.Unload(true); }
     }
