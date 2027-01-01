@@ -155,7 +155,8 @@
     (ok "見直しても正しい" (first (call w "miru")) (second (call w "miru")))
     (ok "git に置く物に、アバターの ID も、本人の言葉も、返信の番号も入らない" (not-any? #(re-find #"avtr_|採用し|reply_id|event=" (slurp (str %))) (filter fs/regular-file? (map #(str (:repo w) "/" hanei "/" %) ["kyoka.json" "kustomization.yaml" "uke/relay.yaml"]))))
     (let [b (dissoc (permit-of w) :until) l (slurp (:ledger w))] (make w) (ok "マージの前に作り直しても、番号も計画も台帳も同じ" (and (= b (dissoc (permit-of w) :until)) (= l (slurp (:ledger w))))))
-    (make w "--together" "false") (ok "1着ずつ開く許可も作れる" (false? (:together (permit-of w)))) (make w))
+    (make w "--together" "false") (ok "1着ずつ開く許可も作れる" (false? (:together (permit-of w)))) (make w)
+    (refuses w "まとめて開く許可は作らない（次の着の絵と表紙から、質感が抜ける。仕様の4節の7）" "まとめて開く方式は、いまは使えない" #(make w "--together" "true")))
   (let [f (str (:repo w) "/" hanei "/kyoka.json") b (slurp f)]
     (spit f (str/replace b "boxp-9-1" "boxp-9-7")) (ok "手で番号を変えると、口と合わないのが分かる" (not (first (call w "miru"))))
     (spit f (str/replace b "VeryPoor" "Good")) (ok "手で形を壊すと分かる" (not (first (call w "miru")))) (spit f b)

@@ -137,6 +137,7 @@
                   "（担当向け）許可の照合: " ticket " `" (mark ticket outfits sha) "` 答え=1 回=" run))))
 (defn tsukuru "承認から、許可・計画・台帳の「結果待ち」を作る" [{:keys [ticket cd sets kit ledger out mae together] :as o}]
   (series/need o :ticket :cd :sets :kit :out)
+  (when (= "true" together) (stop "まとめて開く方式は、いまは使えない（次の着の絵と表紙から、前の着が使っていない質感が抜ける。仕様の4節の7）。--together を付けずに作る"))
   (let [h (hours o) _ (check-place o) outfits (read-sets sets) facts (read-kit kit outfits) kit {:file (str (fs/absolutize kit)) :sha256 (series/sha256 kit) :bytes (fs/size kit)} m (mark ticket outfits (:sha256 kit))
         a (approval o ticket cd) no (unapproved {:text (:text a) :event (:event a) :ticket ticket :outfits outfits :mark m :questions (questions o ticket) :known (known-labels (series/load-ledger ledger))}) _ (when no (stop no))
         ks (past o) live (first ks) before (or (when (and live (not= "none" (:permit live)) (pos? (left-s live))) live) (first (filter #(= [ticket cd] [(get-in % [:basis :ticket]) (get-in % [:basis :cd])]) ks)))
