@@ -22,6 +22,8 @@ resources:
   - comfyui-gateway-envoy-config.yaml
   - comfyui-gateway-deployment.yaml
   - data-mirror.yaml
+  # 隔離復元の検査（spec §7-7）。合格を記録したら外す。
+  - data-mirror-verify.yaml
 
 configMapGenerator:
   - name: sd-intake-code

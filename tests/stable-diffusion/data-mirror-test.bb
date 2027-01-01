@@ -387,6 +387,42 @@
          (and (= "30Gi" (get-in pvc [:spec :resources :requests :storage]))
               (= "Prune=false,Delete=false" (get-in pvc [:metadata :annotations :argocd.argoproj.io/sync-options]))))))
 
+;; --- 隔離復元の検査（§7-7 の sd-data-mirror。検査の間だけ在る） ---
+(when (fs/exists? (str app "/data-mirror-verify.yaml"))
+  (section "隔離復元の検査"
+  (let [n "sd-data-mirror-drive-verify-1" size (str (* 30 GiB))
+        ds (docs (str app "/data-mirror-verify.yaml"))
+        one (fn [kind] (first (filter #(= kind (:kind %)) ds)))
+        pv (one "PersistentVolume") pvc (one "PersistentVolumeClaim") job (one "Job")
+        vol (first (docs (str root "/argoproj/codex-drive-backup/target/sd-data-mirror-verify-1-volume.yaml")))
+        mirror-tpl (get-in (first (filter #(= "CronJob" (:kind %)) (docs (str app "/data-mirror.yaml")))) [:spec :jobTemplate :spec :template])
+        tpl (get-in job [:spec :template]) pod (:spec tpl) c (first (:containers pod)) mc (first (get-in mirror-tpl [:spec :containers]))
+        off (set (mapcat :matchFileNames (filter #(false? (:enabled %)) (:packageRules (json/parse-string (slurp (str root "/renovate.json")) true)))))]
+    (check "足すのは PV・PVC・Job が 1 つずつ" (= {"PersistentVolume" 1 "PersistentVolumeClaim" 1 "Job" 1} (frequencies (map :kind ds))))
+    (check "戻す volume は別名で、30 GiB・副本 1・usb-ssd・宛先 codex-drive・定期 job なし"
+           (and (= [n "longhorn-system" size 1 ["usb-ssd"] "codex-drive"] ((juxt #(get-in % [:metadata :name]) #(get-in % [:metadata :namespace]) #(str (get-in % [:spec :size])) #(get-in % [:spec :numberOfReplicas])
+                                                                                 #(vec (get-in % [:spec :diskSelector])) #(get-in % [:spec :backupTargetName])) vol))
+                (nil? (get-in vol [:metadata :labels])) (nil? (get-in vol [:spec :recurringJobSelector]))))
+    (check "戻す元は codex-drive の世代 1 つ" (re-matches #"s3://codex@us-east-1/\?backup=backup-[0-9a-f]{16}&volume=pvc-[0-9a-f-]{36}" (str (get-in vol [:spec :fromBackup]))))
+    (check "PV は戻した volume だけを指し、消しても volume の始末は Argo に任せる" (= [n "driver.longhorn.io" "ext4" "Retain" size ["ReadWriteOnce"] "stable-diffusion" n]
+                                                                      [(get-in pv [:spec :csi :volumeHandle]) (get-in pv [:spec :csi :driver]) (get-in pv [:spec :csi :fsType]) (get-in pv [:spec :persistentVolumeReclaimPolicy])
+                                                                       (str (get-in pv [:spec :capacity :storage])) (vec (get-in pv [:spec :accessModes])) (get-in pv [:spec :claimRef :namespace]) (get-in pv [:spec :claimRef :name])]))
+    (check "PVC はその PV だけに付く" (= [n (get-in pv [:metadata :name]) (get-in pv [:spec :storageClassName]) size]
+                                [(get-in pvc [:metadata :name]) (get-in pvc [:spec :volumeName]) (get-in pvc [:spec :storageClassName]) (str (get-in pvc [:spec :resources :requests :storage]))]))
+    (check "使う PVC は戻した物だけで、PVC もマウントも読み取り専用"
+           (and (= [{:claimName n :readOnly true}] (mapv #(into {} %) (keep :persistentVolumeClaim (:volumes pod))))
+                (true? (:readOnly (first (filter #(= (last (:command c)) (:mountPath %)) (:volumeMounts c)))))))
+    (check "写しと同じ image・権限・コードで、verify を動かす"
+           (and (= (:image mc) (:image c)) (= (:securityContext mc) (:securityContext c)) (= (:securityContext (:spec mirror-tpl)) (:securityContext pod))
+                (= ["bb" "/app/data-mirror.clj" "verify"] (vec (butlast (:command c))))
+                (= "sd-data-mirror-code" (some #(get-in % [:configMap :name]) (:volumes pod)))
+                (some #{{:name "LANG" :value "C.UTF-8"}} (map #(into {} %) (:env c)))))
+    (check "1 回だけで、やり直さない" (= [0 "Never"] [(get-in job [:spec :backoffLimit]) (:restartPolicy pod)]))
+    (check "API の権限も Secret も持たない" (and (false? (:automountServiceAccountToken pod)) (nil? (:serviceAccountName pod)) (not (str/includes? (pr-str pod) "secret"))))
+    (check "通信はできない（写しと同じ NetworkPolicy が当たる）" (and (seq (get-in tpl [:metadata :labels])) (= (get-in mirror-tpl [:metadata :labels]) (get-in tpl [:metadata :labels]))))
+    (check "kustomization に載っている" (some #{"data-mirror-verify.yaml"} (:resources (first (docs (str app "/kustomization.yaml"))))))
+    (check "renovate は 1 回だけの Job に触らない" (contains? off "argoproj/stable-diffusion/data-mirror-verify.yaml")))))
+
 (doseq [[title f] @sections :let [[out ms] @f]] (println (str "## " title " (" ms " ms)")) (print out) (flush))
 (fs/delete-tree scratch {:force true})
 (shutdown-agents)
