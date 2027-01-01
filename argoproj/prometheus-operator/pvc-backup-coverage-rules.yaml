@@ -21,86 +21,6 @@ spec:
     - name: pvc-backup-coverage.rules
       rules:
         # --- 例外 ---
-        # 本人の判断待ち。期限 2027-01-14 00:00 UTC。日次を始めると、BOXP-1288 が巻の中に残した
-        # 更新前の控え（snapshot boxp1288-pre113-*）が消えるため（spec §7-2 の区分 C）。
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: kohako-studio
-            persistentvolumeclaim: kohako-studio-data
-            reason: owner-decision
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: kohako-studio
-            persistentvolumeclaim: kohako-studio-drama3-data
-            reason: owner-decision
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: kohako-studio
-            persistentvolumeclaim: kohako-studio-tts-data
-            reason: owner-decision
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: langfuse
-            persistentvolumeclaim: data-langfuse-clickhouse-0
-            reason: owner-decision
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: langfuse
-            persistentvolumeclaim: data-langfuse-minio-0
-            reason: owner-decision
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: langfuse
-            persistentvolumeclaim: data-langfuse-postgres-0
-            reason: owner-decision
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: lean-reading
-            persistentvolumeclaim: lean-reading-home
-            reason: owner-decision
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: monitoring
-            persistentvolumeclaim: grafana-pvc
-            reason: owner-decision
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: monitoring
-            persistentvolumeclaim: lolice-dora-metrics
-            reason: owner-decision
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: palserver-2
-            persistentvolumeclaim: palserver-2-saved-claim
-            reason: owner-decision
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: palserver
-            persistentvolumeclaim: palserver-saved-claim-v2
-            reason: owner-decision
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: vrchat-unity
-            persistentvolumeclaim: vrchat-unity-home
-            reason: owner-decision
-        - record: pvc_backup:exemption:until_seconds
-          expr: vector(1799884800)
-          labels:
-            namespace: vrchat-unity
-            persistentvolumeclaim: vrchat-unity-project
-            reason: owner-decision
         # Longhorn の巻ではない（golyat-4 のディスクの上のフォルダ）ので、毎日 PVC sd-data-mirror へ写し、そちらを backup する
         # （argoproj/stable-diffusion/data-mirror.yaml、spec §7-6b）。写し先の PVC が無くなったら、期限の前でも効かない。
         # 写しと backup が止まったことは、sd-data-mirror の PvcBackupMissing が知らせる。期限 2027-06-30 00:00 UTC。
@@ -113,7 +33,8 @@ spec:
             namespace: stable-diffusion
             persistentvolumeclaim: sd-webui-data
             reason: mirrored
-        # アプリを止めている巻（BOXP-1508）。日次は attached の巻だけに動く。止めた後の状態は backup-1522a20261228184 にある。
+        # アプリを止めている 2 巻。日次は attached の巻だけに動く。止めた後の状態は、ark（BOXP-1508）が backup-1522a20261228184、
+        # drama3（BOXP-1528）が backup-1528d32026122901 にある。
         # 期限 2027-03-31 00:00 UTC。
         # Pod がこの PVC を使い始めたら（kubelet の値が出たら）、期限の前でも効かない。
         - record: pvc_backup:exemption:until_seconds
@@ -124,6 +45,15 @@ spec:
           labels:
             namespace: ark-survival-ascended
             persistentvolumeclaim: ark-server-data-claim
+            reason: stopped
+        - record: pvc_backup:exemption:until_seconds
+          expr: |
+            vector(1806451200)
+            unless on ()
+            kubelet_volume_stats_used_bytes{namespace="kohako-studio", persistentvolumeclaim="kohako-studio-drama3-data"}
+          labels:
+            namespace: kohako-studio
+            persistentvolumeclaim: kohako-studio-drama3-data
             reason: stopped
 
         # --- 判定 ---

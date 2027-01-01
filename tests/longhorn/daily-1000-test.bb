@@ -1,5 +1,5 @@
 #!/usr/bin/env bb
-;; BOXP-1528: 12/29 に退避した 13 巻の日次（10:00 UTC）と、止まっている drama3 の 1 回だけの backup の静的テスト。
+;; BOXP-1528: 12/29 に退避した 13 巻の日次（10:00 UTC）の静的テスト。止まっている drama3 の日次は、アプリが使い始めた日から動く。
 ;; 期待値は Obsidian Projects/codex-drive-backup/spec.md §7-4b（表・置き場・drama3）から取る。
 ;; 使い方: bb tests/longhorn/daily-1000-test.bb
 (require '[babashka.fs :as fs]
@@ -21,6 +21,7 @@
 (def daily-in-target
   {"drive-studio-data" "pvc-2c18da1d-1286-4a8e-ad21-d5a5e9833efb"
    "drive-studio-tts" "pvc-cad21c5b-f44a-41e6-b7a2-3add70976c11"
+   "drive-studio-drama3" "pvc-501f1d95-11fa-4577-91a7-938438e8dce9"
    "drive-langfuse-clickhouse" "pvc-4724f3ae-1c78-4cd7-806e-f8e1557bded7"
    "drive-langfuse-minio" "pvc-73aa4c95-7b31-4fde-93cb-22703789c09a"
    "drive-langfuse-postgres" "pvc-dba0ceae-dc34-4ff8-924f-fbd2fc24c8f6"
@@ -36,7 +37,6 @@
                        :numberOfReplicas 2 :size "1073741824" :accessMode "rwo" :frontend "blockdev"}]
    "drive-palserver-2" ["argoproj/palserver-2/" "palserver-2-saved-claim"
                         {:numberOfReplicas 2 :size "1073741824" :accessMode "rwo" :frontend "blockdev"}]})
-(def drama3 "pvc-501f1d95-11fa-4577-91a7-938438e8dce9")
 
 (defn plain [m] (into {} m))
 (defn vname [d] (get-in d [:metadata :name]))
@@ -48,7 +48,7 @@
 
 ;; --- 日次の job ---
 (let [jobs (docs "argoproj/longhorn/recurring-jobs-drive-1000.yaml")]
-  (check "10:00 の job は、動いている 12 巻に 1 つずつ"
+  (check "10:00 の job は、13 巻に 1 つずつ"
          (= (sort (concat (keys daily-in-target) (keys daily-in-palserver))) (sort (map vname jobs))))
   (check "job の一覧は kustomization に載っている" (listed? "argoproj/longhorn/" "recurring-jobs-drive-1000.yaml"))
   (check "job はどれも longhorn-system の RecurringJob で、Argo の prune/delete で消さない"
@@ -63,15 +63,15 @@
 ;; --- 巻の宛先とラベル ---
 (let [vols (docs (str target "daily-1000/volumes.yaml"))
       job-of (into {} (map (fn [[j v]] [v j])) daily-in-target)]
-  (check "target に置くのは、日次の 10 巻と drama3 だけ" (= (sort (cons drama3 (vals daily-in-target))) (sort (map vname vols))))
+  (check "target に置くのは、palserver の 2 巻を除いた 11 巻だけ" (= (sort (vals daily-in-target)) (sort (map vname vols))))
   (check "巻の一覧は kustomization に載っている" (listed? target "daily-1000/volumes.yaml"))
   (doseq [v vols]
     (check (str (vname v) " は宛先だけの部分マニフェストで、Argo の prune/delete で消さない")
            (and (= ["longhorn.io/v1beta2" "Volume" "longhorn-system"] [(:apiVersion v) (:kind v) (get-in v [:metadata :namespace])])
                 (= {:backupTargetName "codex-drive"} (plain (:spec v)))
                 (kept-by-argo? v)))
-    (check (str (vname v) " のラベルは " (or (job-of (vname v)) "無し（1 回だけの backup が終わるまで）"))
-           (= (if-let [j (job-of (vname v))] (job-label j) {}) (plain (get-in v [:metadata :labels]))))))
+    (check (str (vname v) " のラベルは " (job-of (vname v)))
+           (= (job-label (job-of (vname v))) (plain (get-in v [:metadata :labels]))))))
 
 (doseq [[job [dir volume spec]] daily-in-palserver
         :let [vols (filter #(= "Volume" (:kind %)) (docs (str dir "volume.yaml")))
@@ -90,21 +90,8 @@
   (check "同じ Volume を 2 か所に書かない（Argo CD のアプリどうしの取り合いを防ぐ）" (and (seq names) (apply distinct? names))))
 
 ;; --- drama3 の 1 回だけの backup ---
-(let [ds (docs (str target "daily-1000/once-drama3.yaml"))
-      b (first ds)]
-  (check "drama3 は Backup 1 つだけで、控えは新しく取らない" (= ["Backup"] (map :kind ds)))
-  (check "drama3 の Backup は kustomization に載っている" (listed? target "daily-1000/once-drama3.yaml"))
-  (check "drama3 は今ある控えから送る" (= (str "boxp1288-pre113-" drama3) (get-in b [:spec :snapshotName])))
-  (check "drama3 の Backup は codex-drive へ送る"
-         (= {:backup-target "codex-drive" :backup-volume drama3} (plain (get-in b [:metadata :labels]))))
-  (check "drama3 の Backup は巻の宛先を変えた後に作る" (= "1" (annotation b :argocd.argoproj.io/sync-wave)))
-  (check "drama3 の Backup は差分の形で、block の大きさは巻と同じ 2 MiB"
-         (= ["incremental" "2097152"] [(get-in b [:spec :backupMode]) (get-in b [:spec :backupBlockSize])]))
-  (check "drama3 の Backup の名前は Longhorn が付ける形と同じ" (some? (re-matches #"backup-[0-9a-f]{16}" (str (vname b)))))
-  (check "drama3 の Backup は定期 job の物ではない（保持 3 の整理で消えない）"
-         (and (seq (get-in b [:spec :labels])) (not (contains? (plain (get-in b [:spec :labels])) :RecurringJob))))
-  (check "drama3 の Backup は Git から外しても消えず、差分にもならない"
-         (and (kept-by-argo? b) (= "IgnoreExtraneous" (annotation b :argocd.argoproj.io/compare-options)))))
+(check "drama3 の 1 回だけの backup は、終わったので Git に無い（Drive の世代は消えない）"
+       (and (not (.exists (io/file root (str target "daily-1000/once-drama3.yaml")))) (not (listed? target "daily-1000/once-drama3.yaml"))))
 
 (println (if (zero? @failures) "all passed" (str @failures " failed")))
 (System/exit (if (zero? @failures) 0 1))
