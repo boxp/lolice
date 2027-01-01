@@ -102,6 +102,7 @@
     (doseq [x [(str repo "/" hanei) (str repo "/scripts/vrchat-unity") (str vault "/Tickets") (str d "/old") k]] (fs/create-dirs x))
     (fs/copy-tree (str root "/" hanei) (str repo "/" hanei) {:replace-existing true})
     (doseq [x ["hanei" "hitohako-update"]] (fs/copy-tree (str root "/scripts/vrchat-unity/" x) (str repo "/scripts/vrchat-unity/" x)))
+    ((resolve 'kyoka/put!) {:repo repo} "{\"permit\": \"none\"}\n") ; main に、使い終わった許可や、いま動いている許可が入っていても、許可なしから始める
     (spit (str repo "/argoproj/vrchat-unity/kustomization.yaml") "resources:\n  - deployment.yaml\n  - hanei\n")
     (spit (str d "/sets.tsv") (str/join (for [o outfits] (str (str/join "\t" (map o [:id :folder :name :rank :memo :tracking :braid :extras])) "\n"))))
     (doseq [[o s r] [[(outfits 0) "s-henshin" 7] [(outfits 1) "s-kani" 10]]] (let [f (str k "/" (:folder o))] (fs/create-dirs (str f "/Editor")) (spit (str f ".meta") "guid") (spit (str f "/Hitohako.fbx") "fbx") (spit (str f "/series.json") (json/generate-string {:series s :set (:id o) :revision r}))))
@@ -130,6 +131,7 @@
 (let [w (setup "make") relay #(slurp (str (:repo w) "/" hanei "/uke/relay.yaml")) kust #(slurp (str (:repo w) "/" hanei "/kustomization.yaml")) before (files w)]
   (main! w)
   (ok "はじめは、許可なしで正しい" (first (call w "miru")) (second (call w "miru")))
+  (ok "許可なしの時は、口も、口の名前の番号も無い" (and (= {:permit "none"} (permit-of w)) (str/includes? (kust) "\nresources: [] #") (str/includes? (relay) "  name: hanei-uke-none-0 # 許可ごと\n") (str/includes? (relay) "        hanei-kyoka: none # 許可ごと\n")))
   (approve! w ["CD-01" "制約" {:kind "constraint" :in-force? nil}] ["CD-02" direct {:in-force? false}])
   (refuses w "承認が有効でない（取り消し・直接書き足し）" "いま有効な【承認】ではない" #(make w))
   (approve! w ["CD-02" direct {:kind "constraint" :in-force? nil}]) (refuses w "【制約】からは作らない" "いま有効な【承認】ではない" #(make w))
