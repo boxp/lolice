@@ -3,7 +3,12 @@ kind: Volume
 metadata:
   name: palserver-saved-claim-v2
   namespace: longhorn-system
+  labels:
+    # 日次 backup（10:00 UTC）。BOXP-1528、Obsidian Projects/codex-drive-backup/spec.md §7-4b。
+    recurring-job.longhorn.io/drive-palserver: enabled
 spec:
+  # 戻す時は、行を消さずに default と書く（空の宛先は Longhorn が受け付けない）。
+  backupTargetName: codex-drive
   fromBackup: "s3://boxp-longhorn-backup@ap-northeast-1/?backup=backup-cfad6afbebd74a66&volume=pvc-085699a2-44ea-4bdd-baf6-ed37c93963ff"
   numberOfReplicas: 2
   size: "1073741824"
