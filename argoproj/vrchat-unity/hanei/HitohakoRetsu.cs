@@ -78,6 +78,29 @@ public static class PartLine
     }
 }
 
+// 胸の揺れの2つの決まり（hand-chest-spec の「常設の段が、胸の2つの決まりを見分ける」）。一式の表の印（noTouch・own）で、「触れない」着か「自分の手だけ」の着かを決め、その決まりの行だけが1回ずつ出ているかを見る。「ふれる: 」で始まる行は、PartLine が数える。whole: 検査の全部の行か（書き出した物では、ふれるの検査だけを流すので、胸元の行は無い）。返すのは、合わない訳（合っていれば空）
+public static class ChestLine
+{
+    const string Still = "触れない", Mine = "自分の手だけ";
+    static readonly (string kind, bool sway, string head)[] Rows = { (Still, true, "胸元は控えめに付いて行くだけ"), (Mine, true, "胸元の揺れは3度まで、接触は本人の手だけ"), (Mine, false, "手の接触は自分だけ。"), (Mine, false, "手の当たりの大きさ、位置、揺れ方が") };
+    public static string Wrong(IEnumerable<string> lines, bool noTouch, bool own, bool touch, bool whole)
+    {
+        if (!noTouch) return "胸の揺れの印が、「触れない」でも「自分の手だけ」でもない"; if (own && !touch) return "胸が「自分の手だけ」の着なのに、ふれるの検査が無い";
+        var kind = own ? Mine : Still; var all = lines.ToArray();
+        foreach (var r in Rows) { var n = all.Count(l => l.StartsWith("合格  " + r.head, StringComparison.Ordinal)); var want = r.kind == kind && (whole || !r.sway) ? 1 : 0; if (n != want) return "胸の検査が、「" + kind + "」の着と合わない: 「" + r.head + "」が " + n + "件（" + want + "件のはず）"; }
+        return "";
+    }
+}
+
+// 揺れの部品1つの、触れ方の設定が、一式の表の印のとおりか。own: 自分の手だけ（つかめない）。noTouch: 触れない。印なし: 前からの物で、だれの手にも触れて、つかめる。固定（pose）は、いつも切
+public static class HandLine
+{
+    public static bool Fine(bool noTouch, bool own, string hit, bool self, bool others, string grab, string pose)
+    {
+        var want = own ? "Other" : noTouch ? "False" : "True"; return hit == want && (!own || self && !others) && grab == (own || noTouch ? "False" : "True") && pose == "False";
+    }
+}
+
 // 合図の顔で自動の試しの答え合わせ。at: 合図を入れてから、出た時・消えた時の秒を順に並べた物。want: その順の、早くてもこの秒・遅くてもこの秒。回数が違えば違う（消えた後にまた出た、など）
 public static class TurnLine
 {

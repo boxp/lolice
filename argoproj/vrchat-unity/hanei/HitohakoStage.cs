@@ -17,10 +17,11 @@ public static class HitohakoStage
 {
     // Kit は、一式の台本の名前空間（どの着も作りは同じ。名前は、置く場所と同じ）
     static readonly string Mine = typeof(Kit.HitohakoBuilder).Namespace, K = "hanei." + Mine + "."; const string Dry = "Assets/HitohakoUpdate/DryRun.unity";
-    static readonly string[] SwayChecks = { "合格  揺れの二重設定がない", "合格  胸元は控えめに付いて行くだけ" }; // 揺れの項目
+    static readonly string[] SwayChecks = { "合格  揺れの二重設定がない" }; // 揺れの項目。胸元の行は、着によって違うので ChestLine が見る
     static readonly string[] KohakoChecks = { "合格  ちびコハコの肩の場所", "合格  ちびコハコは上の胸の骨に付く", "合格  ちびコハコの切り替えは", "合格  ちびコハコの動きは", "合格  ちびコハコの揺れ1つと制約", "合格  メニューの一番上に「ちびコハコ」が並ぶ", "合格  ちびコハコのメニューに「よぶ」があり", "合格  SDK の性能ランク（PC。ちびコハコ付き。" }; // 肩のちびコハコの項目。最後が性能の段階
     static readonly string[] BladeChecks = { "薙刀のまとまりが1つ", "フォーム: {0}（", "はじめは手ぶら", "設定は 2 つ。はじめは切・保存しない・ほかの人にも届く", "右手の骨に付く", "手からの場所と向きが表と同じ", "刃先は親指の側、刃はこぶしの側", "形が表と同じ", "材質は1つ", "動きの入れ方", "出す・しまう・返すが表と同じ", "右手の「握る」と左手の「添える」が表と同じ", "右手の握り: ", "　皮と柄の間 ", "左手の添え: ", "　皮と柄の間 ", "メニューの一番上に「薙刀」「薙刀の刃を返す」", "メニューの一番上は ", "同期する量 ", "三角形 " }; // 薙刀の行の書き出し（20 件の全部。「皮と柄の間」は、右手と左手で1回ずつ出る）。{0} は、その着のフォームの名前
-    static readonly string[] TouchChecks = { "前腕の当たりが左右1本ずつ", "前腕に触れて動く列は ", "胸そのものは、手にも前腕にも反応しない", "曲がる向きの上限が、表のとおり", "ほかの人の手への反応は、前の版と同じ", "人型の骨は揺らさず" }, RibbonChecks = { "リボンのたれと輪の皮が", "リボンは、触れない間は体に付いたまま" }; // 「ふれる」の行の書き出し。後の2つは、リボンの揺れがある着だけ
+    const string StillChest = "胸そのものは、手にも前腕にも反応しない"; // 「ふれる」の行のうち、胸が「触れない」着だけの物
+    static readonly string[] TouchChecks = { "前腕の当たりが左右1本ずつ", "前腕に触れて動く列は ", StillChest, "曲がる向きの上限が、表のとおり", "ほかの人の手への反応は、前の版と同じ", "人型の骨は揺らさず" }, RibbonChecks = { "リボンのたれと輪の皮が", "リボンは、触れない間は体に付いたまま" }; // 「ふれる」の行の書き出し。後の2つは、リボンの揺れがある着だけ
     const BindingFlags Any = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     static double t0, beat; static int phase; static bool over, told; static Task task; static EditorWindow panel; static readonly List<Material> warm = new List<Material>();
 
@@ -152,14 +153,25 @@ public static class HitohakoStage
         var fails = lines.Where(l => l.StartsWith("不合格 ", StringComparison.Ordinal) && !Regex.IsMatch(l, "^不合格 [0-9]+ 件$")).ToArray(); if (bad != 0) throw new Exception("配布物の検査に不合格 " + bad + "件: " + string.Join(" / ", fails)); if (fails.Length != 0) throw new Exception("検査の結果を読めない");
         int good = lines.Count(l => l.StartsWith("合格 ", StringComparison.Ordinal)), track = lines.Count(l => l.StartsWith("合格  顔の追従", StringComparison.Ordinal)); if (track != cur.Tracking) throw new Exception("顔の追従の検査が " + track + "件（" + cur.Tracking + "件のはず）");
         foreach (var want in SwayChecks.Concat(KohakoChecks)) if (lines.Count(l => l.StartsWith(want, StringComparison.Ordinal)) != 1) throw new Exception("揺れかちびコハコの検査が無い: " + want);
-        var odd = new[] { PartLine.Wrong(lines, "薙刀", Armed, Armed ? BladeChecks.Select(w => string.Format(w, Nagi().Form.label)).ToArray() : new string[0]), Touched(lines) }.FirstOrDefault(s => s != ""); if (odd != null) throw new Exception(odd);
+        var odd = new[] { PartLine.Wrong(lines, "薙刀", Armed, Armed ? BladeChecks.Select(w => string.Format(w, Nagi().Form.label)).ToArray() : new string[0]), Touched(lines), Chest(go, lines, true) }.FirstOrDefault(s => s != ""); if (odd != null) throw new Exception(odd);
         var rank = lines.Single(l => l.StartsWith(KohakoChecks.Last(), StringComparison.Ordinal)); if (rank.Contains("薙刀付き。") != Armed) throw new Exception("性能の行と、薙刀の有り無しが合わない: " + rank); if (!RankLine.Fine(rank, cur.Rank)) throw new Exception("性能の段階が決まり（" + cur.Rank + "）より下: " + rank);
         Say("配布物の検査: 合格 " + good + "件（うち顔の追従 " + track + "件、ちびコハコ " + KohakoChecks.Length + "件" + string.Concat(new[] { "薙刀", "ふれる" }.Select(p => (p, lines.Count(l => l.StartsWith("合格  " + p + ": ", StringComparison.Ordinal)))).Where(p => p.Item2 > 0).Select(p => "、" + p.Item1 + " " + p.Item2 + "件")) + "）、不合格 0件。" + rank.Substring("合格  ".Length));
     }
     static string Touched(IEnumerable<string> lines) // 「ふれる」の行がそろっているか。合わなければ、その訳
     {
-        var heads = TouchChecks.Concat(Kit.HitohakoData.Load().physbones.Any(p => p.name == "ribon") ? RibbonChecks : new string[0]).ToArray(); return PartLine.Wrong(lines, "ふれる", Own("CheckTouch") != null, heads);
+        var heads = TouchChecks.Where(h => h != StillChest || !Maybe<bool>(Mune(), "own")).Concat(Kit.HitohakoData.Load().physbones.Any(p => p.name == "ribon") ? RibbonChecks : new string[0]).ToArray(); return PartLine.Wrong(lines, "ふれる", Own("CheckTouch") != null, heads);
     }
+    static Kit.PhysItem Mune() // 一式の表の、胸の揺れの行
+    {
+        var all = Kit.HitohakoData.Load().physbones.Where(p => p.name == "mune" || p.root == "mune").ToArray(); if (all.Length != 1) throw new Exception("胸の揺れの表が " + all.Length + "件（1件のはず）"); return all[0];
+    }
+    static string Chest(GameObject go, IEnumerable<string> lines, bool whole) // 胸の揺れが、着の決まり（触れない・自分の手だけ）のとおりか。行だけでなく、部品の設定も、一式の検査とは別にここで見る。合わなければ、その訳
+    {
+        var item = Mune(); var own = Maybe<bool>(item, "own"); var odd = ChestLine.Wrong(lines, item.noTouch, own, Own("CheckTouch") != null, whole); if (odd != "") return odd;
+        var navi = go.transform.Find(Navi); var parts = go.GetComponentsInChildren<VRCPhysBone>(true).Where(p => (navi == null || !p.transform.IsChildOf(navi)) && p.rootTransform != null && p.rootTransform.name == item.root).ToArray();
+        return parts.Length != 1 ? "胸の揺れの部品が " + parts.Length + "個（1個のはず）" : Hands(parts[0], item) ? "" : "胸の揺れの部品が、" + (own ? "自分の手だけに反応する" : "だれの手にも反応しない") + "設定になっていない";
+    }
+    static bool Hands(VRCPhysBone p, Kit.PhysItem c) { return HandLine.Fine(c.noTouch, Maybe<bool>(c, "own"), p.allowCollision.ToString(), p.collisionFilter.allowSelf, p.collisionFilter.allowOthers, p.allowGrabbing.ToString(), p.allowPosing.ToString()); } // 触れ方の設定が、一式の表の印のとおりか
     static void Shots(GameObject go) // 配布物の「3. 確認画像」。プロジェクトの下にできるので、結果の置き場へ移す
     {
         var from = Kit.HitohakoChecker.Shots(go); Directory.CreateDirectory(Out("shots")); var all = Directory.GetFiles(from, "*.png");
@@ -351,8 +363,8 @@ public static class HitohakoStage
             var data = Kit.HitohakoData.Load(); var bones = prefab.GetComponentsInChildren<VRCPhysBone>(true);
             foreach (var c in data.physbones)
             {
-                var p = bones.Where(q => q.rootTransform != null && q.rootTransform.name == c.root).ToArray(); var touch = VRC.Dynamics.VRCPhysBoneBase.AdvancedBool.False; var polar = Maybe<float[]>(c, "polar"); var bend = polar != null && polar.Length == 3 ? polar[1] : c.maxAngle; // own: 自分の手だけに触れる（つかめない）。polar: 曲がる上限が、向きごとに違う
-                T(p.Length == 1 && Near(p[0].pull, c.pull) && Near(p[0].spring, c.spring) && Near(p[0].stiffness, c.stiffness) && Near(p[0].gravity, c.gravity) && Near(p[0].gravityFalloff, c.falloff) && Near(p[0].immobile, c.immobile) && Near(p[0].maxAngleX, bend) && Near(p[0].radius, c.radius) && p[0].colliders.Count(q => q != null) == c.colliders.Length && (p[0].allowGrabbing == touch) == (c.noTouch || Maybe<bool>(c, "own")) && (p[0].allowCollision == touch) == c.noTouch, "揺れの値 " + c.name);
+                var p = bones.Where(q => q.rootTransform != null && q.rootTransform.name == c.root).ToArray(); var polar = Maybe<float[]>(c, "polar"); var bend = polar != null && polar.Length == 3 ? polar[1] : c.maxAngle; // polar: 曲がる上限が、向きごとに違う
+                T(p.Length == 1 && Near(p[0].pull, c.pull) && Near(p[0].spring, c.spring) && Near(p[0].stiffness, c.stiffness) && Near(p[0].gravity, c.gravity) && Near(p[0].gravityFalloff, c.falloff) && Near(p[0].immobile, c.immobile) && Near(p[0].maxAngleX, bend) && Near(p[0].radius, c.radius) && p[0].colliders.Count(q => q != null) == c.colliders.Length && Hands(p[0], c), "揺れの値 " + c.name);
             }
             T(bones.Length == data.physbones.Length + 1 && bones.Count(q => q.rootTransform != null && q.transform.IsChildOf(prefab.transform.Find(Navi))) == 1, "揺れの部品は、ひとはこ " + data.physbones.Length + " とちびコハコ 1（全部で " + bones.Length + "）");
             var all = prefab.GetComponentsInChildren<SkinnedMeshRenderer>(true).SelectMany(r => r.sharedMaterials).Where(m => m != null).Distinct().ToArray(); var glow = data.materials.SingleOrDefault(m => m.floats.Any(f => f.k == "_UseEmission" && f.v > .5f)); var lit = all.Where(Shining).ToArray(); var names = string.Join("、", lit.Select(m => m.name));
@@ -414,7 +426,7 @@ public static class HitohakoStage
         }
         catch (Exception e) { lines.Add("不合格 ふれる: 途中で止まった " + Why(e)); }
         finally { UnityEngine.Object.DestroyImmediate(go); }
-        var bad = lines.Where(l => l.StartsWith("不合格 ", StringComparison.Ordinal)).ToArray(); File.WriteAllLines(Out("fureru.txt"), lines); Say("書き出した物の「ふれる」: " + lines.Count + "件のうち、不合格 " + bad.Length + "件"); return bad.Length != 0 ? string.Join(" / ", bad) : Touched(lines);
+        var bad = lines.Where(l => l.StartsWith("不合格 ", StringComparison.Ordinal)).ToArray(); File.WriteAllLines(Out("fureru.txt"), lines); Say("書き出した物の「ふれる」: " + lines.Count + "件のうち、不合格 " + bad.Length + "件"); return bad.Length != 0 ? string.Join(" / ", bad) : new[] { Touched(lines), Chest(prefab, lines, false) }.FirstOrDefault(s => s != "") ?? "";
     }
 
     // ---- 書き出した物の、手持ちの薙刀（naginata-spec の12節の表）。指の場所のほかは、1つでも違えば止める。返すのは、合わない訳（空なら合格）
