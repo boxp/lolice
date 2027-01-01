@@ -88,11 +88,12 @@
                     (and (str/includes? o "Prune=false") (str/includes? o "Delete=false"))) vols)))
 
 ;; §7-3: codex-pack を作り直す Renovate の自動 merge は 14:00〜17:59 UTC だけ（06:00 の日次の途中で作り直さず、次の 02:00 にも間に合う）。
+;; 毎月 1〜3 日は休む: 2027-01-01〜03 の隔離復元 3 つの間に作り直さないための一時的な形。済んだら * 14-17 * * * に戻す（BOXP-1528）。
 (let [rule (->> (json/parse-string (slurp (io/file root "renovate.json")) true)
                 :packageRules
                 (filter #(= ["argoproj/codex-drive-backup/codex-pack.yaml"] (:matchFileNames %))))]
   (check "codex-pack の自動 merge の決まりは 1 つ" (= 1 (count rule)))
-  (check "codex-pack の自動 merge は 14:00〜17:59 UTC" (= ["* 14-17 * * *"] (:automergeSchedule (first rule))))
+  (check "codex-pack の自動 merge は 4〜31 日の 14:00〜17:59 UTC" (= ["* 14-17 4-31 * *"] (:automergeSchedule (first rule))))
   (check "codex-pack は platformAutomerge を使わない" (false? (:platformAutomerge (first rule)))))
 
 (let [cj (->> (docs "argoproj/longhorn/filesystem-trim-label-sync.yaml")
