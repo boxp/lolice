@@ -45,7 +45,9 @@ for v in $VERIFY_VOLUMES; do
   why=extract_failed
   case "$v" in
     # アプリがデータの全部を読む巻
-    langfuse-clickhouse | langfuse-minio | palserver | palserver-2 | studio-data) take / ;;
+    langfuse-minio | palserver | palserver-2 | studio-data) take / ;;
+    # 壊れていて表から外された部品を、起動の前に控える。控えの時にもう在った物は本番にも在るので、check.bb は増えた分だけを見る。
+    langfuse-clickhouse) take / && (cd "$OUT/$v" && find . -path '*/detached/broken*' -prune) > "$OUT/$v.broken" ;;
     # postgres は uid 999 で動く。取り出した物は root の持ち物なので、写せるように読み取りだけ開ける。
     langfuse-postgres) take / && chmod -R a+rX "$OUT/$v" ;;
     grafana)

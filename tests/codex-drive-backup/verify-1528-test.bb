@@ -67,10 +67,10 @@
   (check "セーブ: 途中で切れた・中身が違う・印が違う・空は不合格"
          (every? false? (map try-ok [(sav n (count z) "PlZ1" (byte-array (drop-last 5 z))) (sav (inc n) (count z) "PlZ1" z) (sav 90000 40 "PlM1" (byte-array 39)) (sav n (count z) "XXX1" z) (byte-array 0)]))))
 (let [tally (requiring-resolve 'check/tally) json-ok? (requiring-resolve 'check/json-ok?) files (requiring-resolve 'check/files)]
-  (write "good/a.json" (.getBytes "{\"a\": [1, 2]}")) (write "good/日 本.JSON" (.getBytes "[]")) (write "good/memo.txt" (.getBytes "{"))
+  (write "good/a.json" (.getBytes "{\"a\": [1, 2]}")) (write "good/日 本.JSON" (.getBytes "[]")) (write "good/memo.txt" (.getBytes "{")) (write "good/n.json" (.getBytes "null"))
   (write "bad/a.json" (.getBytes "{}")) (write "bad/b.json" (.getBytes "{\"a\": [1,")) (write "bad/c.json" (.getBytes "")) (fs/create-dirs (str tmp "/none"))
-  (check "JSON: 全部読めれば合格。途中で切れた物と空の物は数える。1 個も無ければ合格にしない"
-         (= [["done" "files=2 bad=0"] ["bad" "files=3 bad=2"] ["empty" "files=0 bad=0"]] (map #(tally (files (str tmp "/" %) ".json") json-ok?) ["good" "bad" "none"]))))
+  (check "JSON: 全部読めれば合格（null だけの物も正しい）。途中で切れた物と空の物は数える。1 個も無ければ合格にしない"
+         (= [["done" "files=3 bad=0"] ["bad" "files=3 bad=2"] ["empty" "files=0 bad=0"]] (map #(tally (files (str tmp "/" %) ".json") json-ok? (constantly "")) ["good" "bad" "none"]))))
 (check "台帳: 記録の数を数える" (= 2 ((requiring-resolve 'check/ledger-records) (write "ledger.edn" (.getBytes "{:records {[\"u\" 1] {:at #inst \"2026-12-30T00:00:00Z\"} [\"u\" 2] {}}}")))))
 (check "grafana: 版ごとに並ぶ行から、数のある方を取る"
        (= [58 0 nil] (map #((requiring-resolve 'check/metric) "# HELP x\ngrafana_stat_totals_dashboard 58\ngrafana_stat_totals_data_keys{active=\"true\"} 0\n" %)
@@ -84,12 +84,77 @@
          (= [1 ["CHECK vol=grafana code=not_extracted" "CHECK vol=lean-reading code=done" "CHECK vol=dora-metrics code=done records=1"
                 "CHECK vol=langfuse-postgres code=dump_failed tables=1" "CHECK vol=all code=failed volumes=4 failed=2"]]
             (run "grafana lean-reading dora-metrics langfuse-postgres")))
+  (let [at (fn [f iso] (fs/set-last-modified-time f (java.nio.file.attribute.FileTime/from (java.time.Instant/parse iso))))]
+    (doseq [v ["studio-data" "palserver" "palserver-2"]] (write (str "out/" v ".ok") (byte-array 0)))
+    (at (write "out/studio-data/c/秘密.json" (.getBytes "{\"a\": [12,")) "2026-12-31T10:00:05Z") (write "out/studio-data/b.json" (.getBytes "{}"))
+    (at (write "out/palserver/x/Level.sav" (sav 5 3 "XXX1" (byte-array 3))) "2027-01-01T09:59:55Z") (at (write "out/palserver/short.sav" (byte-array 2)) "2027-01-01T10:00:05Z")
+    (dotimes [i 25] (write (str "out/palserver-2/" i ".sav") (byte-array 0)))
+    (let [[code ls] (run "studio-data palserver palserver-2") of (fn [v] (filter #(str/includes? % (str "vol=" v " ")) ls))]
+      (check "不合格の時は、だめだった物の大きさと、最後に書かれてから控えまでの秒数を 1 行ずつ足す"
+             (and (= 1 code) (= ["BAD vol=studio-data bytes=10 age_s=86400" "CHECK vol=studio-data code=bad files=2 bad=1"] (of "studio-data"))))
+      (check "セーブは、先頭の印も出す（短くて無い時は none）"
+             (= ["BAD vol=palserver bytes=15 age_s=10 mark=58585831" "BAD vol=palserver bytes=2 age_s=0 mark=none" "CHECK vol=palserver code=bad files=2 bad=2"] (sort (of "palserver"))))
+      (check "足す行は、1 巻につき 20 行まで。数は全部を数える" (and (= 21 (count (of "palserver-2"))) (= "CHECK vol=palserver-2 code=bad files=25 bad=25" (last (of "palserver-2")))))
+      (check "不合格の時も、名前と中身を出さない" (not-any? #(re-find #"秘密|json|Level|12," %) ls))))
   (check "全部通れば 0 で終わる" (= [0 "CHECK vol=all code=done volumes=2 failed=0"] (update (run "lean-reading dora-metrics") 1 last))))
+
+;; clickhouse の代わり。表 2 つのうち、bad に入れた表だけ CHECK TABLE を不合格にする。
+;; 本物は、/ping に答え始めた後も裏で表を読み込み、その時に壊れた部品を外す。だから loaded は、後ろの表を初めて読む時に動かす。
+(defn fake-ch [bad loaded]
+  (srv/run-server (fn [{:keys [uri body]}]
+                    {:status 200
+                     :body (if (= uri "/ping") "Ok.\n"
+                             (let [sql (slurp body) [_ t] (re-find #"CHECK TABLE `default`\.`(\w+)`" sql)]
+                               (when (= t "scores") (loaded))
+                               (cond (and t (str/includes? sql "single_value_result = 1")) (if (bad t) "0\n" "1\n")
+                                     t (if (bad t) "all_1_1_0\t1\t\nall_2_2_0\t0\t秘密\n" "all_1_1_0\t1\t\n")
+                                     (str/includes? sql "data_paths") "/var/lib/clickhouse/store/abc/u1/\n"
+                                     (str/includes? sql "FROM system.tables") "default\ttraces\ndefault\tscores\n"
+                                     (str/includes? sql "sum(rows)") "100\n"
+                                     (str/includes? sql "ai_ops_usage_v1") "1798628400\t18\n"
+                                     :else (throw (ex-info "知らない問い合わせ" {})))))})
+                  {:port 0 :ip "127.0.0.1"}))
+(let [out (str tmp "/ch") store "ch/langfuse-clickhouse/store/abc/u1/" day (java.nio.file.attribute.FileTime/from (java.time.Instant/parse "2026-12-31T10:00:05Z"))
+      run (fn [bad & [loaded]] (let [stop (fake-ch bad (or loaded (constantly nil)))]
+                      (try (str/split-lines (:out (p/shell {:out :string :err :string :continue true :extra-env {"VERIFY_OUT" out "VERIFY_VOLUMES" "langfuse-clickhouse" "SNAPSHOT_AT" "2027-01-01T10:00:05Z" "READY_SECONDS" "5"
+                                                                                                                                 "CH_URL" (str "http://127.0.0.1:" (:local-port (meta stop)))}} "bb" (str app "verify-1528/check.bb"))))
+                           (finally (stop)))))
+      line-of (fn [ls] (first (filter #(str/starts-with? % "CHECK vol=langfuse-clickhouse") ls))) bads (fn [ls] (filter #(str/starts-with? % "BAD ") ls))]
+  (write "ch/langfuse-clickhouse.ok" (byte-array 0))
+  (doseq [n ["broken-on-start_all_7_7_0" "broken_all_8_8_0" "broken-on-start_all_9_9_0"]] (write (str store "detached/" n "/data.bin") (byte-array 3)))
+  (write (str store "detached/all_5_5_0/data.bin") (byte-array 3))
+  (write "ch/langfuse-clickhouse.broken" (.getBytes (str/join (map #(str "./store/abc/u1/detached/" % "\n") ["broken-on-start_all_7_7_0" "broken_all_8_8_0" "broken-on-start_all_9_9_0"]))))
+  (let [ls (run #{})]
+    (check "clickhouse: 控えの前から外されていた壊れた部品は、本番にも在る物。数を出すだけで合格"
+           (and (= "CHECK vol=langfuse-clickhouse code=done tables=2 bad=0 broken_parts=0 broken_before=3 rows=100 hours=1" (line-of ls)) (empty? (bads ls)))))
+  (let [ls (run #{} #(doseq [[n size] {"a.bin" 30 "b.bin" 12}] (fs/set-last-modified-time (write (str store "detached/broken-on-start_all_3_3_0/" n) (byte-array size)) day)))]
+    (check "clickhouse: 表の読み込みで増えた壊れた部品は不合格。全部の表を読んでから数え、増えた分だけ大きさと古さを出す"
+           (and (str/includes? (str (line-of ls)) "code=bad tables=2 bad=0 broken_parts=1 broken_before=3") (= ["BAD vol=langfuse-clickhouse bytes=42 age_s=86400"] (bads ls)))))
+  (fs/delete-tree (str out "/langfuse-clickhouse/store/abc/u1/detached/broken-on-start_all_3_3_0"))
+  (fs/set-last-modified-time (write (str store "all_2_2_0/data.bin") (byte-array 77)) day)
+  (let [ls (run #{"scores"})]
+    (check "clickhouse: 中身の合わない表は不合格。合わない部品の大きさと古さを出し、名前とエラーの文は出さない"
+           (and (str/includes? (str (line-of ls)) "code=bad tables=2 bad=1 broken_parts=0") (= ["BAD vol=langfuse-clickhouse bytes=77 age_s=86400"] (bads ls)) (not-any? #(re-find #"秘密|scores|all_" %) ls)))))
+
+;; postgres.sh。psql などの代わりを置いて、失敗した時の行だけを見る（本物での起動は docker の予行で見る）。
+(let [bin (str tmp "/pgbin") out (str tmp "/pg") tool (fn [n body] (fs/set-posix-file-permissions (write (str "pgbin/" n) (.getBytes (str "#!/bin/sh\n" body "\n"))) "rwxr-xr-x"))
+      run (fn [] (str/trim (:out (p/shell {:out :string :err :string :continue true :extra-env {"VERIFY_OUT" out "PATH" (str bin ":" (System/getenv "PATH"))}} "sh" (str app "verify-1528/postgres.sh")))))
+      start (fn [msg code] (tool "pg_ctl" (str "for a; do [ \"$p\" = -l ] && log=$a; p=$a; done\n[ \"$p\" = start ] || exit 0\necho '" msg "' > \"$log\"; exit " code)))]
+  (write "pg/langfuse-postgres.ok" (byte-array 0)) (write "pg/langfuse-postgres/pgdata/PG_VERSION" (.getBytes "16"))
+  (tool "psql" "echo 2") (tool "pg_dump" "echo row")
+  (start "FATAL: could not open file 秘密: Permission denied" 1)
+  (check "postgres: 起動しない時は、記録に在った決まり文句の種類だけを出す" (= "CHECK vol=langfuse-postgres code=not_started kinds=permission" (run)))
+  (start "FATAL: 秘密" 1)
+  (check "postgres: 知らない文句なら none。文は出さない" (= "CHECK vol=langfuse-postgres code=not_started kinds=none" (run)))
+  (start "LOG: database system was not properly shut down; automatic recovery in progress" 0)
+  (check "postgres: 全部読めれば合格。普通の記録は種類に数えない" (= "CHECK vol=langfuse-postgres code=done tables=2 users=2 projects=2 dump_bytes=4" (run)))
+  (tool "pg_dump" "echo row; exit 1") (start "ERROR: invalid page in block 3 of relation 秘密" 0)
+  (check "postgres: 途中で読めなければ不合格" (= "CHECK vol=langfuse-postgres code=dump_failed kinds=page tables=2 users=2 projects=2 dump_bytes=4" (run))))
 
 ;; MinIO の代わり。3 個の物を 2 ページで返す。answer で、応答をわざと崩す。
 (defn fake-s3 [answer]
   (let [obj {"a%2F1" "xx" "b" "yyy" "c" ""}
-        page (fn [ks more] (str "<?xml version=\"1.0\"?><ListBucketResult><IsTruncated>" (boolean more) "</IsTruncated>" (str/join (for [k ks] (str "<Contents><Key>" k "</Key><Size>" (count (obj k)) "</Size></Contents>")))
+        page (fn [ks more] (str "<?xml version=\"1.0\"?><ListBucketResult><IsTruncated>" (boolean more) "</IsTruncated>" (str/join (for [k ks] (str "<Contents><Key>" k "</Key><LastModified>2026-12-31T10:00:05.123Z</LastModified><Size>" (count (obj k)) "</Size></Contents>")))
                                 (when (string? more) (str "<NextContinuationToken>" more "</NextContinuationToken>")) "</ListBucketResult>"))]
     (srv/run-server (fn [{:keys [uri query-string]}]
                       (let [q (str query-string) at (cond (= uri "/minio/health/ready") :ready (= uri "/") :buckets (str/includes? q "continuation-token=t%3D") :page2 (str/includes? q "list-type=2") :page1 :else :get)]
@@ -97,23 +162,27 @@
                             {:status 200 :body (case at :ready "" :buckets "<ListAllMyBucketsResult><Buckets><Bucket><Name>langfuse</Name></Bucket></Buckets></ListAllMyBucketsResult>"
                                                      :page1 (page ["a%2F1" "b"] "t=") :page2 (page ["c"] false) :get (obj (str/replace (subs uri (count "/langfuse/")) "/" "%2F")))})))
                     {:port 0 :ip "127.0.0.1"})))
-(let [out (str tmp "/s3") code (fn [answer]
+(let [out (str tmp "/s3") bads (atom nil) code (fn [answer]
                                  (let [stop (fake-s3 answer) port (:local-port (meta stop))]
                                    (try (let [r (p/shell {:out :string :err :string :continue true :extra-env {"VERIFY_OUT" out "VERIFY_VOLUMES" "langfuse-minio" "SNAPSHOT_AT" "2027-01-01T10:00:05Z" "READY_SECONDS" "5"
                                                                                                              "S3_URL" (str "http://127.0.0.1:" port) "MINIO_ROOT_USER" "u" "MINIO_ROOT_PASSWORD" "p"}} "bb" (str app "verify-1528/check.bb"))]
-                                          (second (re-find #"vol=langfuse-minio (code=.*)" (:out r)))) (finally (stop)))))
+                                          (do (reset! bads (filter #(str/starts-with? % "BAD ") (str/split-lines (:out r)))) (second (re-find #"vol=langfuse-minio (code=.*)" (:out r))))) (finally (stop)))))
       err {:status 503 :body "<Error><Code>SlowDown</Code></Error>"}]
   (write "s3/langfuse-minio.ok" (byte-array 0))
   (check "MinIO: 2 ページの一覧を全部読む" (= "code=done objects=3 bad=0 bytes=5" (code (constantly nil))))
   (check "MinIO: 入れ物の一覧・1 ページ目・2 ページ目のどれかが取れなければ、読めた分があっても不合格"
          (every? #(str/starts-with? (str %) "code=error") (for [at [:buckets :page1 :page2]] (code (fn [a _] (when (= a at) err))))))
-  (check "MinIO: 続きの印が無い・続きがあるか分からない・途中で切れた・一覧の形でない応答は不合格"
+  (check "MinIO: 続きの印が無い・続きがあるか分からない・途中で切れた・一覧の形でない・大きさの無い物がある応答は不合格"
          (every? #(str/starts-with? (str %) "code=error")
                  (for [f [(fn [page] (page ["b"] true)) (fn [page] (str/replace (page ["b"] false) #"<IsTruncated>.*</IsTruncated>" ""))
-                          (fn [page] (let [s (page ["b"] false)] (subs s 0 (- (count s) 30)))) (constantly "<html/>")]]
+                          (fn [page] (let [s (page ["b"] false)] (subs s 0 (- (count s) 30)))) (constantly "<html/>")
+                          ;; 大きさの無い物が混じると、後ろの物の大きさがずれて、末尾の物を見落とす
+                          (fn [page] (str/replace-first (page ["b" "b"] false) #"<Size>3</Size>" ""))]]
                    (code (fn [a page] (when (= a :page1) {:status 200 :body (f page)}))))))
   (check "MinIO: 1 個でも、読めない物・大きさの違う物があれば不合格"
-         (= ["code=bad objects=3 bad=3 bytes=5" "code=bad objects=3 bad=3 bytes=5"] [(code (fn [a _] (when (= a :get) err))) (code (fn [a _] (when (= a :get) {:status 200 :body "zzzzz"})))])))
+         (= ["code=bad objects=3 bad=3 bytes=5" "code=bad objects=3 bad=3 bytes=5"] [(code (fn [a _] (when (= a :get) err))) (code (fn [a _] (when (= a :get) {:status 200 :body "zzzzz"})))]))
+  (check "MinIO: だめだった物は、大きさ・古さ・応答の番号・受け取った大きさを出す"
+         (= (map #(str "BAD vol=langfuse-minio bytes=" % " age_s=86400 http=200 got=5") [2 3 0]) @bads)))
 
 ;; --- 前半（extract.sh）。本物の ext4 で ---
 (if-not (every? fs/which ["mke2fs" "debugfs" "dumpe2fs" "e2fsck" "python3"])
@@ -171,7 +240,13 @@
       (let [table (some->> (:out (p/shell {:out :string :err :string} "dumpe2fs" (img "vrchat-home"))) (re-find #"Inode table at (\d+)") second parse-long)
             bs (some->> (:out (p/shell {:out :string :err :string} "dumpe2fs" "-h" (img "vrchat-home"))) (re-find #"Block size:\s+(\d+)") second parse-long)]
         (break (img "vrchat-home") (* table bs) 8192))
-      (fs/copy (img "vrchat-home") (img "langfuse-clickhouse"))
+      (doseq [f ["broken-on-start_all_7_7_0/a" "broken_all_8_8_0/a" "all_5_5_0/a"]] (write (str "src/langfuse-clickhouse/store/abc/u1/detached/" f) (.getBytes "a")))
+      (p/shell {:out :string :err :string} "mke2fs" "-q" "-F" "-t" "ext4" "-d" (src "langfuse-clickhouse") (img "langfuse-clickhouse") "64M")
+      (let [ls (run "langfuse-clickhouse")]
+        (check "clickhouse: 起動の前に、もう外されていた壊れた部品を控える。名前はログに出さない"
+               (and (= ["./store/abc/u1/detached/broken-on-start_all_7_7_0" "./store/abc/u1/detached/broken_all_8_8_0"] (sort (str/split-lines (slurp (str out "/langfuse-clickhouse.broken")))))
+                    (some #(re-find #"^EXTRACT vol=langfuse-clickhouse code=done" %) ls) (not-any? #(str/includes? % "broken") ls))))
+      (fs/copy (img "vrchat-home") (img "langfuse-clickhouse") {:replace-existing true})
       (let [ls (run "langfuse-clickhouse")]
         (check "取り出しが不合格でも、clickhouse の置き場は在る。印は残さない"
                (and (some #(= "EXTRACT vol=langfuse-clickhouse code=fsck_failed" %) ls) (fs/directory? (str out "/langfuse-clickhouse")) (not (fs/exists? (str out "/langfuse-clickhouse.ok")))))
