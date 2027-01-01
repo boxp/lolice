@@ -1,7 +1,7 @@
 {
   "permit" : "boxp-1536-1",
-  "until" : "2027-01-04T00:25:38Z",
-  "try" : 1,
+  "until" : "2027-01-04T01:09:14Z",
+  "try" : 2,
   "basis" : {
     "ticket" : "BOXP-1536",
     "cd" : "CD-08",

@@ -2,7 +2,7 @@
 # 常設の反映（BOXP-1548）の、Unity の中で動く台本（argoproj/vrchat-unity/hanei/Hitohako{Retsu,Stage,Update,Line}.cs）の試験。Unity は起動しない。流し方は hitohako-line-test.sh と同じ（本番と同じイメージの中）
 # 期待値: 順に流す所は vault の Projects/hitohako-3d/vrchat-standing-reflection-spec.md 4節、性能の段階は vrchat-update-spec.md 8節、自動の答え合わせは face-tracking-spec.md 6.5の表、薙刀と、着によって有ったり無かったりする部品は naginata-spec.md 12節。
 # 1) 送る道具の2つのファイルが、scripts/vrchat-unity/hitohako-update/ の物と同じ事
-# 2) 順に流す所（HitohakoRetsu）と、答え合わせの行（RankLine・PartLine・TurnLine・BladeLine）。Unity の部品と、着ごとの台本は代役
+# 2) 順に流す所（HitohakoRetsu）と、答え合わせの行（RankLine・PictureLine・PartLine・TurnLine・BladeLine）。Unity の部品と、着ごとの台本は代役。続けて、着の組み立て（Assemble）と撮った絵の見直し（Drawn）を切り出して、絵の色の決まりを見る
 # 3) 更新と読むだけの段。hitohako-line-test.sh の例と並びの全部を、着ごとの台本の本物の入口から流す。検査した時の控えは、kai.sh の made をそのまま動かして作る。引数と DEPTH などは、そのまま渡す（ONLY=2 で 3 を飛ばす）。root では流せない（書き出した物を消せない時の例が、成り立たない）
 set -eu; export LC_ALL=C.UTF-8; HERE="$(cd "$(dirname "$0")" && pwd)"; H="${HANEI_SRC:-$(cd "$HERE/../../argoproj/vrchat-unity/hanei" && pwd)}"
 M=/opt/unity/Editor/Data/MonoBleedingEdge; T=$(mktemp -d "$( [ -w /dev/shm ] && echo /dev/shm || echo /tmp )/hs.XXXXXX"); trap 'rm -rf "${T:?}"' EXIT
@@ -47,6 +47,8 @@ static class T
         const string Line = "合格  SDK の性能ランク（PC。ちびコハコ付き。確認用に外した部品は数えない）: {0}（三角形 {1}）";
         foreach (var (limit, passes) in new[] { ("Medium", "Excellent Good Medium"), ("VeryPoor", "Excellent Good Medium Poor VeryPoor"), ("Poor", ""), ("", "") }) foreach (var rank in new[] { "Excellent", "Good", "Medium", "Poor", "VeryPoor", "None", "" }) Is("性能の段階: 決まり「" + limit + "」で「" + rank + "」", (passes.Split(' ').Contains(rank) && rank != "").ToString(), RankLine.Fine(string.Format(Line, rank, "69,992"), limit).ToString());
         Is("性能の段階: 行が無い", "False", RankLine.Fine(null, "VeryPoor").ToString()); Is("性能の段階: 行の形が違う", "False", RankLine.Fine("合格  Medium", "Medium").ToString());
+        foreach (var (what, r, g, b, want) in new[] { ("水色一色", 0, 255, 255, true), ("境目ちょうど", 8, 247, 247, true), ("赤が1つ多い", 9, 255, 255, false), ("緑が1つ少ない", 0, 246, 255, false), ("青が1つ少ない", 0, 255, 246, false), ("白", 255, 255, 255, false), ("黒", 0, 0, 0, false), ("光る線の色", 64, 224, 208, false) }) Is("仮の色: " + what, want.ToString(), PictureLine.Unready((byte)r, (byte)g, (byte)b).ToString());
+        foreach (var (what, dots, odd, want) in new[] { ("1点も無い", 490000, 0, true), ("0.1% より少ない", 490000, 489, true), ("0.1% ちょうど", 490000, 490, false), ("全部", 1080000, 1080000, false), ("点の無い絵", 0, 0, false) }) Is("仮の色の量: " + what, want.ToString(), PictureLine.Fine(dots, odd).ToString());
         var held = new[] { (.4f, .8f), (5.3f, 5.9f) }; var gone = new[] { (.4f, .8f), (1.5f, 2f) }; var none = new (float, float)[0];
         foreach (var (what, want, at, w) in new[] { ("8秒続けて、0.45秒で出て 5.5秒で消える", true, new[] { .45f, 5.5f }, held), ("境目ちょうど", true, new[] { .8f, 5.3f }, held), ("早く出すぎる", false, new[] { .1f, 5.5f }, held), ("遅く出る", false, new[] { .9f, 5.5f }, held), ("早く消える", false, new[] { .45f, 3f }, held), ("5秒を過ぎても消えない", false, new[] { .45f }, held), ("消えた後に、続けたままでまた出る", false, new[] { .45f, 5.5f, 5.9f }, held), ("何も出ない", false, new float[0], held),
             ("1.5秒でやめて、1.7秒で消える", true, new[] { .45f, 1.7f }, gone), ("やめても消えない", false, new[] { .45f, 5.5f }, gone), ("切のままで、何も出ない", true, new float[0], none), ("切なのに出る", false, new[] { .45f }, none) }) Is("自動: " + what, want.ToString(), TurnLine.Fine(at, w).ToString());
@@ -69,6 +71,41 @@ static class T
 }
 CS
 "$M/bin-linux64/mono" "$M/lib/mono/4.5/csc.exe" -nologo -langversion:preview -out:"$T/retsu.exe" "$T/retsu.cs" "$H/HitohakoRetsu.cs"; "$M/bin-linux64/mono" "$T/retsu.exe" "$T/out" || { echo FAILED; exit 1; }
+# 着の組み立てと、撮った絵の見直し（仕様の4節の6）。台本から2つの手続きをそのまま切り出す。代役の撮影は、本物の Unity と同じに、「できるのを待たない」設定が入っている間は、仮の色で描く
+cut() { awk -v h="    static void $1(" 'index($0, h) == 1 {on = 1} on {print} on && /^    }$/ {exit}' "$H/HitohakoStage.cs"; }
+{ cat <<'CS'
+using System; using System.Collections.Generic; using System.IO; using System.Linq; using System.Reflection; using UnityEditor; using UnityEditor.SceneManagement; using UnityEngine;
+namespace UnityEngine
+{
+    public class Object { public static int Open; public static void DestroyImmediate(object o) { Open--; } } public class GameObject : Object { public GameObject gameObject { get { return this; } } } public struct Color32 { public byte r, g, b; } public static class SystemInfo { public static string graphicsDeviceName = "代役"; }
+    public class Texture2D : Object // 代役の絵の中身は「点の数 仮の色の点の数」
+    {
+        Color32[] dots; public Texture2D(int w, int h) { Open++; } public Color32[] GetPixels32() { return dots; }
+        public bool LoadImage(byte[] b) { var w = System.Text.Encoding.UTF8.GetString(b).Split(' '); if (w.Length != 2) return false; dots = Enumerable.Range(0, int.Parse(w[0])).Select(i => i < int.Parse(w[1]) ? new Color32 { g = 255, b = 255 } : new Color32 { r = 247, g = 247, b = 250 }).ToArray(); return true; }
+    }
+}
+namespace UnityEditor { public static class ShaderUtil { public static bool allowAsyncCompilation; } }
+namespace UnityEditor.SceneManagement { public enum NewSceneSetup { DefaultGameObjects } public enum NewSceneMode { Single } public static class EditorSceneManager { public static string NewScene(NewSceneSetup s, NewSceneMode m) { return "場面"; } public static bool SaveScene(string s, string at) { return true; } } }
+namespace Kit { public static class HitohakoBuilder { public static GameObject Build() { return new GameObject(); } } public static class HitohakoFaceTracking { public static void Add(GameObject g) { } } public static class HitohakoChecker { public static void AddKohako(GameObject g) { } } }
+static class T
+{
+    const string Cover = "00_hyoushi", Scene = "無い場面"; static string dir; static int bad, spots; static bool lost, torn; static readonly List<string> log = new List<string>();
+    static string Out(string n) { return Path.Combine(dir, n); } static void Say(string s) { } static bool Armed { get { return false; } } static MethodInfo Own(string n) { return null; } static void Only() { } static GameObject Fresh() { return new GameObject(); }
+    static void Snap(string name, int odd) { File.WriteAllText(Out("shots/" + name + ".png"), "2000 " + (ShaderUtil.allowAsyncCompilation ? 460 : odd)); }
+    static void Judge(GameObject g) { log.Add("検査"); } static void Shots(GameObject g) { log.Add("確認の絵"); Snap("01_stand_0", 0); Snap("03_face_smile", spots); } static void Faces(GameObject g) { log.Add("追従の絵"); Snap("07_follow_00", 0); if (torn) File.WriteAllText(Out("shots/07_follow_01.png"), "壊れ"); } static void Looks(GameObject g) { log.Add("表紙"); if (!lost) Snap(Cover, 0); }
+    static string Try(bool left, int odd = 0, bool noCover = false, bool broken = false) { if (Directory.Exists(dir)) Directory.Delete(dir, true); Directory.CreateDirectory(Out("shots")); log.Clear(); UnityEngine.Object.Open = 0; ShaderUtil.allowAsyncCompilation = left; spots = odd; lost = noCover; torn = broken; try { Assemble(); return "合格"; } catch (Exception e) { return e.Message; } }
+    static void Is(string name, string want, string got) { if (want != got) bad++; Console.WriteLine((want == got ? "ok   " : "FAIL ") + name + (want == got ? "" : "\n       欲しい: " + want + "\n       実際: " + got)); }
+    static void Main(string[] args)
+    {
+        Console.OutputEncoding = new System.Text.UTF8Encoding(false); dir = args[0];
+        Is("絵: 1着目（設定は、はじめから切れている）", "合格", Try(false)); Is("（順番。検査の後に撮る）", "検査,確認の絵,追従の絵,表紙", string.Join(",", log)); Is("（読み直した絵は、全部手放す）", "0", UnityEngine.Object.Open.ToString());
+        Is("絵: 2着目（前の着の書き出しの用意が、待たない設定を残している）でも、ふつうの色で写る（6節の34）", "合格", Try(true)); Is("（撮る前に切ってある）", "False", ShaderUtil.allowAsyncCompilation.ToString());
+        Is("絵: 1枚でも、仮の色が 0.1% あれば不合格", "絵 4枚のうち 1枚に、シェーダーができる前の仮の色（水色）が写っている: 03_face_smile", Try(false, 2)); Is("絵: 仮の色が 0.1% より少なければ合格", "合格", Try(false, 1));
+        Is("絵: 読めない絵があれば不合格", "撮った絵を読めない: 07_follow_01.png", Try(false, 0, false, true)); Is("絵: 表紙が無ければ不合格", "表紙の絵を撮れない", Try(false, 0, true)); Environment.Exit(bad == 0 ? 0 : 1);
+    }
+CS
+cut Assemble; cut Drawn; echo '}'; awk '/^public static class PictureLine$/ {on = 1} on {print} on && /^}$/ {exit}' "$H/HitohakoRetsu.cs"; } > "$T/e.cs"; [ "$(grep -c '^    static void \(Assemble\|Drawn\)()' "$T/e.cs")" = 2 ] || { echo "FAIL 組み立ての手続きを切り出せない"; exit 1; }
+"$M/bin-linux64/mono" "$M/lib/mono/4.5/csc.exe" -nologo -langversion:preview -out:"$T/e.exe" "$T/e.cs"; "$M/bin-linux64/mono" "$T/e.exe" "$T/e" || { echo FAILED; exit 1; }
 [ "${ONLY:-}" != 2 ] || { echo "all ok（3 は飛ばした）"; exit 0; }
 [ "$(id -u)" != 0 ] || { echo "FAIL 3 は root では流せない（docker は -u 1000 で）"; exit 1; }
 # 3) 抜き出す側（hitohako-line-test.sh）は、着ごとの台本の入れ物の中だけを取る。だから、順に流す所を、その入れ物の中へ入れておく（中身はそのまま。組み立ての段でしか使わない Clean の中だけを空にする）。一式の名前空間を読む所は、決まった名前に替える

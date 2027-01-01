@@ -59,6 +59,13 @@ public static class RankLine
     }
 }
 
+// 撮った絵に、シェーダーができる前の仮の色が写っているか。Unity は、できるまでの形を水色一色（0,255,255）で描く。本物の絵で測ると、ふつうの絵 613枚は全部 0%、仮の色の絵 453枚は、いちばん少ない物で 5.7%（BOXP-1536）。この色を本当に使う着ができたら、見分け方を変える
+public static class PictureLine
+{
+    public static bool Unready(byte r, byte g, byte b) { return r <= 8 && g >= 247 && b >= 247; } // その点が仮の色か
+    public static bool Fine(int dots, int unready) { return dots > 0 && unready * 1000L < dots; } // 仮の色が、絵の 0.1% より少ないか
+}
+
 // 着によって有ったり無かったりする部品（薙刀・ふれる）の、検査の行の数え合わせ（naginata-spec の12節）。行の形は「合格  <部品>: …」。heads: その部品がある着で出る行の、書き出しの全部（同じ書き出しの行が2つ出る物は、2回並べる）。返すのは、合わない訳（合っていれば空）
 public static class PartLine
 {

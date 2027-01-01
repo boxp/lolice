@@ -129,11 +129,22 @@ public static class HitohakoStage
     static X Maybe<X>(object item, string field) { var f = item.GetType().GetField(field); return f == null ? default(X) : (X)f.GetValue(item); } // 一式の表の、新しい一式にだけある欄
     static void Assemble()
     {
+        ShaderUtil.allowAsyncCompilation = false; // 絵は、シェーダーができるのを待って描く。前の着の Warm が true のまま残すので、切らないと、2着目からの絵が全部、できるまでの仮の色（水色一色）で写る（BOXP-1536 の1回目の組み立て）
         if (File.Exists(Scene)) throw new Exception("新しい場面がもうある"); if (Armed != (Own("AddNaginata") != null)) throw new Exception("薙刀の部品と台本が、片方しか無い"); Say("描画=" + SystemInfo.graphicsDeviceName);
         var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single); var made = Kit.HitohakoBuilder.Build(); Kit.HitohakoFaceTracking.Add(made); Kit.HitohakoChecker.AddKohako(made); if (Armed) Own("AddNaginata").Invoke(null, new object[] { made }); Only();
         if (!EditorSceneManager.SaveScene(scene, Scene)) throw new Exception("新しい場面を保存できない");
         var go = Fresh().gameObject; Say("組み立てて顔の追従と肩のちびコハコ" + (Armed ? "と薙刀" : "") + "を付け、新しい場面に保存しました"); Judge(go); Shots(go); Faces(go); Looks(go);
-        if (!File.Exists(Out("shots/" + Cover + ".png"))) throw new Exception("表紙の絵を撮れない");
+        if (!File.Exists(Out("shots/" + Cover + ".png"))) throw new Exception("表紙の絵を撮れない"); Drawn();
+    }
+    static void Drawn() // 撮った絵の全部を読み直し、仮の色が写った物があれば不合格にする（検査の行が全部合格でも、絵だけが違う事がある。表紙は VRChat の一覧に出る）
+    {
+        var all = Directory.GetFiles(Out("shots"), "*.png"); var odd = new List<string>();
+        foreach (var f in all.OrderBy(f => f, StringComparer.Ordinal))
+        {
+            var t = new Texture2D(2, 2); if (!t.LoadImage(File.ReadAllBytes(f))) throw new Exception("撮った絵を読めない: " + Path.GetFileName(f)); var dots = t.GetPixels32(); UnityEngine.Object.DestroyImmediate(t);
+            if (!PictureLine.Fine(dots.Length, dots.Count(d => PictureLine.Unready(d.r, d.g, d.b)))) odd.Add(Path.GetFileNameWithoutExtension(f));
+        }
+        if (odd.Count != 0) throw new Exception("絵 " + all.Length + "枚のうち " + odd.Count + "枚に、シェーダーができる前の仮の色（水色）が写っている: " + string.Join(" ", odd.Take(3)));
     }
     static void Judge(GameObject go) // 配布物の検査。1つでも不合格なら止まる
     {
