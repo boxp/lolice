@@ -73,6 +73,8 @@ assert env['KOHAKO_TELOP_ENABLED'] == 'true' and env['KOHAKO_TELOP_USERNAME'] ==
 # BOXP-1326 and BOXP-1474: both talk trials (7 days, then 72 hours) are over; the relay, token and start time must not come back without a new approval.
 assert not [c['name'] for c in ws['containers'] if c['name'] == 'kohako-talk-relay'] and not [v['name'] for v in ws['volumes'] if v['name'] == 'kohako-bff-talk']
 assert not [k for k in env if k.startswith('KOHAKO_TALK_')]
+# BOXP-1568: the start time of the 7-day "speak at the time the owner asked for" trial is fixed; a new one needs a new approval.
+assert env['KOHAKO_KOEKAKE_START_AT'] == '2027-01-01T21:00:00+09:00'
 assert {'name': 'data', 'mountPath': '/data'} in bff['volumeMounts']
 assert bff_deploy['spec']['strategy'] == {'type': 'Recreate'}
 web_deploy = get(studio, 'Deployment', 'kohako-studio-web')
