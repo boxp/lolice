@@ -103,6 +103,11 @@ spec:
               value: "true"
             - name: KOHAKO_TELOP_USERNAME
               value: system:serviceaccount:codex-workspace:codex-workspace
+            # BOXP-1568 (CD-02): 本人が家の画面で頼んだ時刻に、コハコが一度だけ声をかける試行の開始時刻。ここからちょうど 7 日で自動的に
+            # 終わる（長さは BFF の定数。再起動では延びない。この値を新しくしない）。消すとすぐ止まり、残っている約束も消える。
+            # 仕様: vault Projects/kohako-home-koekake/spec.md
+            - name: KOHAKO_KOEKAKE_START_AT
+              value: "2027-01-01T21:00:00+09:00"
             # BOXP-1403: VRChat の接触の信号を受ける UDP のポート（service-vrchat-osc.yaml）。口が開くのは本人が家の ?vrchat=1 で
             # 始めている間だけ（最長 60 分）。外すと始められない。
             - name: KOHAKO_VRCHAT_OSC_PORT

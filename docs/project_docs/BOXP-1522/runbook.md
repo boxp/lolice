@@ -1,6 +1,6 @@
 # PVC の backup が無い・古い時の対応（BOXP-1522）
 
-決まりと、PVC ごとの扱いは Obsidian の `Projects/codex-drive-backup/spec.md` §7。ここは警告を受けた時と、PVC を足す時の手順だけを書く。
+決まりと、PVC ごとの扱いは Obsidian の `Projects/codex-drive-backup/spec.md` §7。ここは警告を受けた時、PVC を足す時、世代から戻す時の手順だけを書く。
 
 ## 決まり（要点）
 
@@ -99,6 +99,62 @@ spec:
     purpose: <何のための backup か>
 ```
 
+## Drive の世代から戻す
+
+中身を確かめる時も、データを無くした時も、始めは同じ。Drive の世代を別の名前の volume へ戻し、中身を確かめてから使う。
+
+- 本番の巻には上書きしない。アプリを戻した巻に切り替える時は、先に本人に確かめる（切り替えそのものは、まだ試していない）。
+- クラスタごと無くした時は、先に `codex-pack` を動かす。鍵は、本人の控えを Secret `drive-backup-restic` に入れ直す（コマンドは spec §6-5a の形で、名前だけ変える）。Drive の client と token は、同意ページで入れ直す。
+
+1. 世代を選ぶ。PVC を消した後でも、日次の世代には PVC の名前が残っている。`-/-` と出るのは、止めているアプリを 1 回だけ backup した世代。
+
+   ```sh
+   kubectl -n longhorn-system get backups.longhorn.io -l backup-target=codex-drive -o json | jq -r '
+     .items[] | select(.status.state == "Completed")
+     | (.status.labels.KubernetesStatus // "{}" | fromjson) as $k
+     | ["\($k.namespace // "-")/\($k.pvcName // "-")", .status.snapshotCreatedAt, .status.volumeSize, .status.url] | @tsv' | sort
+   ```
+
+2. 始めてよいかを見る。`codex-pack` が 1/1 で、次のコマンドが `true` を返し、進行中の backup が無いこと。戻し終わるまで、`codex-pack` を作り直す変更（`argoproj/codex-drive-backup/` の `target/` 以外）を merge しない。途中で作り直されると、復元は失敗する。
+
+   ```sh
+   kubectl -n longhorn-system get backuptargets.longhorn.io codex-drive -o jsonpath='{.status.available}'
+   ```
+
+3. `argoproj/codex-drive-backup/target/` に下の volume を足し、`kustomization.yaml` に載せる。名前は `tests/codex-drive-backup/codex-pack-test.bb` の `isolated-restores` にも足す。
+
+   ```yaml
+   apiVersion: longhorn.io/v1beta2
+   kind: Volume
+   metadata:
+     name: <元と違う名前>
+     namespace: longhorn-system
+   spec:
+     fromBackup: "<1 の 4 列目>"
+     backupTargetName: codex-drive
+     size: "<1 の 3 列目>"
+     numberOfReplicas: 1
+     diskSelector:
+       - usb-ssd
+     frontend: blockdev
+     accessMode: rwo
+     dataEngine: v1
+   ```
+
+4. 終わるのを待つ。`restoreRequired` が `false`、`reason` が空、`state` が `detached` になれば終わり。速さは 1 秒に 6〜10 MB（12/31 の実測: loki 6.5 GB が 19 分、prometheus 81 GB が 2 時間 13 分）。
+
+   ```sh
+   kubectl -n longhorn-system get volumes.longhorn.io <名前> -o json | jq '{restoreRequired: .status.restoreRequired, state: .status.state, restore: (.status.conditions[] | select(.type == "Restore") | {status, reason, message})}'
+   ```
+
+5. PV と PVC を手で書いて付け、中身を確かめる。`volumeHandle` は戻した volume の名前、`storageClassName` は `longhorn-static`。実例は、ファイルを照らす形が lolice#2368、アプリに読ませて本番の数と比べる形が lolice#2334 と lolice#2343。
+6. 確かめ終わったら、足した物を Git から外す。volume も一緒に消える。Drive の世代は残る。
+
+| 巻 | 戻した後に気をつけること |
+|---|---|
+| `storage-loki-0` | 起動した直後は、控えの前の約 2 時間の行が検索に出ない。`POST /flush` を 1 回呼ぶと出る |
+| `sd-data-mirror` | 元の場所へ戻す手順は、下の「元が無くなった時に戻す」 |
+
 ## sd-webui-data の写し（sd-data-mirror）
 
 `stable-diffusion/sd-webui-data`（ComfyUI と SD.Next のデータ）は golyat-4 のディスクの上のフォルダで、Longhorn の巻ではない。そこで、取り直せない物を毎日 PVC `sd-data-mirror` へ写し、そちらを backup する。写さないのは大きいモデルだけ（spec §7-6b）。
@@ -124,7 +180,7 @@ kubectl -n stable-diffusion logs -l app=sd-data-mirror --prefix --tail=20
 
 ### 元が無くなった時に戻す
 
-1. Drive の世代を、別名の volume へ戻す（spec §7-7 の形。本番の巻には上書きしない）。PVC `sd-data-mirror` が無事なら、それを使ってよい。
+1. Drive の世代を、別名の volume へ戻す（上の「Drive の世代から戻す」）。PVC `sd-data-mirror` が無事なら、それを使ってよい。
 2. その巻を付けた Pod で `bb data-mirror.clj verify <巻の場所>` を動かし、`VERIFY state=ok` を確かめる。`reason=no-manifest` なら写しの途中の世代なので、1 つ前の世代を使う。
 3. 空の置き場へ戻す。root と、`CHOWN`・`FOWNER`・`DAC_OVERRIDE` の権限が要る。写しのファイルの持ち主は root なので、一覧を見て元の持ち主と権限に付け直す。
 
