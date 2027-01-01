@@ -414,10 +414,10 @@ public static class HitohakoStage
         finally { UnityEngine.Object.DestroyImmediate(go); }
     }
 
-    // ---- 書き出した物の「ふれる」（naginata-spec の12節）: 一式の検査を、書き出した物の写しで、もう一度流す。編集中の体で合っていても、書き出しで外れたら、VRChat では触れないため。返すのは、合わない訳（空なら合格）
+    // ---- 書き出した物の「ふれる」（naginata-spec の12節）: 一式の検査を、書き出した物の写しで、もう一度流す。編集中の体で合っていても、書き出しで外れたら、VRChat では触れないため。返すのは、合わない訳（空なら合格）。ふれるの検査が無い前の版でも、胸の揺れの設定だけは見る
     static string Touch(GameObject prefab)
     {
-        var check = Own("CheckTouch"); if (check == null) return ""; var lines = new List<string>(); var go = UnityEngine.Object.Instantiate(prefab);
+        var check = Own("CheckTouch"); if (check == null) return Chest(prefab, new string[0], false); var lines = new List<string>(); var go = UnityEngine.Object.Instantiate(prefab);
         try
         {
             var navi = go.transform.Find(Navi); var data = Kit.HitohakoData.Load(); var sway = go.GetComponentsInChildren<VRCPhysBone>(true).Where(p => !p.transform.IsChildOf(navi)).ToArray(); var names = sway.Select(p => p.name).ToArray(); var want = data.physbones.Select(p => "PB_" + p.name).ToArray(); var odd = want.Except(names).Concat(names.Except(want)).ToArray();
