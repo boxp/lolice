@@ -167,13 +167,13 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: kohako-cli-device-access
-                  key: client-id
+                  key: client_id
                   optional: true
             - name: KOHAKO_CLI_DEVICE_ACCESS_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
                   name: kohako-cli-device-access
-                  key: client-secret
+                  key: client_secret
                   optional: true
             - name: KOHAKO_CLI_DEVICE_ACCESS_AUD
               valueFrom:
