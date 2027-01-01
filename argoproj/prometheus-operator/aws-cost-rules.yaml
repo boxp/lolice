@@ -1,5 +1,12 @@
-# BOXP-594: AWS コスト snapshot（aws-cost/v1-draft）の鮮度と取得失敗。
-# severity は info で、メールも Hermes 転送もしない。不明を 0 円とも最新とも読ませないための印。
+# BOXP-594: AWS コスト snapshot（aws-cost/v1-draft）の鮮度と取得失敗。不明を 0 円とも最新とも読ませないための印。
+# BOXP-1540: 取得を週 2 回（間隔は最大 4 日）にしたので、更新の途絶は 5 日で知らせる。費用が増えたことも知らせる。
+# 決まりと例: Obsidian vault Projects/aws-ai-agent-cost-readonly-role/README.md「取得の間隔と警告の決まり」
+#
+# - severity: warning かつ component: aws-cost … 家・Telegram とメールへ送る（external-secret-alertmanager.yaml の route）。
+#   注記は Hermes の整形で落ちる記号（_ * ` [ ] < > | ~）を使わない。
+# - severity: info … 記録だけで、どこにも送らない。
+# - for: 2h … 取得は 08:00 JST すぎ。Hermes は 09:00 JST まで通知を捨てるので、それより後に鳴らす。
+# テスト: tests/aws-cost-rules.test.yaml
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -13,11 +20,57 @@ spec:
   groups:
     - name: aws-cost
       rules:
+        # 直近 7 日とその前の 7 日の平均日額（税を除く）。同じ取得の中だけで比べる（days_ago は取得日から数える）。
+        # 返らなかった日は平均に入らない。Pod の入れ替え中に系列が 2 本あっても max で 1 本にする。
+        - record: aws_cost:service_day_usd:avg_last7d
+          expr: avg by (exported_service) (max by (exported_service, days_ago) (aws_cost_day_usd{exported_service!="Tax", days_ago=~"[1-7]"}))
+        - record: aws_cost:service_day_usd:avg_prev7d
+          expr: avg by (exported_service) (max by (exported_service, days_ago) (aws_cost_day_usd{exported_service!="Tax", days_ago=~"[89]|1[0-4]"}))
+        # 値は 30 日分に直した増加額（USD）。5 日を過ぎた値では判定しない。
+        - alert: AwsCostIncreased
+          expr: |
+            (aws_cost:service_day_usd:avg_last7d - aws_cost:service_day_usd:avg_prev7d) * 30 >= 1
+            and aws_cost:service_day_usd:avg_last7d >= 1.2 * aws_cost:service_day_usd:avg_prev7d
+            and on() (time() - max(aws_cost_fetched_timestamp_seconds) <= 5 * 86400)
+          for: 2h
+          keep_firing_for: 1h
+          labels: {severity: warning, component: aws-cost, reason: service}
+          annotations:
+            summary: 'AWS の費用が増えた: {{ $labels.exported_service }} が 1 か月あたり +{{ printf "%.1f" $value }} USD のペース'
+            description: |
+              直近 7 日の平均日額が、その前の 7 日より、30 日分で 1 USD 以上かつ 2 割以上高い（税別）。
+              増え始めた頃に反映した変更がないかを確かめる。取得は週 2 回なので、実際の増加は数日前から。
+              増えたままでも 2 週間ほどでこの警告は消える。消えても費用が戻ったとは限らない。
+              決まりと内訳の見方: vault Projects/aws-ai-agent-cost-readonly-role/README.md
+        # 値は先月の合計との差（USD、税込）。月末予測は BOXP-1535 の手元の計算。
+        - alert: AwsCostIncreased
+          expr: |
+            max(aws_cost_forecast_month_end_usd{bound="mean"}) - max(aws_cost_prev_month_total_usd) >= 2
+            and max(aws_cost_forecast_month_end_usd{bound="mean"}) >= 1.2 * max(aws_cost_prev_month_total_usd)
+            and on() (time() - max(aws_cost_fetched_timestamp_seconds) <= 5 * 86400)
+          for: 2h
+          keep_firing_for: 1h
+          labels: {severity: warning, component: aws-cost, reason: month_forecast}
+          annotations:
+            summary: AWS の今月の見込みが先月の合計より {{ printf "%.1f" $value }} USD 多い
+            description: |
+              月末の見込みが先月の合計より 2 USD 以上かつ 2 割以上高い（税込）。
+              1 週間ごとの比較では見えない、ゆっくりした増加もここで知らせる。どのサービスが増えたかを内訳で確かめる。
+              決まりと内訳の見方: vault Projects/aws-ai-agent-cost-readonly-role/README.md
+        # 最後に見えた取得時刻から 5 日。配信が止まって値が消えても、6 日前までの値と absent で鳴り続ける。
+        # absent は、Prometheus に 5 日前の記録があるときだけ見る（作り直した直後を「5 日以上」と言わないため）。
         - alert: AwsCostSnapshotStale
-          expr: time() - aws_cost_fetched_timestamp_seconds > 36 * 3600
-          for: 15m
-          labels: {severity: info, reason: stale}
-          annotations: {summary: AWS cost snapshot is older than 36h; treat values as unknown}
+          expr: |
+            time() - max(last_over_time(aws_cost_fetched_timestamp_seconds[6d])) > 5 * 86400
+            or (absent_over_time(aws_cost_fetched_timestamp_seconds[6d]) and on() count(up offset 5d))
+          for: 2h
+          labels: {severity: warning, component: aws-cost, reason: stale}
+          annotations:
+            summary: AWS の費用の更新が 5 日以上止まっている
+            description: |
+              最後の取得から 5 日を過ぎた。Grafana の AWS の費用は不明として扱う。費用が増えても、この間は知らせられない。
+              boxp/arch の GitHub Actions「AWS cost snapshot」の結果と、monitoring の配信 Pod（aws-cost-metrics）を確かめる。
+              手動の取得は 1 回ごとに課金されるので、原因を直して次の定期取得（週 2 回）を待つ。
         - alert: AwsCostSnapshotStale
           expr: aws_cost_snapshot_available == 0
           for: 30m

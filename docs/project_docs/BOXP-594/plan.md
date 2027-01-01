@@ -2,6 +2,7 @@
 
 設計の正本: Obsidian `Projects/aws-ai-agent-cost-readonly-role/research/shared-cost-reference-design.md`（BOXP-593、案 B）。
 定義の版: `aws-cost/v1-draft`。
+現行の決まり（取得の間隔・月末予測・警告）: Obsidian `Projects/aws-ai-agent-cost-readonly-role/README.md`。この文書は BOXP-594 の時点の記録で、毎日の取得・AWS の予測 API・36h の判定は BOXP-1535 と BOXP-1540 で変わった。
 
 ## 原則（レビュー項目）
 

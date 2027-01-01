@@ -6,7 +6,7 @@
 ;; 2. 仕様の具体例のログ行を Loki に push し、ruler の発火（種類ごとのラベル・注記）と、
 ;;    15 分の窓・対象外の行を LogQL の即時クエリで確かめる。
 ;; 3. argoproj/prometheus-operator/external-secret-alertmanager.yaml の設定（秘密は仮の値）を
-;;    同じ版の amtool で検査し、経路を確かめる。
+;;    同じ版の amtool で検査し、経路を確かめる（BOXP-1540 の AWS の費用の警告の経路も、同じ設定なのでここで見る）。
 ;;
 ;; 必要: docker（ホストの path を mount しない。docker cp で渡すので、docker が別ホストでも動く）。
 ;; ポートは 127.0.0.1 で受ける（docker のポート公開が localhost に届く環境）。
@@ -200,6 +200,13 @@
           (check (= "HermesNoResolved,Warning"
                     (route "alertname=KohakoHermesCompressionReplyAnchor" "severity=warning" "component=kohako-reply-anchor" (str "conversation=" conv)))
                  (str "経路: conversation=" conv " は Hermes（解除なし）とメール Warning へ")))
+        ;; BOXP-1540: AWS の費用の警告（期待値は Obsidian vault Projects/aws-ai-agent-cost-readonly-role/README.md の決まり 7〜9）
+        (doseq [[alertname reason] [["AwsCostIncreased" "service"] ["AwsCostIncreased" "month_forecast"] ["AwsCostSnapshotStale" "stale"]]]
+          (check (= "HermesNoResolved,Warning"
+                    (route (str "alertname=" alertname) "severity=warning" "component=aws-cost" (str "reason=" reason)))
+                 (str "経路: " alertname " reason=" reason " は Hermes（解除なし）とメール Warning へ")))
+        (check (= "Default" (route "alertname=AwsCostSnapshotStale" "severity=info" "reason=unavailable"))
+               "経路: AWS の費用の短い欠測（info）はどこにも送らない")
         ;; 既存の経路を変えていないこと
         (check (= "Hermes,Warning" (route "alertname=KohakoHermesToolsetsWarning" "severity=warning" "component=kohako-toolsets" "surface=home"))
                "経路: 既存の kohako-toolsets は変わらない")

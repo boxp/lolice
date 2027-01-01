@@ -5,6 +5,8 @@ metadata:
   namespace: kohako-studio
   annotations:
     argocd.argoproj.io/sync-wave: "1"
+    # BOXP-1557: この Secret は起動の時に 1 回だけ読む。後からできた時・入れ替えた時に Pod を起動し直す。
+    secret.reloader.stakater.com/reload: "kohako-cli-device-access"
 spec:
   replicas: 1
   # RWO PVC、単一 writer JSON、メモリ内承認のため 1 を超えてはならない。
@@ -157,6 +159,26 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: kohako-phone-relay-access
+                  key: aud
+                  optional: true
+            # BOXP-1557: kohako CLI の「登録した端末」の入口（external-secret-cli-device-access.yaml）。
+            # 3 つがそろった時だけ開く。無い間は登録も入口も閉じたまま。
+            - name: KOHAKO_CLI_DEVICE_ACCESS_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: kohako-cli-device-access
+                  key: client_id
+                  optional: true
+            - name: KOHAKO_CLI_DEVICE_ACCESS_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: kohako-cli-device-access
+                  key: client_secret
+                  optional: true
+            - name: KOHAKO_CLI_DEVICE_ACCESS_AUD
+              valueFrom:
+                secretKeyRef:
+                  name: kohako-cli-device-access
                   key: aud
                   optional: true
           securityContext:
