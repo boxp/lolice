@@ -243,7 +243,7 @@
 (let [w (setup "ask") {:keys [d vault]} w ask #(call w "kiku" "--ticket" "BOXP-9" "--sets" (str d "/sets.tsv") "--kit" (str d "/kit.tgz") "--run" run-id "--page" "https://example.invalid/x")
       [pass text] (do (main! w) (approve! w) (ask)) t (str vault "/Tickets/BOXP-9.md")]
   (ok "聞く文ができる" pass text)
-  (doseq [part ["変身後: いま VRChat にある v5 → **v7**" "簡易フォーム: いま VRChat にある v9 → **v10**" "1. この見た目で決めて、VRChat へも1回入れる" "2. 見た目だけ決める" "3. 直してほしい" "同じ ID のまま" "公開にもなりません" "https://example.invalid/x" "言葉を足さず・削らず、それだけを1つの【承認】に入れてください（例: 本人「1」）" (str "許可の照合: BOXP-9 `") (str "答え=1 回=" run-id)]] (ok (str "聞く文に入る: " part) (str/includes? text part) text))
+  (doseq [part ["変身後: いま VRChat にある v5 → **v7**" "簡易フォーム: いま VRChat にある v9 → **v10**" "1. この見た目で決めて、VRChat へも1回入れる" "2. 見た目だけ決める" "3. 直してほしい" "OK を1回ずつ押してください（4回、5分ほど）" "同じ ID のまま" "公開にもなりません" "https://example.invalid/x" "言葉を足さず・削らず、それだけを1つの【承認】に入れてください（例: 本人「1」）" (str "許可の照合: BOXP-9 `") (str "答え=1 回=" run-id)]] (ok (str "聞く文に入る: " part) (str/includes? text part) text))
   (ok "聞くだけでは、許可も台帳も変わらない" (= {:permit "none"} (permit-of w)))
   (let [l (slurp (:ledger w)) edit #(spit (:ledger w) (json/generate-string (update (json/parse-string l true) :series %)))]
     (edit #(assoc-in % [:s-kani :pending] {:planId "s-kani-11-1" :revision 11 :kit {:file "/x" :sha256 "other"} :plan {}})) (refuses w "別の版の「結果待ち」がある間は、聞かない" "別の版" ask)
