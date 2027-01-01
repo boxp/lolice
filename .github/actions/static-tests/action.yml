@@ -136,6 +136,7 @@ runs:
       shell: bash
       run: |
         bb tests/longhorn/daily-1000-test.bb
+        bb tests/longhorn/restore-1528-test.bb
         bb tests/longhorn/recurring-schedule-test.bb
         bb tests/longhorn/one-time-backup-test.bb
 
