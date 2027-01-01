@@ -91,7 +91,7 @@ spec:
               mountPath: /conf
       containers:
         - name: adapter
-          image: docker.io/babashka/babashka:1.13.232@sha256:2a55803da73f41375e10b0eb77d688ade54e81c60d7230de8b83045cef991675
+          image: docker.io/babashka/babashka:1.13.233@sha256:b92686fa094c0a7bd110e32f5afecb02dcae80b7810d226068ad23f34221e5a5
           command: ["bb", "/app/pack-s3.clj"]
           env:
             - name: HOME

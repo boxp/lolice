@@ -59,8 +59,30 @@ public static class RankLine
     }
 }
 
+// 着によって有ったり無かったりする部品（薙刀・ふれる）の、検査の行の数え合わせ（naginata-spec の12節）。行の形は「合格  <部品>: …」。heads: その部品がある着で出る行の、書き出しの全部（同じ書き出しの行が2つ出る物は、2回並べる）。返すのは、合わない訳（合っていれば空）
+public static class PartLine
+{
+    public static string Wrong(IEnumerable<string> lines, string part, bool has, params string[] heads)
+    {
+        var good = "合格  " + part + ": "; var mine = lines.Where(l => l.StartsWith(good, StringComparison.Ordinal)).Select(l => l.Substring(good.Length)).ToArray();
+        if (!has) { var n = mine.Length + lines.Count(l => l.StartsWith("不合格 " + part + ": ", StringComparison.Ordinal)); return n == 0 ? "" : part + "の無い着なのに、" + part + "の検査が " + n + "件ある"; }
+        if (mine.Length != heads.Length) return part + "の検査が " + mine.Length + "件（" + heads.Length + "件のはず）";
+        var odd = heads.FirstOrDefault(h => mine.Count(l => l.StartsWith(h, StringComparison.Ordinal)) != heads.Count(x => x == h)); return odd == null ? "" : part + "の検査が、1つずつそろっていない: " + odd;
+    }
+}
+
 // 合図の顔で自動の試しの答え合わせ。at: 合図を入れてから、出た時・消えた時の秒を順に並べた物。want: その順の、早くてもこの秒・遅くてもこの秒。回数が違えば違う（消えた後にまた出た、など）
 public static class TurnLine
 {
     public static bool Fine(IList<float> at, IList<(float from, float to)> want) { return at.Count == want.Count && at.Select((t, i) => t >= want[i].from && t <= want[i].to).All(x => x); }
+}
+
+// 薙刀の出し入れ・刃の向き・手の合図の決まり（naginata-spec の12節）。Steps は「8手」の表（切り替える設定・入れる値・その後の見え方）。edge は、立ち姿の手から見た刃の向きの、体の右への分（ふつうは +1 = こぶしの側、返すと -1 = 手首の側）
+public static class BladeLine
+{
+    public const string Empty = "手ぶら", Fist = "持つ・刃はこぶしの側", Wrist = "持つ・刃は手首の側", Halfway = "持つ・刃の向きが途中"; const string Hold = "HitohakoNaginata", Flip = "HitohakoNaginataKaesu";
+    public static readonly (string name, int on, string want)[] Steps = { (Hold, 1, Fist), (Flip, 1, Wrist), (Hold, 0, Empty), (Flip, 0, Empty), (Flip, 1, Empty), (Hold, 1, Wrist), (Flip, 0, Fist), (Hold, 0, Empty) };
+    public static string Seen(bool shown, float edge) { return !shown ? Empty : edge > .9f ? Fist : edge < -.9f ? Wrist : Halfway; }
+    // その手が柄を握るか: 右手は、持っている間はどの合図でも。左手は、持っていて、合図がグー（1）の時だけ。一式の表の「どの合図で握るか」は使わない（表が間違っていても気付けるように）
+    public static bool Grips(bool hold, bool right, int gesture) { return hold && (right || gesture == 1); }
 }

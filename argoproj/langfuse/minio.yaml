@@ -47,7 +47,7 @@ spec:
         fsGroup: 65532
       containers:
         - name: minio
-          image: cgr.dev/chainguard/minio:latest@sha256:08a1e736f8d668f69ba57cd71c9b7fe10796ae4a33829f7b7af7c2a1dfa4185d
+          image: cgr.dev/chainguard/minio:latest@sha256:a1f7191ae87839319e54a7f33964f803c10fe3ebfeadec5215110edd05106678
           command: ["sh", "-c"]
           args:
             - mkdir -p /data/langfuse && exec minio server --address :9000 --console-address :9001 /data
