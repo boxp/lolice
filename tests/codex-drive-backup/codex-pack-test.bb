@@ -213,8 +213,6 @@ esac
 (def isolated-restores #{})
 ;; 復元が済んで検査の資源（PV/PVC・Job・ConfigMap）を足したもの。手順 1 の間は空。
 (def checked-restores #{})
-;; §7-7（BOXP-1522）: sd-data-mirror の隔離復元。PV・PVC・Job は stable-diffusion の側に在り、data-mirror-test.bb が見る。
-(def isolated-restores (conj isolated-restores "sd-data-mirror-drive-verify-1"))
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
