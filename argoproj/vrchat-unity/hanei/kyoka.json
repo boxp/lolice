@@ -1,1 +1,83 @@
-{"permit": "none"}
+{
+  "permit" : "boxp-1536-1",
+  "until" : "2027-01-04T00:25:38Z",
+  "try" : 1,
+  "basis" : {
+    "ticket" : "BOXP-1536",
+    "cd" : "CD-08",
+    "approval" : "ce16e9718247",
+    "mark" : "0495d10bea34"
+  },
+  "kit" : {
+    "sha256" : "706deddc70a82d072cc54735a16b0f810f836fd7eed1d64b537458f61639e77a",
+    "bytes" : 85308403
+  },
+  "plans" : {
+    "sha256" : "139fccc4dc0bd0eda1e0ba9d56961df8a655d991a1680a3ff012b9d6b5167576",
+    "bytes" : 3450
+  },
+  "outfits" : [ {
+    "id" : "henshin",
+    "folder" : "HitohakoHenshin7",
+    "name" : "ひとはこ 変身後 v7",
+    "rank" : "VeryPoor",
+    "memo" : "手持ちの薙刀を足した（メニュー「薙刀」「薙刀の刃を返す」。着た時は手ぶら）。腕を上げた時の肩と、脚を開いた時の太ももの、肌が見える所を減らした。三つ編みと胸の飾り房が、触れると動く",
+    "tracking" : 8,
+    "braid" : 0,
+    "extras" : 2
+  }, {
+    "id" : "seifuku",
+    "folder" : "HitohakoSeifuku13",
+    "name" : "ひとはこ 夏制服 v13",
+    "rank" : "Medium",
+    "memo" : "三つ編みと胸のリボンが、触れると動く",
+    "tracking" : 8,
+    "braid" : 14,
+    "extras" : 2
+  }, {
+    "id" : "shifuku",
+    "folder" : "HitohakoShifuku15",
+    "name" : "ひとはこ 私服 v15",
+    "rank" : "Medium",
+    "memo" : "三つ編みが、前腕で触れても動く",
+    "tracking" : 8,
+    "braid" : 7.5,
+    "extras" : 2
+  }, {
+    "id" : "kani",
+    "folder" : "HitohakoKani10",
+    "name" : "ひとはこ 簡易フォーム v10",
+    "rank" : "Medium",
+    "memo" : "手持ちの薙刀を足した（メニュー「薙刀」「薙刀の刃を返す」。着た時は手ぶら）。三つ編みが、前腕で触れても動く",
+    "tracking" : 8,
+    "braid" : 9.7,
+    "extras" : 2
+  }, {
+    "id" : "taiso",
+    "folder" : "HitohakoTaiso9",
+    "name" : "ひとはこ 体操服 v9",
+    "rank" : "Medium",
+    "memo" : "三つ編みが、前腕で触れても動く",
+    "tracking" : 8,
+    "braid" : 9.7,
+    "extras" : 2
+  }, {
+    "id" : "mizugi",
+    "folder" : "HitohakoMizugi8",
+    "name" : "ひとはこ スクール水着 v8",
+    "rank" : "Medium",
+    "memo" : "三つ編みが、前腕で触れても動く",
+    "tracking" : 8,
+    "braid" : 6.4,
+    "extras" : 2
+  }, {
+    "id" : "kunren",
+    "folder" : "HitohakoKunren4",
+    "name" : "ひとはこ 訓練着 v4",
+    "rank" : "Medium",
+    "memo" : "三つ編みが、前腕で触れても動く",
+    "tracking" : 8,
+    "braid" : 9.7,
+    "extras" : 2
+  } ]
+}

@@ -154,6 +154,13 @@ exclude-paths:
     alternative: 不要 (本番の Application は argocd manager が追っている)。
     review: テストを本番の manifest から生成するようになったとき。
 
+  - path: argoproj/vrchat-unity/hanei/kyoka.json
+    reason: >-
+      ひとはこの反映の、1回限りの許可 (BOXP-1548)。中の sha256 は、流してよい一式と計画 (公開しない手元のファイル) を
+      1つに縛る印で、外から取る依存の固定ではない。項目と形は hanei/kyoka.jq が決めていて、依存の版や URL は書けない。
+    alternative: 不要。許可は scripts/vrchat-unity/hanei/kyoka.bb が、本人の承認ごとに書き直す。許可が無い間 (none) は sha256 も無い。
+    review: 許可の中に、外から取る物の版か checksum を書くようにしたとき。
+
 # lookup-exceptions: 週次 lookup 検査 (scripts/renovate-coverage/lookup.sh、仕様 9 章) で、Renovate が
 # 抽出はしているが lookup に失敗する (warnings が付く) 依存のうち、既知で理由のあるもの。
 # dep (depName の正規表現) + path (packageFile の glob) に当たる lookup 失敗は known として一覧に出すが通す。
