@@ -1,81 +1,81 @@
 {
-  "permit" : "boxp-1536-1",
-  "until" : "2027-01-04T01:09:14Z",
-  "try" : 2,
+  "permit" : "boxp-1569-1",
+  "until" : "2027-01-04T16:17:31Z",
+  "try" : 1,
   "basis" : {
-    "ticket" : "BOXP-1536",
-    "cd" : "CD-08",
-    "approval" : "ce16e9718247",
-    "mark" : "0495d10bea34"
+    "ticket" : "BOXP-1569",
+    "cd" : "CD-07",
+    "approval" : "83612d4d2f07",
+    "mark" : "eec2ac2c0c6b"
   },
   "kit" : {
-    "sha256" : "706deddc70a82d072cc54735a16b0f810f836fd7eed1d64b537458f61639e77a",
-    "bytes" : 85308403
+    "sha256" : "fc1c7440e6804a1dabbcca7b20fc692e23fa8ed5a9dfb560dc5c6928d24fc505",
+    "bytes" : 95937429
   },
   "plans" : {
-    "sha256" : "139fccc4dc0bd0eda1e0ba9d56961df8a655d991a1680a3ff012b9d6b5167576",
-    "bytes" : 3450
+    "sha256" : "2e472ccf882aeb0fa432ac07f624551856349079bdd2b2c9d676e56c17ed1037",
+    "bytes" : 3458
   },
   "outfits" : [ {
     "id" : "henshin",
-    "folder" : "HitohakoHenshin7",
-    "name" : "ひとはこ 変身後 v7",
+    "folder" : "HitohakoHenshin8",
+    "name" : "ひとはこ 変身後 v8",
     "rank" : "VeryPoor",
-    "memo" : "手持ちの薙刀を足した（メニュー「薙刀」「薙刀の刃を返す」。着た時は手ぶら）。腕を上げた時の肩と、脚を開いた時の太ももの、肌が見える所を減らした。三つ編みと胸の飾り房が、触れると動く",
+    "memo" : "脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
     "tracking" : 8,
     "braid" : 0,
     "extras" : 2
   }, {
     "id" : "seifuku",
-    "folder" : "HitohakoSeifuku13",
-    "name" : "ひとはこ 夏制服 v13",
+    "folder" : "HitohakoSeifuku14",
+    "name" : "ひとはこ 夏制服 v14",
     "rank" : "Medium",
-    "memo" : "三つ編みと胸のリボンが、触れると動く",
+    "memo" : "脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
     "tracking" : 8,
     "braid" : 14,
     "extras" : 2
   }, {
     "id" : "shifuku",
-    "folder" : "HitohakoShifuku15",
-    "name" : "ひとはこ 私服 v15",
+    "folder" : "HitohakoShifuku16",
+    "name" : "ひとはこ 私服 v16",
     "rank" : "Medium",
-    "memo" : "三つ編みが、前腕で触れても動く",
+    "memo" : "脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
     "tracking" : 8,
     "braid" : 7.5,
     "extras" : 2
   }, {
     "id" : "kani",
-    "folder" : "HitohakoKani10",
-    "name" : "ひとはこ 簡易フォーム v10",
+    "folder" : "HitohakoKani11",
+    "name" : "ひとはこ 簡易フォーム v11",
     "rank" : "Medium",
-    "memo" : "手持ちの薙刀を足した（メニュー「薙刀」「薙刀の刃を返す」。着た時は手ぶら）。三つ編みが、前腕で触れても動く",
+    "memo" : "布の質感を直した。脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
     "tracking" : 8,
     "braid" : 9.7,
     "extras" : 2
   }, {
     "id" : "taiso",
-    "folder" : "HitohakoTaiso9",
-    "name" : "ひとはこ 体操服 v9",
+    "folder" : "HitohakoTaiso10",
+    "name" : "ひとはこ 体操服 v10",
     "rank" : "Medium",
-    "memo" : "三つ編みが、前腕で触れても動く",
+    "memo" : "布の質感と明るさを直した。脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
     "tracking" : 8,
     "braid" : 9.7,
     "extras" : 2
   }, {
     "id" : "mizugi",
-    "folder" : "HitohakoMizugi8",
-    "name" : "ひとはこ スクール水着 v8",
+    "folder" : "HitohakoMizugi9",
+    "name" : "ひとはこ スクール水着 v9",
     "rank" : "Medium",
-    "memo" : "三つ編みが、前腕で触れても動く",
+    "memo" : "布の質感を直した。脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
     "tracking" : 8,
     "braid" : 6.4,
     "extras" : 2
   }, {
     "id" : "kunren",
-    "folder" : "HitohakoKunren4",
-    "name" : "ひとはこ 訓練着 v4",
+    "folder" : "HitohakoKunren5",
+    "name" : "ひとはこ 訓練着 v5",
     "rank" : "Medium",
-    "memo" : "三つ編みが、前腕で触れても動く",
+    "memo" : "布の質感を直した。脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
     "tracking" : 8,
     "braid" : 9.7,
     "extras" : 2

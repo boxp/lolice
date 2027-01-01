@@ -7,7 +7,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: hanei-uke-boxp-1536-1-2 # 許可ごと
+  name: hanei-uke-boxp-1569-1-1 # 許可ごと
   namespace: vrchat-unity
   annotations:
     # 待っているあいだ、本番の Application の状態を Progressing にしない。
@@ -19,7 +19,7 @@ spec:
     metadata:
       labels:
         app: hanei-uke
-        hanei-kyoka: boxp-1536-1 # 許可ごと
+        hanei-kyoka: boxp-1569-1 # 許可ごと
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
