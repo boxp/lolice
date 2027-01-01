@@ -111,8 +111,8 @@ spec:
    ```sh
    kubectl -n longhorn-system get backups.longhorn.io -l backup-target=codex-drive -o json | jq -r '
      .items[] | select(.status.state == "Completed")
-     | (.status.labels.KubernetesStatus // "{}" | fromjson) as \$k
-     | ["\\(\$k.namespace // "-")/\\(\$k.pvcName // "-")", .status.snapshotCreatedAt, .status.volumeSize, .status.url] | @tsv' | sort
+     | (.status.labels.KubernetesStatus // "{}" | fromjson) as $k
+     | ["\($k.namespace // "-")/\($k.pvcName // "-")", .status.snapshotCreatedAt, .status.volumeSize, .status.url] | @tsv' | sort
    ```
 
 2. 始めてよいかを見る。`codex-pack` が 1/1 で、次のコマンドが `true` を返し、進行中の backup が無いこと。戻し終わるまで、`codex-pack` を作り直す変更（`argoproj/codex-drive-backup/` の `target/` 以外）を merge しない。途中で作り直されると、復元は失敗する。
