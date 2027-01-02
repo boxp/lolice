@@ -3,6 +3,8 @@
 #
 # INC-12 / BOXP-913: repo-server が生成のたびに GitHub から argo-cd を取得し、外向き帯域が落ちると timeout で
 # Sync Unknown になった。upstream の manifests/base を argoproj/argocd/vendor/argo-cd/ に改変せず置き、生成時の取得をなくす。
+# CRD だけは値を変えずに字下げの無い JSON で置く。元の YAML は約 2MB あり、PR の差分が必須レビューの入力上限（約 105 万文字）を超えて、審査が始まらない。
+# 1 項目 1 行なので、版を上げた時の差分は変わった行だけになる。
 #
 # 使い方:
 #   scripts/argocd-upstream/vendor.sh          argoproj/argocd/upstream.env の版で vendor を作り直す
@@ -49,6 +51,10 @@ expected="$tmp/expected"
 for subdir in "${SUBDIRS[@]}"; do
   mkdir -p "$expected/$(dirname "$subdir")"
   cp -a "$src/$subdir" "$expected/$subdir"
+done
+for crd in "$expected"/manifests/crds/*-crd.yaml; do
+  yq -o=json -I1 . "$crd" | sed 's/^ *//' > "$crd.tmp"   # 値の中の改行は \n になるので、行頭の空白は字下げだけ
+  mv "$crd.tmp" "$crd"
 done
 cat > "$expected/UPSTREAM" <<META
 # BOXP-1008: scripts/argocd-upstream/vendor.sh が生成する。手で編集しない（lolice 側の変更は argoproj/argocd/overlays/ へ）。

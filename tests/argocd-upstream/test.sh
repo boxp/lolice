@@ -24,7 +24,8 @@ printf 'resources:\n- ./sub\n' > "$UP/manifests/base/kustomization.yaml"
 printf 'resources:\n- cm.yaml\n' > "$UP/manifests/base/sub/kustomization.yaml"
 printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: one\ndata:\n  v: "1.0.0"\n' > "$UP/manifests/base/sub/cm.yaml"
 printf 'resources:\n- application-crd.yaml\n' > "$UP/manifests/crds/kustomization.yaml"
-printf 'kind: CustomResourceDefinition\nfields: "1.0.0"\n' > "$UP/manifests/crds/application-crd.yaml"
+# 文字列の 1.0・複数行・行頭の空白・null・空の map は、書き方を変える時に壊れやすい値。
+printf 'kind: CustomResourceDefinition\nfields: "1.0.0"\nnum: "1.0"\ntext: |\n  a: {\n    b "q"\n\n  c\nnone: null\nsub:\n  empty: {}\n  list:\n  - 1\n  - true\n' > "$UP/manifests/crds/application-crd.yaml"
 echo outside > "$UP/manifests/cluster-rbac/x.yaml"
 echo readme > "$UP/README.md"
 git_q -C "$UP" add -A && git_q -C "$UP" commit -m v1.0.0 && git_q -C "$UP" tag v1.0.0
@@ -47,16 +48,22 @@ run_vendor() { # root, args...
 }
 VB=argoproj/argocd/vendor/argo-cd
 
-# 例 1: 取り込むと upstream の manifests/base・manifests/crds と同一の木と UPSTREAM（tag と commit）ができ、--check が合格する。
+# 例 1: 取り込むと upstream の manifests/base と同一の木・manifests/crds・UPSTREAM（tag と commit）ができ、--check が合格する。
 R="$(new_root t1 v1.0.0)"
 if run_vendor "$R" >"$WORK/out" 2>&1 \
   && diff -r "$UP/manifests/base" "$R/$VB/manifests/base" >/dev/null \
-  && diff -r "$UP/manifests/crds" "$R/$VB/manifests/crds" >/dev/null \
+  && cmp "$UP/manifests/crds/kustomization.yaml" "$R/$VB/manifests/crds/kustomization.yaml" \
   && [ ! -e "$R/$VB/manifests/cluster-rbac" ] && [ ! -e "$R/$VB/README.md" ] \
   && grep -qx "tag: v1.0.0" "$R/$VB/UPSTREAM" && grep -qx "commit: $C100" "$R/$VB/UPSTREAM"; then
-  ok "取り込みで manifests/base と manifests/crds だけが同一内容で置かれ、UPSTREAM に tag と commit が残る"
+  ok "取り込みで manifests/base と manifests/crds だけが置かれ、UPSTREAM に tag と commit が残る"
 else ng "取り込み (t1)"; cat "$WORK/out"; fi
 if run_vendor "$R" --check >"$WORK/out" 2>&1; then ok "取り込み直後の --check は合格"; else ng "--check 合格 (t1)"; cat "$WORK/out"; fi
+# BOXP-1552: CRD は値を変えず、字下げの無い JSON（1 項目 1 行）で置く。
+C=manifests/crds/application-crd.yaml
+if bb -e '(let [[a b] (map #(yaml/parse-string (slurp %)) *command-line-args*)] (System/exit (if (and (= a b) (:text a)) 0 1)))' "$UP/$C" "$R/$VB/$C" \
+  && ! grep -qE '^ ' "$R/$VB/$C" && grep -qx '"num": "1.0",' "$R/$VB/$C"; then
+  ok "CRD は upstream と同じ値のまま、字下げの無い JSON で置かれる"
+else ng "CRD の書き方 (t1)"; fi
 
 # 例 2: upstream.env だけ上げた（Renovate PR 相当）→ --check 失敗。vendor.sh で作り直すと合格。
 sed -i 's/^ARGO_CD_VERSION=.*/ARGO_CD_VERSION=v1.1.0/' "$R/argoproj/argocd/upstream.env"

@@ -16,6 +16,7 @@
 ## 形
 
 - `vendor.sh` が `manifests/base` と `manifests/crds` を同じ tag から取る。`argocd` App が両方を入れる。
+- CRD は値を変えず、字下げの無い JSON（1 項目 1 行）で置く。元の YAML のままだと PR の差分が約 205 万文字になり、必須レビューの入力上限（1,048,576 文字）を超えて審査が始まらない。`kustomize build` の出力は、元の YAML の時とバイト単位で同じ。
 - CRD は server-side apply で入れる（applicationsets の CRD は、ふつうの apply の注記の上限 256KiB を超える）。
 - `vendor.sh --check` は、CRD が本体の版と違えば落ちる。`tests/argocd-upstream/crds.bb` は、build に CRD が入っていない・中身が違う・注記が無い時に落ちる。
 
