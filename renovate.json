@@ -29,7 +29,7 @@
     },
     {
       "customType": "regex",
-      "description": "BOXP-1008: Argo CD 本体の upstream 版（argoproj/argocd/vendor/argo-cd/ はこの版の manifests/base の取り込み）。版だけ上がった PR は vendor 検査で落ちるので、PR ブランチで scripts/argocd-upstream/vendor.sh を実行して commit してから merge する",
+      "description": "BOXP-1008: Argo CD 本体の upstream 版（argoproj/argocd/vendor/argo-cd/ はこの版の manifests/base と manifests/crds の取り込み）。版だけ上がった PR は vendor 検査で落ちるので、PR ブランチで scripts/argocd-upstream/vendor.sh を実行して commit してから merge する",
       "managerFilePatterns": [
         "/^argoproj/argocd/upstream\\.env$/"
       ],

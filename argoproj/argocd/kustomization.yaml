@@ -7,12 +7,27 @@ resources:
 # 改変せず vendor/ に取り込み、生成時のネットワーク取得をなくす。版は upstream.env（Renovate が監視）が正で、
 # 更新は scripts/argocd-upstream/vendor.sh。lolice 側の変更は vendor/ ではなく下の overlays/ に書く。
 - vendor/argo-cd/manifests/base
+# BOXP-1552: 本体と同じ版の CRD。base には含まれず、2024-03 に手で入れた古い CRD が残り、新しい項目を API サーバーが落としていた。
+- vendor/argo-cd/manifests/crds
 - cloudflared-deployment.yaml
 - external-secret.yaml
 - base/external-secrets.yaml
 - base/external-secret-repo-github-app.yaml
 - base/cloudflared-api.yaml
 - base/helm-repo-arc.yaml
+patches:
+# BOXP-1552: applicationsets の CRD は 1.5MB あり、ふつうの apply の注記の上限 (256KiB) を超えるので server-side apply で入れる（外すと同期が失敗する）。
+# Prune / Delete=false は保険。v3.6.7 の Argo CD は CRD を追跡せず、Git から外しても消さない。後の版で変わっても、CRD と一緒に Application が全部消えないようにする。
+- target:
+    group: apiextensions.k8s.io
+    kind: CustomResourceDefinition
+  patch: |-
+    apiVersion: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    metadata:
+      name: all
+      annotations:
+        argocd.argoproj.io/sync-options: Prune=false,Delete=false,ServerSideApply=true
 patchesStrategicMerge:
 - overlays/argocd-cmd-params-cm.yaml
 - overlays/argocd-cm.yaml

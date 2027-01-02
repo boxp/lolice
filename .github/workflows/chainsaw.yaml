@@ -187,7 +187,7 @@ jobs:
       - name: Alert entry dashboard tests
         run: bash scripts/alert-entry-dashboard/test.sh
 
-      # BOXP-1008: Argo CD 本体の upstream manifests/base の取り込み（vault Projects/argocd-upstream-vendor/spec.md）。
+      # BOXP-1008: Argo CD 本体の upstream manifests/base と、同じ版の CRD（BOXP-1552）の取り込み（vault Projects/argocd-upstream-vendor/spec.md）。
       # 取り込み済みの内容が upstream.env の版の upstream と同一であること、ネットワークなしで argoproj/argocd が build できること。
       # Renovate が upstream.env だけ上げた PR はここで落ちる（PR ブランチで vendor.sh を実行して commit する）。
       - name: ArgoCD upstream vendor tests
