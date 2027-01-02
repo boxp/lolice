@@ -90,12 +90,21 @@ class OrderTest(Rendered):
         self.assertEqual(self.gate()['image'], 'ghcr.io/boxp/arch/codex-workspace:latest')  # the image updater rewrites this string
         self.assertEqual(self.gate()['imagePullPolicy'], 'IfNotPresent')
 
-    def test_the_sync_policy_has_only_what_the_live_crd_keeps(self):
-        # The Application CRD in the cluster is older than Argo CD: it drops `retry.refresh`, so the
-        # difference never went away and argocd-apps synced again every two seconds (2026-12-31).
-        # Without `retry` an automated sync still retries the same commit five times.
+    def test_r12_a_retry_takes_the_latest_revision(self):
         policy = yaml.safe_load((APP / 'application.yaml').read_text())['spec']['syncPolicy']
-        self.assertEqual(policy, {'automated': {'prune': True, 'selfHeal': True}, 'syncOptions': ['CreateNamespace=true']})
+        self.assertEqual(policy['automated'], {'prune': True, 'selfHeal': True})
+        # Without `limit` Argo CD reads 0 and does not retry at all.
+        self.assertEqual(policy['retry'], {'limit': 5, 'refresh': True})
+
+    def test_r12_the_application_crd_keeps_every_retry_field(self):
+        # A CRD older than Argo CD dropped `retry.refresh`: the difference never went away and
+        # argocd-apps synced again every two seconds (2026-12-31).
+        policy = yaml.safe_load((APP / 'application.yaml').read_text())['spec']['syncPolicy']
+        crd = yaml.safe_load((APP.parent / 'argocd/vendor/argo-cd/manifests/crds/application-crd.yaml').read_text())
+        version, = crd['spec']['versions']
+        known = version['schema']['openAPIV3Schema']['properties']['spec']['properties']['syncPolicy']['properties']['retry']['properties']
+        self.assertLessEqual(set(policy.get('retry', {})), set(known))
+        self.assertEqual(known['refresh']['type'], 'boolean')
 
 
 class HarmlessTest(Rendered):
