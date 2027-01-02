@@ -1,0 +1,9 @@
+# BOXP-1528 spec §7-7b: 本番と同じ名前の提供元を、無いディレクトリで登録する。
+# 提供元が無いと、Grafana は起動の時に「持ち主のいないダッシュボード」として DB から消す。ディレクトリが無いだけなら消さない。
+apiVersion: 1
+providers:
+  - name: "0"
+    folder: Default
+    type: file
+    options:
+      path: /no-such-directory

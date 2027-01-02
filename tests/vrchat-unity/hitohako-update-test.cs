@@ -114,6 +114,7 @@ static class T
         W.New(); W.Prepare(); g = W.G; string twice = null; W.Building = () => { try { g.BuildStart(true); } catch (Exception x) { twice = x.Message; } }; e = W.Press(); Ok("8節 決まり3: 書き出しの途中にもう1つ始まったら断る。前の分はそのまま進む", twice != null && g.Stopped == null && e == null && W.Puts.Count == 1 && W.Verify() == "ok", twice + e);
         W.New(); W.Prepare(); g = W.G; var mid = false; W.Between = () => mid = g.Busy && g.Ends == 0; e = W.Press(); Ok("書き出せた時の「終わり」は、まだ途中と数える。送り終わって1回と数える", mid && !g.Busy && g.Ends == 1 && e == null, e);
         W.New(); W.Prepare(); g = W.G; e = W.Press(Up.TooLarge); held = !g.Busy && g.Ends == 1 && !W.M.Has("sending"); no = W.Press(); Ok("書き出せたが送り始める前に断られた: まだ送っていない。もう一度押せる", e == "大きすぎる" && held && no == null && W.Puts.Count == 1, e + no);
+        W.New(); W.Prepare(); g = W.G; g.BuildStart(true); g.Built(); g.BuildFinish(); string tardy = null; try { g.UploadStart("控え\t9", "場面が直されている"); } catch (Exception x) { tardy = x.Message; } Ok("8節 決まり19: 送ってはいけない物のまま、送り始める所まで来た: 断る。印も書かない。理由が残る", tardy == "場面が直されている" && g.Stopped == tardy && !g.Busy && !W.M.Has("sending")); g.BuildStart(true); g.Built(); g.BuildFinish(); g.UploadStart("控え\t9"); Ok("（続き）用意し直せば送れる", g.Busy && g.Stopped == null && W.M.Has("sending"));
         W.New(); W.Prepare(); g = W.G; g.BuildStart(true); g.Built(); g.Failed("x"); g.BuildFinish(); Ok("書き出せた後に失敗と知らされ、書き出しの「終わり」だけが来た: 途中のままにしない", !g.Busy && g.Ends == 1);
         W.New(); W.Prepare(); g = W.G; W.Yes = false; W.Press(); W.Yes = true; var ends = g.Ends; W.Press(Up.BuildFails); Ok("窓でやめた時と、書き出しの失敗は、1回ずつ「終わり」と数える", ends == 1 && g.Ends == 2 && !g.Busy && g.Stopped == null);
         W.New(); W.Prepare(); W.Press(); Ok("8節 決まり6: 書き出した物の控えを「送信中」の印に残す", W.M.D["sending"].Split('\t').Skip(1).SequenceEqual(new[] { "控え", "9" }), W.M.D["sending"]);
@@ -123,6 +124,13 @@ static class T
         Ok("画面の用意が済んだかを読める", !UpdateGuard.Live(new AvatarBuilder(W.Go)) && UpdateGuard.Live(new AvatarBuilder(W.Go) { Ui = true }));
         // 見張りが無い時に、同じ事で本当に消えるか（この試験が危険を再現できている事の確かめ）
         W.New(); W.Go.Pm.blueprintId = ""; W.B = new AvatarBuilder(W.Go) { How = Up.BuildFails }; W.During = () => W.Go.Pm.blueprintId = W.Goal; var t = W.B.BuildAndUpload(W.Go, new VRCAvatar()); W.Later(); Ok("（対照）見張りが無いと、更新先が消える", t.IsFaulted && W.Deleted.Contains(W.Goal));
+    }
+    static void Told() // 送信の終わりを、SDK が知らせたか（決まり7。知らせた時だけ、90秒で決めてよい）
+    {
+        W.New(); W.Prepare(); Ok("終わりの知らせ: 送る前は無い", !W.G.Told); W.Yes = false; W.Press(); Ok("終わりの知らせ: 窓でやめても無い（送っていない）", !W.G.Told); W.Yes = true; W.Press(Up.LostReply); Ok("終わりの知らせ: 送信が失敗と終わったら、有る", W.G.Told); var near = W.Guard(W.P, W.M, W.Go.Pm, W.G); Ok("終わりの知らせ: 見張りを付け直しても、有るまま", near.Told);
+        W.Restart(); var e = W.Press(); W.G.BuildFinish(); W.G.Finish(); Ok("終わりの知らせ: 落ちた後に開き直したら無い。押して断られた時の「終わり」は、送信の終わりと数えない", e != null && !W.G.Told && W.Puts.Count == 1, e);
+        var at = new DateTime(2026, 12, 31, 1, 0, 0, DateTimeKind.Utc); Ok("送り始めた時: 印の時刻", UpdateRules.Since(at.AddMinutes(-7).ToString("o") + "\t控え\t9", at) == at.AddMinutes(-7) && UpdateRules.Since(at.AddMinutes(-7).ToString("o"), at) == at.AddMinutes(-7));
+        foreach (var bad in new[] { null, "", "x\t控え", at.AddMinutes(5).ToString("o") }) Ok("送り始めた時: 読めない・先の時刻なら、いま送り始めたと見る（" + bad + "）", UpdateRules.Since(bad, at) == at);
     }
     static void Files() // 本物のファイルで
     {
@@ -186,5 +194,5 @@ static class T
         }
         Ok("どの順でも: 更新先とほかのアバターは消えない・増えない・1つの計画で1回まで・分からない間は送らない（長さ " + depth + "、" + n + "通り、うち送れた物 " + sent + "）", bad == null, bad); // 1つ以上送れたかは、全部の組を合わせて sh で見る（最初に断られた組は、その計画をもう使えないので 0 で正しい）
     }
-    static int Main(string[] a) { var part = int.Parse(a[0]); if (part == 0) { Examples(); Tables(); Files(); Lines(); } Every(int.Parse(Environment.GetEnvironmentVariable("DEPTH") ?? "5"), part, int.Parse(a[1])); Console.WriteLine(failed ? "FAILED" : "all ok " + count + "件"); return failed ? 1 : 0; }
+    static int Main(string[] a) { var part = int.Parse(a[0]); if (part == 0) { Examples(); Tables(); Told(); Files(); Lines(); } Every(int.Parse(Environment.GetEnvironmentVariable("DEPTH") ?? "5"), part, int.Parse(a[1])); Console.WriteLine(failed ? "FAILED" : "all ok " + count + "件"); return failed ? 1 : 0; }
 }

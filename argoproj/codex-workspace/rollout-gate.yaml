@@ -1,0 +1,123 @@
+# BOXP-1547: ふだんの更新を、動いている作業の切れ目まで待たせる「更新の門」。
+# 仕様は vault Projects/codex-workspace-restart/spec.md（R7〜R17）。
+#
+# Argo CD は sync のたびにこの Job を作り直し（Sync hook）、終わるまで Deployment を更新しない。
+# 位置は、新しいイメージの取得（wave -2）の後、ほかの全資源（wave 0）の前。待つ間、旧 Pod は動き続ける。
+#
+# 開けるのは task-board-runner（arch の task-board/runner/17-rollout-gate.bb）。前からある pods/exec で、
+# 待つ間は /gate/hold を触り続け、切れ目が来たら /gate/open を作る。権限は足していない。
+#   open        … 終了 0。Argo CD が Deployment を更新する。
+#   superseded  … 終了 42。もっと新しいイメージが来た。Argo CD は同じ版で 5 回やり直し（門はその度に譲る）、
+#                 その後、最新の版で最初から始める。
+#   hold が 5 分触られない … 終了 0（no-runner）。runner が落ちていても、直しの反映を止めない。
+#   5 時間たった            … 終了 0（gate-limit）。
+# 急いで開ける（どこからでも）:
+#   kubectl -n codex-workspace exec job/codex-workspace-rollout-gate -- sh -c 'echo urgent > /gate/open'
+# 門をやめる: kustomization.yaml からこのファイルを外す。
+---
+# runner はこの Pod に exec できる。通信を許すと runner の届く先が広がるので、全部閉じる。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: codex-workspace-rollout-gate
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      app: codex-workspace-rollout-gate
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: codex-workspace-rollout-gate
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "-1"
+    # HookFailed: 新しい版に譲って終わった門（終了 42）を残さない（KubeJobFailed の警報にしない）。
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookFailed
+spec:
+  # 門自身の上限（5 時間）より長い。Pod を作れない時だけ効き、sync は失敗して最新の版でやり直される。
+  activeDeadlineSeconds: 21600
+  backoffLimit: 3
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes: {containerName: gate, operator: In, values: [42]}
+      # ノードの退避などで消えた時は、数えずに新しい門を立てる。
+      - action: Ignore
+        onPodConditions: [{type: DisruptionTarget}]
+  template:
+    metadata:
+      labels:
+        app: codex-workspace-rollout-gate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      # できれば本体と同じノードに置く（runner が exec で届くノードを増やさない）。無理なら他でよい。
+      affinity:
+        podAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: codex-workspace
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gate
+          # Deployment・prepull と同じ文字列（image updater が同じ sha tag に書き換える）。取得済みなので待たない。
+          # runner は、このタグでどの版が待っているかを見分ける。
+          image: ghcr.io/boxp/arch/codex-workspace:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -uc
+            - |
+              cd "$GATE_DIR" || exit 1
+              trap 'echo "rollout-gate: stopped"; exit 143' TERM
+              began=$(date +%s)
+              touch hold
+              echo "rollout-gate: waiting"
+              while :; do
+                if [ -e open ]; then echo "rollout-gate: open $(cat open)"; exit 0; fi
+                if [ -e superseded ] && [ ! -e open ]; then echo "rollout-gate: superseded by a newer image"; exit 42; fi
+                now=$(date +%s)
+                if [ $((now - $(stat -c %Y hold))) -gt "$GATE_LEASE_SECONDS" ]; then echo "rollout-gate: open no-runner"; exit 0; fi
+                if [ $((now - began)) -gt "$GATE_MAX_SECONDS" ]; then echo "rollout-gate: open gate-limit"; exit 0; fi
+                sleep "$GATE_POLL_SECONDS"
+              done
+          env:
+            - {name: GATE_DIR, value: /gate}
+            - {name: GATE_LEASE_SECONDS, value: "300"}
+            - {name: GATE_MAX_SECONDS, value: "18000"}
+            - {name: GATE_POLL_SECONDS, value: "2"}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 1m
+              memory: 8Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - {name: gate, mountPath: /gate}
+      volumes:
+        - name: gate
+          emptyDir: {}

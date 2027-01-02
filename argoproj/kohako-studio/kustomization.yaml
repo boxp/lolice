@@ -5,6 +5,7 @@ resources:
   - external-secret-hermes-api-key.yaml
   - external-secret-kohako-home-apply.yaml
   - external-secret-phone-relay-access.yaml
+  - external-secret-cli-device-access.yaml
   - external-secret-vrchat-osc-tunnel.yaml
   - rbac.yaml
   - pvc.yaml

@@ -107,6 +107,7 @@ runs:
         bb tests/codex-drive-backup/etcd-files-test.bb
         bb tests/codex-drive-backup/s7-checks-test.bb
         bb tests/codex-drive-backup/s7-diag-test.bb
+        bb tests/codex-drive-backup/verify-apps-test.bb
 
     # BOXP-1522: 中継と restic の Job のスクリプト（模擬 rclone・restic 相手、実 Drive は呼ばない）。
     - name: codex-drive-backup relay and restic script tests
@@ -114,6 +115,11 @@ runs:
       run: |
         bb tests/codex-drive-backup/drive-backup-test.bb
         bb tests/codex-drive-backup/drive-relay-test.bb
+
+    # BOXP-1528: 隔離復元した 13 巻の検査の Job とスクリプト（合成したデータと本物の ext4 で確かめる。実 Drive・実クラスタは呼ばない）。
+    - name: isolated restore check tests
+      shell: bash
+      run: bb tests/codex-drive-backup/verify-1528-test.bb
 
     # BOXP-891: Longhorn Drive 容量試験の同意ページ（模擬 Google・模擬 Kubernetes API 相手、実 Google・実クラスタは呼ばない）。
     - name: longhorn-gdrive-test consent page tests
@@ -134,8 +140,15 @@ runs:
     - name: Longhorn schedule and backup manifest tests
       shell: bash
       run: |
+        bb tests/longhorn/daily-1000-test.bb
+        bb tests/longhorn/restore-1528-test.bb
         bb tests/longhorn/recurring-schedule-test.bb
         bb tests/longhorn/one-time-backup-test.bb
+
+    # BOXP-1522: sd-webui-data の写し（一時フォルダ相手、実クラスタは呼ばない）と、写し・backup の時刻の前後関係。
+    - name: sd-webui-data mirror tests
+      shell: bash
+      run: bb tests/stable-diffusion/data-mirror-test.bb
 
     # BOXP-1521: loki の StatefulSet がスケール・削除で PVC を消さない設定か（chart は render 対象外なので values を見る）。
     - name: loki PVC retention values

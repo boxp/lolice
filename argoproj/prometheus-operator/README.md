@@ -79,7 +79,17 @@ Alertmanager は label `notify_hermes="true"` を持つアラートの写しを 
 
 ## AWS コストの読み方
 
-取得から36時間を超えた場合、または `aws_cost_snapshot_available` が 0 の場合は不明として扱います。金額の欠測を 0 と読まないでください。`aws_cost_estimated` が 1 の期間は見込、0 は確定です。月末予測は見込です。
+取得は週 2 回、月・木 23:00 UTC（火・金 08:00 JST）です（BOXP-1540）。`days_ago` と「今月」は取得した日（UTC）から数えるので、次の取得までの最大 4 日は動きません。月が変わった直後は前の月の値のままです。取得した日時は `aws_cost_fetched_timestamp_seconds` で確かめます。
+
+取得から 5 日を超えた場合、または `aws_cost_snapshot_available` が 0 の場合は不明として扱います。金額の欠測を 0 と読まないでください。`aws_cost_estimated` が 1 の期間は見込、0 は確定です。月末予測（`aws_cost_forecast_month_end_usd{bound="mean"}`）は AWS の予測ではなく、arch の取得処理が今月の累計と直近 7 日の平均から計算した見込です（BOXP-1535）。
+
+次の 3 つは家・Telegram とメールへ知らせます。それ以外（取得の失敗、配信 Pod の不在など）は info で、記録だけです。
+
+- `AwsCostIncreased`（`reason="service"`）: あるサービスの直近 7 日の平均日額が、その前の 7 日より 30 日分で 1 USD 以上かつ 2 割以上高い（税を除く）。
+- `AwsCostIncreased`（`reason="month_forecast"`）: 月末予測が先月の合計より 2 USD 以上かつ 2 割以上高い（税込）。
+- `AwsCostSnapshotStale`（`reason="stale"`）: 最後の取得から 5 日を超えた。
+
+どのサービスが増えたかは `aws_cost:service_day_usd:avg_last7d` と `aws_cost:service_day_usd:avg_prev7d`（サービスごとの平均日額。サービス名は `exported_service`）を比べて見ます。決まりと例は vault の `Projects/aws-ai-agent-cost-readonly-role/README.md`、テストは `tests/aws-cost-rules.test.yaml` です。
 
 S3 の使用タイプ別（BOXP-598）: `aws_cost_s3_usage_type_day_usd{usage_type,days_ago}` は直近 14 日の日額、`aws_cost_s3_usage_type_day_quantity` は同じ使用量（単位は使用タイプごと、例 `TimedStorage-ByteHrs` は GB-月）。`aws_cost_s3_usage_available` が 0 または系列が無いときは不明で、0 円ではありません。費用上位 10 種以外は `Other` にまとめ、`Other` の使用量は出しません。
 

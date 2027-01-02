@@ -10,7 +10,7 @@ spec:
       targetRevision: main
       ref: lolice
     - repoURL: ghcr.io/actions/actions-runner-controller-charts
-      targetRevision: 0.9.3
+      targetRevision: 0.15.1
       chart: gha-runner-scale-set-controller
       helm:
         valueFiles:

@@ -64,35 +64,45 @@ public static class HitohakoUpdate
         var skins = go.GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(s => s.sharedMesh != null).ToArray(); if (skins.Length == 0 || !skins.Any(s => AssetDatabase.GetAssetPath(s.sharedMesh).StartsWith(plan.folder + "/", StringComparison.Ordinal))) throw new Exception("場面のアバターが、この版の一式から作られていない");
         var check = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(plan.checker)).FirstOrDefault(t => t != null)?.GetMethod("Check", BindingFlags.Static | BindingFlags.Public, null, new[] { typeof(GameObject) }, null); if (check == null) throw new Exception("この版の検査の台本が見つからない: " + plan.checker);
         var bad = (int)check.Invoke(null, new object[] { go }); if (bad != 0) throw new Exception("この版の検査に不合格が " + bad + "件ある");
-        EditorSceneManager.OpenScene(plan.scene); var pipe = Only(); Edited = false; // 検査や本人が場面に触っていても、送る物に残さない
+        var pipe = Fresh(); // 検査や本人が場面に触っていても、送る物に残さない
         if (!APIUser.IsLoggedIn || APIUser.CurrentUser == null) { Panel(); throw new Exception("VRChat のログインが切れています。VRChat SDK の画面でログインしてから、もう一度選んでください"); }
         if (!APIUser.CurrentUser.canPublishAvatars) throw new Exception("このアカウントはアバターを送れない");
         var mine = await Mine(); var now = await Remote(); stop = UpdateRules.WrongTarget(plan, now, APIUser.CurrentUser.id, pipe.blueprintId); if (stop != null) throw new Exception(stop);
         if (!mine.ContainsKey(plan.id)) throw new Exception("自分のアバターの一覧に、更新先が無い"); return new Found { Now = now, Mine = mine, Pipe = pipe };
     }
+    static PipelineManager Fresh() { EditorSceneManager.OpenScene(plan.scene); var pipe = Only(); target = pipe.gameObject; Edited = null; exported = false; return pipe; } // 場面をファイルから開き直す。保存していない直しは残らない。ここから先の直しは、Changed が見る
     static void Put(PipelineManager pipe) // ここで初めて、場面へ更新先の ID を書く（組み立てた物は prefab の実体なので、記録しないと保存されない）
     {
         if (pipe.blueprintId == plan.id) return; if (!string.IsNullOrWhiteSpace(pipe.blueprintId)) throw new Exception("場面に別の ID が入っている"); var scene = pipe.gameObject.scene;
         pipe.blueprintId = plan.id; PrefabUtility.RecordPrefabInstancePropertyModifications(pipe); EditorUtility.SetDirty(pipe); EditorSceneManager.MarkSceneDirty(scene); if (!EditorSceneManager.SaveScene(scene) || !File.ReadAllText(plan.scene).Contains(plan.id)) throw new Exception("場面に更新先の ID を保存できない");
     }
-    internal static async Task Try(Func<Task> build) { await Look(); if (build != null) { trying = true; try { await build(); } finally { trying = false; } } Put(Only()); } // 本人を呼ぶ前の確かめ: 見る → 書き出しだけの試し → 場面へ ID
+    internal static async Task Try(Func<Task> build) // 本人を呼ぶ前の確かめ: 見る → 書き出しだけの試し → 場面へ ID
+    {
+        await Look(); if (build != null) { trying = true; try { await build(); } finally { trying = false; } Fresh(); } // 試しの後に入った直しを、ID と一緒に保存しない
+        if (!Gone()) Put(Only()); // 見ている間に直された場面（着ごと消した・別の場面を開いた時も）には書かない。呼んだ側が Edited を見て、開き直す
+    }
+    internal static void Restore(byte[] was) // 場面のファイルを、本人を呼ぶ前の確かめが済んだ時の中身へ戻す。開いている場面のファイルを書き換えると、Unity が「読み直すか」の窓を出す事があるので、何も無い場面に替えてから書いて、読み込ませておく
+    {
+        if (File.ReadAllBytes(plan.scene).SequenceEqual(was)) return; EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single); File.WriteAllBytes(plan.scene, was); AssetDatabase.ImportAsset(plan.scene); Say("書き出しの時に保存された場面を、確かめた時の中身へ戻しました");
+    }
     internal static async Task<UpdateRemote> Ready() // 見る → 場面へ ID → SDK の画面に出す → 見張りを付ける
     {
         var f = await Look(); Put(f.Pipe); File.WriteAllLines(Path.Combine(Dir, "before.list"), f.Mine.Values); File.WriteAllText(Path.Combine(Dir, "before.json"), JsonUtility.ToJson(f.Now));
-        await Show(f.Pipe); SessionState.SetString(Armed, plan.planId); Attach(); return f.Now;
+        await Show(f.Pipe); if (Edited != null) return f.Now; SessionState.SetString(Armed, plan.planId); Attach(); return f.Now; // 用意の間に直された物は、使わない（進行役が Edited を見て、用意し直す）
     }
-    static async Task Show(PipelineManager pipe)
+    internal static bool Gone() { if (held && Edited == null && target == null) Edited = Fixed + "（着が場面から無くなった）"; return Edited != null; }
+    static async Task Show(PipelineManager pipe) // 途中で直されたら、そこでやめる
     {
-        var panel = Panel(); var shown = pipe.GetComponent<VRCAvatarDescriptor>();
+        if (Gone()) return; var panel = Panel(); var shown = pipe.GetComponent<VRCAvatarDescriptor>();
         for (var n = 0; ; n++)
         {
-            if (pipe.blueprintId != plan.id) throw new Exception("SDK の画面が場面の ID を消した（更新先を読めていない）。Build & Publish は押さないでください");
+            if (Gone()) return; if (pipe.blueprintId != plan.id) throw new Exception("SDK の画面が場面の ID を消した（更新先を読めていない）。Build & Publish は押さないでください");
             if (panel.rootVisualElement.Q<AvatarSelector>()?.SelectedAvatar == shown && Builder() != null && UpdateGuard.Live(Builder()) && Sheet().ID == plan.id) break;
             if (n >= 60) throw new Exception("SDK の画面が、用意した場面に替わらない"); if (Main() == null) Back(); await Task.Delay(1000);
         }
         await Task.Delay(3000); await VRCSdkControlPanel.window.DismissNotification(); // 前の送信の「できました」の知らせは、Build & Publish の上に重なったまま残る
-        for (int n = 0, good = 0; good < 3; n++) { var no = Fill() ?? Wrong(); good = no == null ? good + 1 : 0; if (n >= 15) throw new Exception(no ?? "SDK の画面の中身が落ち着かない"); await Task.Delay(1000); } // SDK は、読み終えた後にも中身を入れ直す事がある。3回続けて合うまで待つ
-        clean = !pipe.gameObject.scene.isDirty;
+        for (int n = 0, good = 0; good < 3; n++) { if (Gone()) return; var no = Fill() ?? Wrong(); good = no == null ? good + 1 : 0; if (n >= 15) throw new Exception(no ?? "SDK の画面の中身が落ち着かない"); await Task.Delay(1000); } // SDK は、読み終えた後にも中身を入れ直す事がある。3回続けて合うまで待つ
+        if (!Gone()) clean = !pipe.gameObject.scene.isDirty;
     }
 
     // ---- SDK の画面の「送る内容」。名前と表紙は、道具が先に入れておく（本人は、見てから押す）
@@ -113,7 +123,7 @@ public static class HitohakoUpdate
         try
         {
             var a = Sheet(); if (a.ID != plan.id) return "SDK の画面の更新先が違う"; if (held ? a.Name != plan.names.Last() : !plan.names.Contains(a.Name)) return "名前が、決めた物と違う"; if (a.ReleaseStatus != "private") return "公開設定が private でない";
-            if (cover != null && (string)Inside("_newThumbnailImagePath") != cover) return "表紙が、この版の物でない"; var on = (List<BuildTarget>)Inside("_selectedBuildTargets"); if (on.Count != 1 || on[0] != BuildTarget.StandaloneWindows64) return "機種が Windows だけでない"; if (Edited) return "用意した後に、場面が直されている";
+            if (cover != null && (string)Inside("_newThumbnailImagePath") != cover) return "表紙が、この版の物でない"; var on = (List<BuildTarget>)Inside("_selectedBuildTargets"); if (on.Count != 1 || on[0] != BuildTarget.StandaloneWindows64) return "機種が Windows だけでない"; if (Edited != null) return Edited;
             return changed == null ? null : changed();
         }
         catch (Exception e) { return "送る内容を読めない（" + Clean(e.Message) + "）"; }
@@ -128,10 +138,11 @@ public static class HitohakoUpdate
         if (!APIUser.IsLoggedIn || APIUser.CurrentUser == null) throw new Exception("VRChat のログインが切れています");
         var was = JsonUtility.FromJson<UpdateRemote>(File.ReadAllText(Path.Combine(Dir, "before.json"))); var old = File.ReadAllLines(Path.Combine(Dir, "before.list")).ToDictionary(l => l.Split('\t')[0]);
         var sent = marks.Has("sending"); var print = sent ? marks.Read("sending").Split('\t').ElementAtOrDefault(1) : null; UpdateRemote now; UpdateResult r;
+        var told = guard != null && guard.Told; var since = UpdateRules.Since(sent ? marks.Read("sending") : null, DateTime.UtcNow); // 終わりの知らせを受けていない送信（途中で Unity が落ちたなど）は、届いていて、読み取りだけが遅れているかもしれない。送り始めから30分たつまで、「前のまま」と決めない
         for (var n = 0; ; n++)
         {
-            now = await Remote(); r = UpdateRules.Judge(plan, was, now, old, await Mine(), APIUser.CurrentUser.id, sent, marks.Has("success"), print, line); if (r.Verdict == "ok" || !sent || n >= 6) break;
-            if (n == 0) Say("まだ新しくなっていないように見えます。遅れて届く事があるので、90秒まで読み直します"); await Task.Delay(15000);
+            now = await Remote(); r = UpdateRules.Judge(plan, was, now, old, await Mine(), APIUser.CurrentUser.id, sent, marks.Has("success"), print, line); if (r.Verdict == "ok" || !sent || n >= 6 && (r.Verdict != "unchanged" || told || DateTime.UtcNow - since >= UpdateRules.Settle)) break;
+            if (n == 0) Say("まだ新しくなっていないように見えます。遅れて届く事があるので、90秒まで読み直します"); if (n == 6) Say("送信の途中で Unity が止まったので、まだ「前のまま」と決めません。送り始めから30分たつまで（あと約" + Math.Ceiling((UpdateRules.Settle - (DateTime.UtcNow - since)).TotalMinutes) + "分）、読み直します"); await Task.Delay(n < 6 ? 15000 : 60000);
         }
         stop = UpdateRules.Reading(guard, Asking()) ?? (marks.Has("sending") != sent ? "読んでいる間に送信が始まりました。もう一度選んでください" : null); if (stop != null) throw new Exception(stop); // 読んでいる間に本人が押した分を、古い値で決めない
         var text = UpdateRules.Line(plan, now.name, r);
@@ -140,18 +151,45 @@ public static class HitohakoUpdate
     }
 
     // ---- 続けて更新する間だけ: SDK の Build & Publish は、本人の番の間だけ押せる。1回押したら、その体が終わるまで押せない。番の外で始まった書き出しは断る。押すのは本人
-    static bool held, turn, open, trying, clean; static object gated; static Button main; internal static bool Pressed { get; private set; } internal static bool Edited { get; private set; } // Edited: 用意した後に、場面が直された（保存していない直しは、ファイルの控えでは分からない）
-    internal static void Hold(bool on) { held = busy = on; turn = open = Pressed = Edited = false; }
-    internal static void Turn(bool on) { turn = open = on; if (on) Pressed = Edited = false; try { Keep(); } catch (Exception e) { Debug.LogException(e); } }
+    const string Fixed = "場面が直されている"; static bool held, turn, open, trying, clean, exported; static object gated; static Button main; internal static bool Pressed { get; private set; } internal static string Edited { get; private set; } internal static bool Exported { get { return exported; } } // Edited: 場面を開いてから書き出すまでに、着が直された（どこが、の文。保存していない直しは、ファイルの控えでは分からない）。clean: 用意が終わった時に、場面に「保存していない」の印が付いていない。exported: 書き出しが終わった（できても失敗しても。その中で SDK などが場面に触った分は数えない。この後は、送るか、場面を開き直すか）
+    internal static void Hold(bool on) { held = busy = on; turn = open = Pressed = false; Edited = null; }
+    internal static void Turn(bool on) { turn = open = on; if (on) Pressed = false; try { Keep(); } catch (Exception e) { Debug.LogException(e); } }
     static Button Main() { var w = VRCSdkControlPanel.window; return w == null ? null : w.rootVisualElement?.Q<Button>("main-action-button"); }
     static void Keep() // 毎回の見回りで呼ぶ（SDK の画面は、タブを替えるだけでも作り直される）
     {
         See(); if (VRCSdkControlPanel.window == null) return; var b = Builder(); if (b != null && !ReferenceEquals(b, gated)) { b.OnSdkBuildStart += Closed; gated = b; }
-        foreach (var n in new[] { "platform-switcher-popup", "build-type-dropdown" }) { var e = VRCSdkControlPanel.window.rootVisualElement?.Q(n); if (e != null && e.enabledSelf) e.SetEnabled(false); } // 機種と送り方は替えない
+        foreach (var n in new[] { "platform-switcher-popup", "build-type-dropdown", "save-changes-button" }) { var e = VRCSdkControlPanel.window.rootVisualElement?.Q(n); if (e != null && e.enabledSelf) e.SetEnabled(false); } // 機種と送り方は替えない。Save Changes は、その時に出ているアバターの名前と表紙を、その場で書き換える（SDK は、アバターを替えても、入れてある表紙を忘れない）。Fill が隠すのは、更新先が出ている時だけ
         var m = Main(); if (m == null) return; if (!ReferenceEquals(m, main)) { main = m; m.clicked += () => { if (!held) return; See(); Pressed = true; open = false; m.SetEnabled(false); }; }
-        var can = open && guard != null && !guard.Lost && !Edited && !Asking(); if (m.enabledSelf != can) m.SetEnabled(can); // ID が消えた場面で押すと、SDK は新しいアバターを予約する
+        var can = open && guard != null && !guard.Lost && Edited == null && !Asking(); if (m.enabledSelf != can) m.SetEnabled(can); // ID が消えた場面で押すと、SDK は新しいアバターを予約する
     }
-    static void See() { if (guard != null) guard.Tick(); if (turn && clean && target != null && target.scene.isDirty && (guard == null || !guard.Busy)) Edited = true; } // 用意した物が、使えるままか（押した瞬間にも見る。書き出しの中で SDK などが場面に触る分は数えない）
+    static void See() { if (guard != null) guard.Tick(); if (turn && clean && !exported && (guard == null || !guard.Busy) && Edited == null && target != null && target.scene.isDirty) Edited = Fixed; } // 用意した物が、使えるままか（押した瞬間と、書き出しが始まる瞬間にも見る）
+    static void Changed(ref ObjectChangeEventStream s) // Unity が、元へ戻せる直し（本人が画面でする直しは、これになる）を、1コマごとにまとめて知らせる。着の中の物なら、直された。場面に付く印だけでは、Unity や部品が場面を開いた時に自分で付けた物と見分けられない
+    {
+        if (!held || exported || target == null || Edited != null && Edited != Fixed) return; // 知らせは1コマ遅れるので、書き出しが始まってからも、終わるまでは見る（分かれば、書き出した物を捨てる）。先に印で分かっていた時は、どこが直されたかを足す
+        try
+        {
+            for (var i = 0; i < s.length; i++)
+            {
+                int id = 0, from = 0;
+                switch (s.GetEventType(i))
+                {
+                    case ObjectChangeKind.ChangeGameObjectOrComponentProperties: s.GetChangeGameObjectOrComponentPropertiesEvent(i, out var a); id = a.instanceId; break;
+                    case ObjectChangeKind.ChangeGameObjectStructure: s.GetChangeGameObjectStructureEvent(i, out var b); id = b.instanceId; break;
+                    case ObjectChangeKind.ChangeGameObjectStructureHierarchy: s.GetChangeGameObjectStructureHierarchyEvent(i, out var c); id = c.instanceId; break;
+                    case ObjectChangeKind.CreateGameObjectHierarchy: s.GetCreateGameObjectHierarchyEvent(i, out var d); id = d.instanceId; break;
+                    case ObjectChangeKind.ChangeChildrenOrder: s.GetChangeChildrenOrderEvent(i, out var e); id = e.instanceId; break;
+                    case ObjectChangeKind.DestroyGameObjectHierarchy: s.GetDestroyGameObjectHierarchyEvent(i, out var f); from = f.parentInstanceId; break; // 消えた物は、もう引けない
+                    case ObjectChangeKind.ChangeGameObjectParent: s.GetChangeGameObjectParentEvent(i, out var g); id = g.instanceId; from = g.previousParentInstanceId; break; // 着の外へ出した物は、前の親で分かる
+                }
+                foreach (var n in new[] { id, from })
+                {
+                    var o = n == 0 ? null : EditorUtility.InstanceIDToObject(n); if (o == null || o is PipelineManager) continue; // ID の部品は、SDK も書く。ID が変わったかは、見張りが別に見る
+                    var go = o is Component p ? p.gameObject : o as GameObject; if (go != null && go.transform.IsChildOf(target.transform)) { Edited = Fixed + "（" + go.name + (o is Component ? " の " + o.GetType().Name : "") + "）"; return; }
+                }
+            }
+        }
+        catch (Exception e) { Debug.LogException(e); Edited = Fixed + "かもしれない（知らせを読めない）"; }
+    }
     static void Closed(object s, object go) { if (held && !trying && (guard == null || !turn) && VRC_SdkBuilder.ActiveBuildType == VRC_SdkBuilder.BuildType.Publish) throw new Exception("本人の番でないので、書き出しません"); }
     internal static string Covered() // 押す所はあるのに、押せない理由（見るだけ）。無ければ null。例: 前の1回の「失敗しました」の知らせが、番が来た後に出て重なった
     {
@@ -165,7 +203,7 @@ public static class HitohakoUpdate
     }
 
     // ---- 見張り
-    [InitializeOnLoadMethod] static void Hook() { EditorApplication.update -= Tick; EditorApplication.update += Tick; }
+    [InitializeOnLoadMethod] static void Hook() { EditorApplication.update -= Tick; EditorApplication.update += Tick; ObjectChangeEvents.changesPublished -= Changed; ObjectChangeEvents.changesPublished += Changed; }
     static void Tick()
     {
         if (held) try { Keep(); } catch (Exception e) { Debug.LogException(e); } var on = SessionState.GetString(Armed, ""); if (on == "") { Resume(); return; } if (EditorApplication.isCompiling || EditorApplication.isUpdating) return;
@@ -197,10 +235,14 @@ public static class HitohakoUpdate
         b.OnSdkBuildStart += BuildStart; b.OnSdkBuildError += Failed; b.OnSdkBuildSuccess += Built; b.OnSdkUploadStart += UploadStart; b.OnSdkUploadError += Failed; b.OnSdkUploadSuccess += Success; b.OnSdkUploadFinish += Finish; b.OnSdkBuildFinish += BuildFinish;
     }
     static GameObject target; static string built; internal static Action<string> Moved; // Moved: 「書き出し」「送信」に入った時（案内の窓のため）と、「書き出しの後」（できた時も失敗した時も。送信の失敗でも来る）の知らせ
-    static void BuildStart(object s, object go) { if (VRC_SdkBuilder.ActiveBuildType != VRC_SdkBuilder.BuildType.Publish) return; guard.BuildStart(target != null && ReferenceEquals(go, target) && target.scene.path == plan.scene, held && !turn ? "本人の番でない" : Wrong()); if (Moved != null) Moved("書き出し"); }
-    static void Built(object s, string path) { built = path; guard.Built(); if (Moved != null) Moved("書き出しの後"); }
-    static void UploadStart(object s, EventArgs e) { guard.UploadStart(Stamp(built)); if (Moved != null) Moved("送信"); }
-    static void Failed(object s, string why) { guard.Failed(Clean(why)); if (Moved != null) Moved("書き出しの後"); }
+    static void BuildStart(object s, object go) { if (VRC_SdkBuilder.ActiveBuildType != VRC_SdkBuilder.BuildType.Publish) return; See(); guard.BuildStart(target != null && ReferenceEquals(go, target) && target.scene.path == plan.scene, held && !turn ? "本人の番でない" : Wrong()); if (Moved != null) Moved("書き出し"); }
+    static void Built(object s, string path)
+    {
+        built = path; exported |= guard.Busy; if (Edited != null) { Say("書き出した物を捨てます: " + Edited); try { File.Delete(path); } catch (Exception e) { Debug.LogException(e); } } // 無い物は送れないので、SDK は自分で失敗として片付ける。SDK の知らせの中で例外を投げて断ると、「書き出し中」か「送信中」のまま残り、次の着へ進めない（消せなかった時だけは、送り始める所でそうして断る）
+        guard.Built(); if (Moved != null) Moved("書き出しの後");
+    }
+    static void UploadStart(object s, EventArgs e) { guard.UploadStart(Stamp(built), Edited); if (Moved != null) Moved("送信"); }
+    static void Failed(object s, string why) { exported |= guard.Busy; guard.Failed(Clean(why)); if (Moved != null) Moved("書き出しの後"); }
     static void Success(object s, string id) { guard.Success(id); }
     static void Finish(object s, string m) { guard.Finish(); }
     static void BuildFinish(object s, string m) { guard.BuildFinish(); }
@@ -267,6 +309,11 @@ public static class UpdateRules
         if (!Regex.IsMatch(p.folder ?? "", "^Assets/[A-Za-z0-9_-]+$") || !Regex.IsMatch(p.scene ?? "", @"^Assets/[A-Za-z0-9_/-]+\.unity$") || !(p.state ?? "").StartsWith("/", StringComparison.Ordinal)) return "計画の置き場所が違う";
         return null;
     }
+    public static readonly TimeSpan Settle = TimeSpan.FromMinutes(30); // 終わりの知らせを受けていない送信を、「前のまま」と決めてよくなるまで
+    public static DateTime Since(string mark, DateTime now) // 「送信中」の印から、送り始めた時刻。読めない・先の時刻なら now（長く待つ側に倒す）
+    {
+        return DateTime.TryParse((mark ?? "").Split('\t')[0], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var t) && t.ToUniversalTime() <= now ? t.ToUniversalTime() : now;
+    }
     // 担当へ渡す1行: 判定・計画・ID・VRChat で読んだ名前・文
     public static string Line(UpdatePlan p, string name, UpdateResult r) { return string.Join("\t", new[] { r.Verdict, p.planId, p.id, name ?? "", r.Text }.Select(s => Regex.Replace(s, @"[\t\r\n]", " "))); }
     // 用意も結果の確かめも、送信の途中と、SDK の窓が出ている間（asking）はしない
@@ -325,9 +372,10 @@ public class UpdateGuard
     public bool Busy { get; private set; } // 書き出しか送信の途中
     public string Stopped { get; private set; } // この見張りが止めた理由。その時は、SDK から終わりの知らせが来ない
     public int Ends { get; private set; } // SDK が「終わり」と知らせた回数
+    public bool Told { get; private set; } // この Unity で始めた送信の終わり（成功か失敗）を、SDK が知らせた
     public bool Lost { get { return broken; } } // 場面の ID が一度でも外れた。この用意は使えない
     public bool Keep { get { return Busy || (m.Has("sending") && !m.Has("result")); } } // 送信中か、成否が分からない間は、見張りを外さない
-    public UpdateGuard(UpdatePlan p, IUpdateMarks m, Func<string> read, Action<string> write, UpdateGuard before, Action<string> say) { this.p = p; this.m = m; this.read = read; this.write = write; this.say = say; if (before != null && before.p.planId == p.planId) { broken = before.broken; reserved = before.reserved; Busy = before.Busy; built = before.built; Stopped = before.Stopped; Ends = before.Ends; } }
+    public UpdateGuard(UpdatePlan p, IUpdateMarks m, Func<string> read, Action<string> write, UpdateGuard before, Action<string> say) { this.p = p; this.m = m; this.read = read; this.write = write; this.say = say; if (before != null && before.p.planId == p.planId) { broken = before.broken; reserved = before.reserved; Busy = before.Busy; built = before.built; Stopped = before.Stopped; Ends = before.Ends; Told = before.Told; } }
     public static bool Live(object builder) // SDK の画面が、アバターを読み終えているか（読むだけ）
     {
         for (var t = builder.GetType(); t != null; t = t.BaseType) { var ui = t.GetProperty("UiEnabled", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly); if (ui != null) return (bool)ui.GetValue(builder); } throw new Exception("SDK の画面の様子を読む所が見つからない");
@@ -348,13 +396,13 @@ public class UpdateGuard
         Busy = true; built = false; Stopped = null;
     }
     public void Built() { built = true; } // SDK は、書き出しが終わった時と、送信が終わった時に「終わり」と言う。書き出せた後の1つ目は、まだ途中
-    public void UploadStart(string stamp = "") // stamp: 書き出した物の md5 と大きさ。印を書けなければ例外になり、送られない
+    public void UploadStart(string stamp = "", string wrong = null) // stamp: 書き出した物の md5 と大きさ。wrong: 書き出した物を送れない理由（ふつうは、その前に捨ててある）。印を書けなければ例外になり、送られない
     {
-        try { Check(); m.Put("sending", DateTime.UtcNow.ToString("o") + (stamp == "" ? "" : "\t" + stamp)); } catch (Exception e) { Busy = false; Stopped = e.Message; throw; }
+        try { Check(); if (wrong != null) Stop(wrong); m.Put("sending", DateTime.UtcNow.ToString("o") + (stamp == "" ? "" : "\t" + stamp)); } catch (Exception e) { Busy = false; Stopped = e.Message; throw; }
         Busy = true; say("更新を送り始めました");
     }
     public void Failed(string why = "") { Tick(); built = false; say("SDK が途中で止まりました" + (string.IsNullOrEmpty(why) ? "" : "（" + why + "）") + "。" + (m.Has("sending") ? "「2. 結果を確かめる」を選んでください" : "まだ送っていません")); }
     public void Success(string id) { if (id == p.id && m.Has("sending") && !m.Has("success")) { m.Put("success", id); say("SDK が成功と知らせました。「2. 結果を確かめる」を選んでください"); } }
     public void BuildFinish() { if (!built) Finish(); }
-    public void Finish() { Busy = false; built = false; Ends++; }
+    public void Finish() { Told |= Busy && m.Has("sending"); Busy = false; built = false; Ends++; }
 }

@@ -81,7 +81,6 @@ lolice/
 │   ├── longhorn/            # Longhorn ストレージ設定
 │   ├── calico/              # Calico ネットワーク設定
 │   ├── descheduler/         # Descheduler 設定
-│   ├── kubernetes-dashboard/ # Kubernetes Dashboard 設定
 │   ├── external-secrets-operator/ # External Secrets Operator 設定
 │   ├── reloader/            # Reloader 設定
 │   └── ...
@@ -101,7 +100,6 @@ lolice プロジェクトでは、各サービスやアプリケーションが 
 - **prometheus-operator**: モニタリングシステム
 - **longhorn**: 分散ストレージシステム
 - **calico**: ネットワークポリシーとルーティング
-- **kubernetes-dashboard**: クラスター可視化と管理
 - その他のアプリケーション
 
 ### 4.2 Kustomize による設定管理

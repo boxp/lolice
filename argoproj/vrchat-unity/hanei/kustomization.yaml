@@ -1,0 +1,21 @@
+# ひとはこの反映の、常設の仕組み（BOXP-1548）。許可（kyoka.json）が none の間は、何もしない。使い方・止め方は ../README.md の「ひとはこの反映（常設）」。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [uke] # 受け口（uke）。許可がある間だけ入る。この行は scripts/vrchat-unity/hanei/kyoka.bb が書く
+configMapGenerator:
+  # ops/run.sh の最後が読む物（本人の Unity の Pod の中）と、受け口が読む物。名前に hash を付けないので、許可や台本を直しても unity-editor の Pod は作り直されない。
+  - name: vrchat-unity-hanei
+    namespace: vrchat-unity
+    options:
+      disableNameSuffixHash: true
+    files:
+      - kyoka.json
+      - kyoka.jq
+      - run.sh
+      - kai.sh
+      - relay.py
+      - HitohakoStage.cs
+      - HitohakoRetsu.cs
+      # scripts/vrchat-unity/hitohako-update/ の物の写し（kustomize が外のファイルを読めないため。同じかは hanei-stage-test.sh で見る）
+      - HitohakoUpdate.cs
+      - HitohakoLine.cs

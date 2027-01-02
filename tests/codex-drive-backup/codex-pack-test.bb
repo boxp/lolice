@@ -110,7 +110,11 @@ esac
 (defn build [dir] (->> (p/shell {:out :string} "kustomize" "build" dir) :out
                        (#(str/split % #"\n---\n")) (map yaml/parse-string) (remove nil?)))
 (def docs (build "argoproj/codex-drive-backup"))
-(def tdocs (build "argoproj/codex-drive-backup/target"))
+;; spec §7-4b（BOXP-1528）: 12/29 に退避した巻（target/daily-1000/）は tests/longhorn/daily-1000-test.bb が見る。ここでは除く。
+(def daily-1000 (set (for [f (fs/glob "argoproj/codex-drive-backup/target/daily-1000" "*.yaml")
+                           d (yaml/parse-stream (clojure.java.io/reader (str f)) :load-all true)]
+                       [(:kind d) (get-in d [:metadata :name])])))
+(def tdocs (remove #(daily-1000 [(:kind %) (get-in % [:metadata :name])]) (build "argoproj/codex-drive-backup/target")))
 (defn doc-of [ds kind name] (first (filter #(and (= kind (:kind %)) (= name (get-in % [:metadata :name]))) ds)))
 
 (let [d (doc-of docs "Deployment" "codex-pack")
@@ -205,6 +209,7 @@ esac
 ;; §6-4g: 追加確認（§6-4f）の隔離復元 3 つも結果を記録して片付けた。
 ;; §6-4h: 案B反映前の ark 世代の隔離復元も合格を記録して片付けた。
 ;; §6-4i（BOXP-1438）: 索引を並列で読むアダプタの反映後に行った etcd の 12/27 世代の隔離復元も合格を記録して片付けた。
+;; §7-7（BOXP-1522）: 06:00 の日次の 4 巻の隔離復元も合格を記録して片付けた。
 (def isolated-restores #{})
 ;; 復元が済んで検査の資源（PV/PVC・Job・ConfigMap）を足したもの。手順 1 の間は空。
 (def checked-restores #{})
@@ -292,7 +297,7 @@ esac
 (check "s6-4g/s6-4h: the only PV/PVC in codex-drive-backup are those of the current isolated restores"
        (= (set (for [k ["PersistentVolume" "PersistentVolumeClaim"] n checked-restores] [k n]))
           (set (map (juxt :kind #(get-in % [:metadata :name]))
-                    (filter #(#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) docs)))))
+                    (filter #(and (#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) (not (str/ends-with? (get-in % [:metadata :name]) "-drive-verify-1528"))) docs)))))
 (check "stage3c: verify-fsck.sh stays in Git for the next isolated restore"
        (fs/exists? "argoproj/codex-drive-backup/scripts/verify-fsck.sh"))
 ;; 保全対象（CD-19）: 中継・アダプタ・準備 Job・同意ページは残る。
@@ -356,6 +361,15 @@ esac
             (not (str/includes? (slurp "argoproj/kustomization.yaml") "etcd-list-1438"))))
 (check "s6-4i: renovate rule no longer lists the removed files"
        (not (re-find #"etcd-verify-1438|etcd-list-1438" (slurp "renovate.json"))))
+
+;; §7-7（BOXP-1522）: 4 巻の隔離復元と検査は、合格を記録して片付けた（§7-9 12/31）。Volume・PV・PVC・ConfigMap は、上の「今の隔離復元だけ」の確認が見る。
+;; 検査のスクリプト・アプリの設定（verify-1522/）・テスト（verify-apps-test.bb）は、次の検査のために残す。
+(check "s7-7: the check Jobs and their NetworkPolicy are removed"
+       (not-any? #(str/starts-with? (str (get-in % [:metadata :name])) "drive-verify-1522") docs))
+(doseq [p (cons "argoproj/codex-drive-backup/verify-1522-check.yaml"
+                (map #(str "argoproj/codex-drive-backup/target/" % "-verify-1-volume.yaml") ["alertmanager" "grok-videos" "loki" "prometheus"]))]
+  (check (str "s7-7: file removed " p) (not (fs/exists? p))))
+(check "s7-7: renovate rule no longer lists the removed file" (not (str/includes? (slurp "renovate.json") "verify-1522-check.yaml")))
 
 ;; verify-fsck.sh の分岐（スタブ e2fsck/dumpe2fs、期待値は §5-6c の表）
 (def fsck-path "argoproj/codex-drive-backup/scripts/verify-fsck.sh")

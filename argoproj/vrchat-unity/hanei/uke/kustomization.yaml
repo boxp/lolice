@@ -1,0 +1,6 @@
+# 常設の反映（BOXP-1548）の受け口。許可がある間だけ、../kustomization.yaml の resources に入る。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - networkpolicy.yaml
+  - relay.yaml

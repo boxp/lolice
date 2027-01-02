@@ -45,11 +45,15 @@
            (and (str/includes? o "Prune=false") (str/includes? o "Delete=false")))))
 
 ;; BOXP-1522（Obsidian Projects/codex-drive-backup/spec.md §7-3）: 今まで backup の無かった巻の日次。巻ごとに 1 つ、06:00 UTC、保持 3、同時 1。
-(def drive-backups #{"drive-alertmanager" "drive-grok-videos" "drive-loki" "drive-prometheus"})
-(doseq [n (sort drive-backups)
+;; drive-sd-data だけは 08:30 UTC（§7-6b）。sd-webui-data を写す CronJob が、写し終えて巻を付けている間に動かすため。
+;; 時刻の前後関係と巻への紐付け（StorageClass）は tests/stable-diffusion/data-mirror-test.bb で見る。
+(def drive-backups {"drive-alertmanager" "06:00" "drive-grok-videos" "06:00" "drive-loki" "06:00" "drive-prometheus" "06:00"
+                    "drive-sd-data" "08:30"})
+(def cron-at {"06:00" "0 6 * * *" "08:30" "30 8 * * *"})
+(doseq [[n at] (sort drive-backups)
         :let [s (get-in jobs [n :spec])]]
   (check (str n " がある") (some? s))
-  (check (str n " は backup・06:00 UTC") (and (= "backup" (:task s)) (= "0 6 * * *" (:cron s))))
+  (check (str n " は backup・" at " UTC") (and (= "backup" (:task s)) (= (cron-at at) (:cron s))))
   (check (str n " は保持 3・同時 1") (and (= 3 (:retain s)) (= 1 (:concurrency s))))
   (check (str n " は groups が空（巻は自分のラベルでだけ選ばれる）")
          (and (= [] (vec (:groups s))) (= {} (:labels s)) (= {} (:parameters s)) (= n (:name s))))
@@ -57,8 +61,8 @@
          (let [o (get-in jobs [n :metadata :annotations :argocd.argoproj.io/sync-options] "")]
            (and (str/includes? o "Prune=false") (str/includes? o "Delete=false")))))
 
-(check "backup の RecurringJob は 02:00 の 9 件と 06:00 の 4 件だけ"
-       (= (into (set (keys backups)) drive-backups)
+(check "backup の RecurringJob は 02:00 の 9 件・06:00 の 4 件・08:30 の 1 件だけ"
+       (= (into (set (keys backups)) (keys drive-backups))
           (set (keep (fn [[k v]] (when (= "backup" (get-in v [:spec :task])) k)) jobs))))
 
 ;; BOXP-1522（spec §7-3・§7-4）: 06:00 の日次は、巻ごとの部分マニフェストのラベルで 1 対 1 に選ぶ。
@@ -84,11 +88,12 @@
                     (and (str/includes? o "Prune=false") (str/includes? o "Delete=false"))) vols)))
 
 ;; §7-3: codex-pack を作り直す Renovate の自動 merge は 14:00〜17:59 UTC だけ（06:00 の日次の途中で作り直さず、次の 02:00 にも間に合う）。
+;; 毎月 1〜3 日は休む: 2027-01-01〜03 の隔離復元 3 つの間に作り直さないための一時的な形。済んだら * 14-17 * * * に戻す（BOXP-1528）。
 (let [rule (->> (json/parse-string (slurp (io/file root "renovate.json")) true)
                 :packageRules
                 (filter #(= ["argoproj/codex-drive-backup/codex-pack.yaml"] (:matchFileNames %))))]
   (check "codex-pack の自動 merge の決まりは 1 つ" (= 1 (count rule)))
-  (check "codex-pack の自動 merge は 14:00〜17:59 UTC" (= ["* 14-17 * * *"] (:automergeSchedule (first rule))))
+  (check "codex-pack の自動 merge は 4〜31 日の 14:00〜17:59 UTC" (= ["* 14-17 4-31 * *"] (:automergeSchedule (first rule))))
   (check "codex-pack は platformAutomerge を使わない" (false? (:platformAutomerge (first rule)))))
 
 (let [cj (->> (docs "argoproj/longhorn/filesystem-trim-label-sync.yaml")

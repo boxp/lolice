@@ -28,7 +28,6 @@ resources:
 - vrchat-unity/application.yaml
 - k8s-ecr-token-updater/application.yaml
 - k8s/application.yaml
-- kubernetes-dashboard/application.yaml
 - local-volume-provisioner/application.yaml
 - local-llm/application.yaml
 - strata-eval/namespace.yaml

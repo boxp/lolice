@@ -22,8 +22,8 @@ approval:
       - argoproj/actions-runner-controller/runner-scale-set-arch/application.yaml
       - argoproj/actions-runner-controller/runner-scale-set-hitohako-gbc/application.yaml
       - argoproj/actions-runner-controller/runner-scale-set-is01-linux/application.yaml
-    reason: controller と runner を同時に上げる必要があり、その間は自前 runner の CI が止まる
-    basis: BOXP-459 で本人の判断待ち（lolice#1945・#1946）
+    reason: controller と runner を同じ版にそろえる。Renovate の PR をそのまま merge すると旧版の部品が消え残るので、撤去 → controller → 復帰の順で上げる。その間は自前 runner の CI が止まる
+    basis: BOXP-1542 で本人の承認を得て段階的に手動更新した（手順は docs/project_docs/BOXP-1542/plan.md）
   - service: Calico（クラスタの通信）
     paths:
       - argoproj/calico/application.yaml
@@ -39,7 +39,6 @@ manual:
       - argoproj/external-secrets-operator/application.yaml
       - argoproj/grafana-alloy/application.yaml
       - argoproj/grafana-alloy/helm/values.yaml
-      - argoproj/kubernetes-dashboard/application.yaml
       - argoproj/loki/application.yaml
       - argoproj/node-feature-discovery/application.yaml
       - argoproj/reloader/application.yaml
