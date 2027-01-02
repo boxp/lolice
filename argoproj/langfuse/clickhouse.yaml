@@ -50,7 +50,7 @@ spec:
         fsGroup: 101
       containers:
         - name: clickhouse
-          image: docker.io/clickhouse/clickhouse-server:26.12.11.7
+          image: docker.io/clickhouse/clickhouse-server:26.12.12.6
           env:
             - name: CLICKHOUSE_DB
               value: default
