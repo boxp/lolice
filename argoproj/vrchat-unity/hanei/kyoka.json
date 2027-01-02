@@ -1,83 +1,65 @@
 {
-  "permit" : "boxp-1569-1",
-  "until" : "2027-01-04T16:17:31Z",
+  "permit" : "boxp-1577-1",
+  "until" : "2027-01-05T08:34:21Z",
   "try" : 1,
   "basis" : {
-    "ticket" : "BOXP-1569",
-    "cd" : "CD-07",
-    "approval" : "83612d4d2f07",
-    "mark" : "eec2ac2c0c6b"
+    "ticket" : "BOXP-1577",
+    "cd" : "CD-04",
+    "approval" : "68d84fe603ff",
+    "mark" : "dad8b83f7800"
   },
   "kit" : {
-    "sha256" : "fc1c7440e6804a1dabbcca7b20fc692e23fa8ed5a9dfb560dc5c6928d24fc505",
-    "bytes" : 95937429
+    "sha256" : "0c3521e75b93ec6183338c6e53527b9fd002fcca9cdccf6a97d80f48f3d5f03f",
+    "bytes" : 73473565
   },
   "plans" : {
-    "sha256" : "2e472ccf882aeb0fa432ac07f624551856349079bdd2b2c9d676e56c17ed1037",
-    "bytes" : 3458
+    "sha256" : "c5e1caf79ba056d9444a37cd8534fbcdc22bd58b1180b4cff94d1c83e6c7a47a",
+    "bytes" : 2472
   },
   "outfits" : [ {
-    "id" : "henshin",
-    "folder" : "HitohakoHenshin8",
-    "name" : "ひとはこ 変身後 v8",
-    "rank" : "VeryPoor",
-    "memo" : "脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
-    "tracking" : 8,
-    "braid" : 0,
-    "extras" : 2
-  }, {
-    "id" : "seifuku",
-    "folder" : "HitohakoSeifuku14",
-    "name" : "ひとはこ 夏制服 v14",
-    "rank" : "Medium",
-    "memo" : "脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
-    "tracking" : 8,
-    "braid" : 14,
-    "extras" : 2
-  }, {
-    "id" : "shifuku",
-    "folder" : "HitohakoShifuku16",
-    "name" : "ひとはこ 私服 v16",
-    "rank" : "Medium",
-    "memo" : "脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
-    "tracking" : 8,
-    "braid" : 7.5,
-    "extras" : 2
-  }, {
     "id" : "kani",
-    "folder" : "HitohakoKani11",
-    "name" : "ひとはこ 簡易フォーム v11",
+    "folder" : "HitohakoKani12",
+    "name" : "ひとはこ 簡易フォーム v12",
     "rank" : "Medium",
-    "memo" : "布の質感を直した。脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
+    "memo" : "服の縁の、正面からの見え方を直した",
     "tracking" : 8,
     "braid" : 9.7,
     "extras" : 2
   }, {
     "id" : "taiso",
-    "folder" : "HitohakoTaiso10",
-    "name" : "ひとはこ 体操服 v10",
+    "folder" : "HitohakoTaiso11",
+    "name" : "ひとはこ 体操服 v11",
     "rank" : "Medium",
-    "memo" : "布の質感と明るさを直した。脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
+    "memo" : "服の縁の、正面からの見え方を直した",
     "tracking" : 8,
     "braid" : 9.7,
     "extras" : 2
   }, {
     "id" : "mizugi",
-    "folder" : "HitohakoMizugi9",
-    "name" : "ひとはこ スクール水着 v9",
+    "folder" : "HitohakoMizugi10",
+    "name" : "ひとはこ スクール水着 v10",
     "rank" : "Medium",
-    "memo" : "布の質感を直した。脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
+    "memo" : "服の縁の、正面からの見え方を直した",
     "tracking" : 8,
     "braid" : 6.4,
     "extras" : 2
   }, {
     "id" : "kunren",
-    "folder" : "HitohakoKunren5",
-    "name" : "ひとはこ 訓練着 v5",
+    "folder" : "HitohakoKunren6",
+    "name" : "ひとはこ 訓練着 v6",
     "rank" : "Medium",
-    "memo" : "布の質感を直した。脚の付け根の線を直し、自分の手で触れた時の揺れを足した。閉じた目の線が消えるのを直した",
+    "memo" : "服の縁の、正面からの見え方を直した",
     "tracking" : 8,
     "braid" : 9.7,
+    "extras" : 2
+  }, {
+    "id" : "shifuku",
+    "folder" : "HitohakoShifuku17",
+    "name" : "ひとはこ 私服 v17",
+    "rank" : "Medium",
+    "memo" : "中の布の形を、ほかの着とそろえた（外からの見え方は同じ）",
+    "tracking" : 8,
+    "braid" : 7.5,
     "extras" : 2
   } ]
 }
