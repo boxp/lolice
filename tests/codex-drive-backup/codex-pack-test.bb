@@ -212,7 +212,7 @@ esac
 ;; §7-7（BOXP-1522）: 06:00 の日次の 4 巻の隔離復元も合格を記録して片付けた。
 (def isolated-restores #{"codex-drive-verify-1539"})
 ;; 復元が済んで検査の資源（PV/PVC・Job・ConfigMap）を足したもの。手順 1 の間は空。
-(def checked-restores #{})
+(def checked-restores #{"codex-drive-verify-1539"})
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
@@ -462,7 +462,25 @@ esac
   (check "s7-7c: it restores a generation of codex-workspace-home"
          (some? (re-matches #"s3://codex@us-east-1/\?backup=backup-[0-9a-f]{16}&volume=pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" (str (get-in v [:spec :fromBackup])))))
   (check "s7-7c: no labels (no backup job) and no Prune=false (the cleanup prunes it)" (= #{:name :namespace} (set (keys (:metadata v)))) (:metadata v)))
-;; §7-7c 順番 3（fsck）の検査はここ。
+;; §7-7c 順番 3・4 の Job: 秘密・通信・API の権限なし。書けるのは捨てる巻と emptyDir だけ。やり直さない。
+(defn isolated-job [n]
+  (let [job (doc-of docs "Job" n) pod (get-in job [:spec :template :spec]) [c & more] (:containers pod) sc (:securityContext c)]
+    {:one-try (= 0 (get-in job [:spec :backoffLimit])) :no-token (false? (:automountServiceAccountToken pod))
+     :one-container (and (some? c) (nil? more) (empty? (:initContainers pod)))
+     :no-secret (and (nil? (:envFrom c)) (every? :value (:env c)) (every? #(some % [:persistentVolumeClaim :configMap :emptyDir]) (:volumes pod)))
+     :no-host (not-any? #(get pod %) [:hostNetwork :hostPID :hostIPC])
+     :no-privilege (and (false? (:privileged sc)) (false? (:allowPrivilegeEscalation sc)) (true? (:readOnlyRootFilesystem sc)) (= {:drop ["ALL"]} (:capabilities sc)))
+     :pinned (some? (re-find #"@sha256:[0-9a-f]{64}$" (str (:image c))))
+     :no-network (= {:selector (str "app == '" (get-in job [:spec :template :metadata :labels :app]) "'") :types ["Ingress" "Egress"]} (:spec (doc-of docs "NetworkPolicy" n)))}))
+(defn bound-to-restore? [n mode]
+  (let [pv (:spec (doc-of docs "PersistentVolume" n)) pvc (:spec (doc-of docs "PersistentVolumeClaim" n))]
+    (and (= ["codex-drive-verify-1539" mode "Retain" {:namespace "codex-drive-backup" :name n}]
+            [(get-in pv [:csi :volumeHandle]) (:volumeMode pv) (:persistentVolumeReclaimPolicy pv) (:claimRef pv)])
+         (= [n mode] [(:volumeName pvc) (:volumeMode pvc)]))))
+(let [n "codex-drive-verify-1539-fsck" r (isolated-job n)]
+  (check "s7-7c: the fsck job is isolated and runs once" (every? true? (vals r)) r)
+  (check "s7-7c: fsck reads the restored volume as a block device" (bound-to-restore? "codex-drive-verify-1539" "Block"))
+  (check "s7-7c: renovate does not update the finished fsck job" (str/includes? (slurp "renovate.json") "\"argoproj/codex-drive-backup/home-verify-1539-fsck.yaml\"")))
 
 ;; §7-7c 順番 4（中身）の検査はここ。
 
