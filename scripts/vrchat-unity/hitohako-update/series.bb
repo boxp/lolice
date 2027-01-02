@@ -68,12 +68,12 @@
   (need o :series :result)
   (let [e (entry ledger series) p (or (:pending e) (stop "待っている計画が無い")) [verdict pid id seen] (str/split (str/trim (slurp result)) #"\t") k [:series (keyword series)]]
     (when-not (and (= pid (:planId p)) (= id (get-in e [:current :id]))) (stop "別の計画か、別の ID の結果"))
-    (when (and (= verdict "ok") (not-any? #{seen} (get-in p [:plan :names]))) (stop "送った後の名前が、計画で許した物でない: " seen))
+    (when (and (#{"ok" "unchanged"} verdict) (not-any? #{seen} (get-in p [:plan :names]))) (stop "送った後の名前が、計画で許した物でない: " seen))
     (case verdict
       "ok" (-> ledger
                (update-in (conj k :history) (fnil conj []) (select-keys (:current e) [:revision :kit :name]))
                (update-in (conj k :current) merge (select-keys p [:revision :kit]) {:name seen}) (update-in k dissoc :pending))
-      "unchanged" (update-in ledger k dissoc :pending)
+      "unchanged" (-> ledger (assoc-in (conj k :current :name) seen) (update-in k dissoc :pending)) ; 版は前のまま。名前だけが先に変わっている事がある（SDK は、名前・表紙・中身の順に送る）
       "check" (stop "要確認のまま。台帳は変えない（送り直さない）")
       (stop "読めない結果: " verdict))))
 

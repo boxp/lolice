@@ -22,6 +22,11 @@ U='using System; using System.Collections.Generic; using System.Globalization; u
 { echo "$U namespace VRC.SDKBase {"; tr -d '\r' < "$C" | sed -n '/public static class VRCCopyrightAgreement/,$p' | sed 's/^ *\[PublicAPI\]//'; } > "$T/agree.cs"
 for s in 'await VRCApi.DeleteAvatar(pM.blueprintId)' 'OnSdkBuildStart?.Invoke(this, target)' '_avatarUploadCancellationTokenSource.Cancel()' 'mainActionButton.SetEnabled(true)' 'special case when the avatar gets removed during upload'; do grep -qF "$s" "$T/sdk.cs" || { echo "FAIL 抜き出しに無い: $s"; exit 1; }; done
 for s in 'private void SelectTab(PanelTab tab)' '        Builder,'; do grep -qF "$s" "$P/com.vrchat.base/Editor/VRCSDK/Dependencies/VRChat/ControlPanel/VRCSdkControlPanel.cs" || { echo "FAIL SDK の窓に無い: $s"; exit 1; }; done # 道具が名前で探す物
+# 表紙の渡し方と断り方（決まり13）。道具と、VRChat の代役は、この形と順番のとおりに作ってある: 場所が空なら渡さない・800×600 に切り抜いてから送る・送りかけの版と失敗した版を消してから、いちばん新しい版と比べる・同じ絵なら断る
+V="$P/com.vrchat.base/Editor/VRCSDK/Dependencies/VRChat"
+for s in 'var hasNewThumbnail = !string.IsNullOrWhiteSpace(thumbnailPath);' 'if (hasNewThumbnail)' 'thumbnailPath = VRC_EditorTools.CropImage(thumbnailPath, 800, 600);'; do grep -qF "$s" "$T/sdk.cs" || { echo "FAIL 表紙の渡し方が違う: $s"; exit 1; }; done
+grep -qF 'internal static string CropImage(string sourcePath, float width, float height, bool centerCrop = true, bool forceLinear = false, bool forceGamma = false)' "$V/VRC_EditorTools.cs" || { echo "FAIL 表紙の切り抜き方が違う"; exit 1; }
+tr -d '\r' < "$V/API/VRCApi.cs" | awk 'BEGIN {n = split("async Task<string> UploadFile(|if (currentFile.HasQueuedOperation())|if (currentFile.IsLatestVersionErrored())|if (currentFile.HasExistingOrPendingVersion())|if (string.Equals(fileMD5b64, currentFile.Versions[currentFile.GetLatestVersion()]?.File?.MD5|if (!currentFile.IsLatestVersionWaiting())|throw new UploadException(\"This file was already uploaded\")", a, "|"); i = 1} i <= n && index($0, a[i]) {i++} END {exit i <= n}' || { echo "FAIL 同じ絵の断り方か、その順番が違う"; exit 1; }
 sed 's/Task\.Delay(/global::Clock.Delay(/g; s/DateTime\.UtcNow/global::Clock.Utc/g' "$US" > "$T/update.cs"
 awk '/^\/\/ 案内の窓。/ {skip=1} /^\/\/ ==== ここから下は Unity に触らない/ {skip=0} !skip {print}' "$LS" | sed 's/Task\.Delay(/global::Clock.Delay(/g' > "$T/line.cs"; if grep -q 'class HitohakoGuide' "$T/line.cs"; then echo "FAIL 案内の窓を除けない"; exit 1; fi
 stage=(); if [ -n "${STAGE_SRC:-}" ]; then

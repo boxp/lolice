@@ -121,7 +121,7 @@ case "$j $(cat "$FAKE/$j")" in
   "update frozen") dirty; dry; sending $one; echo "本人の操作待ち: 窓" > "$OUT/ui.txt"; echo 1 > "$OUT/alive"; trap '' TERM; waits ;; # 送信の途中で固まった: 「動いている」の印が書き直されず、ふつうの終わりの頼みも聞かない
   "update alive") dry; echo "本人の操作待ち: 押してください" > "$OUT/ui.txt"; for _ in $(seq 300); do echo 1 > "$OUT/alive"; touch "$FAKE/waiting.update"; [ -e "$FAKE/go.update" ] && break; sleep 0.2; done; for i in $ids; do echo 1 > "$OUT/alive"; sending $i; result $i ok; done; end "ok 更新した 全部" ;; # 本人を長く待つ間も、印を書き直し続ける
   "verify frozen") echo "Unity が開きました" > "$OUT/ui.txt"; echo 1 > "$OUT/alive"; trap '' TERM; waits ;;
-  "verify absent") for i in $ids; do result $i unchanged; done; end "ok 読んで確かめた" ;; "verify absentwait") for i in $ids; do result $i unchanged; done; waits ;; "verify unknown") end "要確認 情報だけが変わった" ;; "verify wait") echo "Unity が開きました" > "$OUT/ui.txt"; waits ;; "verify ok") for i in $ids; do result $i ok; done; end "ok 読んで確かめた" ;;
+  "verify absent") for i in $ids; do result $i unchanged; done; end "ok 読んで確かめた" ;; "verify absentwait") for i in $ids; do result $i unchanged; done; waits ;; "verify unknown") end "要確認 SDK は成功と言ったが、中身が前のまま" ;; "verify wait") echo "Unity が開きました" > "$OUT/ui.txt"; waits ;; "verify ok") for i in $ids; do result $i ok; done; end "ok 読んで確かめた" ;;
 esac; exit 1
 S
 cat > "$T/bin/mkdir" <<'S'

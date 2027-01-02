@@ -38,5 +38,10 @@ ok "旧版へ戻す計画" s $(pl 26 k26) --restore true; ok "戻す先も同じ
 res ok a-26-3 $I 体操服; no "決まり11: 許していない名前の結果は受けない" "名前" close --series a --result "$T/r"; res ok a-26-3; ok "戻したと記録する" s close --series a --result "$T/r"; rm "$T/p27.json"; no "戻した後も、使った番号より新しい版だけ" "新しくない" $(pl 27 k28); ok "次は28版。新しい名前を許す" s $(pl 28 k28) --new-name 'ひとはこ 新'; ok "決まり3: 今の名前と、許す名前を分ける" [ "$(jq -c '[.name, .names]' "$T/p28.json")" = '["ひとはこ",["ひとはこ","ひとはこ 新"]]' ]
 res ok a-28-4; ok "名前を替えずに送った" s close --series a --result "$T/r"; ok "決まり11: 台帳の名前は、読んだ名前" is '.series.a.current | "\(.revision) \(.name)"' "28 ひとはこ"
 ok "29版" s $(pl 29 k27) --new-name 'ひとはこ 新'; res ok a-29-5 $I 'ひとはこ 新'; ok "名前を替えて送った" s close --series a --result "$T/r"; ok "新しい名前になる" is '.series.a.current | "\(.revision) \(.name)"' "29 ひとはこ 新"
+# 名前か表紙だけが変わり、中身は前のまま（決まり7・11）。版は進めず、名前だけを、いま読んだ物に直す
+ok "30版" s $(pl 30 k28) --new-name 'ひとはこ 30'; h=$(jq -c '.series.a | [.history, .current.kit]' "$L")
+for c in 体操服 ''; do res unchanged a-30-6 $I "$c"; no "決まり11: 前のままでも、許していない名前の結果は受けない（「$c」）" "名前" close --series a --result "$T/r"; done
+res unchanged a-30-6 $I 'ひとはこ 30'; ok "中身は前のままで、名前だけが変わった" s close --series a --result "$T/r"; ok "決まり11: 版は進まず、名前は読んだ物になり、待っている計画は消える" is '.series.a | "\(.current.revision) \(.current.name) \(.pending)"' "29 ひとはこ 30 null"; ok "前の版の控えと、いまの一式は変わらない" [ "$h" = "$(jq -c '.series.a | [.history, .current.kit]' "$L")" ]
+rm "$T/p30.json"; ok "同じ版を、次の計画で送れる" s $(pl 30 k28) --new-name 'ひとはこ 30'; ok "その計画は、いまの名前から始まる" [ "$(jq -c '[.planId, .name, .names]' "$T/p30.json")" = '["a-30-7","ひとはこ 30",["ひとはこ 30"]]' ]
 }
 [ $F = 0 ] && echo "all ok" || { echo FAILED; exit 1; }
