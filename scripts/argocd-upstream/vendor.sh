@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BOXP-1008: Argo CD 本体の upstream manifests/base を lolice に取り込む（vault Projects/argocd-upstream-vendor/spec.md）。
+# BOXP-1008: Argo CD 本体の upstream manifests/base と、同じ版の CRD (manifests/crds、BOXP-1552) を lolice に取り込む（vault Projects/argocd-upstream-vendor/spec.md）。
 #
 # INC-12 / BOXP-913: repo-server が生成のたびに GitHub から argo-cd を取得し、外向き帯域が落ちると timeout で
 # Sync Unknown になった。upstream の manifests/base を argoproj/argocd/vendor/argo-cd/ に改変せず置き、生成時の取得をなくす。
@@ -22,7 +22,8 @@ REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 REPO_URL="${ARGO_CD_REPO_URL:-https://github.com/argoproj/argo-cd.git}"
 ENV_FILE="$REPO_ROOT/argoproj/argocd/upstream.env"
 VENDOR_DIR="$REPO_ROOT/argoproj/argocd/vendor/argo-cd"
-SUBDIR=manifests/base
+# base だけでは CRD が上がらず、API サーバーが新しい項目を黙って落とす (BOXP-1552)。必ず同じ版を一緒に取る。
+SUBDIRS=(manifests/base manifests/crds)
 
 [ -f "$ENV_FILE" ] || { echo "版のファイルがありません: $ENV_FILE" >&2; exit 2; }
 version="$(sed -n 's/^ARGO_CD_VERSION=//p' "$ENV_FILE")"
@@ -34,21 +35,25 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# tag の manifests/base だけを取る（blob は sparse で必要な分だけ）。
+# tag の SUBDIRS だけを取る（blob は sparse で必要な分だけ）。
 src="$tmp/src"
 git -c advice.detachedHead=false clone --quiet --depth=1 --filter=blob:none --sparse --branch "$version" "$REPO_URL" "$src"
-git -C "$src" sparse-checkout set --no-cone "/$SUBDIR/"
+git -C "$src" sparse-checkout set --no-cone "${SUBDIRS[@]/#//}"
 commit="$(git -C "$src" rev-parse HEAD)"
-[ -d "$src/$SUBDIR" ] || { echo "$version に $SUBDIR がありません" >&2; exit 1; }
+for subdir in "${SUBDIRS[@]}"; do
+  [ -d "$src/$subdir" ] || { echo "$version に $subdir がありません" >&2; exit 1; }
+done
 
 # 期待する vendor の木を組み立てる。
 expected="$tmp/expected"
-mkdir -p "$expected/$(dirname "$SUBDIR")"
-cp -a "$src/$SUBDIR" "$expected/$SUBDIR"
+for subdir in "${SUBDIRS[@]}"; do
+  mkdir -p "$expected/$(dirname "$subdir")"
+  cp -a "$src/$subdir" "$expected/$subdir"
+done
 cat > "$expected/UPSTREAM" <<META
 # BOXP-1008: scripts/argocd-upstream/vendor.sh が生成する。手で編集しない（lolice 側の変更は argoproj/argocd/overlays/ へ）。
 repository: https://github.com/argoproj/argo-cd
-path: $SUBDIR
+paths: ${SUBDIRS[*]}
 tag: $version
 commit: $commit
 META

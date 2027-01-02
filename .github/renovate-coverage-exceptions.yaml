@@ -91,7 +91,7 @@ exceptions:
   # 以下 BOXP-852 (2026-12-07 rebase): 検査が main に入る前に main へ入った固定を検査で見つけ、追わない理由のあるものを登録した。
   - path: 'argoproj/argocd/vendor/argo-cd/**'
     match: '.'
-    reason: scripts/argocd-upstream/vendor.sh が生成する Argo CD upstream manifests/base の写し (BOXP-1008)。中の版・commit・image は upstream のその版のもの。
+    reason: scripts/argocd-upstream/vendor.sh が生成する Argo CD upstream manifests/base と manifests/crds の写し (BOXP-1008, BOXP-1552)。中の版・commit・image は upstream のその版のもの。
     alternative: 版の正は argoproj/argocd/upstream.env の ARGO_CD_VERSION で、Renovate (custom manager, 自動 merge なし) が追う。写しとの一致は static-policy の vendor 検査が見る。
     review: vendor 方式をやめるとき。
 

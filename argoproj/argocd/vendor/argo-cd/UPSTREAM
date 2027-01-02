@@ -1,5 +1,5 @@
 # BOXP-1008: scripts/argocd-upstream/vendor.sh が生成する。手で編集しない（lolice 側の変更は argoproj/argocd/overlays/ へ）。
 repository: https://github.com/argoproj/argo-cd
-path: manifests/base
+paths: manifests/base manifests/crds
 tag: v3.6.7
 commit: 803c55c4f03d8800ec228b9c24dd302c23df2ec1
