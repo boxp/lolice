@@ -49,10 +49,10 @@ public static class HitohakoUpdate
     }
 
     // ---- 用意。メニューと、続けて更新する道具（HitohakoLine.cs）が同じ物を使う
-    static string cover; static ICollection<string> line = new string[0]; static Func<string> changed; // 続けて更新する時だけ: 送る表紙・この回の全部の ID・検査の後に中身が変わっていないか（変わっていたら、その文）
+    static string cover; static bool alike; static ICollection<string> line = new string[0]; static Func<string> changed; // 続けて更新する時だけ: 送る表紙・それが、いま VRChat にある物と同じ絵か（同じなら渡さない）・この回の全部の ID・検査の後に中身が変わっていないか（変わっていたら、その文）
     internal static Action<string> Echo; // 続けて更新する時の、経過の写し先
     internal static UpdateGuard Guard { get { return guard; } }
-    internal static void Use(UpdatePlan p, string picture, ICollection<string> ids, Func<string> same) { var bad = UpdateRules.BadPlan(p); if (bad != null) throw new Exception(bad); plan = p; cover = picture; line = ids; changed = same; }
+    internal static void Use(UpdatePlan p, string picture, ICollection<string> ids, Func<string> same) { var bad = UpdateRules.BadPlan(p); if (bad != null) throw new Exception(bad); plan = p; cover = picture; alike = false; line = ids; changed = same; }
 
     class Found { public UpdateRemote Now; public Dictionary<string, string> Mine; public PipelineManager Pipe; }
     static async Task<Found> Look() // 場面を開いて、送る物と送り先を確かめる。何も書かない
@@ -68,7 +68,16 @@ public static class HitohakoUpdate
         if (!APIUser.IsLoggedIn || APIUser.CurrentUser == null) { Panel(); throw new Exception("VRChat のログインが切れています。VRChat SDK の画面でログインしてから、もう一度選んでください"); }
         if (!APIUser.CurrentUser.canPublishAvatars) throw new Exception("このアカウントはアバターを送れない");
         var mine = await Mine(); var now = await Remote(); stop = UpdateRules.WrongTarget(plan, now, APIUser.CurrentUser.id, pipe.blueprintId); if (stop != null) throw new Exception(stop);
-        if (!mine.ContainsKey(plan.id)) throw new Exception("自分のアバターの一覧に、更新先が無い"); return new Found { Now = now, Mine = mine, Pipe = pipe };
+        if (!mine.ContainsKey(plan.id)) throw new Exception("自分のアバターの一覧に、更新先が無い"); alike = await Same(now.image); return new Found { Now = now, Mine = mine, Pipe = pipe };
+    }
+    static async Task<bool> Same(string url) // この版の表紙が、アバターがいま使っている表紙（url）と同じ絵か。同じ絵を渡すと、SDK は名前を変えた後に「もう送ってある」と断って、中身を送らずに止まる。SDK が送る前にするのと同じ切り抜きをしてから、VRChat の記録と比べる。記録を読めない時は、例外のまま止まる（まだ何も送っていない）
+    {
+        if (cover == null || UpdateRules.FileId(url) == "") return false; var there = await VRCApi.Get<VRCFile>("file/" + UpdateRules.FileId(url), forceRefresh: true); there.Versions = (there.Versions ?? new List<VRCFile.VersionEntry>()).ToList();
+        var crop = typeof(VRC.SDKBase.VRC_EditorTools).GetMethod("CropImage", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic); if (crop == null) throw new Exception("SDK の、表紙を切り抜く所が見つからない");
+        var cut = (string)crop.Invoke(null, new object[] { cover, 800f, 600f, true, false, false }); var print = Stamp(cut).Split('\t')[0]; if (cut != cover && File.Exists(cut)) File.Delete(cut); if (print == "") throw new Exception("表紙の絵を切り抜けない");
+        if (there.Versions.LastOrDefault(v => v != null && v.Version.ToString() == UpdateRules.FileNo(url))?.File?.MD5 == print) return true;
+        if (there.HasQueuedOperation()) there.Versions.RemoveAt(there.GetLatestVersion()); if (there.IsLatestVersionErrored()) there.Versions.RemoveAt(there.GetLatestVersion()); // SDK は、送りかけの版と失敗した版を1つずつ消してから比べる（ここで消すのは、手元の写しだけ）
+        if (there.HasExistingOrPendingVersion() && !there.IsLatestVersionWaiting() && there.Versions[there.GetLatestVersion()]?.File?.MD5 == print) throw new Exception("この版の表紙は、VRChat に届いているのに、使われていない。渡しても、SDK が断る"); return false;
     }
     static PipelineManager Fresh() { EditorSceneManager.OpenScene(plan.scene); var pipe = Only(); target = pipe.gameObject; Edited = null; exported = false; return pipe; } // 場面をファイルから開き直す。保存していない直しは残らない。ここから先の直しは、Changed が見る
     static void Put(PipelineManager pipe) // ここで初めて、場面へ更新先の ID を書く（組み立てた物は prefab の実体なので、記録しないと保存されない）
@@ -87,7 +96,7 @@ public static class HitohakoUpdate
     }
     internal static async Task<UpdateRemote> Ready() // 見る → 場面へ ID → SDK の画面に出す → 見張りを付ける
     {
-        var f = await Look(); Put(f.Pipe); File.WriteAllLines(Path.Combine(Dir, "before.list"), f.Mine.Values); File.WriteAllText(Path.Combine(Dir, "before.json"), JsonUtility.ToJson(f.Now));
+        var f = await Look(); if (alike) Say("表紙は、いま VRChat にある物と同じ絵なので、SDK に渡しません（名前と中身だけを送ります）"); Put(f.Pipe); File.WriteAllLines(Path.Combine(Dir, "before.list"), f.Mine.Values); File.WriteAllText(Path.Combine(Dir, "before.json"), JsonUtility.ToJson(f.Now));
         await Show(f.Pipe); if (Edited != null) return f.Now; SessionState.SetString(Armed, plan.planId); Attach(); return f.Now; // 用意の間に直された物は、使わない（進行役が Edited を見て、用意し直す）
     }
     internal static bool Gone() { if (held && Edited == null && target == null) Edited = Fixed + "（着が場面から無くなった）"; return Edited != null; }
@@ -107,7 +116,9 @@ public static class HitohakoUpdate
 
     // ---- SDK の画面の「送る内容」。名前と表紙は、道具が先に入れておく（本人は、見てから押す）
     const BindingFlags Inner = BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
-    static object Inside(string name) { var b = Builder(); for (var t = b.GetType(); t != null; t = t.BaseType) { var f = t.GetField(name, Inner); if (f != null) return f.GetValue(b); } throw new Exception("SDK の画面の中身を読む所が見つからない: " + name); }
+    static FieldInfo Field(string name) { for (var t = Builder().GetType(); t != null; t = t.BaseType) { var f = t.GetField(name, Inner); if (f != null) return f; } throw new Exception("SDK の画面の中身を読む所が見つからない: " + name); }
+    static object Inside(string name) { return Field(name).GetValue(Builder()); }
+    static bool Covering() { return ((string)Inside("_newThumbnailImagePath") ?? "") == (alike ? "" : cover); } // 送る表紙の欄が、決めた物か。空なら、SDK は表紙をとばして、名前と中身だけを送る
     static VRCAvatar Sheet() { return (VRCAvatar)Inside("_avatarData"); }
     static void Back() { var w = VRCSdkControlPanel.window; var tab = typeof(VRCSdkControlPanel).GetMethod("SelectTab", Inner); if (w != null && tab != null) tab.Invoke(w, new[] { Enum.Parse(tab.GetParameters()[0].ParameterType, "Builder") }); } // 本人が SDK の窓の別の画面を見ていたら、Builder の画面に戻す（用意の間だけ。本人の番の間は、案内で知らせるだけ）
     internal static string Fill() // 入れられない時は、その理由
@@ -115,15 +126,15 @@ public static class HitohakoUpdate
         var b = Builder(); if (b == null || !UpdateGuard.Live(b) || Sheet().ID != plan.id) return "SDK の画面が、アバターを読んでいる途中"; var root = VRCSdkControlPanel.window.rootVisualElement; foreach (var f in new[] { "info-foldout", "build-foldout" }) { var e = root.Q<Foldout>(f); if (e != null) e.value = true; }
         var save = root.Q("save-changes-block"); if (save != null) save.style.display = DisplayStyle.None; // 「Save Changes」を押すと、名前と表紙だけが先に変わる
         if (Sheet().Name != plan.names.Last()) ((VRCTextField)Inside("_nameField")).value = plan.names.Last(); if (Sheet().Description == plan.name) ((VRCTextField)Inside("_descriptionField")).value = plan.names.Last(); // 説明には、初めて送った時の名前を入れてある。前の版の名前のまま残さない（本人が書いた文は変えない）
-        if (cover == null || (string)Inside("_newThumbnailImagePath") == cover) return null;
-        for (var t = b.GetType(); t != null; t = t.BaseType) { var m = t.GetMethod("HandleThumbnailChanged", Inner); if (m != null) { m.Invoke(b, new object[] { null, cover }); return null; } } throw new Exception("SDK の画面に表紙を入れる所が見つからない");
+        if (cover == null || Covering()) return null; // SDK は、アバターを替えても、本人が選んだ（か、前の体で使わなかった）表紙を忘れない
+        for (var t = b.GetType(); t != null; t = t.BaseType) { var m = t.GetMethod("HandleThumbnailChanged", Inner); if (m != null) { m.Invoke(b, new object[] { null, cover }); if (alike) Field("_newThumbnailImagePath").SetValue(b, null); return null; } } throw new Exception("SDK の画面に表紙を入れる所が見つからない");
     }
     internal static string Wrong() // 送る内容が、決めた物と違う所。無ければ null
     {
         try
         {
             var a = Sheet(); if (a.ID != plan.id) return "SDK の画面の更新先が違う"; if (held ? a.Name != plan.names.Last() : !plan.names.Contains(a.Name)) return "名前が、決めた物と違う"; if (a.ReleaseStatus != "private") return "公開設定が private でない";
-            if (cover != null && (string)Inside("_newThumbnailImagePath") != cover) return "表紙が、この版の物でない"; var on = (List<BuildTarget>)Inside("_selectedBuildTargets"); if (on.Count != 1 || on[0] != BuildTarget.StandaloneWindows64) return "機種が Windows だけでない"; if (Edited != null) return Edited;
+            if (cover != null && !Covering()) return "表紙が、この版の物でない"; var on = (List<BuildTarget>)Inside("_selectedBuildTargets"); if (on.Count != 1 || on[0] != BuildTarget.StandaloneWindows64) return "機種が Windows だけでない"; if (Edited != null) return Edited;
             return changed == null ? null : changed();
         }
         catch (Exception e) { return "送る内容を読めない（" + Clean(e.Message) + "）"; }
@@ -264,7 +275,7 @@ public static class HitohakoUpdate
         // PC 用の本体のファイル。SDK の選び方（最後の新しい物）に合わせるが、SDK の関数は知らない種類（variant）があると例外になるので、自分で選び、SDK の答えは別に控える
         var file = (a.UnityPackages ?? new List<VRCUnityPackage>()).Where(p => p.Platform == "standalonewindows" && (string.IsNullOrEmpty(p.Variant) || p.Variant == "standard")).OrderBy(p => UnityVersion.Parse(p.UnityVersion)).LastOrDefault().AssetUrl ?? ""; string sdk, print = ""; try { sdk = a.GetLatestAssetUrlForPlatform("standalonewindows") ?? ""; } catch (Exception) { sdk = "読めない"; }
         try { if (UpdateRules.FileId(file) != "") print = (await VRCApi.Get<VRCFile>("file/" + UpdateRules.FileId(file), forceRefresh: true)).Versions?.LastOrDefault(v => v != null && v.Version.ToString() == UpdateRules.FileNo(file))?.File?.MD5 ?? ""; } catch (Exception) { } // 届いた物の控え合わせに使うだけ
-        return new UpdateRemote { exists = true, id = a.ID, name = a.Name ?? "", author = a.AuthorId, release = a.ReleaseStatus, pending = a.PendingUpload, version = a.Version, updated = a.UpdatedAt.ToUniversalTime().ToString("o"), file = file, sdk = sdk, print = print };
+        return new UpdateRemote { exists = true, id = a.ID, name = a.Name ?? "", author = a.AuthorId, release = a.ReleaseStatus, pending = a.PendingUpload, version = a.Version, updated = a.UpdatedAt.ToUniversalTime().ToString("o"), file = file, sdk = sdk, print = print, image = a.ImageUrl ?? "" };
     }
     static async Task<Dictionary<string, string>> Mine() // ID → 1行。全部の版・更新時刻・公開設定を比べるため
     {
@@ -285,7 +296,7 @@ public static class HitohakoUpdate
 // ==== ここから下は Unity に触らない（tests/vrchat-unity/hitohako-update-test.sh が、この部分だけを抜き出して試す）
 [Serializable] public class UpdatePlan { public string planId, series, set, id, name, folder, scene, checker, state; public int revision; public string[] names; } // name: 送る前の今の名前。names: 送った後の名前として許す物（最後が、画面に入れておく名前）
 [Serializable] public class UpdateLabel { public string series, set; public int revision; }
-[Serializable] public class UpdateRemote { public bool exists, pending; public string id, name, author, release, updated, file, sdk, print; public int version; } // file: いまの PC 用の本体。sdk: SDK が「いまの本体」に選ぶ物。print: 本体の md5（VRChat の記録。読めなければ空）
+[Serializable] public class UpdateRemote { public bool exists, pending; public string id, name, author, release, updated, file, sdk, print, image; public int version; } // file: いまの PC 用の本体。sdk: SDK が「いまの本体」に選ぶ物。print: 本体の md5（VRChat の記録。読めなければ空）。image: いまの表紙
 public class UpdateResult { public string Verdict, Text; public UpdateResult(string v, string t) { Verdict = v; Text = t; } }
 public interface IUpdateMarks { bool Has(string name); void Put(string name, string text); }
 public class FileMarks : IUpdateMarks
@@ -360,8 +371,8 @@ public static class UpdateRules
             if (!sending) return check("この道具の知らない更新が入っている"); var known = !string.IsNullOrEmpty(print) && !string.IsNullOrEmpty(now.print); if (known && now.print != print) return check("書き出した物と違う中身が届いている");
             return new UpdateResult("ok", text + (known ? "、中身は書き出した物と同じ" : "、中身の md5 は比べられなかった"));
         }
-        if (now.updated != was.updated || now.version != was.version || now.name != was.name) return check("情報だけが変わり、中身は前のまま"); // SDK は名前や絵を先に送る
-        return success ? check("SDK は成功と言ったが、中身が前のまま") : new UpdateResult("unchanged", text);
+        if (success) return check("SDK は成功と言ったが、中身が前のまま"); var info = now.updated != was.updated || now.version != was.version || now.name != was.name; if (info && !sending) return check("情報だけが変わり、中身は前のまま"); // この道具は送っていない
+        return new UpdateResult("unchanged", (info ? "名前か表紙などの情報だけが変わり、中身は前のまま。いまの名前は「" + now.name + "」。" : "") + text); // SDK は名前や絵を先に送る。この道具が送って、中身の前で止まったなら、中身は入っていない
     }
 }
 
