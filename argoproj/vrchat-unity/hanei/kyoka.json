@@ -1,29 +1,29 @@
 {
-  "permit" : "boxp-1580-1",
-  "until" : "2027-01-05T11:40:35Z",
+  "permit" : "boxp-1577-2",
+  "until" : "2027-01-05T13:42:34Z",
   "try" : 1,
   "basis" : {
-    "ticket" : "BOXP-1580",
-    "cd" : "CD-04",
-    "approval" : "178016cc02fa",
-    "mark" : "c0a9677ca634"
+    "ticket" : "BOXP-1577",
+    "cd" : "CD-07",
+    "approval" : "1bfef1b17590",
+    "mark" : "c851538385dc"
   },
   "kit" : {
-    "sha256" : "880e7efc6c3b554725b6b93f82e47dddc9e9f4241225813ff05eea33dbd7a97f",
-    "bytes" : 9512357
+    "sha256" : "51f995960509e20bc28b17ceda55e367a35a8e613b064eed87e2955227c5883e",
+    "bytes" : 8332732
   },
   "plans" : {
-    "sha256" : "0e79e2e41f4b2da296a750c58a7cb42944c83b4a59b1b01e6bb6c10f04214417",
-    "bytes" : 511
+    "sha256" : "36cb51fca701bb286ac960ca8c5e8ae85c9d79810b8f4f344c91fa2259b05aaa",
+    "bytes" : 502
   },
   "outfits" : [ {
-    "id" : "seifuku",
-    "folder" : "HitohakoSeifuku15",
-    "name" : "ひとはこ 夏制服 v15",
+    "id" : "shifuku",
+    "folder" : "HitohakoShifuku18",
+    "name" : "ひとはこ 私服 v18",
     "rank" : "Medium",
-    "memo" : "前へ歩く・走る動きを、ひとはこ用にした（歩行A・小走り・走り①）。歩く時と走る時に、スカートが脚とブラウスに重なるのを直した。中の布の形を、ほかの着とそろえた（外からの見え方は同じ）",
+    "memo" : "歩く時に、スカートが脚に重なるのを直した。中の布の形を、ほかの着とそろえた（外からの見え方は同じ）",
     "tracking" : 8,
-    "braid" : 14,
+    "braid" : 7.5,
     "extras" : 2
   } ]
 }
