@@ -7,6 +7,9 @@
 
 (defn sha256 [s] (apply str (map #(format "%02x" %) (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes s "UTF-8")))))
 
+;; 稼働中の home でも通らない物か
+(def known? (set (str/split (or (System/getenv "KNOWN_NG") "") #",")))
+
 (defn finish [label code counts]
   (println (apply str label " code=" code (map (fn [[k v]] (str " " (name k) "=" v)) counts)))
   (System/exit (if (= code "done") 0 1)))
@@ -45,10 +48,9 @@
     (not (git-ok? dir "-c" "core.commitGraph=false" "fsck" "--connectivity-only" "--no-dangling" "--no-progress")) "fsck"))
 
 (defn repos [home]
-  (let [listed (set (str/split (or (System/getenv "KNOWN_NG") "") #","))
-        ghq (checkouts home)
+  (let [ghq (checkouts home)
         dirs (concat ghq [(str (fs/path home ".obsidian-git-mirror/repo.git"))])
-        problems (doall (for [d dirs :let [why (repo-problem home d) id (sha256 (str (fs/relativize home d))) known (contains? listed id)] :when why]
+        problems (doall (for [d dirs :let [why (repo-problem home d) id (sha256 (str (fs/relativize home d))) known (contains? known? id)] :when why]
                           (do (println (str "HOME-REPO p=" id " kind=" (kind d) " why=" why " known=" (if known 1 0))) known)))
         n (frequencies (map kind dirs)) known (count (filter true? problems)) ng (- (count problems) known)]
     (finish "HOME-REPOS" (cond (empty? ghq) "no_repo" (pos? ng) "ng" :else "done")
@@ -59,8 +61,10 @@
   (let [dir (fs/path home "Documents/obsidian-headless/BOXP/Tickets")
         files (when (fs/directory? dir) (filter #(re-matches #"BOXP-\d+\.md" (fs/file-name %)) (fs/list-dir dir)))
         ok? (fn [f] (= (fs/strip-ext (fs/file-name f)) (second (re-find #"(?s)\A---\n(?:.*?\n)?id: *(\S+)\n" (slurp (str f))))))
-        ng (count (remove ok? files))]
-    (finish "HOME-TICKETS" (cond (empty? files) "no_ticket" (pos? ng) "ng" :else "done") [[:tickets (count files)] [:ng ng]])))
+        problems (sort (map #(sha256 (str (fs/relativize home %))) (remove ok? files)))
+        known (count (filter known? problems)) ng (- (count problems) known)]
+    (doseq [id problems] (println (str "HOME-TICKET p=" id " known=" (if (known? id) 1 0))))
+    (finish "HOME-TICKETS" (cond (empty? files) "no_ticket" (pos? ng) "ng" :else "done") [[:tickets (count files)] [:ng ng] [:known known]])))
 
 (let [[what home] *command-line-args*]
   (case what "repos" (repos home) "tickets" (tickets home)))

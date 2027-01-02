@@ -302,10 +302,19 @@ int openat(int d, const char *p, int f, ...) { if (!strcmp(p, \"open\") || strst
 (defn ticket [h n id] (fs/create-dirs (str h tdir)) (spit (str h tdir "BOXP-" n ".md") (str "---\nid: " id "\ntype: task\n---\n\n# SECRET\n")))
 (let [h (tmp)]
   (ticket h 1 "BOXP-1") (ticket h 22 "BOXP-22") (spit (str h tdir "SECRET.md") "x")
-  (check "tickets: ids equal the file names" (let [r (use-check "tickets" h)] (and (zero? (:exit r)) (= "HOME-TICKETS code=done tickets=2 ng=0\n" (:out r)))))
+  (check "tickets: ids equal the file names" (let [r (use-check "tickets" h)] (and (zero? (:exit r)) (= "HOME-TICKETS code=done tickets=2 ng=0 known=0\n" (:out r)))))
   (ticket h 3 "BOXP-4") (spit (str h tdir "BOXP-5.md") "")
-  (let [r (use-check "tickets" h)] (check "tickets: another id, or an empty file -> ng" (and (= 1 (:exit r)) (= "HOME-TICKETS code=ng tickets=4 ng=2\n" (:out r)) (not (str/includes? (:all r) "SECRET"))) (:all r))))
-(check "tickets: none -> no_ticket" (let [r (use-check "tickets" (tmp))] (and (= 1 (:exit r)) (= "HOME-TICKETS code=no_ticket tickets=0 ng=0\n" (:out r)))))
+  (let [r (use-check "tickets" h)] (check "tickets: another id, or an empty file -> ng" (and (= 1 (:exit r)) (line? r "HOME-TICKETS code=ng tickets=4 ng=2 known=0") (not (str/includes? (:all r) "SECRET"))) (:all r))))
+;; 稼働中の home でも読めない票は、場所の sha256 を KNOWN_NG で渡す（Git・SQLite と同じ決まり）。
+(let [h (tmp) f #(str h tdir "BOXP-" % ".md") bad (fn [n known] (str "HOME-TICKET p=" (id h (f n)) " known=" known))
+      chk #(run {"KNOWN_NG" (str (sha256 (.getBytes "elsewhere")) "," (id h (f 2)))} "bb" (str scripts "home-use.clj") "tickets" h)]
+  (ticket h 1 "BOXP-1") (spit (f 2) "---た\nid: BOXP-2\n---\n\n# SECRET\n")
+  (let [r (chk)] (check "tickets: a ticket that is already broken in production is listed, not counted"
+                        (and (zero? (:exit r)) (= (str (bad 2 1) "\nHOME-TICKETS code=done tickets=2 ng=0 known=1\n") (:out r))) (:all r)))
+  (ticket h 3 "BOXP-4")
+  (let [r (chk)] (check "tickets: one more problem outside KNOWN_NG -> ng"
+                        (and (= 1 (:exit r)) (line? r (bad 2 1)) (line? r (bad 3 0)) (line? r "HOME-TICKETS code=ng tickets=3 ng=1 known=1") (not (str/includes? (:all r) "SECRET"))) (:all r))))
+(check "tickets: none -> no_ticket" (let [r (use-check "tickets" (tmp))] (and (= 1 (:exit r)) (= "HOME-TICKETS code=no_ticket tickets=0 ng=0 known=0\n" (:out r)))))
 
 ;; --- まとめ home-check.sh ---
 (defn full-home []
@@ -317,13 +326,13 @@ int openat(int d, const char *p, int f, ...) { if (!strcmp(p, \"open\") || strst
 (when (zero? (:exit built))
   (let [x (full-home) r (whole x)]
     (check "whole: everything passes" (and (zero? (:exit r)) (line? r "HOME-CHECK code=done ng=") (code? r 0 "done")
-                                           (line? r "HOME-DBS code=done dbs=2 ledger=2 gone=0 ok=2 ng=0 known=0") (line? r "HOME-REPOS code=done repos=2 worktrees=0 ok=2 ng=0 known=0") (line? r "HOME-TICKETS code=done tickets=1 ng=0")) (:all r))
+                                           (line? r "HOME-DBS code=done dbs=2 ledger=2 gone=0 ok=2 ng=0 known=0") (line? r "HOME-REPOS code=done repos=2 worktrees=0 ok=2 ng=0 known=0") (line? r "HOME-TICKETS code=done tickets=1 ng=0 known=0")) (:all r))
     (check "whole: only HOME- lines, no names" (and (every? #(str/starts-with? % "HOME-") (str/split-lines (:all r))) (not (re-find #"SECRET|common-licenses|/tmp" (:all r)))) (:all r)))
   (let [{:keys [h l] :as x} (full-home)]
     (crush (str h "/.codex/SECRET.db"))
     (manifest h l "-")
     (let [r (whole x)] (check "whole: ledger done, one database ng -> ng=sqlite, the rest still runs"
-                              (and (= 1 (:exit r)) (line? r "HOME-CHECK code=ng ng=sqlite") (code? r 1 "done") (line? r "HOME-TICKETS code=done tickets=1 ng=0")) (:all r))))
+                              (and (= 1 (:exit r)) (line? r "HOME-CHECK code=ng ng=sqlite") (code? r 1 "done") (line? r "HOME-TICKETS code=done tickets=1 ng=0 known=0")) (:all r))))
   (let [{:keys [h] :as x} (full-home)]
     (behead (str h "/.codex/live.db"))
     (let [r (whole x)] (check "whole: a database written after the ledger lost its header -> the ledger passes, ng=sqlite"

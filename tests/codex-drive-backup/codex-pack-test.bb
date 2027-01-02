@@ -293,9 +293,11 @@ esac
                   ["PersistentVolume" "codex-drive-verify-2"] ["PersistentVolumeClaim" "codex-drive-verify-2"]
                   ["Job" "codex-drive-verify-2-fsck"] ["NetworkPolicy" "codex-drive-verify-2-fsck"]]]
   (check (str "stage3c: removed " kind "/" n) (nil? (doc-of docs kind n))))
+;; §7-7c: 中身の検査の PV/PVC（Filesystem）。
+(def home-checks #{"codex-drive-verify-1539-home"})
 ;; §6-4g・§6-4h: PV/PVC は検査中の隔離復元のものだけ。
 (check "s6-4g/s6-4h: the only PV/PVC in codex-drive-backup are those of the current isolated restores"
-       (= (set (for [k ["PersistentVolume" "PersistentVolumeClaim"] n checked-restores] [k n]))
+       (= (set (for [k ["PersistentVolume" "PersistentVolumeClaim"] n (concat checked-restores home-checks)] [k n]))
           (set (map (juxt :kind #(get-in % [:metadata :name]))
                     (filter #(and (#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) (not (str/ends-with? (get-in % [:metadata :name]) "-drive-verify-1528"))) docs)))))
 (check "stage3c: verify-fsck.sh stays in Git for the next isolated restore"
@@ -482,7 +484,23 @@ esac
   (check "s7-7c: fsck reads the restored volume as a block device" (bound-to-restore? "codex-drive-verify-1539" "Block"))
   (check "s7-7c: renovate does not update the finished fsck job" (str/includes? (slurp "renovate.json") "\"argoproj/codex-drive-backup/home-verify-1539-fsck.yaml\"")))
 
-;; §7-7c 順番 4（中身）の検査はここ。
+;; §7-7c 順番 4: 中身の検査。戻した home（認証情報入り）を /home/boxp に付けるので、閉じ込めは上と同じ条件で見る。
+(let [n "codex-drive-verify-1539-home" r (isolated-job n) pod (get-in (doc-of docs "Job" n) [:spec :template :spec]) c (first (:containers pod))
+      env (into {} (map (juxt :name :value) (:env c)))
+      cm (first (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-home-script")) docs))]
+  (check "s7-7c: the content job is isolated and runs once" (every? true? (vals r)) r)
+  (check "s7-7c: it reads the restored volume as a file system" (bound-to-restore? n "Filesystem"))
+  (check "s7-7c: it runs as uid 1000 without fsGroup (fsGroup would rewrite ctime)"
+         (= {:runAsNonRoot true :runAsUser 1000 :runAsGroup 1000 :seccompProfile {:type "RuntimeDefault"}} (:securityContext pod)) (:securityContext pod))
+  (check "s7-7c: the restored home is at the same path as in production" (= ["/home/boxp"] (map :mountPath (filter #(= "home" (:name %)) (:volumeMounts c)))))
+  (check "s7-7c: it uses the workspace image" (str/starts-with? (:image c) "ghcr.io/boxp/arch/codex-workspace:sha-") (:image c))
+  (check "s7-7c: the ledger is the one inside the restored home, with its sha256 kept outside"
+         (and (= "/home/boxp/verification-artifacts/BOXP-1539/manifest/home.man" (env "LEDGER")) (some? (re-matches #"[0-9a-f]{64}" (str (env "LEDGER_SHA256"))))) env)
+  (check "s7-7c: failures known in production are given as sha256 of the place, not as names" (some? (re-matches #"([0-9a-f]{64}(,[0-9a-f]{64})*)?" (str (env "KNOWN_NG")))) env)
+  (check "s7-7c: the scripts are the tested files"
+         (= (into {} (for [f ["home-check.sh" "home-compare.clj" "home-manifest.c" "home-sqlite.py" "home-use.clj"]] [(keyword f) (slurp (str "argoproj/codex-drive-backup/scripts/" f))]))
+            (:data cm)) (keys (:data cm)))
+  (check "s7-7c: renovate does not update the finished content job" (str/includes? (slurp "renovate.json") "\"argoproj/codex-drive-backup/home-verify-1539-home.yaml\"")))
 
 (println (if (zero? @failures) "ALL OK" (str @failures " FAILED")))
 (System/exit (if (zero? @failures) 0 1))

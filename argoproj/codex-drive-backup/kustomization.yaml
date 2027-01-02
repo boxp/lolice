@@ -16,6 +16,8 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
+  # spec §7-7c 順番 4（BOXP-1539）: 隔離復元した home の中身の検査。結果を記録したら外す。
+  - home-verify-1539-home.yaml
   - generated-keys.yaml
   - relay.yaml
   # spec §7-7c 順番 3（BOXP-1539）: 隔離復元した home の fsck。結果を記録したら外す。
@@ -34,6 +36,14 @@ configMapGenerator:
   - name: codex-drive-backup-consent-script
     files:
       - scripts/consent.clj
+  # spec §7-7c 順番 4（BOXP-1539）: 隔離復元した home の中身の検査のスクリプト（検査の資源と一緒に外す）。
+  - name: codex-drive-verify-home-script
+    files:
+      - scripts/home-check.sh
+      - scripts/home-compare.clj
+      - scripts/home-manifest.c
+      - scripts/home-sqlite.py
+      - scripts/home-use.clj
   - name: codex-drive-backup-relay-script
     files:
       - scripts/drive-relay.sh
