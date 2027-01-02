@@ -1,6 +1,7 @@
 #!/usr/bin/env bb
 (require '[clojure.string :as str] '[clojure.java.io :as io] '[cheshire.core :as json] '[babashka.process :as p])
-(def tmp (.toFile (java.nio.file.Files/createTempDirectory "task-board-filter-test" (make-array java.nio.file.attribute.FileAttribute 0))))
+(load-file (str (babashka.fs/normalize (babashka.fs/path *file* "../../lib/temp.bb"))))
+(def tmp (.toFile (test-temp/dir {:prefix "task-board-filter-test"})))
 (defn path [& xs] (str (apply io/file tmp xs)))
 (def cm (slurp "argoproj/hermes-agent/configmap.yaml"))
 (defn extract [key] (->> (str/split-lines cm) (drop-while #(not= % (str "  " key ": |"))) rest (take-while #(or (str/starts-with? % "    ") (str/blank? %))) (map #(if (str/starts-with? % "    ") (subs % 4) %)) (str/join "\n")))

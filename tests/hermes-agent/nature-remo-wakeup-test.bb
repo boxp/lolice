@@ -4,11 +4,12 @@
 ;; 相手は模擬 HTTP サーバで、実 API・実家電の結果ではない。受けた POST の回数・順番・中身を数える。
 (require '[clojure.string :as str] '[clojure.java.io :as io] '[clojure.edn :as edn] '[cheshire.core :as json]
          '[babashka.process :as p] '[org.httpkit.server :as srv])
+(load-file (str (babashka.fs/normalize (babashka.fs/path *file* "../../lib/temp.bb"))))
 
 (def script "argoproj/hermes-agent/scripts/nature-remo/nature_remo_wakeup.clj")
 (def cli "argoproj/hermes-agent/scripts/nature-remo/nature_remo.clj")
 (def token "test-token-SECRET-wakeup")
-(def tmp (.toFile (java.nio.file.Files/createTempDirectory "nature-remo-wakeup-test" (make-array java.nio.file.attribute.FileAttribute 0))))
+(def tmp (.toFile (test-temp/dir {:prefix "nature-remo-wakeup-test"})))
 (defn path [& xs] (str (apply io/file tmp xs)))
 
 ;; ---- 模擬サーバ ----

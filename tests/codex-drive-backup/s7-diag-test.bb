@@ -2,11 +2,12 @@
 ;; BOXP-1173 仕様 §6-4f-2・§6-4f-3（Obsidian Projects/codex-drive-backup/spec.md）の追加診断。期待値は仕様の表から。
 ;; スクリプトは一時ディレクトリの本物の SQLite で動かす（python3 が要る。無ければ失敗にする）。
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 (def fails (atom 0))
 (defn check [n ok & info] (println (if ok "ok  " "FAIL") n (if ok "" (pr-str info))) (when-not ok (swap! fails inc)))
 (def base "argoproj/codex-drive-backup/")
 (defn run [cmd env] (let [r @(p/process cmd {:extra-env env :out :string :err :string})] (assoc r :all (str (:out r) (:err r)))))
-(defn tmp [] (str (fs/create-temp-dir)))
+(defn tmp [] (str (test-temp/dir)))
 (defn sha [x] (let [b (if (string? x) (.getBytes x) x)] (apply str (map #(format "%02x" %) (.digest (java.security.MessageDigest/getInstance "SHA-256") b)))))
 (defn py [code & args] (let [r (run (into ["python3" "-c" code] args) {})] (assert (= 0 (:exit r)) (:all r))))
 (defn mkdb [f] (py "import sqlite3,sys\nc=sqlite3.connect(sys.argv[1]);c.execute('create table SECRET_t(a)');c.executemany('insert into SECRET_t values(?)',[('SECRET'+str(i)*50,) for i in range(2000)]);c.execute('create index SECRET_i on SECRET_t(a)');c.commit()" f))

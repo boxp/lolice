@@ -5,10 +5,11 @@
 ;; broker は別 process で起動し、外から HTTP で叩く（NetworkPolicy による port 8081 の遮断はここでは見られない）。
 (require '[clojure.string :as str] '[clojure.java.io :as io] '[cheshire.core :as json]
          '[babashka.process :as p] '[babashka.http-client :as http] '[org.httpkit.server :as srv])
+(load-file (str (babashka.fs/normalize (babashka.fs/path *file* "../../lib/temp.bb"))))
 (import '(java.net URI URLDecoder))
 
 (def script "argoproj/drive-broker/scripts/broker.clj")
-(def tmp (.toFile (java.nio.file.Files/createTempDirectory "drive-broker-test" (make-array java.nio.file.attribute.FileAttribute 0))))
+(def tmp (.toFile (test-temp/dir {:prefix "drive-broker-test"})))
 (def sa-token-file (doto (io/file tmp "sa-token") (spit "broker-sa-token")))
 
 (def failures (atom 0))

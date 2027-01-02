@@ -3,6 +3,7 @@
 ;; (2) Lean モデル tests/hermes-agent/lean/Reconcile.lean が出した深さ 4 の全事象列の表 reconcile-steps.txt から取る（実装からは取らない）。
 ;; 一時ディレクトリの vault・runbook・状態置き場だけを使う。
 (require '[babashka.fs :as fs] '[cheshire.core :as json] '[clojure.string :as str])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def root (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
 (load-file (str (fs/path root "argoproj/hermes-agent/scripts/supervision-reconcile/supervision_reconcile.bb")))
@@ -13,7 +14,7 @@
   (if ok (println "PASS" msg) (do (swap! failures inc) (println "FAIL" msg (pr-str detail)))))
 
 (defn sandbox [runbook-text]
-  (let [dir (str (fs/create-temp-dir {:prefix "supervision-reconcile-test"}))
+  (let [dir (str (test-temp/dir {:prefix "supervision-reconcile-test"}))
         vault (str (fs/path dir "vault"))]
     (fs/create-dirs (fs/path vault "Tickets"))
     (fs/create-dirs (fs/path vault "Boards"))

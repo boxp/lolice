@@ -9,6 +9,7 @@
          '[cheshire.core :as json]
          '[clj-yaml.core :as yaml]
          '[clojure.string :as str])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def script (str (fs/absolutize "argoproj/longhorn-gdrive-test/r0/r0-bandwidth.sh")))
 (def fake (str (fs/absolutize "tests/longhorn-gdrive-test/fake-rclone.sh")))
@@ -16,7 +17,7 @@
 (defn run-r0
   "偽 Drive（root/boxp891-longhorn-test に b1 相当の boxp891/sentinel）で script を走らせる。"
   [{:keys [env pre]}]
-  (let [tmp (str (fs/create-temp-dir))
+  (let [tmp (str (test-temp/dir))
         root (str tmp "/drive")
         work (str tmp "/work")
         term (str tmp "/term")]
@@ -125,7 +126,7 @@
 (deftest fake-corrupts-any-first-byte
   (testing "偽 rclone の破損注入は、先頭バイトが何であっても中身を変える（先頭が偶然 X でも素通りしない）"
     (doseq [head ["X" "Y" "a"]]
-      (let [tmp (str (fs/create-temp-dir))
+      (let [tmp (str (test-temp/dir))
             src (str tmp "/drive/f")
             dst (str tmp "/down")
             body (str head "0123456789")]

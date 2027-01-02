@@ -6,6 +6,7 @@
          '[babashka.process :as p]
          '[cheshire.core :as json]
          '[clojure.string :as str])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def script (str (fs/normalize (fs/path (fs/parent *file*) ".." ".." "scripts" "renovate-coverage" "check.bb"))))
 
@@ -22,7 +23,7 @@
 (defn make-repo
   "files: {path content}. report-files: {manager [{:packageFile .. :deps [..]}]}"
   [files report-files exceptions]
-  (let [dir (fs/create-temp-dir {:prefix "rcov-test"})]
+  (let [dir (test-temp/dir {:prefix "rcov-test"})]
     (git! dir "init" "-q")
     (doseq [[path content] files]
       (let [f (fs/path dir path)]

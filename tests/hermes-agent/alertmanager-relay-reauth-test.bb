@@ -4,7 +4,8 @@
 ;; 静音時間（02:00-09:00 JST）でも本文を確かめられるよう severity は critical で送る
 ;; （再認証行の判定は severity に依存しない）。
 (require '[clojure.string :as str] '[clojure.java.io :as io] '[cheshire.core :as json] '[babashka.process :as p])
-(def tmp (.toFile (java.nio.file.Files/createTempDirectory "alertmanager-relay-test" (make-array java.nio.file.attribute.FileAttribute 0))))
+(load-file (str (babashka.fs/normalize (babashka.fs/path *file* "../../lib/temp.bb"))))
+(def tmp (.toFile (test-temp/dir {:prefix "alertmanager-relay-test"})))
 (def cm (slurp "argoproj/hermes-agent/configmap.yaml"))
 (defn extract [key] (->> (str/split-lines cm) (drop-while #(not= % (str "  " key ": |"))) rest (take-while #(or (str/starts-with? % "    ") (str/blank? %))) (map #(if (str/starts-with? % "    ") (subs % 4) %)) (str/join "\n")))
 (def relay (str (io/file tmp "relay.clj")))

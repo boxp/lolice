@@ -6,6 +6,7 @@
          '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def root (-> *file* fs/parent fs/parent fs/parent))
 (def cli (str (fs/path root "scripts/incident/incident.bb")))
@@ -16,7 +17,7 @@
 (def legacy-text "---\nid: INC-1\ntype: incident\nstatus: resolved\nstarted: 2026-08-19 02:10\n---\n\n# INC-1: 既存\n")
 
 (defn vault []
-  (let [v (fs/create-temp-dir)]
+  (let [v (test-temp/dir)]
     (fs/create-dirs (fs/path v "Incidents/Tickets"))
     (spit (str (fs/path v "Incidents/Incident Board.md")) board-text)
     (spit (str (fs/path v "Incidents/Tickets/INC-1.md")) legacy-text)

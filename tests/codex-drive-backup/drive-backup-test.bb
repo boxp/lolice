@@ -6,6 +6,7 @@
 ;; restic は呼び出しを記録するスタブで、実 Drive・実 restic の挙動ではない。時刻は NOW_EPOCH で与える
 ;; （打ち切りだけは実時間の timeout で確かめる）。並行実行は対象外。
 (require '[clojure.string :as str] '[babashka.process :as p] '[babashka.fs :as fs] '[clj-yaml.core :as yaml])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def script (str (fs/absolutize "argoproj/codex-workspace/drive-backup/drive-backup.sh")))
 (def failures (atom 0))
@@ -55,7 +56,7 @@ esac
 ")
 
 (defn setup []
-  (let [d (fs/create-temp-dir {:prefix "drive-backup-test"})
+  (let [d (test-temp/dir {:prefix "drive-backup-test"})
         bin (fs/path d "bin")]
     (fs/create-dirs bin)
     (spit (str (fs/path bin "restic")) stub-restic)
