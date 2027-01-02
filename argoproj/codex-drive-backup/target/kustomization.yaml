@@ -16,6 +16,8 @@ resources:
   # 1 回だけの backup（spec §7-4b・§7-6）。合格を記録したら外す。
   - daily-1000/once-drama3.yaml
   - volume-codex-workspace-home.yaml
+  # BOXP-1539（spec §7-7c 順番 2）: codex-workspace-home の隔離復元。結果を記録したら外す。
+  - home-verify-1539-volume.yaml
   - volume-ark-server-data-claim.yaml
   - volume-hermes-agent-data.yaml
   - volume-etcd-snapshots.yaml
