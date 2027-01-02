@@ -40,3 +40,17 @@ App の中身は無害な ConfigMap に替えた。ESO・cloudflared・UI・通�
 3. CRD も古い物に戻す時は、控えを `kubectl replace` する（手での本番操作）。kind では 46 個の App と写しは変わらなかった。
 
 `retry.refresh` を戻すのは、CRD が本番に入った後の別の PR。先に入れると、同じ連続同期が起きる。
+
+## 本番に入れた結果（2027-01-02、#2374）
+
+- 01:23 UTC に merge、01:30 に `argocd` App が CRD 3 つを入れた。CRD の uid は同じで、`spec` は Git と一致。
+- Application 47・AppProject 2・ApplicationSet 1 の設定は、入れ替えの前後で同じ。Argo CD の Pod の入れ替え・再起動は 0。
+- 入れた直後の約 1 分、`argocd` が OutOfSync と出た。API サーバーが API の一覧（`/openapi/v2`）を作り直す間、読み込みが時間切れになったため。その後 Synced に戻った。
+- merge の後に始まった同期は、`argocd` の 1 回だけ。
+
+## `retry.refresh` を戻す（2 本目の PR）
+
+- `argoproj/codex-workspace/application.yaml` に `retry: {limit: 5, refresh: true}` を書く。更新の門が新しい版に譲った時、古い版での 5 回のやり直し（本番の 2 回で 548 秒と 527 秒）をせず、次のやり直しで最新の版を取る。
+- kind の代わりの hook では、新しい版が来てから入るまで 41 秒。本番の門での時間はまだ測っていない。
+- merge の後に見る事: 値が本番の App に残る・`argocd-apps` が Synced のまま・同期が繰り返されない。
+- 戻し方: この PR を revert する。
