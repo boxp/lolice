@@ -1,65 +1,29 @@
 {
-  "permit" : "boxp-1577-1",
-  "until" : "2027-01-04T10:49:45Z",
-  "try" : 2,
+  "permit" : "boxp-1580-1",
+  "until" : "2027-01-05T11:40:35Z",
+  "try" : 1,
   "basis" : {
-    "ticket" : "BOXP-1577",
+    "ticket" : "BOXP-1580",
     "cd" : "CD-04",
-    "approval" : "68d84fe603ff",
-    "mark" : "dad8b83f7800"
+    "approval" : "178016cc02fa",
+    "mark" : "c0a9677ca634"
   },
   "kit" : {
-    "sha256" : "0c3521e75b93ec6183338c6e53527b9fd002fcca9cdccf6a97d80f48f3d5f03f",
-    "bytes" : 73473565
+    "sha256" : "880e7efc6c3b554725b6b93f82e47dddc9e9f4241225813ff05eea33dbd7a97f",
+    "bytes" : 9512357
   },
   "plans" : {
-    "sha256" : "c5e1caf79ba056d9444a37cd8534fbcdc22bd58b1180b4cff94d1c83e6c7a47a",
-    "bytes" : 2472
+    "sha256" : "0e79e2e41f4b2da296a750c58a7cb42944c83b4a59b1b01e6bb6c10f04214417",
+    "bytes" : 511
   },
   "outfits" : [ {
-    "id" : "kani",
-    "folder" : "HitohakoKani12",
-    "name" : "ひとはこ 簡易フォーム v12",
+    "id" : "seifuku",
+    "folder" : "HitohakoSeifuku15",
+    "name" : "ひとはこ 夏制服 v15",
     "rank" : "Medium",
-    "memo" : "服の縁の、正面からの見え方を直した",
+    "memo" : "前へ歩く・走る動きを、ひとはこ用にした（歩行A・小走り・走り①）。歩く時と走る時に、スカートが脚とブラウスに重なるのを直した。中の布の形を、ほかの着とそろえた（外からの見え方は同じ）",
     "tracking" : 8,
-    "braid" : 9.7,
-    "extras" : 2
-  }, {
-    "id" : "taiso",
-    "folder" : "HitohakoTaiso11",
-    "name" : "ひとはこ 体操服 v11",
-    "rank" : "Medium",
-    "memo" : "服の縁の、正面からの見え方を直した",
-    "tracking" : 8,
-    "braid" : 9.7,
-    "extras" : 2
-  }, {
-    "id" : "mizugi",
-    "folder" : "HitohakoMizugi10",
-    "name" : "ひとはこ スクール水着 v10",
-    "rank" : "Medium",
-    "memo" : "服の縁の、正面からの見え方を直した",
-    "tracking" : 8,
-    "braid" : 6.4,
-    "extras" : 2
-  }, {
-    "id" : "kunren",
-    "folder" : "HitohakoKunren6",
-    "name" : "ひとはこ 訓練着 v6",
-    "rank" : "Medium",
-    "memo" : "服の縁の、正面からの見え方を直した",
-    "tracking" : 8,
-    "braid" : 9.7,
-    "extras" : 2
-  }, {
-    "id" : "shifuku",
-    "folder" : "HitohakoShifuku17",
-    "name" : "ひとはこ 私服 v17",
-    "rank" : "Medium",
-    "memo" : "中の布の形を、ほかの着とそろえた（外からの見え方は同じ）",
-    "tracking" : 8,
-    "braid" : 7.5,
+    "braid" : 14,
     "extras" : 2
   } ]
 }
