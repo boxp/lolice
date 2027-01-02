@@ -3,6 +3,7 @@
 ;; 期待値は仕様の表と、このテストで作った木の大きさから求める。前半は本物の ext4（mke2fs・debugfs が在るときだけ）、
 ;; 後半は wget の代わりのスタブで確かめる。本物のアプリを起動する予行は docker で行い、PR に記録した。
 (require '[clojure.string :as str] '[babashka.process :as p] '[babashka.fs :as fs] '[clj-yaml.core :as yaml] '[cheshire.core :as json])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 (def failures (atom 0))
 (defn check [label ok? & [detail]]
   (if ok? (println "ok  " label) (do (swap! failures inc) (println "FAIL" label (or detail "")))))
@@ -28,7 +29,7 @@
    "prometheus" (merge (block big 1000000000 162 50) (block old2h 1000000000000 2 20) (block new2h (+ 1000000000000 (* 2 H)) 2 30)
                        {"prometheus-db/wal/00000001" "w" "prometheus-db/chunks_head/000002" "h" "prometheus-db/lock" ""})})
 (defn extract [trees & [damage]]
-  (let [d (str (fs/create-temp-dir)) out (str d "/out")]
+  (let [d (str (test-temp/dir)) out (str d "/out")]
     (fs/create-dirs out)
     (doseq [[v files] trees :let [root (str d "/" v)]]
       (doseq [[rel content] files] (fs/create-dirs (fs/parent (str root "/" rel))) (spit (str root "/" rel) content))
@@ -67,7 +68,7 @@
 ;; --- 後半: 問い合わせ --------------------------------------------------------------------
 ;; スタブ: 引数の最後の URL を記録し、STUB の対応表（正規表現 → 応答）で答える。無ければ失敗。
 (defn ask [answers & [{:keys [missing env nflog]}]]
-  (let [d (str (fs/create-temp-dir)) out (str d "/out")]
+  (let [d (str (test-temp/dir)) out (str d "/out")]
     (fs/create-dirs (str out "/alertmanager/alertmanager-db"))
     (spit (str out "/alertmanager/alertmanager-db/nflog") (or nflog "nn"))
     (spit (str out "/prometheus.block-max") "1798610400000\n")

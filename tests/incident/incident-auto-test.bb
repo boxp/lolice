@@ -7,6 +7,7 @@
          '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def root (-> *file* fs/parent fs/parent fs/parent))
 (def cli (str (fs/path root "scripts/incident/incident.bb")))
@@ -21,7 +22,7 @@
   "max-id までの legacy 記録を持つ一時 vault。"
   ([] (vault 5))
   ([max-id]
-   (let [v (fs/create-temp-dir)]
+   (let [v (test-temp/dir)]
      (fs/create-dirs (fs/path v "Incidents/Tickets"))
      (spit (str (fs/path v "Incidents/Incident Board.md")) board-text)
      (doseq [n (range 1 (inc max-id))] (spit (str (fs/path v "Incidents/Tickets" (str "INC-" n ".md"))) (legacy n)))
@@ -379,7 +380,7 @@
 (defn t [m] (format "2026-11-28T10:%02d:00Z" m))
 
 (deftest watch-warning-does-not-file
-  (let [v (vault 5) s (str (fs/create-temp-dir))]
+  (let [v (vault 5) s (str (test-temp/dir))]
     (testing "空き 12GiB（soft 段階）が続いても起票しない"
       (doseq [m (range 10)] (watch-once v s (t m) (* 12 gib)))
       (is (not (fs/exists? (path-of v "INC-6"))))
@@ -413,18 +414,18 @@
       (is (= "" ((fm v "INC-6") "impact_resolved"))))))
 
 (deftest watch-inode-and-unknown
-  (let [v (vault 5) s (str (fs/create-temp-dir))]
+  (let [v (vault 5) s (str (test-temp/dir))]
     (testing "空き inode 3% 未満も同じ扱い"
       (doseq [m (range 5)] (watch-once v s (t m) (* 50 gib) "--free-inode-percent" "2"))
       (is (fs/exists? (path-of v "INC-6")))))
-  (let [v (vault 5) s (str (fs/create-temp-dir))]
+  (let [v (vault 5) s (str (test-temp/dir))]
     (testing "測れないときは連続回数に数えない"
       (doseq [m (range 3)] (watch-once v s (t m) (* 7 gib)))
       (watch-once v s (t 3) "unknown" "--free-inode-percent" "unknown")
       (is (= 3 (:consecutive (status s))))
       (is (false? (:measurement_ok (status s))))
       (is (not (fs/exists? (path-of v "INC-6"))))))
-  (let [v (vault 5) s (str (fs/create-temp-dir))]
+  (let [v (vault 5) s (str (test-temp/dir))]
     (testing "片方しか測れず、測れた方がガード以上 → 止まっていないとは判定しない（仕様 7.4）"
       (doseq [m (range 3)] (watch-once v s (t m) (* 50 gib) "--free-inode-percent" "2"))
       (watch-once v s (t 3) (* 50 gib) "--free-inode-percent" "unknown")
@@ -446,7 +447,7 @@
       (is (true? (:measurement_ok (status s)))))))
 
 (deftest watch-filing-failure-is-visible-and-retried
-  (let [v (vault 5) s (str (fs/create-temp-dir)) tickets (fs/path v "Incidents/Tickets") away (fs/path v "Incidents/Tickets.away")]
+  (let [v (vault 5) s (str (test-temp/dir)) tickets (fs/path v "Incidents/Tickets") away (fs/path v "Incidents/Tickets.away")]
     ;; 記録の置き場を「ディレクトリではないもの」に差し替えて起票を失敗させる
     (fs/move tickets away) (spit (str tickets) "not a dir")
     (doseq [m (range 5)] (watch-once v s (t m) (* 7 gib)))
@@ -462,7 +463,7 @@
 
 (deftest watch-failure-then-recovery-does-not-stay-failing
   ;; 仕様 7.3: 起票に失敗したまま空きが戻ったら last_file_ok を空にし、last_unfiled_at を書く
-  (let [v (vault 5) s (str (fs/create-temp-dir)) tickets (fs/path v "Incidents/Tickets") away (fs/path v "Incidents/Tickets.away")]
+  (let [v (vault 5) s (str (test-temp/dir)) tickets (fs/path v "Incidents/Tickets") away (fs/path v "Incidents/Tickets.away")]
     (fs/move tickets away) (spit (str tickets) "not a dir")
     (doseq [m (range 5)] (watch-once v s (t m) (* 7 gib)))
     (is (false? (:last_file_ok (status s))))
@@ -483,7 +484,7 @@
       (is (fs/exists? (path-of v "INC-6")))
       (is (= (t 6) (:last_unfiled_at (status s))))))
   (testing "起票が成功していれば、戻っても last_unfiled_at は書かない"
-    (let [v (vault 5) s (str (fs/create-temp-dir))]
+    (let [v (vault 5) s (str (test-temp/dir))]
       (doseq [m (range 5)] (watch-once v s (t m) (* 7 gib)))
       (watch-once v s (t 6) (* 20 gib))
       (is (true? (:last_file_ok (status s))))
@@ -494,7 +495,7 @@
 (def waiting {:stage "soft" :waiting ["BOXP-1"]})
 
 (deftest watch-start-guard-files-once
-  (let [v (vault 5) s (str (fs/create-temp-dir))]
+  (let [v (vault 5) s (str (test-temp/dir))]
     (testing "空き 15GiB で BOXP-1 が 4 回待つ → まだ起票しない。5 回目で 1 件"
       (binding [*guard* waiting]
         (doseq [m (range 4)] (watch-once v s (t m) (* 15 gib)))
@@ -515,7 +516,7 @@
       (is (= "" ((fm v "INC-6") "closed"))))))
 
 (deftest watch-start-guard-short-wait-does-not-file
-  (let [v (vault 5) s (str (fs/create-temp-dir))]
+  (let [v (vault 5) s (str (test-temp/dir))]
     (binding [*guard* waiting] (doseq [m (range 3)] (watch-once v s (t m) (* 15 gib))))
     (watch-once v s (t 3) (* 15 gib))
     (is (= 0 (:consecutive (status s))) "空き 15GiB のままでも、待つ票が無ければ止まっていない")
@@ -526,7 +527,7 @@
                      "5 分より古い" (assoc waiting :heartbeat "2026-11-28T09:50:00Z") "時刻が無い" (assoc waiting :heartbeat nil)
                      "未来の時刻" (assoc waiting :heartbeat "2026-11-28T12:00:00Z") "待つ票が読めない" {:waiting "BOXP-1"}}]
     (testing label
-      (let [v (vault 5) s (str (fs/create-temp-dir))]
+      (let [v (vault 5) s (str (test-temp/dir))]
         (binding [*guard* waiting] (doseq [m (range 4)] (watch-once v s (t m) (* 15 gib))))
         (binding [*guard* g] (doseq [m (range 4 7)] (watch-once v s (t m) (* 15 gib))))
         (is (= [4 false true] ((juxt :consecutive :start_guard_ok :measurement_ok) (status s))) "停止とも正常とも見なさない")
@@ -535,14 +536,14 @@
           (binding [*guard* g] (watch-once v s (t 7) (* 7 gib)))
           (is (fs/exists? (path-of v "INC-6")))))))
   (testing "起票の後に不明になっても、やり直しの起票はしない"
-    (let [v (vault 5) s (str (fs/create-temp-dir))]
+    (let [v (vault 5) s (str (test-temp/dir))]
       (binding [*guard* waiting] (doseq [m (range 5)] (watch-once v s (t m) (* 15 gib))))
       (binding [*guard* nil] (watch-once v s (t 20) (* 15 gib)))
       (is (= ["created INC-6" true] ((juxt :last_result :blocked) (status s)))))))
 
 (deftest watch-synthetic-ignores-the-real-guard
   (let [go (fn [& more]
-             (let [v (vault 5) s (str (fs/create-temp-dir)) root (str (fs/create-temp-dir))]
+             (let [v (vault 5) s (str (test-temp/dir)) root (str (test-temp/dir))]
                (spit (str (fs/path root "start-guard.json")) (json/generate-string (merge {:decided true :heartbeat (t 0)} waiting)))
                (json/parse-string
                 (:out (apply p/shell {:out :string :extra-env {"INCIDENT_NOW" (t 0) "INCIDENT_CLI" cli "INCIDENT_WATCH_ROOT" root}}
@@ -551,7 +552,7 @@
     (is (= 1 (:consecutive (go))) "既定の場所は INCIDENT_WATCH_ROOT/start-guard.json")))
 
 (deftest watch-synthetic
-  (let [v (vault 5) s (str (fs/create-temp-dir))]
+  (let [v (vault 5) s (str (test-temp/dir))]
     (doseq [m (range 5)] (watch-once v s (t m) (* 7 gib) "--synthetic"))
     (is (fs/exists? (path-of v "SYN-2")))
     (is (not (fs/exists? (path-of v "INC-6"))))))

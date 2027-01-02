@@ -4,6 +4,7 @@
 ;; debugfs はスタブ（ディレクトリを ls -p / cat の形で返す）。実 ext4 での挙動は、mke2fs と debugfs が PATH に在るときだけ
 ;; 追加で確かめる（無い環境では飛ばしたと出す。検査 image の中での実行は PR に記録）。
 (require '[clojure.string :as str] '[babashka.process :as p] '[babashka.fs :as fs] '[clj-yaml.core :as yaml] '[cheshire.core :as json])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def failures (atom 0))
 (defn check [label ok? & [detail]]
@@ -52,7 +53,7 @@ esac
 ")
 
 (defn mk-tree [files]
-  (let [root (str (fs/create-temp-dir))]
+  (let [root (str (test-temp/dir))]
     (doseq [[rel content] files]
       (let [f (fs/path root rel)]
         (fs/create-dirs (fs/parent f))
@@ -60,8 +61,8 @@ esac
     root))
 
 (defn run [mode root & [env]]
-  (let [bin (str (fs/create-temp-dir))
-        tmp (str (fs/create-temp-dir))
+  (let [bin (str (test-temp/dir))
+        tmp (str (test-temp/dir))
         log (str bin "/log")
         dev (str bin "/dev")]
     (spit (str bin "/debugfs") stub) (spit log "") (spit dev "")
@@ -199,9 +200,9 @@ esac
 ;; --- 実 ext4（mke2fs・debugfs が在るときだけ） -------------------------------------------
 (if (and (fs/which "mke2fs") (fs/which "debugfs") (fs/exists? script))
   (let [root (mk-tree files1)
-        img (str (fs/create-temp-dir) "/fs.img")
+        img (str (test-temp/dir) "/fs.img")
         _ (p/shell {:out :string :err :string} "mke2fs" "-q" "-t" "ext4" "-d" root img "64M")
-        tmp (str (fs/create-temp-dir))
+        tmp (str (test-temp/dir))
         r (p/shell {:out :string :err :string :continue true
                     :extra-env {"LIST_MODE" "debugfs" "LIST_DEV" img "LIST_TMP" tmp}} "sh" script)
         s (summary {:lines (str/split-lines (:out r))})]

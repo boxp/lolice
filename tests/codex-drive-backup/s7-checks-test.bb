@@ -2,6 +2,7 @@
 ;; BOXP-1173 仕様 §6-4f（Obsidian Projects/codex-drive-backup/spec.md）手順 2 の検査。期待値は仕様の 2 つの表から。
 ;; スクリプトは一時ディレクトリの本物のファイル・本物の SQLite で動かす（python3 が要る。無ければ失敗にする）。
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str] '[cheshire.core :as json] '[clj-yaml.core :as yaml])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 (def fails (atom 0))
 (defn check [n ok & info] (println (if ok "ok  " "FAIL") n (if ok "" (pr-str info))) (when-not ok (swap! fails inc)))
 (def base "argoproj/codex-drive-backup/")
@@ -9,7 +10,7 @@
 
 (defn run [cmd env] (let [r @(p/process cmd {:extra-env env :out :string :err :string})] (assoc r :all (str (:out r) (:err r)))))
 (defn put [f s mtime] (fs/create-dirs (fs/parent f)) (spit (str f) s) (fs/set-last-modified-time f (* 1000 mtime)))
-(defn tmp [] (str (fs/create-temp-dir)))
+(defn tmp [] (str (test-temp/dir)))
 
 ;; --- ark ---
 (defn ark [d] (run ["sh" (str base "scripts/s7-ark-saves.sh")] {"SAVES_ROOT" d "SNAPSHOT_EPOCH" (str snap)}))
