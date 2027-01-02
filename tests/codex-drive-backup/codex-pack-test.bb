@@ -210,7 +210,7 @@ esac
 ;; §6-4h: 案B反映前の ark 世代の隔離復元も合格を記録して片付けた。
 ;; §6-4i（BOXP-1438）: 索引を並列で読むアダプタの反映後に行った etcd の 12/27 世代の隔離復元も合格を記録して片付けた。
 ;; §7-7（BOXP-1522）: 06:00 の日次の 4 巻の隔離復元も合格を記録して片付けた。
-(def isolated-restores #{})
+(def isolated-restores #{"codex-drive-verify-1539"})
 ;; 復元が済んで検査の資源（PV/PVC・Job・ConfigMap）を足したもの。手順 1 の間は空。
 (def checked-restores #{})
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
@@ -454,5 +454,17 @@ esac
   (check "diag: temp output files removed after run"
          (and (:dir r) (empty? (filter #(re-find #"fsck-(out|problems)" (str %)) (fs/list-dir (:dir r)))))
          (str (seq (some-> (:dir r) fs/list-dir)))))
+;; --- §7-7c（BOXP-1539）: codex-workspace-home の最新の Drive 世代の隔離復元。期待値は仕様の「順番」 ---
+(let [v (doc-of tdocs "Volume" "codex-drive-verify-1539")]
+  (check "s7-7c: the restore volume has exactly the settings of the spec"
+         (= {:backupTargetName "codex-drive" :size "274877906944" :numberOfReplicas 1 :diskSelector ["usb-ssd"] :frontend "blockdev" :accessMode "rwo" :dataEngine "v1"}
+            (dissoc (:spec v) :fromBackup)) (:spec v))
+  (check "s7-7c: it restores a generation of codex-workspace-home"
+         (some? (re-matches #"s3://codex@us-east-1/\?backup=backup-[0-9a-f]{16}&volume=pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" (str (get-in v [:spec :fromBackup])))))
+  (check "s7-7c: no labels (no backup job) and no Prune=false (the cleanup prunes it)" (= #{:name :namespace} (set (keys (:metadata v)))) (:metadata v)))
+;; §7-7c 順番 3（fsck）の検査はここ。
+
+;; §7-7c 順番 4（中身）の検査はここ。
+
 (println (if (zero? @failures) "ALL OK" (str @failures " FAILED")))
 (System/exit (if (zero? @failures) 0 1))
