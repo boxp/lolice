@@ -212,7 +212,7 @@ esac
 ;; §7-7（BOXP-1522）: 06:00 の日次の 4 巻の隔離復元も合格を記録して片付けた。
 (def isolated-restores #{"codex-drive-verify-1539"})
 ;; 復元が済んで検査の資源（PV/PVC・Job・ConfigMap）を足したもの。手順 1 の間は空。
-(def checked-restores #{})
+(def checked-restores #{"codex-drive-verify-1539"})
 (let [all-vs (filter #(= "Volume" (:kind %)) tdocs)
       vs (remove #(isolated-restores (get-in % [:metadata :name])) all-vs)
       by-name (into {} (map (juxt #(get-in % [:metadata :name]) identity) vs))
@@ -293,9 +293,11 @@ esac
                   ["PersistentVolume" "codex-drive-verify-2"] ["PersistentVolumeClaim" "codex-drive-verify-2"]
                   ["Job" "codex-drive-verify-2-fsck"] ["NetworkPolicy" "codex-drive-verify-2-fsck"]]]
   (check (str "stage3c: removed " kind "/" n) (nil? (doc-of docs kind n))))
+;; §7-7c: 中身の検査の PV/PVC（Filesystem）。
+(def home-checks #{"codex-drive-verify-1539-home"})
 ;; §6-4g・§6-4h: PV/PVC は検査中の隔離復元のものだけ。
 (check "s6-4g/s6-4h: the only PV/PVC in codex-drive-backup are those of the current isolated restores"
-       (= (set (for [k ["PersistentVolume" "PersistentVolumeClaim"] n checked-restores] [k n]))
+       (= (set (for [k ["PersistentVolume" "PersistentVolumeClaim"] n (concat checked-restores home-checks)] [k n]))
           (set (map (juxt :kind #(get-in % [:metadata :name]))
                     (filter #(and (#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) (not (str/ends-with? (get-in % [:metadata :name]) "-drive-verify-1528"))) docs)))))
 (check "stage3c: verify-fsck.sh stays in Git for the next isolated restore"
@@ -462,9 +464,43 @@ esac
   (check "s7-7c: it restores a generation of codex-workspace-home"
          (some? (re-matches #"s3://codex@us-east-1/\?backup=backup-[0-9a-f]{16}&volume=pvc-f81b80fe-11e7-4539-b36a-dbe28416f524" (str (get-in v [:spec :fromBackup])))))
   (check "s7-7c: no labels (no backup job) and no Prune=false (the cleanup prunes it)" (= #{:name :namespace} (set (keys (:metadata v)))) (:metadata v)))
-;; §7-7c 順番 3（fsck）の検査はここ。
+;; §7-7c 順番 3・4 の Job: 秘密・通信・API の権限なし。書けるのは捨てる巻と emptyDir だけ。やり直さない。
+(defn isolated-job [n]
+  (let [job (doc-of docs "Job" n) pod (get-in job [:spec :template :spec]) [c & more] (:containers pod) sc (:securityContext c)]
+    {:one-try (= 0 (get-in job [:spec :backoffLimit])) :no-token (false? (:automountServiceAccountToken pod))
+     :one-container (and (some? c) (nil? more) (empty? (:initContainers pod)))
+     :no-secret (and (nil? (:envFrom c)) (every? :value (:env c)) (every? #(some % [:persistentVolumeClaim :configMap :emptyDir]) (:volumes pod)))
+     :no-host (not-any? #(get pod %) [:hostNetwork :hostPID :hostIPC])
+     :no-privilege (and (false? (:privileged sc)) (false? (:allowPrivilegeEscalation sc)) (true? (:readOnlyRootFilesystem sc)) (= {:drop ["ALL"]} (:capabilities sc)))
+     :pinned (some? (re-find #"@sha256:[0-9a-f]{64}$" (str (:image c))))
+     :no-network (= {:selector (str "app == '" (get-in job [:spec :template :metadata :labels :app]) "'") :types ["Ingress" "Egress"]} (:spec (doc-of docs "NetworkPolicy" n)))}))
+(defn bound-to-restore? [n mode]
+  (let [pv (:spec (doc-of docs "PersistentVolume" n)) pvc (:spec (doc-of docs "PersistentVolumeClaim" n))]
+    (and (= ["codex-drive-verify-1539" mode "Retain" {:namespace "codex-drive-backup" :name n}]
+            [(get-in pv [:csi :volumeHandle]) (:volumeMode pv) (:persistentVolumeReclaimPolicy pv) (:claimRef pv)])
+         (= [n mode] [(:volumeName pvc) (:volumeMode pvc)]))))
+(let [n "codex-drive-verify-1539-fsck" r (isolated-job n)]
+  (check "s7-7c: the fsck job is isolated and runs once" (every? true? (vals r)) r)
+  (check "s7-7c: fsck reads the restored volume as a block device" (bound-to-restore? "codex-drive-verify-1539" "Block"))
+  (check "s7-7c: renovate does not update the finished fsck job" (str/includes? (slurp "renovate.json") "\"argoproj/codex-drive-backup/home-verify-1539-fsck.yaml\"")))
 
-;; §7-7c 順番 4（中身）の検査はここ。
+;; §7-7c 順番 4: 中身の検査。戻した home（認証情報入り）を /home/boxp に付けるので、閉じ込めは上と同じ条件で見る。
+(let [n "codex-drive-verify-1539-home" r (isolated-job n) pod (get-in (doc-of docs "Job" n) [:spec :template :spec]) c (first (:containers pod))
+      env (into {} (map (juxt :name :value) (:env c)))
+      cm (first (filter #(and (= "ConfigMap" (:kind %)) (str/starts-with? (get-in % [:metadata :name]) "codex-drive-verify-home-script")) docs))]
+  (check "s7-7c: the content job is isolated and runs once" (every? true? (vals r)) r)
+  (check "s7-7c: it reads the restored volume as a file system" (bound-to-restore? n "Filesystem"))
+  (check "s7-7c: it runs as uid 1000 without fsGroup (fsGroup would rewrite ctime)"
+         (= {:runAsNonRoot true :runAsUser 1000 :runAsGroup 1000 :seccompProfile {:type "RuntimeDefault"}} (:securityContext pod)) (:securityContext pod))
+  (check "s7-7c: the restored home is at the same path as in production" (= ["/home/boxp"] (map :mountPath (filter #(= "home" (:name %)) (:volumeMounts c)))))
+  (check "s7-7c: it uses the workspace image" (str/starts-with? (:image c) "ghcr.io/boxp/arch/codex-workspace:sha-") (:image c))
+  (check "s7-7c: the ledger is the one inside the restored home, with its sha256 kept outside"
+         (and (= "/home/boxp/verification-artifacts/BOXP-1539/manifest/home.man" (env "LEDGER")) (some? (re-matches #"[0-9a-f]{64}" (str (env "LEDGER_SHA256"))))) env)
+  (check "s7-7c: failures known in production are given as sha256 of the place, not as names" (some? (re-matches #"([0-9a-f]{64}(,[0-9a-f]{64})*)?" (str (env "KNOWN_NG")))) env)
+  (check "s7-7c: the scripts are the tested files"
+         (= (into {} (for [f ["home-check.sh" "home-compare.clj" "home-manifest.c" "home-sqlite.py" "home-use.clj"]] [(keyword f) (slurp (str "argoproj/codex-drive-backup/scripts/" f))]))
+            (:data cm)) (keys (:data cm)))
+  (check "s7-7c: renovate does not update the finished content job" (str/includes? (slurp "renovate.json") "\"argoproj/codex-drive-backup/home-verify-1539-home.yaml\"")))
 
 (println (if (zero? @failures) "ALL OK" (str @failures " FAILED")))
 (System/exit (if (zero? @failures) 0 1))

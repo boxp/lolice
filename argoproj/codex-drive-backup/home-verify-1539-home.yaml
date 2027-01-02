@@ -1,0 +1,139 @@
+# BOXP-1539（Obsidian Projects/codex-drive-backup/spec.md §7-7c 順番 4）:
+# 隔離復元した volume を /home/boxp に付け、中身を台帳と照合し、SQLite・Git・票が使えるかを見る（home-check.sh）。
+# 戻した home には認証情報も入っている。だから、通信・API の権限・ほかの秘密は無し。ログに出すのは数と決まった語だけ。
+# 本体の入口（runner など）は動かさない。本番の volume には触れない。
+# uid 1000 で動かし、fsGroup は付けない。付けると持ち主が書き直されて ctime が変わり、台帳と比べられなくなる。
+# merge は、fsck（順番 3）が state=clean で終わったことを確かめてから。00:00 UTC の trim と重ねない（2〜3 時間かかる）。
+# 完了済みの Job は変えられないので、image の版は固定する（Renovate の対象外）。合格を記録したら外す。
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: codex-drive-verify-1539-home
+spec:
+  capacity:
+    storage: "274877906944"
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: longhorn-static
+  claimRef:
+    namespace: codex-drive-backup
+    name: codex-drive-verify-1539-home
+  csi:
+    driver: driver.longhorn.io
+    fsType: ext4
+    volumeHandle: codex-drive-verify-1539
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: codex-drive-verify-1539-home
+  namespace: codex-drive-backup
+spec:
+  volumeName: codex-drive-verify-1539-home
+  volumeMode: Filesystem
+  storageClassName: longhorn-static
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: "274877906944"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: codex-drive-verify-1539-home
+  namespace: codex-drive-backup
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 21600
+  template:
+    metadata:
+      labels:
+        app: codex-drive-verify-1539-home
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      priorityClassName: drive-backup-low
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      affinity:
+        # 副本のあるノードで読む（1 Gbps の網を通さない）。
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: ["golyat-3"]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: check
+          # 本番の codex-workspace と同じ image（全 amd64 ノードに前もって置いてある）。
+          image: ghcr.io/boxp/arch/codex-workspace:sha-9ff9882@sha256:1193273eee89dfe77d3f9574a46462e88680a905a8332a23f5ac01e192675c43
+          command: ["sh", "/scripts/home-check.sh"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: HOME_ROOT
+              value: /home/boxp
+            # 控えの前に書いた台帳。戻した home の中にある。sha256 は書いた時の値。
+            - name: LEDGER
+              value: /home/boxp/verification-artifacts/BOXP-1539/manifest/home.man
+            - name: LEDGER_SHA256
+              value: "b7e2499ed818cc3b774d329e6c9be4c25573661371eb1e725441975bc1e2eee5"
+            # 稼働中の home でも通らない物（場所の sha256）。本体がもう無い worktree など。不合格に数えない。
+            - name: KNOWN_NG
+              value: "13458682946c05acfb95b4e4fa16b9633954736fcb87829ee0274821a9147e9d,a961d09c7ff4d33232920fdadbfb1c878bb91c4ac03c6d39e324e04e8a954e0e,1730da091e08d935cd3d0f94ac3ed18ea840e77924b9eedbefa668ddba07190f,c237039474f85ea2d2b11ce2cf0fd53f06bfad1071be1e95cf3b695574fa0a17,1f62ce6096be79938e434c4fbcc5e6a9232761c72d710df33e1ccfe1a4d1487f"
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              memory: 3Gi
+          volumeMounts:
+            - name: home
+              mountPath: /home/boxp
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: home
+          persistentVolumeClaim:
+            claimName: codex-drive-verify-1539-home
+        - name: scripts
+          configMap:
+            name: codex-drive-verify-home-script
+        - name: work
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: codex-drive-verify-1539-home
+  namespace: codex-drive-backup
+spec:
+  selector: app == 'codex-drive-verify-1539-home'
+  types:
+    - Ingress
+    - Egress

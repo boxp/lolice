@@ -1,0 +1,116 @@
+# BOXP-1539（Obsidian Projects/codex-drive-backup/spec.md §7-7c 順番 3）:
+# 隔離復元した volume codex-drive-verify-1539 を Block のまま結び、マウントせずに e2fsck（verify-fsck.sh）で調べる。
+# 書くのはジャーナルの再生だけ（捨てる復元コピーにだけ）。秘密・通信・API の権限なし。本番の volume には触れない。
+# merge は、restoreRequired=false・Restore 条件にエラーなし・detached を確かめてから。
+# 完了済みの Job は変えられないので、image の版は固定する（Renovate の対象外）。合格を記録したら外す。
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: codex-drive-verify-1539
+spec:
+  capacity:
+    storage: "274877906944"
+  volumeMode: Block
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: longhorn-static
+  claimRef:
+    namespace: codex-drive-backup
+    name: codex-drive-verify-1539
+  csi:
+    driver: driver.longhorn.io
+    volumeHandle: codex-drive-verify-1539
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: codex-drive-verify-1539
+  namespace: codex-drive-backup
+spec:
+  volumeName: codex-drive-verify-1539
+  volumeMode: Block
+  storageClassName: longhorn-static
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: "274877906944"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: codex-drive-verify-1539-fsck
+  namespace: codex-drive-backup
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: codex-drive-verify-1539-fsck
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      priorityClassName: drive-backup-low
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: codex-workspace
+                labelSelector:
+                  matchLabels:
+                    app: codex-workspace
+      containers:
+        - name: fsck
+          # e2fsck 1.47.0 を含み、Longhorn の各ノードに既にある image（動いている instance-manager と同じ digest）。
+          image: docker.io/longhornio/longhorn-instance-manager:v1.13.1@sha256:1f256889ea26ffa322b27aabe0bcec85d68d4f886b9b1b724784b9009f65e857
+          command: ["sh", "/scripts/verify-fsck.sh"]
+          env:
+            - name: FSCK_DEV
+              value: /dev/codex-drive-verify
+          securityContext:
+            runAsUser: 0
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 2Gi
+          volumeDevices:
+            - name: verify
+              devicePath: /dev/codex-drive-verify
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: verify
+          persistentVolumeClaim:
+            claimName: codex-drive-verify-1539
+        - name: scripts
+          configMap:
+            name: codex-drive-verify-fsck-script
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: codex-drive-verify-1539-fsck
+  namespace: codex-drive-backup
+spec:
+  selector: app == 'codex-drive-verify-1539-fsck'
+  types:
+    - Ingress
+    - Egress
