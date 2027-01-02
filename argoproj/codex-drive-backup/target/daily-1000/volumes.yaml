@@ -133,14 +133,14 @@ metadata:
 spec:
   backupTargetName: codex-drive
 ---
-# 止まっている巻。日次のラベルは、1 回だけの backup（once-drama3.yaml）が終わってから付ける。
-# 送っている間は巻が一時的につながるので、先に付けると 10:00 の日次も動く。
-# kohako-studio/kohako-studio-drama3-data
+# kohako-studio/kohako-studio-drama3-data（止まっている巻。アプリが使い始めた日から、日次が動く）
 apiVersion: longhorn.io/v1beta2
 kind: Volume
 metadata:
   name: pvc-501f1d95-11fa-4577-91a7-938438e8dce9
   namespace: longhorn-system
+  labels:
+    recurring-job.longhorn.io/drive-studio-drama3: enabled
   annotations:
     argocd.argoproj.io/sync-options: Prune=false,Delete=false
 spec:

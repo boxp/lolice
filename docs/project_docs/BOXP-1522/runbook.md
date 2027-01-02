@@ -63,6 +63,7 @@ volume を作り直すと名前が変わり、部分マニフェストは古い�
    - merge の条件は、日次を足す時と同じ（03:45〜22:00 UTC、進行中の backup が無い、`codex-pack` が 1/1）。巻の宛先が先に `codex-drive` になっていること。
    - 今ある控えの後に書込みが無ければ（Engine の `volume-head` の大きさが 0）、Snapshot は置かない。その控えの名前を Backup の `snapshotName` に書く。
 2. Backup が Completed になり、巻が `detached` に戻ったら、ファイルを Git から外す（世代と控えは残る）。
+   - 日次の job とラベルがまだ無い巻は、この時に足す。先に足すと、送っている間だけ巻がつながるので、その日の日次も動いてしまう。足しておけば、アプリが使い始めた日から日次になる。
 3. `pvc-backup-coverage-rules.yaml` に `reason: stopped` の例外を足す。ark の例と同じく、Pod が PVC を使い始めたら効かなくなる書き方にする。
 
 ```yaml
@@ -142,12 +143,15 @@ spec:
    ```
 
 4. 終わるのを待つ。`restoreRequired` が `false`、`reason` が空、`state` が `detached` になれば終わり。速さは 1 秒に 6〜10 MB（12/31 の実測: loki 6.5 GB が 19 分、prometheus 81 GB が 2 時間 13 分）。
+   - 何巻を同時に戻しても、合計は 1 秒に約 10 MB で頭打ちになる。時間は「戻す量 × 1.5 ÷ 10 MB/s」で見込む（1/1 の実測: 13 巻、合計 78 GB が 3 時間 14 分。同じ塊を取り直すので、Drive から取った量は 110 GB）。
+   - 同時に戻るのは、1 ノードにつき 5 巻まで。残りは `restoreRequired` が `true` のまま順番を待つ。エラーではない。
 
    ```sh
    kubectl -n longhorn-system get volumes.longhorn.io <名前> -o json | jq '{restoreRequired: .status.restoreRequired, state: .status.state, restore: (.status.conditions[] | select(.type == "Restore") | {status, reason, message})}'
    ```
 
-5. PV と PVC を手で書いて付け、中身を確かめる。`volumeHandle` は戻した volume の名前、`storageClassName` は `longhorn-static`。実例は、ファイルを照らす形が lolice#2368、アプリに読ませて本番の数と比べる形が lolice#2334 と lolice#2343。
+5. PV と PVC を手で書いて付け、中身を確かめる。`volumeHandle` は戻した volume の名前、`storageClassName` は `longhorn-static`。実例は、ファイルを照らす形が lolice#2368、アプリに読ませて本番の数と比べる形が lolice#2334 と lolice#2343、13 巻（postgres・clickhouse・minio・grafana を含む）を 1 つの Pod で調べる形が lolice#2365。
+   - 検査の Pod のログは Loki で見る。Pod が Running になるまで届かないので、init コンテナが動いている間は空に見える。失敗ではない。
 6. 確かめ終わったら、足した物を Git から外す。volume も一緒に消える。Drive の世代は残る。
 
 | 巻 | 戻した後に気をつけること |
