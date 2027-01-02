@@ -297,7 +297,7 @@ esac
 (check "s6-4g/s6-4h: the only PV/PVC in codex-drive-backup are those of the current isolated restores"
        (= (set (for [k ["PersistentVolume" "PersistentVolumeClaim"] n checked-restores] [k n]))
           (set (map (juxt :kind #(get-in % [:metadata :name]))
-                    (filter #(and (#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) (not (str/ends-with? (get-in % [:metadata :name]) "-drive-verify-1528"))) docs)))))
+                    (filter #(#{"PersistentVolume" "PersistentVolumeClaim"} (:kind %)) docs)))))
 (check "stage3c: verify-fsck.sh stays in Git for the next isolated restore"
        (fs/exists? "argoproj/codex-drive-backup/scripts/verify-fsck.sh"))
 ;; 保全対象（CD-19）: 中継・アダプタ・準備 Job・同意ページは残る。

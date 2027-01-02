@@ -213,7 +213,7 @@ tests:
         alertname: PvcBackupMetricsAbsent
         exp_alerts: []
 
-  # §7-1 の 2、§7-2・§7-5: 例外は 15 個だけ。どれも理由と期限を持つ。期限は §7-5 の表（UNIX 秒）。
+  # §7-1 の 2、§7-2・§7-5: 例外は 3 個だけ。どれも理由と期限を持つ。期限は §7-5 の表（UNIX 秒）。
   # sd-webui-data の例外 mirrored は、写し先の PVC がある間だけ在る。
   - name: the exemptions are exactly the ones of the spec, each with a reason and an expiry
     interval: 5m
@@ -225,53 +225,36 @@ tests:
         eval_time: 10m
         exp_samples:
           - {labels: '{reason="mirrored"}', value: 1}
-          - {labels: '{reason="owner-decision"}', value: 13}
-          - {labels: '{reason="stopped"}', value: 1}
+          - {labels: '{reason="stopped"}', value: 2}
       - expr: count(pvc_backup:exemption:until_seconds{namespace!="",persistentvolumeclaim!=""})
         eval_time: 10m
         exp_samples:
-          - {labels: '{}', value: 15}
-      # 上から 2027-06-30・2027-01-14・2027-03-31 の 00:00:00Z
+          - {labels: '{}', value: 3}
+      # 上から 2027-06-30・2027-03-31 の 00:00:00Z
       - expr: max by (reason) (pvc_backup:exemption:until_seconds) == min by (reason) (pvc_backup:exemption:until_seconds)
         eval_time: 10m
         exp_samples:
           - {labels: '{reason="mirrored"}', value: 1814313600}
-          - {labels: '{reason="owner-decision"}', value: 1799884800}
           - {labels: '{reason="stopped"}', value: 1806451200}
-      - expr: group by (namespace, persistentvolumeclaim) (pvc_backup:exemption:until_seconds{reason="owner-decision"})
-        eval_time: 10m
-        exp_samples:
-          - {labels: '{namespace="kohako-studio",persistentvolumeclaim="kohako-studio-data"}', value: 1}
-          - {labels: '{namespace="kohako-studio",persistentvolumeclaim="kohako-studio-drama3-data"}', value: 1}
-          - {labels: '{namespace="kohako-studio",persistentvolumeclaim="kohako-studio-tts-data"}', value: 1}
-          - {labels: '{namespace="langfuse",persistentvolumeclaim="data-langfuse-clickhouse-0"}', value: 1}
-          - {labels: '{namespace="langfuse",persistentvolumeclaim="data-langfuse-minio-0"}', value: 1}
-          - {labels: '{namespace="langfuse",persistentvolumeclaim="data-langfuse-postgres-0"}', value: 1}
-          - {labels: '{namespace="lean-reading",persistentvolumeclaim="lean-reading-home"}', value: 1}
-          - {labels: '{namespace="monitoring",persistentvolumeclaim="grafana-pvc"}', value: 1}
-          - {labels: '{namespace="monitoring",persistentvolumeclaim="lolice-dora-metrics"}', value: 1}
-          - {labels: '{namespace="palserver-2",persistentvolumeclaim="palserver-2-saved-claim"}', value: 1}
-          - {labels: '{namespace="palserver",persistentvolumeclaim="palserver-saved-claim-v2"}', value: 1}
-          - {labels: '{namespace="vrchat-unity",persistentvolumeclaim="vrchat-unity-home"}', value: 1}
-          - {labels: '{namespace="vrchat-unity",persistentvolumeclaim="vrchat-unity-project"}', value: 1}
-      - expr: group by (namespace, persistentvolumeclaim) (pvc_backup:exemption:until_seconds{reason=~"mirrored|stopped"})
+      - expr: group by (namespace, persistentvolumeclaim) (pvc_backup:exemption:until_seconds)
         eval_time: 10m
         exp_samples:
           - {labels: '{namespace="ark-survival-ascended",persistentvolumeclaim="ark-server-data-claim"}', value: 1}
+          - {labels: '{namespace="kohako-studio",persistentvolumeclaim="kohako-studio-drama3-data"}', value: 1}
           - {labels: '{namespace="stable-diffusion",persistentvolumeclaim="sd-webui-data"}', value: 1}
 
   # §7-5: 期限の前の例外は鳴らない（promtool の時計は 1970 年なので、本物の期限はどれも先にある）。
-  # ark は Pod が PVC を使い始めたら例外が外れる。
+  # 止めている巻は、Pod が PVC を使い始めたら例外が外れる。先に ark、その 10 時間後に drama3 を起動する。
   - name: an exempted PVC is not warned, and the stopped exemption ends when a Pod uses the PVC
     interval: 5m
     input_series:
-      - series: 'kube_persistentvolumeclaim_info{namespace="monitoring",persistentvolumeclaim="grafana-pvc",volumename="pvc-grafana"}'
+      - series: 'kube_persistentvolumeclaim_info{namespace="kohako-studio",persistentvolumeclaim="kohako-studio-drama3-data",volumename="pvc-drama3"}'
         values: '1x800'
-      - series: 'kube_persistentvolume_info{persistentvolume="pvc-grafana",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-grafana"}'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-drama3",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-drama3"}'
         values: '1x800'
-      - series: 'kube_persistentvolumeclaim_created{namespace="monitoring",persistentvolumeclaim="grafana-pvc"}'
+      - series: 'kube_persistentvolumeclaim_created{namespace="kohako-studio",persistentvolumeclaim="kohako-studio-drama3-data"}'
         values: '0x800'
-      - series: 'longhorn_volume_last_backup_at{volume="pvc-grafana",node="golyat-1"}'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-drama3",node="golyat-1"}'
         values: '0x800'
       - series: 'kube_persistentvolumeclaim_info{namespace="ark-survival-ascended",persistentvolumeclaim="ark-server-data-claim",volumename="pvc-ark"}'
         values: '1x800'
@@ -284,6 +267,9 @@ tests:
       # 40 時間目に ark が起動する（kubelet の値は、Pod が PVC を使っている間だけ出る）。
       - series: 'kubelet_volume_stats_used_bytes{namespace="ark-survival-ascended",persistentvolumeclaim="ark-server-data-claim",node="golyat-4"}'
         values: '_x480 1000x320'
+      # 50 時間目に drama3 も使い始める。
+      - series: 'kubelet_volume_stats_used_bytes{namespace="kohako-studio",persistentvolumeclaim="kohako-studio-drama3-data",node="golyat-4"}'
+        values: '_x600 1000x200'
     alert_rule_test:
       - eval_time: 39h
         alertname: PvcBackupMissing
@@ -295,6 +281,19 @@ tests:
             exp_annotations:
               summary: PVC ark-survival-ascended/ark-server-data-claim has no recent backup
               description: "PVC ark-survival-ascended/ark-server-data-claim has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 1d 18h 0m 0s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing
+      - eval_time: 52h
+        alertname: PvcBackupMissing
+        exp_alerts:
+          - exp_labels: {namespace: ark-survival-ascended, persistentvolumeclaim: ark-server-data-claim, severity: warning}
+            exp_annotations:
+              summary: PVC ark-survival-ascended/ark-server-data-claim has no recent backup
+              description: "PVC ark-survival-ascended/ark-server-data-claim has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 2d 4h 0m 0s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
+              runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing
+          - exp_labels: {namespace: kohako-studio, persistentvolumeclaim: kohako-studio-drama3-data, severity: warning}
+            exp_annotations:
+              summary: PVC kohako-studio/kohako-studio-drama3-data has no recent backup
+              description: "PVC kohako-studio/kohako-studio-drama3-data has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 2d 4h 0m 0s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
               runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing
 
   # §7-5・§7-6b: sd-webui-data（golyat-4 のディスクの上。CSI の巻ではない）は、写し先の PVC sd-data-mirror がある間だけ例外になる。
@@ -340,27 +339,27 @@ tests:
               description: "PVC stable-diffusion/sd-webui-data has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 1d 18h 0m 0s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
               runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing
 
-  # §7-1 の 2、§7-5: 期限（2027-01-14 00:00 UTC = 1799884800）を過ぎた例外は効かず、鳴る。
-  # この test だけ時計を 2027-01-13 18:00 UTC（1799863200）から始める。最後の backup は 12/29 01:05:37（1798506337）。
+  # §7-1 の 2、§7-5: 期限（2027-03-31 00:00 UTC = 1806451200）を過ぎた例外は効かず、鳴る。
+  # この test だけ時計を 2027-03-30 18:00 UTC（1806429600）から始める。最後の backup は drama3 の 1 回だけの backup、1/1 06:48:04（1798786084）。
   - name: an exemption stops working after its expiry
-    start_timestamp: 1799863200
+    start_timestamp: 1806429600
     interval: 5m
     input_series:
-      - series: 'kube_persistentvolumeclaim_info{namespace="monitoring",persistentvolumeclaim="grafana-pvc",volumename="pvc-grafana"}'
+      - series: 'kube_persistentvolumeclaim_info{namespace="kohako-studio",persistentvolumeclaim="kohako-studio-drama3-data",volumename="pvc-drama3"}'
         values: '1x200'
-      - series: 'kube_persistentvolume_info{persistentvolume="pvc-grafana",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-grafana"}'
+      - series: 'kube_persistentvolume_info{persistentvolume="pvc-drama3",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-drama3"}'
         values: '1x200'
-      - series: 'kube_persistentvolumeclaim_created{namespace="monitoring",persistentvolumeclaim="grafana-pvc"}'
-        values: '1733504369x200'
-      - series: 'longhorn_volume_last_backup_at{volume="pvc-grafana",node="golyat-1"}'
-        values: '1798506337x200'
+      - series: 'kube_persistentvolumeclaim_created{namespace="kohako-studio",persistentvolumeclaim="kohako-studio-drama3-data"}'
+        values: '1795659343x200'
+      - series: 'longhorn_volume_last_backup_at{volume="pvc-drama3",node="golyat-1"}'
+        values: '1798786084x200'
       # この時計の開始と同時に作った PVC。backup が無い印の 0 を「1970 年に backup した」と読まず、作成から数える（§7-1 の 3）。
       - series: 'kube_persistentvolumeclaim_info{namespace="app",persistentvolumeclaim="fresh",volumename="pvc-fresh"}'
         values: '1x200'
       - series: 'kube_persistentvolume_info{persistentvolume="pvc-fresh",csi_driver="driver.longhorn.io",csi_volume_handle="pvc-fresh"}'
         values: '1x200'
       - series: 'kube_persistentvolumeclaim_created{namespace="app",persistentvolumeclaim="fresh"}'
-        values: '1799863200x200'
+        values: '1806429600x200'
       - series: 'longhorn_volume_last_backup_at{volume="pvc-fresh",node="golyat-1"}'
         values: '0x200'
     alert_rule_test:
@@ -368,12 +367,12 @@ tests:
       - eval_time: 5h55m
         alertname: PvcBackupMissing
         exp_alerts: []
-      # 期限の 2 時間後（02:00）。1/14 02:00 - 12/29 01:05:37 = 16 日 0 時間 54 分 23 秒
+      # 期限の 2 時間後（02:00）。3/31 02:00 - 1/1 06:48:04 = 88 日 19 時間 11 分 56 秒
       - eval_time: 8h
         alertname: PvcBackupMissing
         exp_alerts:
-          - exp_labels: {namespace: monitoring, persistentvolumeclaim: grafana-pvc, severity: warning}
+          - exp_labels: {namespace: kohako-studio, persistentvolumeclaim: kohako-studio-drama3-data, severity: warning}
             exp_annotations:
-              summary: PVC monitoring/grafana-pvc has no recent backup
-              description: "PVC monitoring/grafana-pvc has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 16d 0h 54m 23s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
+              summary: PVC kohako-studio/kohako-studio-drama3-data has no recent backup
+              description: "PVC kohako-studio/kohako-studio-drama3-data has no completed Longhorn backup within 30 hours. Time since the last one (since the PVC was created, if there is none): 88d 19h 11m 56s. Attach a daily to codex-drive, or declare an exemption with a reason and an expiry."
               runbook_url: https://github.com/boxp/lolice/blob/main/docs/project_docs/BOXP-1522/runbook.md#pvcbackupmissing

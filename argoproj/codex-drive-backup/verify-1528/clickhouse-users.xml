@@ -1,8 +1,0 @@
-<!-- BOXP-1528 spec §7-7b: view default.ai_ops_usage_v1 は、作った利用者 langfuse の権限で動く。取り出した先にも同じ名前が要る。
-     通信の無い Pod の中だけで使うので、合言葉は付けない。 -->
-<clickhouse>
-    <users>
-        <default remove="1"/>
-        <langfuse><no_password/><networks><ip>127.0.0.1</ip></networks><profile>default</profile><quota>default</quota><access_management>1</access_management></langfuse>
-    </users>
-</clickhouse>

@@ -1,5 +1,6 @@
-# BOXP-1528（Obsidian Projects/codex-drive-backup/spec.md §7-4b）: 12/29 に退避した 13 巻のうち、動いている 12 巻の日次 backup。
+# BOXP-1528（Obsidian Projects/codex-drive-backup/spec.md §7-4b）: 12/29 に退避した 13 巻の日次 backup。
 # 10:00 UTC（19:00 JST）、巻ごとに 1 つ、保持 3。1 つの job に複数の巻を入れない理由は spec §7-3。
+# drive-studio-drama3 の巻は止まっている。アプリが使い始めた日から動く（止まっている巻には、日次は動かない）。
 # 06:00 の 4 巻と 08:30 の写しの後で、codex-pack の作り直しが始まり得る 14:00 より前に終わる時刻。
 # 巻のラベルは argoproj/codex-drive-backup/target/daily-1000/volumes.yaml と、argoproj/palserver・palserver-2 の volume.yaml にある。
 apiVersion: longhorn.io/v1beta2
@@ -28,6 +29,23 @@ metadata:
     argocd.argoproj.io/sync-options: Prune=false,Delete=false
 spec:
   name: drive-studio-tts
+  task: backup
+  cron: "0 10 * * *"
+  groups: []
+  retain: 3
+  concurrency: 1
+  labels: {}
+  parameters: {}
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: drive-studio-drama3
+  namespace: longhorn-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  name: drive-studio-drama3
   task: backup
   cron: "0 10 * * *"
   groups: []

@@ -116,11 +116,6 @@ runs:
         bb tests/codex-drive-backup/drive-backup-test.bb
         bb tests/codex-drive-backup/drive-relay-test.bb
 
-    # BOXP-1528: 隔離復元した 13 巻の検査の Job とスクリプト（合成したデータと本物の ext4 で確かめる。実 Drive・実クラスタは呼ばない）。
-    - name: isolated restore check tests
-      shell: bash
-      run: bb tests/codex-drive-backup/verify-1528-test.bb
-
     # BOXP-891: Longhorn Drive 容量試験の同意ページ（模擬 Google・模擬 Kubernetes API 相手、実 Google・実クラスタは呼ばない）。
     - name: longhorn-gdrive-test consent page tests
       shell: bash
@@ -141,7 +136,6 @@ runs:
       shell: bash
       run: |
         bb tests/longhorn/daily-1000-test.bb
-        bb tests/longhorn/restore-1528-test.bb
         bb tests/longhorn/recurring-schedule-test.bb
         bb tests/longhorn/one-time-backup-test.bb
 
