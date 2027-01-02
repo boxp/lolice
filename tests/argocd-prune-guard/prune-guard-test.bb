@@ -7,6 +7,7 @@
          '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def root (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
 (load-file (str root "/scripts/argocd-prune-guard/prune_guard.bb"))
@@ -292,7 +293,7 @@
     (:out r)))
 
 (deftest e26-allow-from-pr-commits
-  (let [dir (str (fs/create-temp-dir))
+  (let [dir (str (test-temp/dir))
         _ (git! dir "init" "-q" "-b" "main")
         _ (git! dir "commit" "-q" "--allow-empty" "-m" "init")
         _ (git! dir "checkout" "-q" "-b" "pr")
@@ -451,7 +452,7 @@
 
 (deftest cli-end-to-end
   (testing "CLI はファイルを読み、報告を書き、exit code を返す"
-    (let [dir (str (fs/create-temp-dir))
+    (let [dir (str (test-temp/dir))
           yaml (fn [docs] (apply str (map #(str "---\n" (json/generate-string %) "\n") docs)))
           w (fn [n s] (spit (str dir "/" n) s) (str dir "/" n))
           args ["--parent" "argocd-apps"

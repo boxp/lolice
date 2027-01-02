@@ -4,10 +4,11 @@
 ;; 一時 vault と repo の CLI だけを使い、本物の vault・Alertmanager・Hermes には触れない。
 (require '[clojure.string :as str] '[clojure.java.io :as io] '[cheshire.core :as json] '[babashka.process :as p]
          '[babashka.fs :as fs] '[clojure.test :refer [deftest is testing run-tests]])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def cm (slurp "argoproj/hermes-agent/configmap.yaml"))
 (defn extract [key] (->> (str/split-lines cm) (drop-while #(not= % (str "  " key ": |"))) rest (take-while #(or (str/starts-with? % "    ") (str/blank? %))) (map #(if (str/starts-with? % "    ") (subs % 4) %)) (str/join "\n")))
-(def relay (str (fs/path (fs/create-temp-dir) "relay.clj")))
+(def relay (str (fs/path (test-temp/dir) "relay.clj")))
 (spit relay (extract "alertmanager_relay.clj"))
 (def cli (str (fs/absolutize "scripts/incident/incident.bb")))
 
@@ -16,7 +17,7 @@
 (def key "codex-task-board-runner/new-work-blocked")
 
 (defn vault []
-  (let [v (fs/create-temp-dir)]
+  (let [v (test-temp/dir)]
     (fs/create-dirs (fs/path v "Incidents/Tickets"))
     (doseq [n (range 1 6)] (spit (str (fs/path v "Incidents/Tickets" (str "INC-" n ".md"))) (str "---\nid: INC-" n "\ntype: incident\nstatus: resolved\n---\n")))
     (str v)))
@@ -94,7 +95,7 @@
         (is (zero? (:exit r)))
         (is (str/includes? (:message r) "⚠ 障害記録の自動起票に失敗"))))
     (testing "CLI が返ってこない → 時間切れで失敗として出す"
-      (let [slow (str (fs/path (fs/create-temp-dir) "slow.bb"))]
+      (let [slow (str (fs/path (test-temp/dir) "slow.bb"))]
         (spit slow "(Thread/sleep 30000)")
         (let [r (send! v day [(alert)] :env {"INCIDENT_CLI" slow "INCIDENT_TIMEOUT_MS" "1500"})]
           (is (str/includes? (:message r) "時間切れ")))))

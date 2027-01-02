@@ -5,6 +5,7 @@
 ;; 準備 Job の状態遷移と例）から書いている。restic / rclone は呼び出しを記録するスタブで、実 Drive・
 ;; 実 restic の挙動ではない。並行実行・実際の追い出しは対象外（ローカルの実 restic/rclone 試験と本番初回で確かめる）。
 (require '[clojure.string :as str] '[babashka.process :as p] '[babashka.fs :as fs] '[clj-yaml.core :as yaml])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def script (str (fs/absolutize "argoproj/codex-drive-backup/scripts/drive-relay.sh")))
 (def failures (atom 0))
@@ -73,7 +74,7 @@ esac
 ")
 
 (defn setup []
-  (let [d (fs/create-temp-dir {:prefix "drive-relay-test"})
+  (let [d (test-temp/dir {:prefix "drive-relay-test"})
         bin (fs/path d "bin")]
     (fs/create-dirs bin)
     (spit (str (fs/path bin "restic")) stub-restic)

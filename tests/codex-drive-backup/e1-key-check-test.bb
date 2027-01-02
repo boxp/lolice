@@ -4,6 +4,7 @@
 ;; rclone はスタブ（設定の password が正しい鍵のときだけ中身を返す）。実 Drive・実 crypt の挙動ではない
 ;; （本番の実行が最初の実測）。
 (require '[clojure.string :as str] '[babashka.process :as p] '[babashka.fs :as fs] '[clj-yaml.core :as yaml] '[cheshire.core :as json])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def failures (atom 0))
 (defn check [label ok? & [detail]]
@@ -61,7 +62,7 @@ fi
 (defn fixture
   "Drive 上の置き場（復号後の見え方）を作る。opts で壊す。"
   [{:keys [skip-vol-b cfg-name-b no-idx sha idx-only-del block gone-pack-newest only-gone]}]
-  (let [root (str (fs/create-temp-dir))
+  (let [root (str (test-temp/dir))
         pack-bytes "0123456789ABCDEF"
         blk (subs pack-bytes 2 7)]
     (doseq [[v nm] [[vol-a vol-a] [vol-b (or cfg-name-b vol-b)]]
@@ -95,7 +96,7 @@ fi
     root))
 
 (defn run [{:keys [k volumes fx env] :or {k k-good volumes (str vol-a "," vol-b)}}]
-  (let [d (str (fs/create-temp-dir))
+  (let [d (str (test-temp/dir))
         r (str d "/rclone") conf (str d "/rclone.conf") log (str d "/log")
         root (fixture (or fx {}))]
     (spit r stub) (fs/set-posix-file-permissions r "rwxr-xr-x") (spit log "")

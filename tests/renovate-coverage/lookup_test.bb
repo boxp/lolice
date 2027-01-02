@@ -4,6 +4,7 @@
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def script (str (fs/normalize (fs/path (fs/parent *file*) ".." ".." "scripts" "renovate-coverage" "lookup.bb"))))
 
@@ -20,7 +21,7 @@
 (defn run-lookup
   "deps: [{..dep..}] (packageFile は k8s/a.yaml)。ledger: 例外台帳 YAML 文字列 or nil。report false なら report を置かない。config: Renovate 設定の文字列。"
   [deps ledger & {:keys [report config] :or {report true config "{}"}}]
-  (let [dir (fs/create-temp-dir {:prefix "rlookup-test"})
+  (let [dir (test-temp/dir {:prefix "rlookup-test"})
         rp (str (fs/path dir "report.json"))
         lp (str (fs/path dir "exceptions.yaml"))
         cp (str (fs/path dir "renovate.json5"))]

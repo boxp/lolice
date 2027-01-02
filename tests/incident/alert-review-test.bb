@@ -8,6 +8,7 @@
          '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def root (-> *file* fs/parent fs/parent fs/parent))
 (def cli (str (fs/path root "scripts/incident/incident.bb")))
@@ -18,7 +19,7 @@
   "---\n\nkanban-plugin: board\n\n---\n\n## Incident Board\n\n- [ ] ルール\n\n\n## Reported\n\n\n\n## Triage\n\n\n\n## Mitigating\n\n\n\n## Monitoring\n\n\n\n## Follow-up\n\n\n\n## Resolved\n\n\n\n%% kanban:settings\n```\n{}\n```\n%%\n")
 
 (defn vault []
-  (let [v (fs/create-temp-dir)]
+  (let [v (test-temp/dir)]
     (fs/create-dirs (fs/path v "Incidents/Tickets"))
     (spit (str (fs/path v "Incidents/Incident Board.md")) board-text)
     (str v)))
@@ -39,7 +40,7 @@
 (defn fixture!
   "fixture のファイルを作る。Watchdog は now までの 72 時間ぶんを自動で足す（:no-watchdog で足さない）。"
   [now alerts & {:keys [health no-watchdog]}]
-  (let [f (str (fs/create-temp-file {:suffix ".json"}))]
+  (let [f (str (test-temp/file {:suffix ".json"}))]
     (spit f (json/generate-string {"alerts" (concat (when-not no-watchdog [(watchdog now)]) alerts)
                                    "health" (or health healthy)}))
     f))
@@ -84,7 +85,7 @@
 ;; ---- 12.1 いつ動くか ----
 
 (deftest schedule
-  (let [v (vault) dir (str (fs/create-temp-dir)) fx (fixture! now-930 [])]
+  (let [v (vault) dir (str (test-temp/dir)) fx (fixture! now-930 [])]
     (testing "例: 12/9 16:00 JST に初めて配備 → next_run_at は 12/10 09:30 JST。確認はしない"
       (let [{:keys [state exit]} (tick v dir "2026-12-09T07:00:00Z" fx)]
         (is (zero? exit))
@@ -102,7 +103,7 @@
         (is (= "2026-12-11T00:30:00Z" (:next_run_at state)))))))
 
 (deftest quiet-hours
-  (let [v (vault) dir (str (fs/create-temp-dir))]
+  (let [v (vault) dir (str (test-temp/dir))]
     (tick v dir "2026-12-08T07:00:00Z" (fixture! "2026-12-08T07:00:00Z" []))   ; next = 12/9 09:30 JST
     (testing "例: 12/10 03:00 JST に戻り 12/9 09:30 の予定が残っている → 静音時間なので待つ"
       (let [now "2026-12-09T18:00:00Z" {:keys [state]} (tick v dir now (fixture! now []))]
@@ -119,27 +120,27 @@
 (deftest broken-state-is-not-first-run
   (testing "状態ファイルはあるのに読めない・予定が読めない → 初回と見なさず確認する（当日の確認を黙って飛ばさない）"
     (doseq [text ["{not json" "[1]" "{}" "{\"next_run_at\":\"あした\"}"]]
-      (let [v (vault) dir (str (fs/create-temp-dir)) now "2026-12-10T03:00:00Z"]
+      (let [v (vault) dir (str (test-temp/dir)) now "2026-12-10T03:00:00Z"]
         (spit (str (fs/path dir "daily-review.json")) text)
         (let [{:keys [state]} (tick v dir now (fixture! now []))]
           (is (= now (:run_at state)) text)
           (is (true? (:ok state)) text)
           (is (= "2026-12-11T00:30:00Z" (:next_run_at state)) text)))))
   (testing "読めない状態で確認も失敗 → 失敗として残り、10 分後に再試行（翌日まで黙らない）"
-    (let [v (vault) dir (str (fs/create-temp-dir)) now "2026-12-10T03:00:00Z"]
+    (let [v (vault) dir (str (test-temp/dir)) now "2026-12-10T03:00:00Z"]
       (spit (str (fs/path dir "daily-review.json")) "{not json")
       (let [{:keys [state exit]} (tick v dir now "/nonexistent/fixture.json")]
         (is (not (zero? exit)))
         (is (false? (:ok state)))
         (is (= "2026-12-10T03:10:00Z" (:next_run_at state))))))
   (testing "静音時間は読めない状態でも待つ（ファイルは変えない）"
-    (let [v (vault) dir (str (fs/create-temp-dir)) now "2026-12-09T18:00:00Z" f (str (fs/path dir "daily-review.json"))]
+    (let [v (vault) dir (str (test-temp/dir)) now "2026-12-09T18:00:00Z" f (str (fs/path dir "daily-review.json"))]
       (spit f "{not json")
       (sh now review "tick" "--vault" v "--state-dir" dir "--fixture" (fixture! now []))
       (is (= "{not json" (slurp f))))))
 
 (deftest disabled
-  (let [v (vault) dir (str (fs/create-temp-dir))
+  (let [v (vault) dir (str (test-temp/dir))
         r (p/shell {:out :string :err :string :continue true
                     :extra-env {"INCIDENT_NOW" now-930 "ALERT_REVIEW_ENABLED" "false" "INCIDENT_CLI" cli}}
                    "bb" review "tick" "--vault" v "--state-dir" dir "--fixture" (fixture! now-930 []))]
@@ -147,7 +148,7 @@
     (is (not (fs/exists? (fs/path dir "daily-review.json"))) "ALERT_REVIEW_ENABLED が true でなければ何も書かない")))
 
 (deftest failure-keeps-baseline-and-retries
-  (let [v (vault) dir (str (fs/create-temp-dir))
+  (let [v (vault) dir (str (test-temp/dir))
         job {"alertname" "KubeJobFailed" "severity" "warning" "namespace" "x"}
         d1 "2026-12-10T00:30:00Z"
         s1 (:state (run-review v dir d1 (fixture! d1 [(series job "2026-12-08T00:00:00Z" d1)])))
@@ -180,7 +181,7 @@
 
 (deftest health-missing-is-failure-not-normal
   (testing "応答が欠けている（health が無い）→ 失敗として扱い、アラート無しとは扱わない"
-    (let [v (vault) dir (str (fs/create-temp-dir)) f (str (fs/create-temp-file {:suffix ".json"}))]
+    (let [v (vault) dir (str (test-temp/dir)) f (str (test-temp/file {:suffix ".json"}))]
       (spit f (json/generate-string {"alerts" "broken"}))
       (let [{:keys [state exit]} (run-review v dir now-930 f)]
         (is (not (zero? exit)))
@@ -190,7 +191,7 @@
 
 (deftest quiet-day
   (testing "例: 何も項目が無い日 → 状態を更新するだけ。通知なし、要約ノートなし、起票なし"
-    (let [v (vault) dir (str (fs/create-temp-dir))
+    (let [v (vault) dir (str (test-temp/dir))
           fx (fixture! now-930 [(series {"alertname" "CPUThrottlingHigh" "severity" "info" "namespace" "monitoring"} "2026-12-08T00:00:00Z" now-930)
                                 (series {"alertname" "InfoInhibitor" "severity" "none" "namespace" "monitoring"} "2026-12-08T00:00:00Z" now-930)
                                 ;; 短い 1 回の warning、発生から 24 時間未満の critical は即時の通知に任せる
@@ -208,7 +209,7 @@
       (is (not (fs/exists? (fs/path v "Incidents/Reviews")))))))
 
 (deftest unfiled-outage-is-filed-once
-  (let [v (vault) dir (str (fs/create-temp-dir))
+  (let [v (vault) dir (str (test-temp/dir))
         ;; 例: 02:00〜02:40 JST に機能停止、記録が無い
         ep (series outage "2026-12-09T17:00:00Z" "2026-12-09T17:40:00Z")
         {:keys [state exit err]} (run-review v dir now-930 (fixture! now-930 [ep]))]
@@ -227,7 +228,7 @@
       (is (= "INC-2" (:incident (first (:attention state)))))
       (is (str/includes? (slurp (str (fs/path v "Incidents/Reviews/alert-review-2026-12-10.md"))) "INC-2")))
     (testing "状態を書く前に止まった場合（状態なしでやり直す）も、起票は増えず通知は落ちない"
-      (let [dir2 (str (fs/create-temp-dir))
+      (let [dir2 (str (test-temp/dir))
             s (:state (run-review v dir2 "2026-12-10T00:40:00Z" (fixture! "2026-12-10T00:40:00Z" [ep])))]
         (is (= ["INC-2"] (ids v "Tickets")))
         (is (= [[okey "new_incident"]] (kinds s :attention)))))
@@ -242,7 +243,7 @@
         (is (= [] (:attention s)))))))
 
 (deftest already-filed-by-immediate-path
-  (let [v (vault) dir (str (fs/create-temp-dir))
+  (let [v (vault) dir (str (test-temp/dir))
         ep (series outage "2026-12-09T17:00:00Z" now-930)]
     ;; 例: 同じ障害を Hermes が 02:15 JST に起票済み（未解消）
     (inc-run v "2026-12-09T17:15:00Z" "auto-open" "--source" "hermes" "--writer" "hermes" "--detector" "CodexTaskBoardRunnerDown"
@@ -263,7 +264,7 @@
         (is (= [] (:attention s)))))))
 
 (deftest recurred-after-recovery
-  (let [v (vault) dir (str (fs/create-temp-dir))]
+  (let [v (vault) dir (str (test-temp/dir))]
     ;; 例: INC に 03:00 JST の復旧操作があり、05:00 JST に同じアラートがまた出た
     (inc-run v "2026-12-09T17:00:00Z" "auto-open" "--source" "hermes" "--writer" "hermes" "--detector" "CodexTaskBoardRunnerDown"
              "--key" okey "--service" "codex-task-board-runner" "--title" "runner down" "--evidence" "e")
@@ -280,7 +281,7 @@
         (is (= "INC-1" (:incident (first (:attention state)))))))))
 
 (deftest resolved-then-new-outage
-  (let [v (vault) dir (str (fs/create-temp-dir))]
+  (let [v (vault) dir (str (test-temp/dir))]
     (inc-run v "2026-12-09T17:10:00Z" "auto-open" "--source" "hermes" "--writer" "hermes" "--detector" "CodexTaskBoardRunnerDown"
              "--key" okey "--service" "codex-task-board-runner" "--title" "runner down" "--evidence" "e")
     (inc-run v "2026-12-09T19:00:00Z" "confirm" "INC-1" "--evidence" "戻った")   ; 04:00 JST に解消を確認
@@ -289,7 +290,7 @@
         (is (= ["INC-1"] (ids v "Tickets")))
         (is (= [] (:items state)))))
     (testing "例: 解消の確認の後 05:00 JST にまた出て記録が無い → 新しい記録を起票"
-      (let [dir2 (str (fs/create-temp-dir))
+      (let [dir2 (str (test-temp/dir))
             {:keys [state]} (run-review v dir2 now-930 (fixture! now-930 [(series outage "2026-12-09T17:00:00Z" "2026-12-09T17:40:00Z")
                                                                            (series outage "2026-12-09T20:00:00Z" "2026-12-09T20:30:00Z")]))]
         (is (= ["INC-1" "INC-2"] (ids v "Tickets")))
@@ -298,14 +299,14 @@
 
 (deftest bad-outage-labels-fail-closed
   (testing "機能停止のアラートの label が不正 → 起票できないので失敗（平常とは扱わない）"
-    (let [v (vault) dir (str (fs/create-temp-dir))
+    (let [v (vault) dir (str (test-temp/dir))
           {:keys [state exit]} (run-review v dir now-930 (fixture! now-930 [(series (assoc outage "incident_service" "a b") "2026-12-09T17:00:00Z" "2026-12-09T17:40:00Z")]))]
       (is (not (zero? exit)))
       (is (false? (:ok state)))
       (is (= [] (ids v "Tickets"))))))
 
 (deftest persistent-and-worsening
-  (let [v (vault) dir (str (fs/create-temp-dir))
+  (let [v (vault) dir (str (test-temp/dir))
         job {"alertname" "KubeJobFailed" "severity" "warning" "namespace" "longhorn-system"}
         k "alert/KubeJobFailed/longhorn-system"
         day (fn [now sev] (:state (run-review v dir now (fixture! now [(series (assoc job "severity" sev) "2026-12-07T00:00:00Z" now)]))))]
@@ -328,7 +329,7 @@
       (is (= [[k "persistent"]] (kinds (day "2026-12-15T00:30:00Z" "warning") :attention))))))
 
 (deftest repeating-then-persistent
-  (let [v (vault) dir (str (fs/create-temp-dir))
+  (let [v (vault) dir (str (test-temp/dir))
         a {"alertname" "KubePodCrashLooping" "severity" "warning" "namespace" "a"}
         k "alert/KubePodCrashLooping/a"
         d1 "2026-12-10T00:30:00Z"
@@ -340,7 +341,7 @@
       (is (= [[k "repeating"]] (kinds s1 :attention)))
       (is (= 3 (:episodes (first (:items s1))))))
     (testing "2 回だけなら項目なし"
-      (let [dir2 (str (fs/create-temp-dir))
+      (let [dir2 (str (test-temp/dir))
             s (:state (run-review v dir2 d1 (fixture! d1 [(series a "2026-12-09T03:00:00Z" "2026-12-09T03:20:00Z")
                                                           (series a "2026-12-09T08:00:00Z" "2026-12-09T08:20:00Z")])))]
         (is (= [] (:items s)))))
@@ -358,23 +359,23 @@
 (deftest monitoring-gaps
   (let [v (vault)]
     (testing "Watchdog の点が範囲の 95% 未満 → monitoring/watchdog"
-      (let [dir (str (fs/create-temp-dir))
+      (let [dir (str (test-temp/dir))
             fx (fixture! now-930 [(series {"alertname" "Watchdog" "severity" "none"} "2026-12-09T12:00:00Z" now-930)] :no-watchdog true)
             s (:state (run-review v dir now-930 fx))]
         (is (true? (:ok s)))
         (is (= [["monitoring/watchdog" "monitoring_gap"]] (kinds s :attention)))))
     (testing "評価の失敗・送信の失敗・Alertmanager 未発見"
-      (let [dir (str (fs/create-temp-dir))
+      (let [dir (str (test-temp/dir))
             s (:state (run-review v dir now-930 (fixture! now-930 [] :health {"rule_evaluation_failures" 2 "notification_failures" 1 "alertmanagers" 0})))]
         (is (= #{["monitoring/rule-evaluation" "monitoring_gap"] ["monitoring/notification" "monitoring_gap"] ["monitoring/alertmanager" "monitoring_gap"]}
                (set (kinds s :attention))))))
     (testing "式の結果が空（指標が無い）のときも欠測"
-      (let [dir (str (fs/create-temp-dir))
+      (let [dir (str (test-temp/dir))
             s (:state (run-review v dir now-930 (fixture! now-930 [] :health {"rule_evaluation_failures" nil "notification_failures" 0 "alertmanagers" nil})))]
         (is (= #{["monitoring/rule-evaluation" "monitoring_gap"] ["monitoring/alertmanager" "monitoring_gap"]}
                (set (kinds s :attention))))))
     (testing "欠測が続く翌日は通知しない"
-      (let [dir (str (fs/create-temp-dir))
+      (let [dir (str (test-temp/dir))
             h {"rule_evaluation_failures" 2 "notification_failures" 0 "alertmanagers" 1}]
         (run-review v dir now-930 (fixture! now-930 [] :health h))
         (is (= [] (kinds (:state (run-review v dir "2026-12-11T00:30:00Z" (fixture! "2026-12-11T00:30:00Z" [] :health h))) :attention)))))
@@ -383,7 +384,7 @@
 ;; ---- 12.6 訓練 ----
 
 (deftest synthetic-drill
-  (let [v (vault) dir (str (fs/create-temp-dir))
+  (let [v (vault) dir (str (test-temp/dir))
         fx (fixture! now-930 [(series outage "2026-12-09T17:00:00Z" "2026-12-09T17:40:00Z")])]
     (testing "--synthetic は Incidents/Synthetic と daily-review-synthetic.json だけを書く"
       (let [r (sh now-930 review "run" "--synthetic" "--vault" v "--state-dir" dir "--fixture" fx)
@@ -396,7 +397,7 @@
         (is (= [[okey "new_incident"]] (kinds s :attention)))
         (is (= "SYN-2" (:incident (first (:attention s)))))))
     (testing "合成例でも、発生中で起票済みなら合流して通知なし"
-      (let [v2 (vault) dir2 (str (fs/create-temp-dir))
+      (let [v2 (vault) dir2 (str (test-temp/dir))
             fx (fixture! now-930 [(series outage "2026-12-09T17:00:00Z" now-930)])]
         (inc-run v2 "2026-12-09T17:15:00Z" "auto-open" "--synthetic" "--source" "runner" "--detector" "incident-watch"
                  "--key" okey "--service" "codex-task-board-runner" "--title" "t" "--evidence" "e")
@@ -422,7 +423,7 @@
 ;; ---- サイドカーからの起動 ----
 
 (deftest watch-starts-tick
-  (let [v (vault) dir (str (fs/create-temp-dir)) marker (str (fs/path dir "ticked"))
+  (let [v (vault) dir (str (test-temp/dir)) marker (str (fs/path dir "ticked"))
         fake (str (fs/path dir "fake-review.bb"))
         once (fn [enabled]
                (p/shell {:out :string :err :string :continue true

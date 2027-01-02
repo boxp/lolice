@@ -4,10 +4,11 @@
 ;; 相手は模擬 HTTP サーバで、実 API の結果ではない。受けた要求の回数と中身を数える。
 (require '[clojure.string :as str] '[clojure.java.io :as io] '[cheshire.core :as json]
          '[babashka.process :as p] '[org.httpkit.server :as srv])
+(load-file (str (babashka.fs/normalize (babashka.fs/path *file* "../../lib/temp.bb"))))
 
 (def script "argoproj/hermes-agent/scripts/nature-remo/nature_remo.clj")
 (def token "test-token-SECRET-abc123")
-(def tmp (.toFile (java.nio.file.Files/createTempDirectory "nature-remo-test" (make-array java.nio.file.attribute.FileAttribute 0))))
+(def tmp (.toFile (test-temp/dir {:prefix "nature-remo-test"})))
 (defn path [& xs] (str (apply io/file tmp xs)))
 
 ;; ---- 模擬サーバ ----

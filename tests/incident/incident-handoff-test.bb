@@ -8,6 +8,7 @@
          '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def root (-> *file* fs/parent fs/parent fs/parent))
 (def cli (str (fs/path root "scripts/incident/incident.bb")))
@@ -24,7 +25,7 @@
 (def task-board "---\n\nkanban-plugin: board\n\n---\n\n## Draft\n\n## Backlog\n\n## Ready\n\n## In Progress\n\n## Blocked\n\n## Done\n\n")
 
 (defn vault []
-  (let [v (str (fs/create-temp-dir))]
+  (let [v (str (test-temp/dir))]
     (fs/create-dirs (fs/path v "Incidents/Tickets"))
     (fs/create-dirs (fs/path v "Tickets"))
     (fs/create-dirs (fs/path v "Boards"))

@@ -3,10 +3,11 @@
 ;; 期待値は仕様の「台帳との照合」の表と、2 つの例の表から取る。台帳の道具は、python の os.lstat と hashlib で検算する。
 ;; 一時ディレクトリの本物のファイル・SQLite・Git で動かす（gcc・python3・git が要る。無ければ失敗にする）。
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 (def fails (atom 0))
 (defn check [n ok & info] (println (if ok "ok  " "FAIL") n (if ok "" (pr-str info))) (when-not ok (swap! fails inc)))
 (def scripts "argoproj/codex-drive-backup/scripts/")
-(defn tmp [] (str (fs/create-temp-dir)))
+(defn tmp [] (str (test-temp/dir)))
 (defn run [env & cmd] (try (let [r (apply p/shell {:out :string :err :string :continue true :extra-env env} cmd)] (assoc r :all (str (:out r) (:err r))))
                            (catch Exception e {:exit -1 :out "" :err "" :all (str e)})))
 (defn sh [& cmd] (let [r (apply run {} cmd)] (assert (zero? (:exit r)) (:all r)) (:out r)))

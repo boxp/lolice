@@ -7,6 +7,7 @@
 ;; 1 つの http-kit サーバで返すもので、実 Google・実 Kubernetes の挙動ではない。並行実行は対象外。
 (require '[clojure.string :as str] '[cheshire.core :as json]
          '[babashka.process :as p] '[babashka.http-client :as http] '[org.httpkit.server :as srv] '[babashka.fs :as fs])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 (import '(java.net URI URLDecoder URLEncoder) '(java.security MessageDigest) '(java.util Base64))
 
 (def script "argoproj/codex-drive-backup/scripts/consent.clj")
@@ -113,7 +114,7 @@
 (def base-mock (str "http://127.0.0.1:" (srv/server-port mock)))
 (def app-port 18978)
 (def app-url (str "http://127.0.0.1:" app-port))
-(def token-file (str (fs/create-temp-file {:prefix "boxp1078-satoken"})))
+(def token-file (str (test-temp/file {:prefix "boxp1078-satoken"})))
 (spit token-file "K8S-SA-TOKEN\n")
 
 (def env {"PORT" (str app-port) "PENDING_TTL_SECONDS" "2" "RETRY_BASE_MS" "5"
@@ -341,7 +342,7 @@
 
 ;; ---------------------------------------------------------------- §6-4 片付け（MODE=cleanup）
 (defn cleanup! [rf] @(p/process ["bb" script] {:extra-env (assoc env "MODE" "cleanup" "RESULT_FILE" rf) :out :string :err :string}))
-(let [rf (str (fs/create-temp-file {:prefix "boxp1078-result"}))]
+(let [rf (str (test-temp/file {:prefix "boxp1078-result"}))]
   (reset! secrets {"drive-backup-client" {"client_id" client-id "client_secret" client-secret}
                    "drive-backup-token" {"token" (json/generate-string {:access_token "AT-SECRET-X" :refresh_token "RT-SECRET-X"})}
                    "drive-backup-restic" {"password" "RESTIC-KEY-SECRET"}})
@@ -352,7 +353,7 @@
     (check "§6-4 終了メッセージは {op, code=deleted, revoke=revoked}（秘密なし）"
            (= {:op "cleanup/delete" :code "deleted" :revoke "revoked"} out) out)
     (check "§6-4 片付けのログ・終了メッセージに秘密を出さない" (not (re-find #"RT-SECRET|AT-SECRET|RESTIC-KEY|GOCSPX|K8S-SA-TOKEN" (str (:out c) (:err c) (slurp rf)))))))
-(let [rf (str (fs/create-temp-file {:prefix "boxp1078-result"}))]
+(let [rf (str (test-temp/file {:prefix "boxp1078-result"}))]
   (reset! secrets {"drive-backup-client" {"client_id" client-id "client_secret" client-secret}
                    "drive-backup-token" {"token" (json/generate-string {:access_token "AT-SECRET-Y" :refresh_token "RT-SECRET-Y"})}})
   (reset! revoke-status 400)
@@ -360,7 +361,7 @@
     (check "§6-4 revoke が失敗しても片付けは止めず Secret を消し、revoke_failed を記録する"
            (and (zero? (:exit c)) (empty? (dissoc @secrets :meta)) (= {:op "cleanup/delete" :code "deleted" :revoke "revoke_failed"} out)) out))
   (reset! revoke-status 200))
-(let [rf (str (fs/create-temp-file {:prefix "boxp1078-result"}))]
+(let [rf (str (test-temp/file {:prefix "boxp1078-result"}))]
   (reset! revoked [])
   (let [c (cleanup! rf) out (json/parse-string (slurp rf) true)]
     (check "§6-4 Secret が無ければ revoke せず not_found（exit 0）"

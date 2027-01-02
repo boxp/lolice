@@ -3,6 +3,7 @@
 ;; 期待値は仕様 §5-2〜§5-4 の例と、鍵の導出は openssl（実装と別の実装）から求める。
 ;; rclone は応答を返すスタブで、実 Drive・実 Longhorn の挙動ではない（本番の初回で確かめる）。
 (require '[clojure.string :as str] '[babashka.process :as p] '[babashka.fs :as fs] '[clj-yaml.core :as yaml] '[cheshire.core :as json])
+(load-file (str (fs/normalize (fs/path *file* "../../lib/temp.bb"))))
 
 (def failures (atom 0))
 (defn check [label ok? & [detail]]
@@ -76,7 +77,7 @@ case \"$1\" in
 esac
 ")
 (defn run-init [env]
-  (let [d (str (fs/create-temp-dir))
+  (let [d (str (test-temp/dir))
         r (str d "/rclone") conf (str d "/rclone.conf")]
     (spit r stub) (fs/set-posix-file-permissions r "rwxr-xr-x")
     (let [res (p/shell {:out :string :err :string :continue true
@@ -374,7 +375,7 @@ esac
 ;; verify-fsck.sh の分岐（スタブ e2fsck/dumpe2fs、期待値は §5-6c の表）
 (def fsck-path "argoproj/codex-drive-backup/scripts/verify-fsck.sh")
 (defn run-fsck [env dev?]
-  (let [d (str (fs/create-temp-dir)) dev (str d "/dev")]
+  (let [d (str (test-temp/dir)) dev (str d "/dev")]
     (when dev? (spit dev ""))
     (spit (str d "/e2fsck") "#!/bin/sh\necho \"$@\" >> \"$LOG\"\necho \"File /home/runner/SECRET-out (inode #12) has 2 multiply-claimed block(s)\"\necho \"File /home/runner/SECRET-err (inode #13) shared\" >&2\nfor a in \"$@\"; do case \"$a\" in problem_log=*) [ -n \"${PLXML:-}\" ] && printf \"%s\" \"$PLXML\" > \"${a#problem_log=}\";; esac; done\n[ -n \"${EXTRA:-}\" ] && echo \"$EXTRA\" >&2\ncase \"$*\" in *journal_only*) exit ${RC_J:-0};; *-fn*) exit ${RC_N:-0};; esac\nexit 99\n")
     (spit (str d "/dumpe2fs") "#!/bin/sh\nprintf 'Filesystem volume name:   SECRET-vol\\nLast mounted on:          /SECRET-mnt\\nFilesystem state:         clean\\nInode count:              16384\\nBlock count:              65536\\nFree blocks:              56022\\nFree inodes:              16372\\nBlock size:               4096\\n'\n")
